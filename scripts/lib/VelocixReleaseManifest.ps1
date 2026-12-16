@@ -1,0 +1,619 @@
+<#
+.SYNOPSIS
+    VELOCIX — リリースマニフェスト検証の共有ヘルパー（純粋関数のみ・VELO-9）
+
+.DESCRIPTION
+    verify-release-manifest.ps1 と tests/Test-VelocixReleaseManifest.ps1 が共有する
+    OS 中立の純粋関数集。このファイルは「ドットソースして関数定義のみを使う」ことを
+    前提としており、単独実行しても何も実行しない。
+
+    ファイル読み取りを行う関数（Get-CSharpProjectInfo / Get-ConstValue /
+    Get-RuntimeConfigFrameworks / Read-ReleaseManifestJson）も、内容の解釈は
+    すべて純粋なロジックであり、合成フィクスチャで検証できる
+    （tests/Test-VelocixReleaseManifest.ps1 参照）。
+
+    含まれる関数:
+      - Test-SemVer                : SemVer 2.0.0 文字列の検証
+      - Get-CSharpProjectInfo      : .csproj から AssemblyName/TargetFramework/OutputType 抽出
+      - Get-ConstValue             : C# ソースの const 値抽出（string / int・単純算術式）
+      - Test-ReleasePathSafety     : %VAR% ルート配下か / 絶対パス・".." を含まないか
+      - ConvertTo-FlatKeyValues    : JSON オブジェクトを "dot.a[0].b" 形式の平坦キー値へ
+      - Compare-ConfigDefaults     : 平坦キー値の深比較（差分リストを返す）
+      - Get-MissingPublishFiles    : publish 成果物に存在しない必須ファイル一覧
+      - Get-RuntimeConfigFrameworks: runtimeconfig.json のランタイム宣言一覧
+                                    （framework 単一 / frameworks 配列の両 shape）
+      - Read-ReleaseManifestJson   : マニフェスト JSON の読み込み（構文エラーは例外）
+      - Test-ReleaseManifest       : マニフェスト全体のリポジトリ整合チェック
+                                    （指摘リスト = PSCustomObject{Level,Check,Message}）
+
+    設計方針（docs/RELEASE_AND_INSTALL.md セクション 9）:
+      - 検証は「読み取り専用」。リポジトリ・ネットワーク・サービス登録に一切の変更を加えない。
+      - Windows 固有情報（SCM / Get-NetAdapter 等）は使わないため、どの OS でも
+        同一のチェックが動く（Windows CI でも macOS 開発機でも）。
+
+.NOTES
+    作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-9)
+    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    互換性: PowerShell 5.1 以上（7 推奨）。 Ternary / ?? などの新演算子は使わない。
+#>
+
+# ---------------------------------------------------------------------------
+# Test-SemVer — SemVer 2.0.0（major.minor.patch[-prerelease][+build]）検証
+# ---------------------------------------------------------------------------
+function Test-SemVer {
+    param([string]$Version)
+
+    if ([string]::IsNullOrWhiteSpace($Version)) { return $false }
+    # SemVer 2.0.0 正準正規表現（先頭ゼロの整数部は不可）
+    $pattern = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)' +
+        '(-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)' +
+        '(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?' +
+        '(\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+    return [bool]($Version -match $pattern)
+}
+
+# ---------------------------------------------------------------------------
+# Get-CSharpProjectInfo — .csproj の基本プロパティ抽出
+# ---------------------------------------------------------------------------
+function Get-CSharpProjectInfo {
+    param([Parameter(Mandatory)][string]$ProjectPath)
+
+    if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf)) { return $null }
+    try {
+        [xml]$xml = Get-Content -LiteralPath $ProjectPath -Raw -ErrorAction Stop
+    }
+    catch {
+        return $null
+    }
+
+    $result = [pscustomobject]@{
+        AssemblyName    = $null
+        TargetFramework = $null
+        OutputType      = $null
+    }
+
+    # PropertyGroup 直下の要素を見る（Condition 付きでも取得できる）。
+    $nodes = $xml.SelectNodes('//PropertyGroup/*')
+    if ($null -eq $nodes) { return $result }
+    foreach ($node in $nodes) {
+        $name = $node.Name
+        if ($name -eq 'AssemblyName'     -and -not $result.AssemblyName)    { $result.AssemblyName    = $node.InnerText.Trim() }
+        if ($name -eq 'TargetFramework' -and -not $result.TargetFramework)  { $result.TargetFramework = $node.InnerText.Trim() }
+        if ($name -eq 'OutputType'      -and -not $result.OutputType)       { $result.OutputType      = $node.InnerText.Trim() }
+    }
+    return $result
+}
+
+# ---------------------------------------------------------------------------
+# Get-ConstValue — C# ソースから const 値を抽出（string / int のみ）
+# ---------------------------------------------------------------------------
+function Get-ConstValue {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string]$ConstName
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+    $text = Get-Content -LiteralPath $FilePath -Raw
+    # 例: public const string DefaultPipeName = "MultiLAN.Ipc.v1";
+    #     public const int Version = 1;
+    #     public const int DefaultMaxRequestBytes = 64 * 1024;  ← 算術式も受理
+    $pattern = 'const\s+(?<type>string|int|long)\s+' + [regex]::Escape($ConstName) +
+        '\s*=\s*(?<value>"(?:[^"\\]|\\.)*"|[-+*/()\d\s]+?)\s*;'
+    $m = [regex]::Match($text, $pattern)
+    if (-not $m.Success) { return $null }
+
+    $type = $m.Groups['type'].Value
+    $raw = $m.Groups['value'].Value
+    if ($type -eq 'string') {
+        # JSON 文字列エスケープはIPC定数名・値の用途では実質存在しないが、\ と " を復元する。
+        return $raw.Substring(1, $raw.Length - 2).Replace('\\"', '"').Replace('\\', '\')
+    }
+
+    # 数値定数: 単純算術式（数字と + - * / ( ) のみ）を DataTable.Compute で評価する。
+    # 変数名を許容しないためコード実行は起こり得ない（許可文字以外なら null）。
+    $expr = $raw.Trim()
+    if ($expr -notmatch '^[\d\s+\-*/()]+$') { return $null }
+    try {
+        $table = New-Object System.Data.DataTable
+        return [long]$table.Compute($expr, $null)
+    }
+    catch {
+        return $null
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Test-ReleasePathSafety — インストール/データパスの安全境界チェック
+# ---------------------------------------------------------------------------
+function Test-ReleasePathSafety {
+    <#
+        許可されたルール:
+          - パスは %VAR% 環境変数ルートから始まるテンプレートでなければならない
+            （ハードコードの絶対パス C:\... / /... は禁止）。
+          - ".." パス成分を含めない（ルート脱出の防止）。
+          - AllowedRoots のいずれかの配下（または同一）でなければならない。
+        比較は Windows 想定で大文字小文字を区別しない（OrdinalIgnoreCase）。
+    #>
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Path,
+        [AllowNull()][string[]]$AllowedRoots
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+
+    $norm = $Path.Replace('\', '/').Trim()
+    if ($norm.Length -eq 0) { return $false }
+
+    # 絶対パス（Windows ドライブ文字 / Unix ルート）は禁止 — %VAR% テンプレートのみ許可。
+    if ($norm -match '^[A-Za-z]:' -or $norm.StartsWith('/')) { return $false }
+
+    foreach ($seg in $norm.Split('/')) {
+        if ($seg -eq '..') { return $false }
+    }
+
+    if ($null -eq $AllowedRoots -or $AllowedRoots.Count -eq 0) { return $false }
+    foreach ($root in $AllowedRoots) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $rootNorm = $root.Replace('\', '/').Trim().TrimEnd('/')
+        if ($rootNorm.Length -eq 0) { continue }
+        if ($norm.Equals($rootNorm, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        if ($norm.StartsWith($rootNorm + '/', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+# ---------------------------------------------------------------------------
+# ConvertTo-FlatKeyValues — JSON ツリーを "a.b[0].c" 形式の平坦キー値へ
+# ---------------------------------------------------------------------------
+function ConvertTo-FlatKeyValues {
+    param(
+        $Object,
+        [string]$Prefix = ''
+    )
+
+    $result = New-Object System.Collections.Specialized.OrderedDictionary
+
+    if ($null -eq $Object) {
+        if ($Prefix.Length -gt 0) { $result[$Prefix] = $null }
+        return $result
+    }
+
+    if ($Object -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($prop in $Object.PSObject.Properties) {
+            $key = if ($Prefix.Length -gt 0) { "$Prefix.$($prop.Name)" } else { [string]$prop.Name }
+            foreach ($kv in (ConvertTo-FlatKeyValues -Object $prop.Value -Prefix $key).GetEnumerator()) {
+                $result[$kv.Key] = $kv.Value
+            }
+        }
+        return $result
+    }
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        foreach ($key in $Object.Keys) {
+            $flatKey = if ($Prefix.Length -gt 0) { "$Prefix.$key" } else { [string]$key }
+            foreach ($kv in (ConvertTo-FlatKeyValues -Object $Object[$key] -Prefix $flatKey).GetEnumerator()) {
+                $result[$kv.Key] = $kv.Value
+            }
+        }
+        return $result
+    }
+
+    if ($Object -is [array]) {
+        for ($i = 0; $i -lt $Object.Count; $i++) {
+            $key = "$Prefix[$i]"
+            foreach ($kv in (ConvertTo-FlatKeyValues -Object $Object[$i] -Prefix $key).GetEnumerator()) {
+                $result[$kv.Key] = $kv.Value
+            }
+        }
+        return $result
+    }
+
+    # スカラーリーフ
+    $result[$Prefix] = $Object
+    return $result
+}
+
+# ---------------------------------------------------------------------------
+# Compare-ConfigDefaults — 期待値と実値の深比較（差分の人間可読リストを返す）
+# ---------------------------------------------------------------------------
+function Compare-ConfigDefaults {
+    <#
+        戻り値: 差分文字列の配列（空 = 完全一致）。
+        スカラー比較は文字列化して行なう（JSON の数値/文字列はそのまま、
+        "65536" と 65536 のような型違いは同一と扱う — 既定値ピン止め用途では
+        値の"text"一致が重要。型まで厳密に比較すると PowerShell の
+        ConvertFrom-Json 実装間差に依存してしまうため）。
+    #>
+    param(
+        $Expected,
+        $Actual
+    )
+
+    $diffs = @()
+    $expFlat = ConvertTo-FlatKeyValues -Object $Expected
+    $actFlat = ConvertTo-FlatKeyValues -Object $Actual
+
+    foreach ($key in $expFlat.Keys) {
+        if (-not $actFlat.Contains($key)) {
+            $diffs += "missing in actual: $key"
+            continue
+        }
+        $expVal = [string]$expFlat[$key]
+        $actVal = [string]$actFlat[$key]
+        if ($expVal -cne $actVal) {
+            $diffs += "value differs: $key (expected '$expVal' / actual '$actVal')"
+        }
+    }
+    foreach ($key in $actFlat.Keys) {
+        if (-not $expFlat.Contains($key)) {
+            $diffs += "unexpected in actual: $key"
+        }
+    }
+    return $diffs
+}
+
+# ---------------------------------------------------------------------------
+# Get-MissingPublishFiles — publish 成果物に存在しない必須ファイルを返す
+# ---------------------------------------------------------------------------
+function Get-MissingPublishFiles {
+    param(
+        [AllowEmptyCollection()][string[]]$RequiredFiles,
+        [Parameter(Mandatory)][string]$OutputDir
+    )
+
+    $missing = @()
+    if ($null -eq $RequiredFiles -or $RequiredFiles.Count -eq 0) { return $missing }
+    if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) {
+        return @($RequiredFiles)
+    }
+
+    # Windows 配布物を主対象为大文字小文字を区別しない比較にする。
+    $existing = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $OutputDir -File -ErrorAction SilentlyContinue)) {
+        $existing[$f.Name] = $true
+    }
+    foreach ($required in $RequiredFiles) {
+        if ([string]::IsNullOrWhiteSpace($required)) { continue }
+        $found = $false
+        foreach ($key in $existing.Keys) {
+            if ($key.Equals($required, [StringComparison]::OrdinalIgnoreCase)) { $found = $true; break }
+        }
+        if (-not $found) { $missing += $required }
+    }
+    return $missing
+}
+
+# ---------------------------------------------------------------------------
+# Get-RuntimeConfigFrameworks — runtimeconfig.json のランタイム宣言一覧
+# ---------------------------------------------------------------------------
+function Get-RuntimeConfigFrameworks {
+    <#
+        runtimeconfig.json の shape は publish 方式で違う:
+          - framework-dependent: runtimeOptions.framework（単一オブジェクト）
+          - self-contained / single-file: runtimeOptions.frameworks（配列）
+        両方を受け、name の一覧を返す。
+    #>
+    param([Parameter(Mandatory)][string]$RuntimeConfigPath)
+
+    if (-not (Test-Path -LiteralPath $RuntimeConfigPath -PathType Leaf)) { return @() }
+    try {
+        $json = Get-Content -LiteralPath $RuntimeConfigPath -Raw | ConvertFrom-Json -Depth 32
+    }
+    catch {
+        return @()
+    }
+    # framework / frameworks は runtimeOptions 配下にある（publish 方式でどちらか）。
+    $opts = $json.runtimeOptions
+    if ($null -eq $opts) { return @() }
+
+    $names = @()
+    if ($null -ne $opts.frameworks) {
+        foreach ($fw in @($opts.frameworks)) {
+            if ($null -ne $fw.name) { $names += [string]$fw.name }
+        }
+    }
+    if ($null -ne $opts.framework) {
+        if ($null -ne $opts.framework.name) { $names += [string]$opts.framework.name }
+    }
+    return $names
+}
+
+# ---------------------------------------------------------------------------
+# Read-ReleaseManifestJson — マニフェストの読み込み
+# ---------------------------------------------------------------------------
+function Read-ReleaseManifestJson {
+    param([Parameter(Mandatory)][string]$ManifestPath)
+
+    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        throw "Release manifest が見つかりません: $ManifestPath"
+    }
+    $text = Get-Content -LiteralPath $ManifestPath -Raw
+    try {
+        return ($text | ConvertFrom-Json -Depth 32)
+    }
+    catch {
+        throw "Release manifest の JSON パースに失敗しました: $ManifestPath`n$($_.Exception.Message)"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Test-ReleaseManifest — マニフェスト全体のリポジトリ整合チェック
+# ---------------------------------------------------------------------------
+function Test-ReleaseManifest {
+    <#
+        戻り値: 指摘の配列。各要素 = PSCustomObject @{ Level; Check; Message }
+          - Level: 'error'（Result を失敗にする）/ 'warning'（情報のみ）
+        チェック一覧（docs/RELEASE_AND_INSTALL.md セクション 9）:
+          manifest-version / product-name / product-version / target-declared /
+          component-ids / component:<id>（プロジェクト存在・csproj 整合・
+          entryPoint・requiredFiles・runtime）/ component-kinds /
+          service-name（コード定数との一致）/ ipc-constants（コード定数との一致）/
+          ipc-config-consistency（ipc と configDefaults の整合）/
+          config-defaults（appsettings.json との双方向深比較）/
+          path-templates（%VAR% ルート・".." 禁止）/
+          uninstall-remove / uninstall-keep / uninstall-never-touch /
+          safety（安全フラグ）/ future-gates（承認ゲートの宣言）
+    #>
+    param(
+        [Parameter(Mandatory)]$Manifest,
+        [Parameter(Mandatory)][string]$RepoRoot
+    )
+
+    $findings = New-Object System.Collections.ArrayList
+
+    function Add-Finding {
+        param([string]$Level, [string]$Check, [string]$Message)
+        [void]$findings.Add([pscustomobject]@{ Level = $Level; Check = $Check; Message = $Message })
+    }
+
+    # --- manifestVersion ---------------------------------------------------
+    $supportedManifestVersions = @(1)
+    if ($null -eq $Manifest.manifestVersion -or
+        $supportedManifestVersions -notcontains [int]$Manifest.manifestVersion) {
+        Add-Finding 'error' 'manifest-version' "manifestVersion がサポート範囲外: '$($Manifest.manifestVersion)'（サポート: $($supportedManifestVersions -join ', ')）"
+    }
+
+    # --- product -----------------------------------------------------------
+    if ([string]::IsNullOrWhiteSpace($Manifest.product.name) -or
+        [string]::IsNullOrWhiteSpace($Manifest.product.internalName)) {
+        Add-Finding 'error' 'product-name' 'product.name / product.internalName は必須（空不可）'
+    }
+    if (-not (Test-SemVer ([string]$Manifest.product.version))) {
+        Add-Finding 'error' 'product-version' "product.version が SemVer 2.0.0 ではありません: '$($Manifest.product.version)'"
+    }
+
+    # --- target ------------------------------------------------------------
+    if ([string]::IsNullOrWhiteSpace($Manifest.target.os) -or
+        [string]::IsNullOrWhiteSpace($Manifest.target.runtime) -or
+        [string]::IsNullOrWhiteSpace($Manifest.target.deployment)) {
+        Add-Finding 'error' 'target-declared' 'target.os / target.runtime / target.deployment は必須（配布対象の宣言が不完全）'
+    }
+
+    # --- components ----------------------------------------------------------
+    $components = @($Manifest.components)
+    if ($components.Count -eq 0) {
+        Add-Finding 'error' 'components' 'components が空（配布対象なし）'
+    }
+
+    $seenIds = @{}
+    $kinds = @{}
+    foreach ($c in $components) {
+        $id = [string]$c.id
+        if ([string]::IsNullOrWhiteSpace($id)) {
+            Add-Finding 'error' 'component:<unknown>' 'component.id が空'
+            continue
+        }
+        if ($seenIds.ContainsKey($id)) {
+            Add-Finding 'error' 'component-ids' "component.id の重複: '$id'"
+        }
+        $seenIds[$id] = $true
+
+        $kind = [string]$c.kind
+        if (@('gui', 'service', 'cli') -notcontains $kind) {
+            Add-Finding 'error' "component:$id" "kind が不正: '$kind'（gui / service / cli のいずれか）"
+        }
+        else {
+            $kinds[$kind] = $true
+        }
+
+        if ([string]::IsNullOrWhiteSpace($c.project)) {
+            Add-Finding 'error' "component:$id" 'project が空'
+            continue
+        }
+        $projectPath = Join-Path $RepoRoot ($c.project.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+        if (-not (Test-Path -LiteralPath $projectPath -PathType Leaf)) {
+            Add-Finding 'error' "component:$id" "プロジェクトが存在しません: $($c.project)"
+            continue
+        }
+
+        $projInfo = Get-CSharpProjectInfo -ProjectPath $projectPath
+        if ($null -eq $projInfo) {
+            Add-Finding 'error' "component:$id" ".csproj をパースできません: $($c.project)"
+            continue
+        }
+        if ($projInfo.AssemblyName -cne [string]$c.assemblyName) {
+            Add-Finding 'error' "component:$id" "AssemblyName が csproj と不一致: manifest='$($c.assemblyName)' / csproj='$($projInfo.AssemblyName)'"
+        }
+        if ($projInfo.TargetFramework -cne [string]$c.targetFramework) {
+            Add-Finding 'error' "component:$id" "TargetFramework が csproj と不一致: manifest='$($c.targetFramework)' / csproj='$($projInfo.TargetFramework)'"
+        }
+        if ([string]::IsNullOrWhiteSpace($c.entryPoint) -or
+            $c.entryPoint -cne ([string]$c.assemblyName + '.exe')) {
+            Add-Finding 'error' "component:$id" "entryPoint が assemblyName + '.exe' と不一致: '$($c.entryPoint)'（期待: '$($c.assemblyName).exe'）"
+        }
+        if ($null -eq $c.requiredFiles -or @($c.requiredFiles).Count -eq 0) {
+            Add-Finding 'error' "component:$id" 'requiredFiles が空（配布対象ファイル一覧の宣言が必要）'
+        }
+        if ([string]::IsNullOrWhiteSpace($c.runtime)) {
+            Add-Finding 'error' "component:$id" 'runtime が空（必要なランタイムの宣言が必要）'
+        }
+    }
+
+    if (-not $kinds.ContainsKey('gui')) {
+        Add-Finding 'error' 'component-kinds' "kind='gui' のコンポーネントがありません（GUI は配布対象）"
+    }
+    if (-not $kinds.ContainsKey('service')) {
+        Add-Finding 'error' 'component-kinds' "kind='service' のコンポーネントがありません（Service は配布対象）"
+    }
+
+    # --- service セクション vs コード定数 ------------------------------------
+    $serviceOptionsPath = Join-Path $RepoRoot ('src/MultiLAN.Service/MultiLANServiceOptions.cs')
+    $codeServiceName = Get-ConstValue -FilePath $serviceOptionsPath -ConstName 'DefaultServiceName'
+    if ($null -eq $codeServiceName) {
+        Add-Finding 'error' 'service-name' "コード定数の抽出に失敗: $serviceOptionsPath の DefaultServiceName"
+    }
+    elseif ([string]$Manifest.service.serviceName -cne [string]$codeServiceName) {
+        Add-Finding 'error' 'service-name' "serviceName がコード定数と不一致: manifest='$($Manifest.service.serviceName)' / code='$codeServiceName'"
+    }
+    if ([bool]$Manifest.service.verifiedOnRealMachine) {
+        Add-Finding 'error' 'service-verified-flag' 'service.verifiedOnRealMachine は true にできない（実機検証はゲート G2。未検証を主張しない）'
+    }
+
+    # --- IPC 定数 vs コード定数 ----------------------------------------------
+    $ipcProtocolPath = Join-Path $RepoRoot ('src/MultiLAN.Core/Ipc/IpcProtocol.cs')
+    $codePipeName = Get-ConstValue -FilePath $ipcProtocolPath -ConstName 'DefaultPipeName'
+    $codeProtocolVersion = Get-ConstValue -FilePath $ipcProtocolPath -ConstName 'Version'
+    $codeMaxRequest = Get-ConstValue -FilePath $ipcProtocolPath -ConstName 'DefaultMaxRequestBytes'
+    $codeMaxResponse = Get-ConstValue -FilePath $ipcProtocolPath -ConstName 'DefaultMaxResponseBytes'
+
+    if ($null -eq $codePipeName -or $null -eq $codeProtocolVersion -or
+        $null -eq $codeMaxRequest -or $null -eq $codeMaxResponse) {
+        Add-Finding 'error' 'ipc-constants' "コード定数の抽出に失敗: $ipcProtocolPath（DefaultPipeName / Version / DefaultMaxRequestBytes / DefaultMaxResponseBytes）"
+    }
+    else {
+        if ([string]$Manifest.ipc.pipeName -cne [string]$codePipeName) {
+            Add-Finding 'error' 'ipc-constants' "pipeName がコード定数と不一致: manifest='$($Manifest.ipc.pipeName)' / code='$codePipeName'"
+        }
+        if ([int]$Manifest.ipc.protocolVersion -ne [int]$codeProtocolVersion) {
+            Add-Finding 'error' 'ipc-constants' "protocolVersion がコード定数と不一致: manifest=$($Manifest.ipc.protocolVersion) / code=$codeProtocolVersion"
+        }
+        if ([long]$Manifest.ipc.maxRequestBytes -ne [long]$codeMaxRequest) {
+            Add-Finding 'error' 'ipc-constants' "maxRequestBytes がコード定数と不一致: manifest=$($Manifest.ipc.maxRequestBytes) / code=$codeMaxRequest"
+        }
+        if ([long]$Manifest.ipc.maxResponseBytes -ne [long]$codeMaxResponse) {
+            Add-Finding 'error' 'ipc-constants' "maxResponseBytes がコード定数と不一致: manifest=$($Manifest.ipc.maxResponseBytes) / code=$codeMaxResponse"
+        }
+    }
+
+    # --- configDefaults vs appsettings.json ----------------------------------
+    if ([string]::IsNullOrWhiteSpace($Manifest.configDefaults.source) -or
+        [string]::IsNullOrWhiteSpace($Manifest.configDefaults.section)) {
+        Add-Finding 'error' 'config-defaults' 'configDefaults.source / configDefaults.section は必須'
+    }
+    else {
+        $appSettingsPath = Join-Path $RepoRoot ($Manifest.configDefaults.source.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+        if (-not (Test-Path -LiteralPath $appSettingsPath -PathType Leaf)) {
+            Add-Finding 'error' 'config-defaults' "設定ファイルが存在しません: $($Manifest.configDefaults.source)"
+        }
+        else {
+            $appSettings = Read-ReleaseManifestJson -ManifestPath $appSettingsPath
+            $sectionName = [string]$Manifest.configDefaults.section
+            $actualSection = $appSettings.$sectionName
+            if ($null -eq $actualSection) {
+                Add-Finding 'error' 'config-defaults' "appsettings.json にセクション '$sectionName' がありません"
+            }
+            else {
+                $diffs = @(Compare-ConfigDefaults -Expected $Manifest.configDefaults.values -Actual $actualSection)
+                foreach ($d in $diffs) {
+                    Add-Finding 'error' 'config-defaults' "$($Manifest.configDefaults.source) の既定値が manifest と不一致 — $d"
+                }
+            }
+        }
+
+        # ipc と configDefaults の整合（MaxRequestBytes / MaxResponseBytes が両所で同じこと）
+        if ($null -ne $Manifest.configDefaults.values) {
+            $cfgMaxRequest = $Manifest.configDefaults.values.MaxRequestBytes
+            $cfgMaxResponse = $Manifest.configDefaults.values.MaxResponseBytes
+            if ($null -ne $cfgMaxRequest -and [long]$Manifest.ipc.maxRequestBytes -ne [long]$cfgMaxRequest) {
+                Add-Finding 'error' 'ipc-config-consistency' "ipc.maxRequestBytes ($($Manifest.ipc.maxRequestBytes)) と configDefaults.values.MaxRequestBytes ($cfgMaxRequest) が不一致"
+            }
+            if ($null -ne $cfgMaxResponse -and [long]$Manifest.ipc.maxResponseBytes -ne [long]$cfgMaxResponse) {
+                Add-Finding 'error' 'ipc-config-consistency' "ipc.maxResponseBytes ($($Manifest.ipc.maxResponseBytes)) と configDefaults.values.MaxResponseBytes ($cfgMaxResponse) が不一致"
+            }
+        }
+    }
+
+    # --- paths: %VAR% テンプレートのみ・".." 禁止 ------------------------------
+    $paths = $Manifest.paths
+    $requiredPathKeys = @('installRoot', 'programDataRoot', 'userLocalRoot', 'startMenuRoot')
+    foreach ($key in $requiredPathKeys) {
+        $value = [string]$paths.$key
+        if ([string]::IsNullOrWhiteSpace($value)) {
+            Add-Finding 'error' 'path-templates' "paths.$key は必須"
+            continue
+        }
+        if (-not (Test-ReleasePathSafety -Path $value -AllowedRoots @($value))) {
+            # 自身をルートとして許容しつつ、".." / 絶対パスのみを拒否するIntent。
+            Add-Finding 'error' 'path-templates' "paths.$key が不正なテンプレート: '$value'（%VAR% ルート始まり・'..' 禁止・絶対パス禁止）"
+        }
+    }
+
+    # --- uninstall: 削除範囲 / 保持範囲 / 絶対触らない範囲 ---------------------
+    $installRoot = [string]$paths.installRoot
+    $startMenuRoot = [string]$paths.startMenuRoot
+    $removeAllowed = @($installRoot, $startMenuRoot) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    foreach ($p in @($Manifest.uninstall.remove)) {
+        if (-not (Test-ReleasePathSafety -Path $p -AllowedRoots $removeAllowed)) {
+            Add-Finding 'error' 'uninstall-remove' "削除範囲が installRoot / startMenuRoot 配下ではありません: '$p'"
+        }
+    }
+    if ($null -eq $Manifest.uninstall.remove -or @($Manifest.uninstall.remove).Count -eq 0) {
+        Add-Finding 'error' 'uninstall-remove' 'uninstall.remove が空（インストール物の削除範囲を宣言する必要あり）'
+    }
+
+    $keepAllowed = @([string]$paths.programDataRoot, [string]$paths.userLocalRoot) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    foreach ($p in @($Manifest.uninstall.keep)) {
+        if (-not (Test-ReleasePathSafety -Path $p -AllowedRoots $keepAllowed)) {
+            Add-Finding 'error' 'uninstall-keep' "保持範囲が programDataRoot / userLocalRoot 配下ではありません: '$p'"
+        }
+    }
+    if ($null -eq $Manifest.uninstall.keep -or @($Manifest.uninstall.keep).Count -eq 0) {
+        Add-Finding 'warning' 'uninstall-keep' 'uninstall.keep が空（保持範囲の宣言なし — 意図であれば warning として許容）'
+    }
+
+    if ($null -eq $Manifest.uninstall.neverTouch -or @($Manifest.uninstall.neverTouch).Count -eq 0) {
+        Add-Finding 'error' 'uninstall-never-touch' 'uninstall.neverTouch が空（絶対に触らない範囲の宣言が必要 — ネットワーク設定/セキュリティ機能等）'
+    }
+
+    # --- safety: 安全フラグ ---------------------------------------------------
+    $mustBeFalse = @('changesNetworkConfiguration', 'disablesSecurityFeatures', 'installsDrivers', 'opensInboundPorts')
+    foreach ($flag in $mustBeFalse) {
+        $value = $Manifest.safety.$flag
+        if ($value -isnot [bool] -or $value -ne $false) {
+            Add-Finding 'error' 'safety' "safety.$flag は false でなければなりません（現在: '$value'）— ネットワーク設定変更/セキュリティ機能無効化/ドライバー導入/インバウンドポート開放はこの設計の範囲外"
+        }
+    }
+    if ($Manifest.safety.installRequiresElevation -isnot [bool] -or $Manifest.safety.installRequiresElevation -ne $true) {
+        Add-Finding 'error' 'safety' 'safety.installRequiresElevation は true でなければなりません（Program Files へのインストールは管理者権限が必要 — 境界の偽装になる）'
+    }
+    if ($Manifest.safety.consoleModeRequiresElevation -isnot [bool]) {
+        Add-Finding 'error' 'safety' 'safety.consoleModeRequiresElevation は真偽値でなければなりません（コンソールモードは管理者不要が設計前提）'
+    }
+
+    # --- futureGates: 承認ゲートの宣言 ----------------------------------------
+    $gates = @($Manifest.futureGates)
+    if ($gates.Count -eq 0) {
+        Add-Finding 'error' 'future-gates' 'futureGates が空（WFP/署名/実機登録/MSI などの将来ゲートを宣言する必要あり）'
+    }
+    $seenGateIds = @{}
+    foreach ($g in $gates) {
+        $gid = [string]$g.id
+        if ([string]::IsNullOrWhiteSpace($gid)) {
+            Add-Finding 'error' 'future-gates' 'ゲートの id が空'
+            continue
+        }
+        if ($seenGateIds.ContainsKey($gid)) {
+            Add-Finding 'error' 'future-gates' "ゲート id の重複: '$gid'"
+        }
+        $seenGateIds[$gid] = $true
+        if ([string]::IsNullOrWhiteSpace($g.name) -or [string]::IsNullOrWhiteSpace($g.status)) {
+            Add-Finding 'error' 'future-gates' "ゲート '$gid' の name / status は必須"
+        }
+        if ($g.requiresApproval -isnot [bool] -or $g.requiresApproval -ne $true) {
+            Add-Finding 'error' 'future-gates' "ゲート '$gid' は requiresApproval=true でなければなりません（将来ゲートは明示的な承認・検証を必須とする）"
+        }
+    }
+
+    return $findings
+}

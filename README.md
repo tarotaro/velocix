@@ -104,5 +104,9 @@ dotnet run --project src/MultiLAN.Service -- --console
 
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`
 - フェーズごとの実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
-- WFP ドライバー・インストーラー・透過プロキシ（トラフィック誘導）は未着手
+- リリース/インストーラーは**設計のみ**（VELO-9）: `docs/RELEASE_AND_INSTALL.md` +
+  `installer/release-manifest.json`（配布 SSOT）+ `scripts/verify-release-manifest.ps1`
+  （CI の静的・publish 構成検査）。MSI 実装・署名・実機サービス登録は将来ゲート
+  （G1–G4）で未着手。
+- WFP ドライバー・透過プロキシ（トラフィック誘導）は未着手
   （ユーザーモードでの帯域合算実証を優先する方針のため）。

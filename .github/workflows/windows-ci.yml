@@ -4,6 +4,10 @@
 #   - windows-latest runner で .NET プロジェクトの restore / build / test を
 #     scripts/build.ps1 経由で実行する（ローカルと CI の共通入口）。
 #     PowerShell 構文チェック（scripts/*.ps1 の静的パース）も build.ps1 内で実行。
+#   - VELO-9: リリースマニフェストの検証（installer/release-manifest.json ↔
+#     リポジトリ実物・publish 成果物）も実行する。読み取り専用の静的検査であり、
+#     実 MSI のビルド/インストール・サービス登録・署名は成功条件に含めない
+#     （docs/RELEASE_AND_INSTALL.md セクション 8 の将来ゲート G1–G4）。
 #   - 成功条件に含めないもの:
 #       * 実機帯域検証（scripts/verify-bandwidth.ps1 — 物理 NIC・LAN 内許可済み
 #         iperf3 サーバー・M1 ゲートの 10GbE サーバー構成が必要。手動実行）。
@@ -57,3 +61,18 @@ jobs:
       - name: Restore / build / test (scripts/build.ps1)
         shell: pwsh
         run: ./scripts/build.ps1 -Configuration Release
+
+      # VELO-9: リリースマニフェスト検証（docs/RELEASE_AND_INSTALL.md セクション 9）。
+      #   1. 検証ロジックの単体テスト（合成データ・実リポジトリ統合スモーク）。
+      #   2. マニフェスト ↔ リポジトリ実物の静的整合（読み取り専用）。
+      #   3. -CheckPublishOutput: 各コンポーネントを win-x64 framework-dependent で
+      #      publish し、配布ファイル一覧（requiredFiles）とランタイム宣言を実物検証。
+      # 注意: これは「マニフェストとリポジトリ/publish 成果物の静的整合」であり、
+      #       Windows 実機でのインストール成功・サービス登録・署名ではない（G1–G4）。
+      - name: Release manifest logic tests (scripts/tests/Test-VelocixReleaseManifest.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixReleaseManifest.ps1
+
+      - name: Verify release manifest + package layout (scripts/verify-release-manifest.ps1)
+        shell: pwsh
+        run: ./scripts/verify-release-manifest.ps1 -CheckPublishOutput

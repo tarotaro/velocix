@@ -2,8 +2,9 @@
 
 作成: opencode-win (QA / CI) / 2026-12-16 (VELO-4)
 更新: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8 — セクション 9: 物理 NIC 実機受入ゲート手順)
+更新: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-9 — セクション 10: リリースマニフェスト検証)
 位置づけ: Phase 1 の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
-関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）。
+関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計、セクション 10）。
 
 ## 0. 現状（本コミット時点）
 
@@ -58,6 +59,7 @@
 | 実機帯域検証（`verify-bandwidth.ps1`、仮説 H1–H4） | **いいえ — 手動** | Windows 11 x64 実機、物理 2.5GbE×2、LAN 内許可済み iperf3 サーバー（10GbE 推奨） |
 | M1 ゲート定量判定（Aggregate >= 1.8x 最速単独 NIC、CoV <= 0.10 等） | **いいえ — 手動** | 同上。詳細は `docs/VALIDATION_PLAN.md` |
 | 物理 NIC 受入ゲート（`nic-inventory.ps1` / `accept-physical-nics.ps1`、VELO-8） | **いいえ — 手動** | Windows 11 x64 実機、物理 NIC 2 本以上、LAN 内生 TCP 受信側（`multilan sink` 等）。手順はセクション 9 |
+| リリースマニフェスト検証（`verify-release-manifest.ps1`、VELO-9） | はい | 静的整合 + publish 構成検査（読み取り専用）。実 MSI/サービス登録/署名は含めない — セクション 10 |
 
 境界の原則: **CI は「ビルドが通り、実機を要さない単体/結合テストが通る」ことのみを保証する。**
 帯域合算の実現可能性は実機検証（M1 ゲート）でのみ判定する。CI の成功は帯域の実証ではない。
@@ -314,3 +316,48 @@ pwsh -File scripts/tests/Test-VelocixAcceptance.ps1   # 純粋関数 81 項目�
 このテストはスクリプトの**ロジック**（統計・フィルター判定・JSON パース）を検証するもので
 あり、実機での帯域計測や Windows 固有情報の取得は検証しない。それらは 9.1–9.3 の
 実機手順が正本。
+
+## 10. リリースマニフェスト検証（VELO-9）
+
+設計の正本は `docs/RELEASE_AND_INSTALL.md`。機械可読 SSOT は
+`installer/release-manifest.json`（配布対象ファイル一覧・設定の初期値・インストール/
+アンインストール範囲・安全フラグ・将来ゲート G1–G4）。
+
+### 10.1 実行方法（読み取り専用・任意 OS）
+
+```powershell
+# 静的チェックのみ（マニフェスト <-> リポジトリ実物の整合。リポジトリへの変更なし）
+pwsh -File scripts/verify-release-manifest.ps1
+
+# + publish 構成検査（各コンポーネントを win-x64 framework-dependent で publish し、
+#   requiredFiles の存在と runtimeconfig.json のランタイム宣言を実物検証。
+#   一時ディレクトリへ成果物を書き込むが、ソース/ネットワーク/サービス登録には触れない）
+pwsh -File scripts/verify-release-manifest.ps1 -CheckPublishOutput
+
+# 検証ロジック自身の単体テスト（合成データ 106 項目 + 実リポジトリ統合スモーク）
+pwsh -File scripts/tests/Test-VelocixReleaseManifest.ps1
+```
+
+終了コード: 0 = 全チェック合格 / 1 = error 指摘あり。
+
+### 10.2 CI での実行
+
+`.github/workflows/windows-ci.yml` が 10.1 の 3 つをすべて実行する
+（ロジックテスト → 静的検証 → publish 構成検査）。
+
+### 10.3 検証しないもの（→ 将来ゲート）
+
+実 MSI のビルド/インストール/アップグレード/アンインストール（G4 — WiX プロジェクト未存在）、
+SCM でのサービス登録・開始/停止/復旧・イベントログ・実パイプ ACL（G2）、コード署名（G1）、
+WFP ドライバー（G3）、Windows 実機での GUI 実行。**CI の成功は「マニフェストと
+リポジトリ/publish 成果物の静的整合」であり、Windows インストールの成功ではない**
+（セクション 3 の境界原則と同じ）。
+
+### 10.4 保守メモ
+
+- `appsettings.json` の既定値を変えたら manifest の `configDefaults` も更新する
+  （検証が不一致を検出して失敗する — 設定ドリフトをレビュー可視にするため）。
+- IPC の破壊的変更は `IpcProtocol.Version` bump + パイプ名変更 + manifest 更新
+  （検証がコード定数との同期を強制する）。
+- 新しいコンポーネントは manifest に追加する（csproj の実在・AssemblyName/TFM/
+  entryPoint を検証）。詳細は `docs/RELEASE_AND_INSTALL.md` セクション 9.4。
