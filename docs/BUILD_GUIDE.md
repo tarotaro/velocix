@@ -46,6 +46,7 @@
 - **成功条件に含めないもの**（VELO-4 指示）:
   - 実機帯域検証（`scripts/verify-bandwidth.ps1`）— 物理 NIC・LAN 内許可済み iperf3 サーバー・M1 ゲートの 10GbE サーバー構成が必要。手動実行（セクション 3）。
   - ドライバー導入、ネットワーク設定変更、管理者権限を要する操作 — CI は実行しない。
+  - **Windows サービスの登録・起動（Phase 4 `MultiLAN.Service`）** — SCM 登録は管理者権限を要するため CI の成否条件にしない。CI ではクロスプラットフォームの自動テスト（実パイプ/Unix ドメインソケット経由の IPC 結合テストを含む、セクション 7）のみ。
 
 ## 3. 境界: CI テスト vs 実機検証
 
@@ -118,7 +119,56 @@ RESULT: NO_PROJECTS (成功扱い。実機帯域検証は対象外 ...)
 - Phase 1 実際のプロジェクトのビルド/テスト: プロジェクト未存在のため未検証（VELO-2 マージ後に再検証）。
 - 実機帯域検証（M1 ゲート）: Windows 11 x64 実機 + LAN 内 10GbE サーバーが必要。未実施。
 
-## 7. 保守メモ（変更時は本ガイドも更新すること）
+## 7. Phase 4: Windows サービスの実行と登録（`MultiLAN.Service`）
+
+設計は `docs/adr/0004-service-host-and-ipc.md`。ホストロジックは OS 中立で、コンソール実行と
+SCM 実行で同一コードパスを使う。
+
+### 7.1 コンソールモード（開発・テスト用・管理者不要）
+
+どの OS でもそのまま実行できる（NIC 検出は読み取りのみ）。
+
+```powershell
+dotnet run --project src/MultiLAN.Service -- --console
+# またはビルド済み DLL から:
+dotnet src/MultiLAN.Service/bin/Release/net10.0/MultiLAN.Service.dll --console
+```
+
+- `--console` は Windows でのみ意味を持つ（SCM から起動された場合でもコンソールモード強制）。
+  非 Windows では常にコンソールモード。
+- 停止は Ctrl+C（Windows コンソール）/ SIGTERM。停止時にネットワーク設定への変更は行わない。
+- 設定は `appsettings.json` の `MultiLANService` セクション（パイプ名・サイズ上限・
+  同時接続数・再検出間隔など。既定値は同ファイル参照）。
+
+### 7.2 Windows サービス登録（**管理者権限必須・CI 対象外・実機未検証**）
+
+以下は Windows 11 実機でのみ実行・検証可能。本コミット時点では**未実施**（macOS 上の
+開発・自動テストのみ。誠実な報告方針に従い未検証を未検証と明示する）。
+
+```powershell
+# 管理者 PowerShell:
+dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
+sc.exe create MultiLAN binPath= "C:\tools\multilan-service\MultiLAN.Service.exe" start= auto
+sc.exe start MultiLAN
+# 確認: サービス管理スナップイン / Get-Service MultiLAN
+# 削除: sc.exe stop MultiLAN; sc.exe delete MultiLAN
+```
+
+- サービス名は `MultiLAN`（`MultiLANServiceOptions.DefaultServiceName`）。
+- パイプ ACL（SYSTEM + Administrators FullControl / INTERACTIVE ReadWrite）は
+  サービス側でパイプ生成時に設定する。非対話・非管理者ユーザーは接続拒否される
+  （GUI 側は「権限不足」として明示表示 — エラー契約は ADR 0004）。
+- GUI（`MultiLAN.Desktop`）はパイプ `MultiLAN.Ipc.v1` へ 5 秒ごとにポーリング接続する。
+  サービス停止中は unavailable 表示で通常動作。
+
+### 7.3 CI で実行されるもの / されないもの
+
+| 項目 | CI | 備考 |
+|---|---|---|
+| `MultiLAN.Service` のビルド・単体/結合テスト（実パイプ IPC・E2E 転送統計） | はい | クロスプラットフォーム（Windows runner では実際の名前パイプ API 経由） |
+| SCM 登録・開始/停止/復旧・実 ACL 強制・イベントログ・電源イベント | **いいえ — 実機手動** | 上記 7.2 の手順と `DEVELOPMENT_STATUS.md` の実機受入ゲート 8 参照 |
+
+## 8. 保守メモ（変更時は本ガイドも更新すること）
 
 - `global.json` を導入したら: ワークフローの `dotnet-version` を整合させる（セクション 4）。
 - C++ プロジェクトを導入したら: `build.ps1` を Msbuild/Vsbuild へ拡張し、セクション 1 / 4 を更新。

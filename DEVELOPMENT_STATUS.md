@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / Claude（VELO-6: Phase 3 WPF ダッシュボード基盤）
+最終更新: 2026-12-17 / opencode-mac（VELO-7: Phase 4 Windows Service + ローカル IPC 基盤）
 
 ## フェーズ進捗
 
@@ -10,7 +10,7 @@
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。プロキシ（HTTP CONNECT/SOCKS5/TCP 中継）と Adaptive 分散方式は未着手 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
-| 4 | Windows Service | 未着手 |
+| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | 未着手 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | 未着手 |
@@ -130,6 +130,64 @@ Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service �
 - **未実施（この環境では成功扱いにしない）**: Windows 実機での WPF アプリ実行・描画確認、
   テーマ/言語/高 DPI の実表示確認、デザイナープレビュー。これらは Windows でのみ検証可能。
 
+## Phase 4 実装済み（VELO-7・検証済み＝コードレベル）
+
+設計の根拠は `docs/adr/0004-service-host-and-ipc.md`。WFP・ドライバ・管理者インストール・
+ネットワーク設定変更は対象外（行っていない）。
+
+- プロジェクト構成（いずれも .NET 10・クロスプラットフォーム）:
+  - `src/MultiLAN.Service`（`net10.0`）: `Microsoft.Extensions.Hosting` ベースのサービスホスト。
+    `Program.cs` の分岐は「Windows かつ SCM 起動かつ `--console` 未指定」のときのみサービス
+    モードで、`MultiLANServiceHost` のライフサイクルロジックはコンソール/SCM 両モードで共通。
+    `AddEventLog`/パイプ ACL は `OperatingSystem.IsWindows()` ガード付き。
+  - `src/MultiLAN.Core/Ipc`: IPC 契約（プロトコル version 1・メソッド・メッセージ・
+    4 バイト LittleEndian 長さ前置 + UTF-8 JSON フレーミング）。サイズ上限は前置部で**本文読み取り前に**判定。
+  - `src/MultiLAN.Presentation/Services/Ipc`: `IpcServiceConnection`
+    （Phase 3 の `IServiceConnection` 抽象そのもの。ビューモデル無変更）+ `IIpcTransport` Seam
+    + `NamedPipeIpcTransport`（リクエストごとに短命接続）。
+  - `tests/MultiLAN.Service.Tests`（`net10.0`）: ホスト/IPC の単体 + 実パイプ経由の結合テスト。
+- ホストのライフサイクル: Starting→Running→Stopping→Stopped（+ IPC 回復予算超過時の Error）。
+  NIC インベントリは Core の `AdapterDiscovery`/`AdapterFilter` を再利用（30 秒周期の再検出で
+  スリープ復帰/NIC ホットプラグを拾う。候補集合変化時のみエンジンセッションを再構築し、
+  **統計はリセット**）。検出失敗は前回インベントリを維持。IPC accept ループは監視され、
+  一過性障害はリトライ、連続 5 回で `Error` 遷移（無限スピンしない）。停止は
+  「accept 停止 → 再検出ループ停止 → エンジン破棄」の順序。ネットワーク設定は一切変更しない。
+- IPC サーバ: 名前パイプ（Windows では ACL 付き: SYSTEM/Administrators FullControl +
+  INTERACTIVE ReadWrite、それ以外は拒否）。同時接続セマフォ（既定 8・超過時バックプレッシャー）、
+  リクエスト 64KB / レスポンス 1MB の上限、アイドル接続タイムアウト、読み取りタイムアウト。
+  サーバ側予期例外は汎用メッセージのみ返却（詳細はログ・ペイロードはログしない）。
+  Unix 上は .NET が同一 API を Unix ドメインソケットで実装するため、開発・テストでも
+  プロセス間の実 IPC が動く（macOS で実測確認）。
+- GUI エラー契約（`IpcServiceConnection` が全失敗を明示的な状態に写像）:
+  サービス未接続→`Unavailable`、権限不足（ACL 拒否）→`Error`（「権限不足」）、
+  不正リクエスト/プロトコル不一致/サービスエラー→`Error`（コード付き）。
+  Desktop の配線は `IpcServiceConnection` + バックグラウンドポーリング（5 秒）に更新。
+  サービス不在でも従来どおり unavailable 表示で動作し、クラッシュしない。
+- **`AccelerationActive` は常に false**: エンジンセッションは存在するが、トラフィック誘導は
+  Phase 5 のため活性化を報告しない（未検証の成功を完成と書かない）。統計はエンジンの実測
+  スナップショットのみ（エンジン不在のときはゼロ充填の「データなし」）。
+- テスト（新規 48 件 + 既存回帰）: フレーミング（上限前置判定・切り詰め・EOF・不正 JSON）、
+  プロセッサの検証/ディスパッチ/エラー非漏洩、オプション検証、NIC インベントリの分類・変化検出、
+  ホストのライフサイクル/エンジン再構築/検出失敗維持/pipeline 障害予算（Error 遷移）、
+  **実パイプ経由の E2E**（status/nics/statistics + ループバック実転送の統計反映 + サービス停止後の
+  Unavailable 遷移）、GUI エラー契約の全分岐（スクリプト化トランスポート）。
+
+### 検証ログ（この環境 = macOS / .NET 10 SDK 10.0.405）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・8 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → **140 件すべて合格**
+  （Core 74 + Presentation 41 + Service 25。Service 結合テストは 3 回連続実行で不安定性なし）。
+- コンソールモード実走行: `MultiLAN.Service --console` で起動 → 実環境の NIC を検出
+  （候補あり）→ エンジンセッション作成 → IPC リッスン → SIGTERM で正常停止
+  （accept 停止 → エンジン破棄の順序をログで確認、終了コード 0）。
+- プロセス間 IPC 実測: サービス（コンソール）と別プロセスの GUI クライアント
+  （`IpcServiceConnection` 既定設定）で `status`/`nics`/`statistics` を往復し、
+  実環境の 50 アダプター分類（候補/除外理由付き）とゼロ統計の受領を確認。
+- **未実施（この環境では成功扱いにしない）**: SCM でのサービス登録・開始/停止/復旧、
+  実 Windows 名前パイプの ACL 強制（非対話ユーザーの拒否）、イベントログ出力、
+  電源イベント（スリープ復帰）時の挙動、Windows 実機での GUI⇄サービス実接続と
+  ライブ統計表示。実機手順は `docs/BUILD_GUIDE.md` 参照。
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -143,8 +201,12 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 6. Phase 2 エンジン（`ConnectionEngine`/`transfer`）での送出 NIC 実測（`IP_UNICAST_IF` の
    実効性は Windows 実機・複数物理 NIC でのみ確認可能。ループバックテストはデータパスのみ検証）。
 7. Phase 3 WPF ダッシュボード（`MultiLAN.Desktop`）の Windows 実機での実行・描画、テーマ/言語/
-   高 DPI の実表示。GUI と Service（Phase 4）の実接続・実測統計のライブ表示。現状は
-   unavailable 状態とモック/デザイン時データのみで、実測帯域は表示しない。
+   高 DPI の実表示。
+8. Phase 4 サービスの Windows 実機検証: SCM での登録・開始/停止/再起動/復旧（`sc` /
+   サービス管理スナップイン）、実名前パイプ ACL の強制（非対話ユーザー拒否・INTERACTIVE 許可）、
+   イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出による）、
+   GUI⇄サービスの実接続とライブ統計表示。現状はコンソールモード（macOS）と
+   クロスプラットフォームの自動テストのみで、上記はいずれも未検証。
 
 ## 既知の制約 / TODO
 
@@ -155,3 +217,9 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 - 統計のレイテンシは接続レイテンシのみ。RTT（TCP_INFO）サンプリングは未実装（Windows 依存、後続フェーズ）。
 - エンジンは TCP クライアント側のみ。プロキシ（サーバー/中継役割）は未着手。
 - 障害検知（NIC リンク状態監視・異常 NIC の自動除外）は未実装。現状は接続失敗時のリトライのみ。
+- Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
+  スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
+  （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込みメソッド（設定変更等）は持たない。
+- 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
+  （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
+  検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
