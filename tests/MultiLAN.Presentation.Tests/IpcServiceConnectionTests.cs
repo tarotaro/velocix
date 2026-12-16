@@ -59,6 +59,13 @@ public class IpcServiceConnectionTests
         private readonly Queue<Func<IpcResponse>> _script = new();
         public List<IpcRequest> Requests { get; } = new();
 
+        /// <summary>
+        /// Optional always-on responder used INSTEAD of the scripted queue, for fakes that
+        /// keep serving like a real started service (a fixed script that runs out mid-test
+        /// would make the client correctly report Unavailable again — scheduling-dependent).
+        /// </summary>
+        public Func<IpcRequest, IpcResponse>? Responder { get; set; }
+
         public FakeTransport Enqueue(Func<IpcResponse> step) { _script.Enqueue(step); return this; }
         public FakeTransport EnqueueOk(object result) => Enqueue(() => OkResult(Requests.Count + 1, result));
         public FakeTransport EnqueueThrow(Exception ex) => Enqueue(() => throw ex);
@@ -66,6 +73,8 @@ public class IpcServiceConnectionTests
         public Task<IpcResponse> RequestAsync(IpcRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
+            if (Responder is { } responder)
+                return Task.FromResult(responder(request));
             if (_script.Count == 0)
                 throw new InvalidOperationException("FakeTransport script exhausted.");
             return Task.FromResult(_script.Dequeue()());
@@ -228,11 +237,30 @@ public class IpcServiceConnectionTests
     [Fact]
     public async Task StartPolling_PicksUpServiceThatStartsLater()
     {
-        var transport = new FakeTransport()
-            .EnqueueThrow(new TimeoutException("not running yet"))
-            .EnqueueOk(RunningStatus())
-            .EnqueueOk(NicList())
-            .EnqueueOk(SampleStats());
+        // The fake service is DOWN for its very first status request (transport timeout),
+        // then serves EVERY later request forever — exactly like a service that has
+        // started. The earlier fixed-script version let the queue run out right after
+        // the service "came up"; the next poll then correctly mapped the transport
+        // failure back to Unavailable (see Refresh_AfterServiceDisappears), so
+        // Connected existed only for the ~20 ms between two polls and the outcome
+        // depended on thread scheduling (deterministic failure on Windows CI).
+        int statusAttempts = 0;
+        var transport = new FakeTransport
+        {
+            Responder = request =>
+            {
+                if (request.Method == IpcMethods.Status && Interlocked.Increment(ref statusAttempts) == 1)
+                    throw new TimeoutException("not running yet");
+
+                return request.Method switch
+                {
+                    IpcMethods.Status => OkResult(request.Id, RunningStatus()),
+                    IpcMethods.Nics => OkResult(request.Id, NicList()),
+                    IpcMethods.Statistics => OkResult(request.Id, SampleStats()),
+                    _ => throw new InvalidOperationException($"Unexpected method '{request.Method}'."),
+                };
+            },
+        };
         await using var connection = new IpcServiceConnection(
             new IpcServiceConnectionOptions { PollInterval = TimeSpan.FromMilliseconds(20) },
             transport);
@@ -244,6 +272,12 @@ public class IpcServiceConnectionTests
             while (connection.Current.Availability != ServiceAvailability.Connected && DateTime.UtcNow < deadline)
                 await Task.Delay(20);
 
+            Assert.Equal(ServiceAvailability.Connected, connection.Current.Availability);
+
+            // And it must STAY connected while the service keeps serving: after several
+            // more polling cycles the snapshot is still Connected. No scheduling window
+            // is involved in this second assertion.
+            await Task.Delay(150);
             Assert.Equal(ServiceAvailability.Connected, connection.Current.Availability);
         }
         finally
