@@ -1,7 +1,11 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using MultiLAN.Core.Balancing;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Detection;
+using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
 using MultiLAN.Core.Output;
@@ -21,6 +25,7 @@ internal static class Program
             {
                 "list" => CmdList(opts),
                 "benchmark" => await CmdBenchmark(opts).ConfigureAwait(false),
+                "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
                 "-h" or "--help" or "help" => PrintUsageAnd(0),
                 _ => Fail($"Unknown command '{args[0]}'."),
@@ -92,6 +97,104 @@ internal static class Program
         return 0;
     }
 
+    private static async Task<int> CmdTransfer(ArgMap o)
+    {
+        string? host = o.Value("host");
+        if (host is null) return Fail("transfer requires --host <ip|name>.");
+        int port = o.Int("port", 5201);
+        int connections = o.Int("connections", 4);
+        long bytesPerConnection = o.Long("bytes", 8L * 1024 * 1024);
+        if (connections < 1) return Fail("--connections must be >= 1.");
+
+        var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
+            new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
+        var candidates = discovery.GetCandidates();
+
+        var bindings = new List<NicBinding>();
+        var speeds = new Dictionary<string, long>();
+        foreach (var c in candidates)
+        {
+            var b = NicBinding.FromAdapterIPv4(c);
+            if (b is null) continue;
+            bindings.Add(b);
+            speeds[b.NicName] = c.Descriptor.SpeedBitsPerSecond;
+        }
+        if (o.Value("nic") is { } nicFilter)
+            bindings = bindings.Where(b => b.NicName.Contains(nicFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
+
+        var options = new EngineOptions
+        {
+            Strategy = ParseStrategy(o.Value("strategy")),
+            ConnectTimeout = TimeSpan.FromSeconds(o.Int("connect-timeout", 5)),
+            MaxConnectAttempts = o.Int("attempts", 3),
+            OperationTimeout = o.Has("op-timeout") ? TimeSpan.FromSeconds(o.Int("op-timeout", 30)) : null,
+        };
+
+        IPAddress remoteAddress;
+        try
+        {
+            remoteAddress = await ResolveHostAsync(host).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Fail($"cannot resolve host '{host}': {ex.Message}");
+        }
+        var remote = new IPEndPoint(remoteAddress, port);
+
+        Console.Error.WriteLine($"Transferring via {bindings.Count} NIC(s) -> {host}:{port}, " +
+                                $"{connections} conn(s), {bytesPerConnection} B/conn, {options.Strategy}...");
+
+        Stopwatch sw = Stopwatch.StartNew();
+        await using var engine = new ConnectionEngine(bindings, options, linkSpeeds: speeds);
+
+        IReadOnlyList<EngineConnection> opened = await engine.OpenManyAsync(connections, remote).ConfigureAwait(false);
+        if (opened.Count == 0)
+        {
+            Console.Error.WriteLine("error: no connection could be opened.");
+            foreach (ConnectionFailureInfo f in engine.Snapshot().Failures.Take(5))
+                Console.Error.WriteLine($"  ! conn #{f.ConnectionId} [{f.NicName}]: {f.Reason}");
+            return 2;
+        }
+
+        var payload = new byte[64 * 1024];
+        Random.Shared.NextBytes(payload);
+        var sendErrors = new ConcurrentBag<string>();
+
+        var sendTasks = opened.Select(conn => Task.Run(async () =>
+        {
+            try
+            {
+                // SendUpToAsync limits the final chunk to the remaining size, so each
+                // connection carries at most --bytes bytes (never chunk-rounded up).
+                await conn.SendUpToAsync(payload, bytesPerConnection).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                sendErrors.Add($"conn #{conn.Statistics.Id} [{conn.Binding.NicName}]: {ex.GetType().Name}: {ex.Message}");
+            }
+        })).ToList();
+        await Task.WhenAll(sendTasks).ConfigureAwait(false);
+
+        foreach (EngineConnection conn in opened) conn.Close();
+        sw.Stop();
+
+        EngineStatistics stats = engine.Snapshot();
+        if (o.Has("json")) Console.WriteLine(OutputFormatter.EngineStatsToJson(stats));
+        else if (o.Has("csv")) Console.Write(OutputFormatter.EngineStatsToCsv(stats));
+        else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray());
+        return 0;
+    }
+
+    private static async Task<IPAddress> ResolveHostAsync(string host)
+    {
+        if (IPAddress.TryParse(host, out IPAddress? ip)) return ip;
+        IPAddress[] addresses = await Dns.GetHostAddressesAsync(host).ConfigureAwait(false);
+        return addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+               ?? addresses.First();
+    }
+
     private static async Task<int> CmdSink(ArgMap o)
     {
         int port = o.Int("port", 5201);
@@ -144,6 +247,30 @@ internal static class Program
                           $"{r.TotalBytesSent / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
     }
 
+    private static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors)
+    {
+        Console.WriteLine($"Connections: total={r.TotalConnections} open={r.Established} closed={r.Closed} " +
+                          $"failed={r.Failed} cancelled={r.Cancelled}");
+        Console.WriteLine($"Transferred in {seconds:F2}s: sent={r.TotalBytesSent / 1_000_000.0:F1} MB " +
+                          $"received={r.TotalBytesReceived / 1_000_000.0:F1} MB (application-level bytes)");
+        if (r.AverageConnectLatency is { } avg)
+            Console.WriteLine($"Connect latency: avg={avg.TotalMilliseconds:F1} ms " +
+                              $"max={(r.MaxConnectLatency?.TotalMilliseconds ?? 0):F1} ms");
+        Console.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"open",5} {"closed",7} {"failed",7} " +
+                          $"{"attempts",9} {"MB sent",9} {"MB recv",9} {"avgLat(ms)",11}");
+        foreach (var n in r.PerNic)
+        {
+            Console.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
+                              $"{n.ConnectionsEstablished,5} {n.ConnectionsClosed,7} {n.ConnectionsFailed,7} " +
+                              $"{n.ConnectAttempts,9} {n.BytesSent / 1_000_000.0,9:F1} {n.BytesReceived / 1_000_000.0,9:F1} " +
+                              $"{(n.AverageConnectLatency?.TotalMilliseconds ?? 0),11:F1}");
+        }
+        foreach (ConnectionFailureInfo f in r.Failures.Take(5))
+            Console.WriteLine($"    ! conn #{f.ConnectionId} [{f.NicName}]: {f.Reason}");
+        foreach (string e in sendErrors.Take(5))
+            Console.WriteLine($"    ! send: {e}");
+    }
+
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
     private static int Fail(string msg) { Console.Error.WriteLine($"error: {msg}"); return 2; }
@@ -153,7 +280,7 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine(
-@"MultiLAN Accelerator CLI (Phase 1)
+@"MultiLAN Accelerator CLI (Phase 1 + Phase 2 connection engine)
 
 Usage:
   multilan list [--all] [--json|--csv] [--include-down] [--include-wireless]
@@ -165,6 +292,15 @@ Usage:
       Open N TCP connections distributed across candidate NICs and measure
       per-NIC application-level throughput. Requires a reachable TCP sink
       (see 'sink' below, or an iperf3 server).
+
+  multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
+                    [--strategy rr|weighted|leastconn] [--nic <substr>]
+                    [--connect-timeout S] [--attempts N] [--op-timeout S]
+                    [--include-wireless] [--json|--csv]
+      Send --bytes per connection over N connections opened through the Phase 2
+      connection engine (NIC-pinned, with connect retries on other NICs), then
+      report structured engine statistics: per-NIC bytes, failures and connect
+      latency. Requires a reachable TCP sink (see 'sink', or an iperf3 server).
 
   multilan sink [--port N] [--bind <ip>]
       Run a local TCP sink that drains received bytes (for loopback/LAN tests).
@@ -200,4 +336,5 @@ internal sealed class ArgMap
     public bool Has(string key) => _map.ContainsKey(key);
     public string? Value(string key) => _map.TryGetValue(key, out var v) ? v : null;
     public int Int(string key, int dflt) => Value(key) is { } v && int.TryParse(v, out int r) ? r : dflt;
+    public long Long(string key, long dflt) => Value(key) is { } v && long.TryParse(v, out long r) ? r : dflt;
 }

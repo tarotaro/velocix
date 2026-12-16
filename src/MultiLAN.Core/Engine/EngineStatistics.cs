@@ -1,0 +1,62 @@
+namespace MultiLAN.Core.Engine;
+
+/// <summary>Per-NIC rollup of the connections recorded by a <see cref="ConnectionEngine"/>.</summary>
+public sealed class NicStatistics
+{
+    public required string NicName { get; init; }
+    public required string LocalAddress { get; init; }
+    public required int InterfaceIndex { get; init; }
+
+    /// <summary>Connections currently open on this NIC.</summary>
+    public int ConnectionsEstablished { get; init; }
+
+    public int ConnectionsClosed { get; init; }
+    public int ConnectionsFailed { get; init; }
+    public int ConnectionsCancelled { get; init; }
+
+    /// <summary>Connect attempts of connections whose effective NIC is this one.</summary>
+    public int ConnectAttempts { get; init; }
+
+    public long BytesSent { get; init; }
+    public long BytesReceived { get; init; }
+
+    public TimeSpan? AverageConnectLatency { get; init; }
+    public TimeSpan? MaxConnectLatency { get; init; }
+}
+
+/// <summary>Aggregate snapshot of every connection a <see cref="ConnectionEngine"/> recorded.</summary>
+public sealed class EngineStatistics
+{
+    public required DateTimeOffset GeneratedAtUtc { get; init; }
+    public required string Strategy { get; init; }
+    public required IReadOnlyList<NicStatistics> PerNic { get; init; }
+
+    public int TotalConnections { get; init; }
+    public int Pending { get; init; }
+
+    /// <summary>Connections currently open (status Established).</summary>
+    public int Established { get; init; }
+
+    public int Closed { get; init; }
+    public int Failed { get; init; }
+    public int Cancelled { get; init; }
+
+    public long TotalBytesSent { get; init; }
+    public long TotalBytesReceived { get; init; }
+
+    /// <summary>Average connect latency (connect start to established) across established connections.</summary>
+    public TimeSpan? AverageConnectLatency { get; init; }
+
+    public TimeSpan? MaxConnectLatency { get; init; }
+
+    /// <summary>Failed/cancelled connections with their reasons, for reporting.</summary>
+    public required IReadOnlyList<ConnectionFailureInfo> Failures { get; init; }
+}
+
+/// <summary>One failed or cancelled connection in an <see cref="EngineStatistics"/> report.</summary>
+public sealed class ConnectionFailureInfo
+{
+    public required int ConnectionId { get; init; }
+    public required string NicName { get; init; }
+    public required string Reason { get; init; }
+}

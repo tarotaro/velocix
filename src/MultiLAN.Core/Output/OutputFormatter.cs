@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using MultiLAN.Core.Benchmark;
+using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 
 namespace MultiLAN.Core.Output;
@@ -113,6 +114,79 @@ public static class OutputFormatter
             result.DurationSeconds.ToString("F3", CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
+
+    public static string EngineStatsToJson(EngineStatistics s)
+    {
+        var dto = new
+        {
+            s.GeneratedAtUtc,
+            s.Strategy,
+            Totals = new
+            {
+                s.TotalConnections,
+                s.Pending,
+                s.Established,
+                s.Closed,
+                s.Failed,
+                s.Cancelled,
+                s.TotalBytesSent,
+                s.TotalBytesReceived,
+                AverageConnectLatencyMs = s.AverageConnectLatency?.TotalMilliseconds,
+                MaxConnectLatencyMs = s.MaxConnectLatency?.TotalMilliseconds,
+            },
+            PerNic = s.PerNic.Select(n => new
+            {
+                n.NicName,
+                n.LocalAddress,
+                n.InterfaceIndex,
+                n.ConnectionsEstablished,
+                n.ConnectionsClosed,
+                n.ConnectionsFailed,
+                n.ConnectionsCancelled,
+                n.ConnectAttempts,
+                n.BytesSent,
+                n.BytesReceived,
+                AverageConnectLatencyMs = n.AverageConnectLatency?.TotalMilliseconds,
+                MaxConnectLatencyMs = n.MaxConnectLatency?.TotalMilliseconds,
+            }),
+            Failures = s.Failures.Select(f => new { f.ConnectionId, f.NicName, f.Reason }),
+        };
+        return JsonSerializer.Serialize(dto, JsonOpts);
+    }
+
+    public static string EngineStatsToCsv(EngineStatistics s)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,Established,Closed,Failed,Cancelled,Attempts,BytesSent,BytesReceived,AvgConnectLatencyMs,MaxConnectLatencyMs");
+        foreach (var n in s.PerNic)
+        {
+            sb.AppendLine(string.Join(",",
+                Csv(n.NicName), Csv(n.LocalAddress),
+                n.InterfaceIndex.ToString(CultureInfo.InvariantCulture),
+                n.ConnectionsEstablished.ToString(CultureInfo.InvariantCulture),
+                n.ConnectionsClosed.ToString(CultureInfo.InvariantCulture),
+                n.ConnectionsFailed.ToString(CultureInfo.InvariantCulture),
+                n.ConnectionsCancelled.ToString(CultureInfo.InvariantCulture),
+                n.ConnectAttempts.ToString(CultureInfo.InvariantCulture),
+                n.BytesSent.ToString(CultureInfo.InvariantCulture),
+                n.BytesReceived.ToString(CultureInfo.InvariantCulture),
+                LatencyMs(n.AverageConnectLatency), LatencyMs(n.MaxConnectLatency)));
+        }
+        sb.AppendLine(string.Join(",",
+            Csv("TOTAL"), Csv(""), "",
+            s.Established.ToString(CultureInfo.InvariantCulture),
+            s.Closed.ToString(CultureInfo.InvariantCulture),
+            s.Failed.ToString(CultureInfo.InvariantCulture),
+            s.Cancelled.ToString(CultureInfo.InvariantCulture),
+            "",
+            s.TotalBytesSent.ToString(CultureInfo.InvariantCulture),
+            s.TotalBytesReceived.ToString(CultureInfo.InvariantCulture),
+            LatencyMs(s.AverageConnectLatency), LatencyMs(s.MaxConnectLatency)));
+        return sb.ToString();
+    }
+
+    private static string LatencyMs(TimeSpan? value) =>
+        value?.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) ?? string.Empty;
 
     /// <summary>RFC 4180 field quoting.</summary>
     private static string Csv(string? value)

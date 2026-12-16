@@ -11,12 +11,17 @@ namespace MultiLAN.Core.Benchmark;
 /// Opens a set of TCP connections distributed across the given NIC bindings and streams
 /// data to the target for a fixed duration, recording per-NIC application-level transfer.
 /// This is the Phase 1 "single NIC vs. multiple NICs" comparison harness.
+///
+/// Semantics: <see cref="BenchmarkOptions.DurationSeconds"/> bounds the whole run —
+/// connect establishment as well as sending — so the reported duration cannot be exceeded
+/// by a hanging connect. Reaching the deadline is a normal partial result; cancellation of
+/// the caller's token instead propagates as <see cref="OperationCanceledException"/>.
 /// </summary>
 public sealed class MultiNicBenchmark
 {
-    private readonly NicBoundConnector _connector;
+    private readonly INicBoundConnector _connector;
 
-    public MultiNicBenchmark(NicBoundConnector? connector = null)
+    public MultiNicBenchmark(INicBoundConnector? connector = null)
         => _connector = connector ?? new NicBoundConnector();
 
     public async Task<BenchmarkResult> RunAsync(
@@ -51,23 +56,41 @@ public sealed class MultiNicBenchmark
             var errQueue = errorsByNic.GetOrAdd(binding.NicName, _ => new ConcurrentQueue<string>());
             try
             {
+                // The deadline token caps connect establishment as well, so a peer that
+                // never accepts cannot keep the run alive past the measurement window.
                 using NicBoundConnection conn = await _connector
-                    .ConnectAsync(binding, remote, options.ConnectTimeout, cancellationToken)
+                    .ConnectAsync(binding, remote, options.ConnectTimeout, deadlineToken)
                     .ConfigureAwait(false);
 
                 establishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
                 unicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
 
                 long sent = 0;
-                while (!deadlineToken.IsCancellationRequested)
+                try
                 {
-                    int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
-                    if (n <= 0) break;
-                    sent += n;
+                    while (!deadlineToken.IsCancellationRequested)
+                    {
+                        int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                        if (n <= 0) break;
+                        sent += n;
+                    }
                 }
-                sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                finally
+                {
+                    // The duration deadline usually cancels an in-flight send; record the
+                    // bytes transferred so far instead of losing the whole accounting
+                    // (fix: otherwise a deadline-hit send discarded the connection's stats).
+                    sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                }
             }
-            catch (OperationCanceledException) { /* duration elapsed */ }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw; // Caller cancellation is not a completed measurement: propagate it.
+            }
+            catch (OperationCanceledException)
+            {
+                /* Duration deadline reached: normal partial result, already accounted. */
+            }
             catch (Exception ex)
             {
                 errQueue.Enqueue(ex.GetType().Name + ": " + ex.Message);
@@ -75,6 +98,7 @@ public sealed class MultiNicBenchmark
         }, cancellationToken)).ToList();
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         sw.Stop();
         double elapsed = sw.Elapsed.TotalSeconds;
 
