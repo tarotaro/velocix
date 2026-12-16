@@ -65,4 +65,87 @@ public class LoopbackBenchmarkTests
         Assert.True(result.TotalBytesSent > 0, "expected some bytes to be sent over loopback");
         Assert.True(result.TotalMbitsPerSecond > 0);
     }
+
+    [Fact]
+    public async Task Benchmark_CallerCancellation_PropagatesOperationCanceledException()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+
+        var nics = new[] { new NicBinding("loopback", IPAddress.Loopback, 0) };
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = sink.Port,
+            ConnectionCount = 2,
+            DurationSeconds = 60, // far longer than the test: only caller cancellation ends the run
+            Strategy = LoadBalancingStrategy.RoundRobin,
+        };
+
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+
+        // Caller cancellation is not a completed measurement: it must propagate,
+        // not be converted into a normal partial result.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => { await benchmark.RunAsync(nics, options, cts.Token); });
+    }
+
+    [Fact]
+    public async Task Benchmark_DurationElapsed_ReturnsNormalPartialResult()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+
+        var nics = new[] { new NicBinding("loopback", IPAddress.Loopback, 0) };
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = sink.Port,
+            ConnectionCount = 2,
+            DurationSeconds = 1,
+            Strategy = LoadBalancingStrategy.RoundRobin,
+        };
+
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
+        BenchmarkResult result = await benchmark.RunAsync(nics, options); // no caller cancellation
+
+        Assert.Equal(2, result.PerNic[0].ConnectionsEstablished);
+        Assert.True(result.TotalBytesSent > 0);
+        // The run ends at the internal deadline and returns a result instead of throwing.
+        Assert.InRange(result.DurationSeconds, 0.9, 30);
+    }
+
+    [Fact]
+    public async Task Benchmark_HangingConnect_IsStoppedByTheDurationDeadline()
+    {
+        // A connector that never completes on its own: only the token handed to
+        // ConnectAsync can stop it. The duration deadline must cap connect
+        // establishment too, so the run cannot outlive its measurement window.
+        var connector = new ScriptedConnector
+        {
+            Script = (_, _, ct) => ScriptedConnector.HangAsync(ct),
+        };
+
+        var nics = new[] { new NicBinding("loopback", IPAddress.Loopback, 0) };
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = 9, // never dialed: the scripted connector hangs before any I/O
+            ConnectionCount = 2,
+            DurationSeconds = 1,
+            Strategy = LoadBalancingStrategy.RoundRobin,
+            ConnectTimeout = TimeSpan.FromSeconds(60), // longer than the duration: only the deadline can stop the hang
+        };
+
+        var benchmark = new MultiNicBenchmark(connector);
+        Task<BenchmarkResult> run = benchmark.RunAsync(nics, options);
+
+        Task completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(15)));
+        Assert.Same(run, completed); // without the deadline-capped connect this would hang forever
+
+        BenchmarkResult result = await run; // duration expiry is a normal partial result
+        Assert.Equal(0, result.TotalBytesSent);
+        Assert.All(result.PerNic, nic => Assert.Equal(0, nic.ConnectionsEstablished));
+    }
 }

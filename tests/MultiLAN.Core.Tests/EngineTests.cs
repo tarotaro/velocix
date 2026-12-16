@@ -249,6 +249,31 @@ public class EngineTests : IDisposable
     }
 
     [Fact]
+    public async Task OpenMany_CallerCancellation_ClosesAlreadyEstablishedConnections()
+    {
+        // NIC-A hangs until the caller cancels; NIC-B establishes immediately. When the
+        // batch is cancelled, the connection established before the cancellation must be
+        // closed by the engine instead of being leaked (review follow-up).
+        var connector = new ScriptedConnector
+        {
+            Script = (binding, _, ct) => binding.NicName == "NIC-A" ? ScriptedConnector.HangAsync(ct) : null,
+        };
+        await using var engine = new ConnectionEngine(new[] { A, B },
+            new EngineOptions { Strategy = LoadBalancingStrategy.RoundRobin }, connector);
+
+        using var cts = new CancellationTokenSource(300);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => { await engine.OpenManyAsync(2, _remote, cts.Token); });
+
+        EngineStatistics stats = engine.Snapshot();
+        Assert.Equal(2, stats.TotalConnections);
+        Assert.Equal(0, stats.Established); // the established one was cleaned up, not leaked
+        Assert.Equal(1, stats.Closed);      // cleanup closed it gracefully
+        Assert.Equal(1, stats.Cancelled);   // the hung attempt was cancelled by the caller
+        Assert.Equal(0, stats.Pending);
+    }
+
+    [Fact]
     public async Task Snapshot_RollsUpAttemptsAndLatencyUnderEstablishedNic()
     {
         var connector = new ScriptedConnector

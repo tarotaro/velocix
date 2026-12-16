@@ -121,6 +121,67 @@ public class EngineLoopbackTests
         Assert.Equal(ConnectionStatus.Failed, conn.Statistics.Status);
         Assert.Contains("receive timed out", conn.Statistics.FailureReason);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(65_535)]
+    [InlineData(65_536)]
+    [InlineData(65_537)]
+    public async Task SendUpTo_NeverSendsMoreThanMaxBytes(long maxBytes)
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+        await using var engine = new ConnectionEngine(new[] { LoopbackNic() }, null);
+        await using var conn = await engine.OpenAsync(new IPEndPoint(IPAddress.Loopback, sink.Port));
+
+        var payload = new byte[64 * 1024];
+        Random.Shared.NextBytes(payload);
+
+        long sent = await conn.SendUpToAsync(payload, maxBytes);
+
+        Assert.Equal(maxBytes, sent);
+        Assert.Equal(maxBytes, conn.Statistics.BytesSent);
+
+        // The sink must see exactly maxBytes — not the chunk-rounded-up total that a
+        // naive "send the whole payload until the target is reached" loop produces.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (sink.BytesReceived < maxBytes && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
+        Assert.Equal(maxBytes, sink.BytesReceived);
+    }
+
+    [Fact]
+    public async Task Close_RacingWithPendingReceive_FinalizesOnceAsClosed()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(); // the kernel completes the handshake; nothing is ever sent
+        var remote = new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+
+        await using var engine = new ConnectionEngine(new[] { LoopbackNic() }, null);
+        EngineConnection conn = await engine.OpenAsync(remote);
+
+        Task<int> pendingReceive = conn.ReceiveAsync(new byte[1024]); // no data will ever arrive
+        conn.Close(); // concurrent finalization: shuts down and disposes under the pending receive
+
+        // The pending operation must not hang; the closer's finalization must stand.
+        Task completed = await Task.WhenAny(pendingReceive, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.True(ReferenceEquals(completed, pendingReceive), "the pending receive did not complete after Close()");
+        try
+        {
+            await pendingReceive;
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or SocketException)
+        {
+            // Expected: the socket was shut down/disposed underneath the pending receive.
+        }
+
+        Assert.True(conn.IsClosed);
+        Assert.Equal(ConnectionStatus.Closed, conn.Statistics.Status); // exactly-once finalization
+        Assert.Null(conn.Statistics.FailureReason);                    // the closer's result stands
+
+        // Once closed, further operations are rejected.
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => { await conn.SendAsync(new byte[1]); });
+    }
 }
 
 /// <summary>Accepts loopback connections and echoes every received byte back.</summary>

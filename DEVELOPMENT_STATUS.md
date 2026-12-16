@@ -61,18 +61,30 @@
 - 付随修正: `MultiNicBenchmark` で所要時間期限が送受信中に cancelled された場合、累積バイト数が
   破棄されていたバグを修正（finally で記録）。Phase 1 のループバックテストが負荷下で
   フレークしていた原因（全接続が期限際に中断され `TotalBytesSent=0` になる）。
-- テスト（新規 19 件）: スクリプト化コネクタによる選択（RR/Weighted/LeastConn）・接続失敗時の別 NIC
+- テスト（新規 28 件）: スクリプト化コネクタによる選択（RR/Weighted/LeastConn）・接続失敗時の別 NIC
   リトライ・タイムアウト・キャンセル（open 前/open 中/送受信中）・統計集計の単体テスト +
   ループバック実ソケットの転送・エコー往復・受信キャンセル/操作タイムアウトの結合テスト。
+- 独立レビュー（Codex）指摘の修正:
+  - `transfer --bytes N` が指定バイト数を超えて送信していたバグを修正（最終チャンクを残りサイズに
+    制限する `EngineConnection.SendUpToAsync` を追加。1/65535/65536/65537 の境界テスト付き）。
+  - `MultiNicBenchmark` が呼び出し側キャンセルと内部 duration 到達を区別するようにした:
+    外部キャンセルは `OperationCanceledException` を伝播、duration 到達だけを正常な部分結果として扱う。
+  - duration の期限が接続確立にも適用されるようにした（`ConnectAsync` に deadline token をリンク）。
+    接続待ちにより実行時間が duration を超過しない。
+  - `OpenManyAsync` はバッチがキャンセル/失敗した場合に確立済み接続を後始末してから例外を伝播する。
+  - 回帰テスト: Close と送受信中のキャンセル/タイムアウトの競合（close との競合）、OpenManyAsync
+    キャンセル後の後始末、ベンチマークの外部キャンセル伝播・duration 正常終了・ハング接続の期限打ち切り。
 
 ### 検証ログ（この環境 = macOS / .NET 10 SDK 10.0.405）
 
 - `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
-- `dotnet test MultiLAN.sln -c Release` → **53 件すべて合格**（Phase 1 の 34 件を含む）。
-  8 回連続実行で不安定性なし（修正前の `Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback`
-  は origin/main でも 5 回中 1 回失敗する既存のフレークだった）。
+- `dotnet test MultiLAN.sln -c Release` → **62 件すべて合格**（Phase 1 の 34 件を含む。
+  レビュー修正後の再検証でも 5 回連続実行で不安定性なし。修正前の
+  `Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback` は origin/main でも
+  5 回中 1 回失敗する既存のフレークだった）。
 - CLI 実行: `list`（実環境のアダプターを検出）、`sink` + `transfer`（実 NIC バインディングで
-  ループバック宛てに実データ転送 + per-NIC 統計・JSON 出力を確認）。
+  ループバック宛てに実データ転送 + per-NIC 統計・JSON 出力を確認。レビュー修正後は
+  `transfer --bytes 65537` がちょうど 65537 バイト送信されることを JSON で再確認）。
 - Windows CI（windows-latest）での restore/build/test は PR の CI run で確認すること。
 
 > RTT サンプリング（TCP_INFO）は Windows 依存のため未実装。統計のレイテンシは接続レイテンシ
