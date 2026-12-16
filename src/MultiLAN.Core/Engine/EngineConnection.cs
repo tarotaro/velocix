@@ -126,6 +126,29 @@ public sealed class EngineConnection : IAsyncDisposable
         return received;
     }
 
+    /// <summary>
+    /// Sends at most <paramref name="maxBytes"/> application bytes over this connection:
+    /// <paramref name="payload"/> is chunked and the final chunk is limited to the
+    /// remaining size, so the connection never carries more than maxBytes (byte-capped
+    /// transfers, e.g. the CLI's <c>transfer --bytes</c>). Returns the number of bytes
+    /// actually sent, which may be less than maxBytes if the peer shuts down early.
+    /// </summary>
+    public async Task<long> SendUpToAsync(
+        ReadOnlyMemory<byte> payload, long maxBytes, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+
+        long sent = 0;
+        while (sent < maxBytes)
+        {
+            int chunk = (int)Math.Min(payload.Length, maxBytes - sent);
+            int n = await SendAsync(payload.Slice(0, chunk), cancellationToken).ConfigureAwait(false);
+            if (n <= 0) break; // Peer shut down; report the partial total.
+            sent += n;
+        }
+        return sent;
+    }
+
     /// <summary>Closes the connection gracefully (initiates TCP shutdown) and records Closed.</summary>
     public void Close() => Finalize(ConnectionStatus.Closed, null);
 

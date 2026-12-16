@@ -166,13 +166,9 @@ internal static class Program
         {
             try
             {
-                long sent = 0;
-                while (sent < bytesPerConnection)
-                {
-                    int n = await conn.SendAsync(payload).ConfigureAwait(false);
-                    if (n <= 0) break;
-                    sent += n;
-                }
+                // SendUpToAsync limits the final chunk to the remaining size, so each
+                // connection carries at most --bytes bytes (never chunk-rounded up).
+                await conn.SendUpToAsync(payload, bytesPerConnection).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

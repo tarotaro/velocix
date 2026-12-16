@@ -169,7 +169,23 @@ public sealed class ConnectionEngine : IAsyncDisposable
             }, cancellationToken);
         }
 
-        EngineConnection?[] opened = await Task.WhenAll(tasks).ConfigureAwait(false);
+        EngineConnection?[] opened;
+        try
+        {
+            opened = await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch
+        {
+            // A failed or cancelled batch must not leave sockets open: close every
+            // connection established before the failure, then rethrow. (Task.WhenAll
+            // only completes after all component tasks finished, so their results are
+            // safe to inspect here.)
+            foreach (Task<EngineConnection?> task in tasks)
+                if (task.Status == TaskStatus.RanToCompletion && task.Result is { } established)
+                    established.Close();
+            throw;
+        }
+
         var result = new List<EngineConnection>(count);
         foreach (EngineConnection? connection in opened)
             if (connection is not null) result.Add(connection);
