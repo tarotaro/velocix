@@ -9,15 +9,19 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
-## 現在の到達点（Phase 1 最初の成果物）
+## 現在の到達点（Phase 1 + Phase 2 部分実装）
 
 `MultiLAN.sln` に 3 プロジェクト（**.NET 10 / `net10.0`**、ADR 0001）:
 
 | プロジェクト | 役割 |
 |---|---|
-| `src/MultiLAN.Core` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、JSON/CSV 出力 |
-| `src/MultiLAN.Cli` (`multilan`) | `list` / `benchmark` / `sink` コマンド |
+| `src/MultiLAN.Core` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、JSON/CSV 出力 |
+| `src/MultiLAN.Cli` (`multilan`) | `list` / `benchmark` / `transfer` / `sink` コマンド |
 | `tests/MultiLAN.Core.Tests` | xUnit ユニット + ループバック結合テスト |
+
+Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キャンセル可能な NIC 固定接続・
+接続失敗時の別 NIC リトライ・RR/Weighted/Least Connections 分散・構造化統計を提供する。
+確立済み接続の NIC 移動は行わない。プロキシ（HTTP CONNECT/SOCKS5）と GUI は未着手。
 
 ## Build & Test
 
@@ -47,6 +51,10 @@ multilan sink --port 5201
 # 候補 NIC に接続を分散してアプリ転送量を測定（JSON/CSV 出力可）
 multilan benchmark --host 192.168.1.50 --port 5201 \
     --connections 8 --duration 30 --strategy rr --json
+
+# Phase 2 エンジン経由で分散送信し、接続統計（per-NIC バイト数・失敗・接続レイテンシ）を確認
+multilan transfer --host 192.168.1.50 --port 5201 \
+    --connections 8 --bytes 16777216 --strategy leastconn --json
 ```
 
 負荷分散方式: `rr`（ラウンドロビン）/ `weighted`（リンク速度加重）/ `leastconn`。
