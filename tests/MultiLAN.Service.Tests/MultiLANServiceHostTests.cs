@@ -90,6 +90,32 @@ public class MultiLANServiceHostTests
         Assert.Equal(IpcServiceState.Stopped, host.State);
     }
 
+  [Fact]
+    public async Task Restart_AfterStop_ServesAgainOnAFreshLifetime()
+    {
+        // The host's state machine allows start-from-Stopped (embedders reuse the
+        // instance); the IPC server must not carry a cancelled lifetime token into
+        // the second start — otherwise it would report Running while silently
+        // listening on nothing.
+        string pipeName = UniquePipeName();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), pipeFactory: TestPipeFactory(pipeName));
+
+        await host.StartAsync();
+        await host.StopAsync();
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+
+        await host.StartAsync();
+        Assert.Equal(IpcServiceState.Running, host.State);
+
+        await using var client = CreateClient(pipeName);
+        await client.ConnectAsync();
+        Assert.Equal(ServiceAvailability.Connected, client.Current.Availability);
+
+        await host.StopAsync();
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
     [Fact]
     public async Task Start_FailingPipeFactory_FailsFastAndReturnsToStopped()
     {

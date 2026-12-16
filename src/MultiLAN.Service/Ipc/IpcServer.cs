@@ -45,10 +45,13 @@ public sealed class IpcServer : IAsyncDisposable
     private readonly Func<NamedPipeServerStream> _pipeFactory;
     private readonly Func<TimeSpan> _retryDelay;
     private readonly SemaphoreSlim _slots;
-    private readonly CancellationTokenSource _lifetime = new();
     private readonly object _handlerLock = new();
     private readonly List<Task> _handlerTasks = new();
 
+    // Recreated on every StartAsync: the server is restartable (the host's state machine
+    // allows start-from-Stopped, and embedders may reuse the instance), so a lifetime
+    // token cancelled by a previous StopAsync must never poison a later start.
+    private CancellationTokenSource? _lifetime;
     private Task? _acceptLoop;
     private NamedPipeServerStream? _currentPipe;
 
@@ -91,12 +94,16 @@ public sealed class IpcServer : IAsyncDisposable
         NamedPipeServerStream first = _pipeFactory();
         Interlocked.Exchange(ref _currentPipe, first);
 
+        CancellationTokenSource lifetime = new();
+        _lifetime = lifetime;
+        CancellationToken lifetimeToken = lifetime.Token;
+
         IsListening = true;
         _acceptLoop = Task.Run(async () =>
         {
             try
             {
-                await AcceptLoopAsync(first, _lifetime.Token);
+                await AcceptLoopAsync(first, lifetimeToken);
             }
             catch (OperationCanceledException)
             {
@@ -127,7 +134,10 @@ public sealed class IpcServer : IAsyncDisposable
             return;
         }
 
-        await _lifetime.CancelAsync();
+        CancellationTokenSource? lifetime = _lifetime;
+        _lifetime = null;
+        if (lifetime is not null)
+            await lifetime.CancelAsync();
         Interlocked.Exchange(ref _currentPipe, null)?.Dispose(); // unblock WaitForConnectionAsync
 
         await WithGraceAsync(loop, "accept loop", cancellationToken);
@@ -142,6 +152,7 @@ public sealed class IpcServer : IAsyncDisposable
             await WithGraceAsync(Task.WhenAll(handlers), "connection handlers", cancellationToken);
 
         IsListening = false;
+        _acceptLoop = null; // allows a later StartAsync (restartable server)
         _logger.LogInformation("IPC server stopped");
     }
 
