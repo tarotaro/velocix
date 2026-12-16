@@ -6,7 +6,7 @@
     Windows-only at runtime (WPF). The TFM is net10.0-windows with UseWPF; the project also
     BUILDS on non-Windows CI thanks to EnableWindowsTargeting (reference assemblies only),
     which keeps the whole MultiLAN.sln restorable/buildable everywhere. Executing the app
-    still requires Windows — see docs/DEVELOPMENT_STATUS.md.
+    still requires Windows — see DEVELOPMENT_STATUS.md (repo root).
 
     All view-model / state / localization logic lives in the cross-platform
     MultiLAN.Presentation library (unit-tested on any OS). This project is the thin WPF view:

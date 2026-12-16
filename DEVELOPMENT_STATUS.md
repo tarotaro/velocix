@@ -103,7 +103,7 @@ Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service �
   - `src/MultiLAN.Desktop`（`net10.0-windows`・`UseWPF`）: XAML ビュー・テーマ・コンバーター・
     起動時配線のみの薄い WPF シェル。`EnableWindowsTargeting=true` により非 Windows CI でも
     **ビルド（参照アセンブリのみ）は可能**だが、**実行は Windows のみ**。
-  - `tests/MultiLAN.Presentation.Tests`（`net10.0`）: ビューモデル/変換の単体テスト（29 件）。
+  - `tests/MultiLAN.Presentation.Tests`（`net10.0`）: ビューモデル/変換の単体テスト（30 件）。
 - ダッシュボード表示項目: サービス状態、高速化の有効状態、物理候補 NIC 数、NIC ごとの
   **OS 報告リンク速度（実測スループットとは別フィールドで明確に区別）**、接続数、分散方式、
   NIC 別・合計の転送統計。
@@ -123,7 +123,7 @@ Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service �
 
 - `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。WPF（XAML マークアップ
   コンパイル含む）は `EnableWindowsTargeting` により macOS でもビルド成功（実行は不可）。
-- `dotnet test MultiLAN.sln -c Release` → **91 件すべて合格**（Core 62 + Presentation 29）。
+- `dotnet test MultiLAN.sln -c Release` → **92 件すべて合格**（Core 62 + Presentation 30）。
   Presentation テストは NIC インベントリの Core 再利用・候補数・リンク速度と実測の分離・
   Service unavailable 状態・モック接続のライブ統計反映・スナップショット更新・言語切替・
   表示整形を網羅。
