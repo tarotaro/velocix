@@ -63,8 +63,13 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        // Stop polling and release the connection before the process exits.
-        _serviceConnection?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        // Best effort, NON-blocking: the polling thread may be parked in a
+        // synchronous Dispatcher.Invoke that can no longer complete while the
+        // UI thread is shutting down, so waiting for it here would deadlock
+        // the exit. There is nothing needing deterministic disposal (the
+        // transport opens short-lived pipes per request) and process exit
+        // reclaims everything on background threads.
+        _ = _serviceConnection?.StopPollingAsync() ?? Task.CompletedTask;
         base.OnExit(e);
     }
 }
