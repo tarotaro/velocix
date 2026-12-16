@@ -1,0 +1,52 @@
+using System.Globalization;
+
+namespace MultiLAN.Presentation.Formatting;
+
+/// <summary>
+/// Culture-invariant display formatting for byte counts and link/line rates. Pure functions,
+/// unit-testable, shared by the view models and (via converters) the WPF views.
+/// </summary>
+public static class DisplayFormat
+{
+    private static readonly string[] ByteUnits = { "B", "KB", "MB", "GB", "TB", "PB" };
+    private static readonly string[] BitRateUnits = { "bps", "Kbps", "Mbps", "Gbps", "Tbps" };
+
+    /// <summary>Formats a byte count with binary (1024) scaling, e.g. 1_572_864 → "1.50 MB".</summary>
+    public static string Bytes(long bytes)
+    {
+        if (bytes < 0) return "—";
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit < ByteUnits.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return unit == 0
+            ? string.Format(CultureInfo.InvariantCulture, "{0} {1}", bytes, ByteUnits[unit])
+            : string.Format(CultureInfo.InvariantCulture, "{0:0.00} {1}", value, ByteUnits[unit]);
+    }
+
+    /// <summary>
+    /// Formats a link speed in bits/second with decimal (1000) scaling, e.g.
+    /// 2_500_000_000 → "2.5 Gbps". A negative value (unknown) returns null so callers can
+    /// substitute a localized "unknown" label.
+    /// </summary>
+    public static string? LinkSpeedBitsPerSecondOrNull(long bitsPerSecond)
+    {
+        if (bitsPerSecond < 0) return null;
+        if (bitsPerSecond == 0) return "0 bps";
+        double value = bitsPerSecond;
+        int unit = 0;
+        while (value >= 1000 && unit < BitRateUnits.Length - 1)
+        {
+            value /= 1000;
+            unit++;
+        }
+        // Trim a trailing ".0" so 2.5 Gbps and 1 Gbps both read naturally.
+        string number = value % 1 == 0
+            ? value.ToString("0", CultureInfo.InvariantCulture)
+            : value.ToString("0.##", CultureInfo.InvariantCulture);
+        return string.Format(CultureInfo.InvariantCulture, "{0} {1}", number, BitRateUnits[unit]);
+    }
+}

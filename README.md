@@ -9,19 +9,29 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
-## 現在の到達点（Phase 1 + Phase 2 部分実装）
+## 現在の到達点（Phase 1 + Phase 2 部分実装 + Phase 3 基盤）
 
-`MultiLAN.sln` に 3 プロジェクト（**.NET 10 / `net10.0`**、ADR 0001）:
+`MultiLAN.sln` に 6 プロジェクト（**.NET 10**、ADR 0001）:
 
-| プロジェクト | 役割 |
-|---|---|
-| `src/MultiLAN.Core` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、JSON/CSV 出力 |
-| `src/MultiLAN.Cli` (`multilan`) | `list` / `benchmark` / `transfer` / `sink` コマンド |
-| `tests/MultiLAN.Core.Tests` | xUnit ユニット + ループバック結合テスト |
+| プロジェクト | TFM | 役割 |
+|---|---|---|
+| `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、JSON/CSV 出力 |
+| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `sink` コマンド |
+| `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
+| `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
+| `tests/MultiLAN.Core.Tests` | `net10.0` | xUnit ユニット + ループバック結合テスト |
+| `tests/MultiLAN.Presentation.Tests` | `net10.0` | ビューモデル/変換の単体テスト |
 
 Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キャンセル可能な NIC 固定接続・
 接続失敗時の別 NIC リトライ・RR/Weighted/Least Connections 分散・構造化統計を提供する。
-確立済み接続の NIC 移動は行わない。プロキシ（HTTP CONNECT/SOCKS5）と GUI は未着手。
+確立済み接続の NIC 移動は行わない。プロキシ（HTTP CONNECT/SOCKS5）は未着手。
+
+Phase 3 の WPF ダッシュボード（VELO-6）は Core の NIC 検出/フィルタと接続統計モデルを再利用し、
+サービス状態・物理候補 NIC 数・NIC 別リンク速度（**OS 報告値。実測スループットとは明確に区別**）・
+接続数・分散方式・NIC 別/合計の転送統計を表示する。Windows サービス（Phase 4）は未実装のため、
+GUI は既定で明示的な **unavailable 状態**を表示し、モック/デザイン時データで動作確認できる。
+**実測帯域の合算成功は表示しない**。日本語/英語切替・ダーク/ライトテーマ・高 DPI に対応。
+Windows 実機での GUI 実行・描画は未検証。
 
 ## Build & Test
 
