@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-16 / opencode-win（VELO-5: Phase 2 接続エンジン）
+最終更新: 2026-12-17 / Claude（VELO-6: Phase 3 WPF ダッシュボード基盤）
 
 ## フェーズ進捗
 
@@ -9,7 +9,7 @@
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。プロキシ（HTTP CONNECT/SOCKS5/TCP 中継）と Adaptive 分散方式は未着手 |
-| 3 | WPF GUI | 未着手 |
+| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | 未着手 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | 未着手 |
@@ -90,6 +90,46 @@
 > RTT サンプリング（TCP_INFO）は Windows 依存のため未実装。統計のレイテンシは接続レイテンシ
 > （connect 開始〜確立）のみ。エンジンでの送出 NIC 実測・帯域合算は実機受入ゲート（ADR 0002）が未達。
 
+## Phase 3 実装済み（VELO-6・検証済み＝コードレベル）
+
+Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service 接続（Phase 4）と実測表示へ
+拡張できる構造を用意する。WFP・透過リダイレクト・管理者権限・ネットワーク設定変更は対象外。
+
+- プロジェクト構成（いずれも .NET 10）:
+  - `src/MultiLAN.Presentation`（`net10.0`・**WPF 非依存のクロスプラットフォーム ライブラリ**）:
+    MVVM のビューモデル・サービス接続抽象・NIC インベントリ・ローカライズ・表示整形を集約。
+    `INotifyPropertyChanged`/`ICommand` は基本フレームワーク（System.ObjectModel）由来で WPF に
+    依存しないため、ビューモデルと変換ロジックを **どの OS でもユニットテスト可能**。
+  - `src/MultiLAN.Desktop`（`net10.0-windows`・`UseWPF`）: XAML ビュー・テーマ・コンバーター・
+    起動時配線のみの薄い WPF シェル。`EnableWindowsTargeting=true` により非 Windows CI でも
+    **ビルド（参照アセンブリのみ）は可能**だが、**実行は Windows のみ**。
+  - `tests/MultiLAN.Presentation.Tests`（`net10.0`）: ビューモデル/変換の単体テスト（29 件）。
+- ダッシュボード表示項目: サービス状態、高速化の有効状態、物理候補 NIC 数、NIC ごとの
+  **OS 報告リンク速度（実測スループットとは別フィールドで明確に区別）**、接続数、分散方式、
+  NIC 別・合計の転送統計。
+- Core 再利用: NIC 検出/フィルタは `AdapterDiscovery`/`AdapterFilter` を、統計は
+  `ConnectionEngine` の `EngineStatistics`/`NicStatistics` モデルをそのまま利用。GUI 側で
+  NIC 判定や通信実装・統計モデルを複製しない。
+- Service 未実装時の扱い: 既定の `UnavailableServiceConnection` が常に `Unavailable` を返し、
+  GUI は明示的な unavailable 状態（「Windows サービスは未実装（Phase 4）」）を表示する。
+  ライブ統計は「—（サービス未接続）」と表示し、**帯域実測成功とは表示しない**。
+  `MockServiceConnection`/`MockNicInventory`/`DesignDashboardViewModel` によりデザイン時・
+  手動デモ・テストで populated 表示を確認できる（合成サンプルデータであり実測ではない）。
+- 日本語/英語リソース切替（`LocalizationManager`・ランタイム切替で全ラベル即時更新）、
+  ダーク/ライトテーマ切替（`ThemeManager`・DynamicResource で再配色）、高 DPI（app.manifest
+  PerMonitorV2）を用意。
+
+### 検証ログ（この環境 = macOS / .NET 10 SDK 10.0.405）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。WPF（XAML マークアップ
+  コンパイル含む）は `EnableWindowsTargeting` により macOS でもビルド成功（実行は不可）。
+- `dotnet test MultiLAN.sln -c Release` → **91 件すべて合格**（Core 62 + Presentation 29）。
+  Presentation テストは NIC インベントリの Core 再利用・候補数・リンク速度と実測の分離・
+  Service unavailable 状態・モック接続のライブ統計反映・スナップショット更新・言語切替・
+  表示整形を網羅。
+- **未実施（この環境では成功扱いにしない）**: Windows 実機での WPF アプリ実行・描画確認、
+  テーマ/言語/高 DPI の実表示確認、デザイナープレビュー。これらは Windows でのみ検証可能。
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -102,6 +142,9 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 5. Tailscale 併存時の非干渉、停止後のネットワーク設定復元。
 6. Phase 2 エンジン（`ConnectionEngine`/`transfer`）での送出 NIC 実測（`IP_UNICAST_IF` の
    実効性は Windows 実機・複数物理 NIC でのみ確認可能。ループバックテストはデータパスのみ検証）。
+7. Phase 3 WPF ダッシュボード（`MultiLAN.Desktop`）の Windows 実機での実行・描画、テーマ/言語/
+   高 DPI の実表示。GUI と Service（Phase 4）の実接続・実測統計のライブ表示。現状は
+   unavailable 状態とモック/デザイン時データのみで、実測帯域は表示しない。
 
 ## 既知の制約 / TODO
 

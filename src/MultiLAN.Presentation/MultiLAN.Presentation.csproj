@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Presentation / view-model layer for the Phase 3 WPF dashboard (VELO-6).
+
+    Deliberately a plain cross-platform net10.0 library with NO WPF dependency:
+    it holds all MVVM state, the Service-connection abstraction, NIC inventory
+    (reusing MultiLAN.Core), localization and display formatting. Keeping it free
+    of WPF is what lets the view-model and conversion logic be unit-tested on any
+    OS (macOS/Linux CI) — the WPF shell (MultiLAN.Desktop) only builds/runs on
+    Windows. INotifyPropertyChanged and ICommand live in the base framework
+    (System.ObjectModel), not in WPF, so MVVM needs no Windows Desktop runtime.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>MultiLAN.Presentation</AssemblyName>
+    <RootNamespace>MultiLAN.Presentation</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
+  </ItemGroup>
+
+</Project>

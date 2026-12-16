@@ -1,0 +1,55 @@
+using MultiLAN.Core.Models;
+
+namespace MultiLAN.Presentation.Nics;
+
+/// <summary>
+/// A presentation-friendly projection of a Core <see cref="AdapterInfo"/>. It carries only
+/// display fields and is built from Core's classification — the GUI never re-implements NIC
+/// detection or the virtual/VPN filtering policy.
+///
+/// <see cref="ReportedLinkSpeedBitsPerSecond"/> is the OS-reported link speed and is
+/// explicitly NOT a measured throughput; measured bandwidth is only ever shown from live
+/// service statistics.
+/// </summary>
+public sealed class NicDisplay
+{
+    public required string Name { get; init; }
+    public required string Description { get; init; }
+    public required bool IsCandidate { get; init; }
+    public string ExclusionReason { get; init; } = string.Empty;
+    public bool IsVirtual { get; init; }
+
+    /// <summary>OS-reported link speed in bits/second; -1 when unknown. NOT a measured value.</summary>
+    public long ReportedLinkSpeedBitsPerSecond { get; init; } = -1;
+
+    /// <summary>First routable IPv4/IPv6 address, or empty when none.</summary>
+    public string Address { get; init; } = string.Empty;
+
+    /// <summary>Builds a display row from a Core <see cref="AdapterInfo"/> (reuse, not re-classify).</summary>
+    public static NicDisplay FromAdapterInfo(AdapterInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        return new NicDisplay
+        {
+            Name = info.Name,
+            Description = info.Description,
+            IsCandidate = info.IsCandidate,
+            ExclusionReason = info.ExclusionReason,
+            IsVirtual = info.IsVirtual,
+            ReportedLinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
+            Address = FirstRoutableAddress(info),
+        };
+    }
+
+    private static string FirstRoutableAddress(AdapterInfo info)
+    {
+        foreach (var a in info.Descriptor.UnicastAddresses)
+        {
+            if (a.Address.IsIPv6LinkLocal) continue;
+            string text = a.Address.ToString();
+            if (a.IsIPv4 && text.StartsWith("169.254.", StringComparison.Ordinal)) continue;
+            return text;
+        }
+        return string.Empty;
+    }
+}
