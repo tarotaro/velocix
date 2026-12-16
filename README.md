@@ -9,18 +9,20 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
-## 現在の到達点（Phase 1 + Phase 2 部分実装 + Phase 3 基盤）
+## 現在の到達点（Phase 1 + Phase 2/3/4 部分実装）
 
-`MultiLAN.sln` に 6 プロジェクト（**.NET 10**、ADR 0001）:
+`MultiLAN.sln` に 8 プロジェクト（**.NET 10**、ADR 0001）:
 
 | プロジェクト | TFM | 役割 |
 |---|---|---|
-| `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、JSON/CSV 出力 |
+| `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
 | `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `sink` コマンド |
-| `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
+| `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・読み取り専用 status/nics/statistics）。コンソール実行でも同一ロジック（`--console`） |
+| `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
 | `tests/MultiLAN.Core.Tests` | `net10.0` | xUnit ユニット + ループバック結合テスト |
-| `tests/MultiLAN.Presentation.Tests` | `net10.0` | ビューモデル/変換の単体テスト |
+| `tests/MultiLAN.Service.Tests` | `net10.0` | サービスホスト/IPC の単体 + 実パイプ経由の結合テスト（E2E 転送統計含む） |
+| `tests/MultiLAN.Presentation.Tests` | `net10.0` | ビューモデル/変換/IPC クライアントの単体テスト |
 
 Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キャンセル可能な NIC 固定接続・
 接続失敗時の別 NIC リトライ・RR/Weighted/Least Connections 分散・構造化統計を提供する。
@@ -28,10 +30,16 @@ Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キ�
 
 Phase 3 の WPF ダッシュボード（VELO-6）は Core の NIC 検出/フィルタと接続統計モデルを再利用し、
 サービス状態・物理候補 NIC 数・NIC 別リンク速度（**OS 報告値。実測スループットとは明確に区別**）・
-接続数・分散方式・NIC 別/合計の転送統計を表示する。Windows サービス（Phase 4）は未実装のため、
-GUI は既定で明示的な **unavailable 状態**を表示し、モック/デザイン時データで動作確認できる。
-**実測帯域の合算成功は表示しない**。日本語/英語切替・ダーク/ライトテーマ・高 DPI に対応。
-Windows 実機での GUI 実行・描画は未検証。
+接続数・分散方式・NIC 別/合計の転送統計を表示する。日本語/英語切替・ダーク/ライトテーマ・
+高 DPI に対応。Windows 実機での GUI 実行・描画は未検証。
+
+Phase 4 のサービスホスト + ローカル IPC（VELO-7、ADR 0004）は、コンソール/Windows サービス
+（SCM）で同一ロジックの `MultiLAN.Service` と、名前パイプ上の読み取り専用 IPC
+（`status` / `nics` / `statistics`）を提供する。GUI は `IpcServiceConnection` 経由で
+サービスに実接続し、**サービス未接続・権限不足・不正リクエストをそれぞれ明示的な状態として
+表示する**（クラッシュも嘘データも出ない）。トラフィック誘導は Phase 5 のため
+`AccelerationActive` は常に false（活性を偽らない）。SCM 登録・実パイプ ACL・イベントログは
+Windows 実機でのみ検証可能で**未検証**（手順は `docs/BUILD_GUIDE.md` セクション 7）。
 
 ## Build & Test
 
@@ -65,6 +73,9 @@ multilan benchmark --host 192.168.1.50 --port 5201 \
 # Phase 2 エンジン経由で分散送信し、接続統計（per-NIC バイト数・失敗・接続レイテンシ）を確認
 multilan transfer --host 192.168.1.50 --port 5201 \
     --connections 8 --bytes 16777216 --strategy leastconn --json
+
+# Phase 4 サービスホスト（コンソールモード・管理者不要。GUI はこのパイプに接続する）
+dotnet run --project src/MultiLAN.Service -- --console
 ```
 
 負荷分散方式: `rr`（ラウンドロビン）/ `weighted`（リンク速度加重）/ `leastconn`。
@@ -87,6 +98,6 @@ multilan transfer --host 192.168.1.50 --port 5201 \
 ## 設計と開発状況
 
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`
-- Phase 1 の実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
-- WFP ドライバー・Service・WPF・インストーラー・透過プロキシは未着手
+- フェーズごとの実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
+- WFP ドライバー・インストーラー・透過プロキシ（トラフィック誘導）は未着手
   （ユーザーモードでの帯域合算実証を優先する方針のため）。
