@@ -70,7 +70,9 @@
 - **IPv4 `IP_UNICAST_IF`: interface index はネットワークバイトオーダ（`htonl`）で渡す。** Microsoft 公式ドキュメント（IPPROTO_IP socket options）: 「The input value for setting this option is a 4-byte IPv4 address in network byte order. This DWORD parameter must be an interface index in network byte order. Any IP address in the 0.x.x.x block ... is treated as an interface index.」
 - **IPv6 `IPV6_UNICAST_IF`: interface index はホストバイトオーダ。** 公式ドキュメント（IPPROTO_IPV6 socket options）: 「The input value for setting this option is a 4-byte interface index of the desired outgoing interface in **host byte order**.」
 - 参照実装: Microsoft ctsTraffic（`ctsConfig.cpp`）、shadowsocks-rust（`// Interface index is in network byte order for IPPROTO_IP.`）。どちらも `htonl(if_index)` で IPv4、そのままの値で IPv6 に渡している。
-- 注意: `iperf3 -B` は送信元 IP を決めるだけで `IP_UNICAST_IF` 相当のオプションを持たない。検証スクリプトは bind のみ使用的であり、保証は NIC カウンタ検証＋pktmon に委ねる（検証スクリプト Rev 2 で閾値 0.9 に強化済み）。**製品エンジン実装では bind と併せて `IP_UNICAST_IF` を適用し、pktmon で送出 NIC を実機確認すること（未検証）。**
+- 注意: `iperf3 -B` は送信元 IP を決めるだけで `IP_UNICAST_IF` 相当のオプションを持たない。iperf3 ベースの検証（Single/Aggregate）は bind のみ使用的であり、保証は NIC カウンタ検証（Rev 2 で閾値 0.9 に強化）＋pktmon に委ねる。
+- **検証スクリプト Rev 3（B1 反映）**: MultiConn モードは自前 C# 実装のため `IP_UNICAST_IF` を適用可能としており、各ソケットで Connect 送出前に `IP_UNICAST_IF`（`IPAddress.HostToNetworkOrder(ifIndex)`）を設定するよう実装した（`SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, nbo)`）。これにより T2b/H2b は bind のみの分散ではなく、製品機構（bind＋IP_UNICAST_IF）の検証となる。**ただし実機での送出 NIC 確認（pktmon）は未検証。**
+- **製品エンジン実装では bind と併せて `IP_UNICAST_IF` を適用し、pktmon で送出 NIC を実機確認すること（未検証）。**
 
 ### 7.2 物理 NIC 判定（F5）
 

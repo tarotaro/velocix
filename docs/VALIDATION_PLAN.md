@@ -2,6 +2,7 @@
 
 作成: opencode-win (Research & QA) / 2026-12-16
 Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 および Codex 指示（単一宛先への接続単位分散・5 回反復の CoV・LAN 内 10GbE サーバー前提）を反映。
+Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の Connect 前 IPv4 `IP_UNICAST_IF` 適用）と N1–N5（最速 NIC 基準＋効率併記、ゲート根拠の表示・JSON 永続化、静寂閾値の相対化、MultiConn 到達性事前チェック・接続タイムアウト、IPv4 限定の明記）を反映。
 目的: Windows 11 x64・複数物理 NIC・Tailscale 共存を前提に、**ユーザーモード（ドライバーなし）で複数 NIC の帯域合算が実現できるか**を、計測で実証する。実証前に WFP ドライバへ進まない（指示書・スクワッドルールのゲート）。
 
 ## 0. M1 ゲートの前提条件（必須）
@@ -17,7 +18,7 @@ Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 および Codex 指示
 |---|---|---|---|
 | H1 | NIC ごとの明示バインド（`bind` + `IP_UNICAST_IF`）で、トラフィックが想定 NIC から送出される | NIC カウンタ増分（`Get-NetAdapterStatistics` の `SentBytes`/`ReceivedBytes`）をテスト前後で比較 | 対象 NIC の増分 >= 0.9 x アプリ転送量。Single モードでは対象外 NIC も閾値以下 |
 | H2 | 複数接続を NIC 間で分散すると、合計スループットが単一 NIC を超える | 単独 NIC と複数 NIC 同時（Aggregate）の比較測定、5 回反復 | **Aggregate 平均 >= 1.8 x Single 平均（2 NIC 構成）、CoV <= 0.10、全テスト送出検証合格** |
-| H2b | **同一宛先への複数接続を接続単位で複数 NIC に分散できる（製品 ConnectionPlanner の機構）** | MultiConn モード: 同一 server:port へ NIC ごとの複数接続を張り、接続ごとに NIC が使われることをカウンタで確認 | 全 NIC でカウンタ増分 >= 0.9 x 当該 NIC のアプリ転送量、かつ全 NIC で転送量 > 0（分散成立） |
+| H2b | **同一宛先への複数接続を接続単位で複数 NIC に分散できる（製品 ConnectionPlanner の機構）** | MultiConn モード: 同一 server:port へ NIC ごとの複数接続を張り、**各ソケットは Connect 送出前に IPv4 `IP_UNICAST_IF`（htonl(ifIndex)）を適用**（B1・Rev 3 で実装）、接続ごとに NIC が使われることをカウンタで確認 | 全 NIC でカウンタ増分 >= 0.9 x 当該 NIC のアプリ転送量、かつ全 NIC で転送量 > 0（分散成立） |
 | H3 | Tailscale（wintun）との共存で相互干渉しない | Tailscale Up 状態で H1/H2/H2b を再実行＋Tailscale 通信確認 | 分散が正常かつ `tailscale status`/ping が正常 |
 | H4 | 検証後にネットワークが正常へ復元する | 検証終了後・ツール停止後の connectivity 確認 | 通常通信（DNS/HTTP/ファイル共有）が回復 |
 
@@ -34,7 +35,7 @@ Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 および Codex 指示
 
 ### 3.1 ツール
 
-- `verify-bandwidth.ps1` Rev 2（添付）: NIC 検出・候補フィルタ（F5 対応）・Single / Aggregate / **MultiConn** モード、`-Reverse`（F6: download 方向）、NIC カウンタ自動検証（F1: 閾値 0.9＋対象外 NIC 静寂確認）、CoV 算出と定量ゲート判定（F3）、JSON/CSV 出力、`-ListOnly` 事前確認、`-Sink`（MultiConn 用 TCP レシーバー）。
+- `verify-bandwidth.ps1` Rev 3（添付）: NIC 検出・候補フィルタ（F5 対応）・Single / Aggregate / **MultiConn** モード、`-Reverse`（F6: download 方向）、NIC カウンタ自動検証（F1: 閾値 0.9＋対象外 NIC 静寂確認、N3: 静寂閾値は max(1 MB, 対象転送量 x 0.5%)）、CoV 算出と定量ゲート判定（F3/N1: 最速単独 NIC 基準＋合算効率併記、N2: ゲート根拠の JSON 永続化）、JSON/CSV 出力、`-ListOnly` 事前確認、`-Sink`（MultiConn 用 TCP レシーバー）。**MultiConn は各ソケットで Connect 送出前に IPv4 `IP_UNICAST_IF`（htonl(ifIndex)）を適用し、宛先到達性事前チェック＋接続タイムアウト 10 秒を備える（B1/N4・Rev 3）。IPv4 のみ（N5）。**
 - iperf3（`-B` バインド、`-P` 並列ストリーム、`-R` 逆方向、`-J` JSON、`-O 3` ウォームアップ除外）。
 - 任意: pktmon / Wireshark でパケットレベル確認（H1 の裏付け、特に `IP_UNICAST_IF` 適用確認）。
 
@@ -65,9 +66,9 @@ Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 および Codex 指示
 2. NIC 指定の独立 TCP 接続が確立する。
 3. 複数 NIC で同時通信が成立する（T2）。
 4. **T2b: 同一宛先への複数接続が NIC ごとに分散され、全 NIC のカウンタで実送受信が確認できる（H2b）。**
-5. **Aggregate 平均 >= 1.8 x Single 平均**（2 NIC 構成。3 NIC 以上は ideal ratio ~NIC 数を目安に評価）。
+5. **Aggregate 平均 >= 1.8 x 最速単独 NIC の平均**（2 NIC 構成。N1: 基準は NIC 混在の総平均ではなく最速単独 NIC とすることで非対称 NIC 構成での誤 PASS を防止。合算効率 = Aggregate 平均 / Σ各 NIC 単独平均も併記報告。3 NIC 以上は ideal ratio ~NIC 数を目安に評価）。
 6. **5 回反復の CoV <= 0.10。**
-7. **全テストで送出検証合格**（対象 NIC 増分 >= 0.9 x アプリ転送量、Single では対象外 NIC 静寂）。
+7. **全テストで送出検証合格**（対象 NIC 増分 >= 0.9 x アプリ転送量、Single では対象外 NIC が有効閾値（max(1 MB, 対象転送量 x 0.5%)、N3）以下で静寂）。
 8. Tailscale が非干渉（H3、T5）。
 9. 停止後の正常復元（H4）。
 
@@ -90,6 +91,7 @@ Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 および Codex 指示
 - Windows 11 クライアントにサポート対象の NIC チーミングがないことを確認 → アプリレベル分散の妥当性を確認。
 - Tailscale/VPN 共存の既知問題（tailscale#22772）を確認し、設計判断に反映。
 - スクリプト Rev 2 の静的レビュー（F1–F6 反映、構文・ロジック。MultiConn は Add-Type でその場コンパイルする C# を埋め込み、外部依存なし）。
+- **Rev 3（PR #1 レビュー反映）**: MultiConn の各ソケットに Connect 前の IPv4 `IP_UNICAST_IF`（`IPAddress.HostToNetworkOrder(ifIndex)`）を実装（B1）。定量ゲート基準を最速単独 NIC 比＋合算効率併記に変更（N1）。ゲート根拠の表示書式を修正し、チェック一覧・数値・総合判定・実行パラメータ・候補 NIC を結果 JSON に永続化（N2）。対象外 NIC 静寂閾値を相対化（N3）。MultiConn の宛先到達性事前チェックと接続タイムアウト 10 秒を追加（N4）。IPv4 限定をスクリプト注释に明記（N5）。
 
 ### 未検証（Windows 11 x64 実機が必要）
 

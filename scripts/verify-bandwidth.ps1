@@ -20,17 +20,24 @@
       MultiConn — 同一 iperf3 サーバーの単一宛先 (server:port) に対し、
                   接続ごとに NIC のソース IP を変えて複数接続を張る
                   「接続単位分散」の最小実証 (製品 ConnectionPlanner の機構検証)。
+                  製品機構に合わせ、各ソケットは Connect 送出前に IPv4
+                  IP_UNICAST_IF (ifIndex をネットワークバイトオーダで) を適用する (B1)。
+                  IPv4 のみ対応 (N5 / リスク R5: IPv6 は Phase 1 後半で個別検証)。
                   スループット値は補助。合格判定は NIC ごとの送出検証 (カウンタ) が主。
 
     送出検証 (F1): 各測定の前後で Get-NetAdapterStatistics のカウンタ増分を採取し、
       対象 NIC の増分 >= MinSentRatio x アプリ転送量 (既定 0.9) を必須とする。
-      Single モードでは対象外 NIC の増分が QuietThresholdMB 以下であることをも必須とする。
+      Single モードでは対象外 NIC の増分が有効閾値（N3: max(QuietThresholdMB,
+      対象転送量 x QuietRelativePercent%)、既定 1 MB / 0.5%）以下であることをも必須とする。
       (bind だけでは送出経路は保証されないため — R1)
 
-    定量ゲート (F3): 2 NIC 構成の合算実証は以下を全て満たす必要あり:
-      - Aggregate 平均 >= MinAggregationRatio x Single 平均 (既定 1.8)
+    定量ゲート (F3/N1): 2 NIC 構成の合算実証は以下を全て満たす必要あり:
+      - Aggregate 平均 >= MinAggregationRatio x 最速単独 NIC の平均 (既定 1.8)。
+        ※ N1: 基準は NIC 混在の総平均ではなく最速単独 NIC（非対称 NIC 構成での
+          誤 PASS を防止）。合算効率 (Aggregate / Σ各 NIC 単独平均) も併記報告。
       - 5 回反復の CoV (標準偏差/平均) <= MaxCoV (既定 0.10)
       - 全テストの送出検証合格
+      - ゲート根拠（チェック一覧・数値・総合判定）は出力および結果 JSON に永続化 (N2)。
       ※ M1 ゲートは LAN 内 10GbE サーバー構成を前提とする。
         この検証は「リンク合算の実証」であり「インターネット速度が倍になる」実証ではない。
 
@@ -68,6 +75,8 @@
 .NOTES
     作成: opencode-win (Research & QA) / 2026-12-16
     Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 を反映。
+    Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn に
+      Connect 前の IPv4 IP_UNICAST_IF を適用）と N1–N5 を反映。
     注意: 本スクリプトは macOS 環境で作成のため未実行。Windows 11 での初回実行時に
     アダプター除外パターン等が必要に応じて調整すること。
     第三者 Speedtest 等への自動大量通信は行わない。測定先は許可された iperf3 サーバーのみ。
@@ -107,8 +116,12 @@ param(
     # F1: 送出検証のしきい値。対象 NIC のカウンタ増分 >= MinSentRatio x アプリ転送量
     [double]$MinSentRatio = 0.9,
 
-    # F1: Single モードで対象外 NIC の増分がこれ以下 (MB) であることを要求
+    # F1: Single モードで対象外 NIC の増分がこれ以下 (MB) であることを要求。
+    #     N3: 有効閾値は max(QuietThresholdMB, 対象転送量 x QuietRelativePercent%)
     [double]$QuietThresholdMB = 1.0,
+
+    # N3: 対象外 NIC 静寂閾値の対象転送量比 (%)。QuietThresholdMB と大きい方を採用
+    [double]$QuietRelativePercent = 0.5,
 
     # F2: MultiConn モードで NIC ごとの接続数
     [int]$ConnectionsPerNic = 4,
@@ -341,6 +354,7 @@ namespace Velocix.Verify
     public class MultiConnResult
     {
         public string BindIp;
+        public int IfIndex;
         public long BytesWritten;
         public double Seconds;
         public string Error;
@@ -348,35 +362,61 @@ namespace Velocix.Verify
 
     public static class MultiConn
     {
+        // winsock の IPPROTO_IP レベルオプション IP_UNICAST_IF = 31。
+        // .NET には名前付き定数がないためキャストして使用します。
+        private const int IpUnicastIf = 31;
+
         // 単一宛先 (serverIp:port) に対し、bindIps ごとに connectionsPerBind 本
         // の TCP 接続を張り、durationSec 間データを書き込む。
         // 接続ごとにソース IP (＝NIC) が異なるため、製品 ConnectionPlanner の
         // 「同一宛先への接続単位 NIC 分散」の最小実証になる。
+        //
+        // B1: 製品機構（bind + IP_UNICAST_IF + Connect）に合わせ、各ソケットで
+        //     Connect 送出前に IPv4 IP_UNICAST_IF を適用する。値は ifIndex を
+        //     ネットワークバイトオーダにしたもの（IPAddress.HostToNetworkOrder）。
+        //     bind のままだと送信元 IP だけで、同一サブネット構成で OS が
+        //     送出 NIC を寄せる可能性があるため、H2b の実証に必須。
+        //
+        // N4: Connect には明示タイムアウト（connectTimeoutMs）を適用する。
+        // N5: IPv4 のみ対応（AddressFamily.InterNetwork）。IPv6 は Phase 1 後半
+        //     （リスク R5）で個別検証する想定。
         public static List<MultiConnResult> Run(string serverIp, int port, string[] bindIps,
-                                                int connectionsPerBind, int durationSec)
+                                                int[] bindIfIndexes, int connectionsPerBind,
+                                                int durationSec, int connectTimeoutMs)
         {
             var results = new List<MultiConnResult>();
             var lockObj = new object();
             var threads = new List<Thread>();
 
-            foreach (var bindIp in bindIps)
+            for (int bi = 0; bi < bindIps.Length; bi++)
             {
+                string ip = bindIps[bi];
+                int ifIndex = bindIfIndexes[bi];
                 for (int c = 0; c < connectionsPerBind; c++)
                 {
-                    string ip = bindIp;
                     Thread t = new Thread(delegate()
                     {
                         MultiConnResult r = new MultiConnResult();
                         r.BindIp = ip;
+                        r.IfIndex = ifIndex;
                         Stopwatch sw = Stopwatch.StartNew();
-                        TcpClient client = null;
+                        Socket sock = null;
                         try
                         {
-                            client = new TcpClient(AddressFamily.InterNetwork);
-                            client.Client.Bind(new IPEndPoint(IPAddress.Parse(ip), 0));
-                            client.Connect(serverIp, port);
-                            client.SendTimeout = 15000;
-                            NetworkStream stream = client.GetStream();
+                            sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                            sock.Bind(new IPEndPoint(IPAddress.Parse(ip), 0));
+                            // B1: 送出 NIC の明示指定（Connect 前に適用する）
+                            int nbo = IPAddress.HostToNetworkOrder(ifIndex);
+                            sock.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, nbo);
+                            sock.SendTimeout = 15000;
+                            IAsyncResult ar = sock.BeginConnect(serverIp, port, null, null);
+                            bool connected = ar.AsyncWaitHandle.WaitOne(connectTimeoutMs);
+                            if (!connected)
+                            {
+                                throw new TimeoutException("connect timeout after " + connectTimeoutMs + " ms");
+                            }
+                            sock.EndConnect(ar);
+                            NetworkStream stream = new NetworkStream(sock, true);
                             byte[] buf = new byte[1024 * 1024];
                             for (int i = 0; i < buf.Length; i++) buf[i] = 0x5A;
                             while (sw.Elapsed.TotalSeconds < durationSec)
@@ -392,7 +432,7 @@ namespace Velocix.Verify
                         finally
                         {
                             r.Seconds = sw.Elapsed.TotalSeconds;
-                            if (client != null) { try { client.Close(); } catch { } }
+                            if (sock != null) { try { sock.Close(); } catch { } }
                             lock (lockObj) { results.Add(r); }
                         }
                     });
@@ -572,6 +612,11 @@ if ($runModes -contains 'Single') {
             $ratioOk = ($ratio -ge $MinSentRatio)
 
             # F1: 対象外 NIC の静寂確認（ノイズ閾値以下であること）
+            # N3: 固定 MB 閾値はマルチ Gbps 下の Tailscale keepalive / テレメトリ /
+            #     ARP ノイズで誤 NG を招き得るため、対象転送量の相対値
+            #     （既定 0.5%）と QuietThresholdMB の大きい方を有効閾値とする。
+            #     （漏洩は対象転送量に比例して規模が大きくなるため検出感は保たれる）
+            $effectiveQuietMB = [math]::Max($QuietThresholdMB, ($appBytes / 1MB) * ($QuietRelativePercent / 100))
             $otherMaxMB = 0.0
             $othersQuiet = $true
             foreach ($x in $candidates) {
@@ -580,7 +625,7 @@ if ($runModes -contains 'Single') {
                 if (-not $d) { continue }
                 $maxMB = [math]::Max([math]::Abs($d.SentDelta), [math]::Abs($d.ReceivedDelta)) / 1MB
                 if ($maxMB -gt $otherMaxMB) { $otherMaxMB = $maxMB }
-                if ($maxMB -gt $QuietThresholdMB) { $othersQuiet = $false }
+                if ($maxMB -gt $effectiveQuietMB) { $othersQuiet = $false }
             }
 
             $verified = ($ratioOk -and $othersQuiet)
@@ -592,7 +637,7 @@ if ($runModes -contains 'Single') {
                 Write-Host ("  送信 {0} Gbps / 受信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.SentGbps, $m.RecvGbps, $m.Retransmits, $m.LostPercent)
             }
             $mark = if ($verified) { 'OK' } else { 'NG' }
-            Write-Host ("  送出検証 [$mark] NIC カウンタ増分 {0:N1} MB / アプリ転送 {1:N1} MB (比 {2}, 閾値 {3}) / 対象外 NIC 最大増分 {4:N2} MB (閾値 {5} MB)" -f ($nicDelta / 1MB), ($appBytes / 1MB), $ratio, $MinSentRatio, $otherMaxMB, $QuietThresholdMB)
+            Write-Host ("  送出検証 [$mark] NIC カウンタ増分 {0:N1} MB / アプリ転送 {1:N1} MB (比 {2}, 閾値 {3}) / 対象外 NIC 最大増分 {4:N2} MB (有効閾値 {5:N1} MB)" -f ($nicDelta / 1MB), ($appBytes / 1MB), $ratio, $MinSentRatio, $otherMaxMB, $effectiveQuietMB)
 
             $results += [PSCustomObject]@{
                 Timestamp   = (Get-Date).ToString('s')
@@ -613,6 +658,7 @@ if ($runModes -contains 'Single') {
                 Retransmits = $m.Retransmits
                 LostPercent = $m.LostPercent
                 OthersQuietMB = [math]::Round($otherMaxMB, 2)
+                QuietThresholdEffectiveMB = [math]::Round($effectiveQuietMB, 2)
                 Verified    = $verified
             }
         }
@@ -731,8 +777,15 @@ if ($runModes -contains 'Aggregate') {
 # 機構の最小実証。合格判定は NIC ごとの送出検証（カウンタ）が主。
 # ---------------------------------------------------------------------------
 if ($runModes -contains 'MultiConn') {
+    # N4: MultiConn 宛先の到達性事前チェック（-Sink 未起動時に即失敗する）
+    if (-not (Test-ServerReachable -Ip $ServerIp -Port $ServerPort)) {
+        throw "MultiConn 宛先に接続できません: ${ServerIp}:${ServerPort} 。サーバー側で -Sink（または iperf3 -s）を起動し、ファイアウォール例外を確認してください。"
+    }
+
     Add-VelocixVerifyTypes
     $bindIps = @($candidates | ForEach-Object { $_.IPv4 })
+    # B1: IP_UNICAST_IF に渡す ifIndex 配列（candidates が既に保持）
+    $bindIfIndexes = @($candidates | ForEach-Object { [int]$_.ifIndex })
 
     for ($r = 1; $r -le $Runs; $r++) {
         Write-Host ""
@@ -741,7 +794,8 @@ if ($runModes -contains 'MultiConn') {
         $beforeAll = @{}
         foreach ($x in $candidates) { $beforeAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
 
-        $mcResults = [Velocix.Verify.MultiConn]::Run($ServerIp, $ServerPort, $bindIps, $ConnectionsPerNic, $DurationSec)
+          # B1: 各ソケットは Connect 送出前に IP_UNICAST_IF（htonl(ifIndex)）を適用する
+        $mcResults = [Velocix.Verify.MultiConn]::Run($ServerIp, $ServerPort, $bindIps, $bindIfIndexes, $ConnectionsPerNic, $DurationSec, 10000)
 
         $afterAll = @{}
         foreach ($x in $candidates) { $afterAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
@@ -834,44 +888,99 @@ $summary | Format-Table -AutoSize | Out-String | Write-Host
 
 # ---------------------------------------------------------------------------
 # F3: 定量ゲート判定（M1 ゲート条件）
+# N1: 基準を「最速単独 NIC の平均」とする（非対称 NIC 構成での誤 PASS を防止）。
+#     合算効率（Aggregate 平均 / Σ各 NIC 単独平均）も併記して報告する。
+# N2: ゲート根拠（チェック一覧・数値・総合判定）を表示し、結果 JSON に永続化する。
 # ---------------------------------------------------------------------------
 Write-Host ''
 Write-Host '=== 定量ゲート判定 (F3) ===' -ForegroundColor Cyan
 Write-Host '前提: M1 ゲートは LAN 内 10GbE サーバー構成。結果は「リンク合算の実証」であり「インターネット速度が倍になる」実証ではない。' -ForegroundColor Yellow
 
+function Get-SingleThroughputGbps {
+    param($Row)
+    if ($Row.Direction -like 'Download*') { return [double]$Row.RecvGbps }
+    return [double]$Row.SentGbps
+}
+
 $singleSet = @($results | Where-Object { $_.Mode -eq 'Single' })
 $aggSet = @($results | Where-Object { $_.Mode -eq 'Aggregate' })
-$gateEvaluated = $false
+
+$gateResult = [PSCustomObject]@{
+    Evaluated           = $false
+    MinAggregationRatio = $MinAggregationRatio
+    MaxCoV              = $MaxCoV
+    CandidateNicCount   = $candidates.Count
+    Checks              = @()
+    Verdict             = 'NOT_EVALUATED'
+    Prerequisites       = @('LAN 内 10GbE サーバー構成', 'リンク合算の実証 ≠ インターネット速度倍増の実証')
+}
 
 if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
-    $gateEvaluated = $true
-    $singleMean = ($singleSet | ForEach-Object {
-        if ($_.Direction -like 'Download*') { [double]$_.RecvGbps } else { [double]$_.SentGbps }
-    } | Measure-Object -Average).Average
-    $aggMean = ($aggSet | ForEach-Object { [double]$_.TotalGbps } | Measure-Object -Average).Average
+    $gateResult.Evaluated = $true
+
+    # NIC ごとの単独平均（N1 の基準算出）
+    $perNicRows = @{}
+    foreach ($row in $singleSet) {
+        if (-not $perNicRows.ContainsKey($row.Nic)) { $perNicRows[$row.Nic] = @() }
+        $perNicRows[$row.Nic] += (Get-SingleThroughputGbps $row)
+    }
+    $nicAverages = @{}
+    foreach ($k in $perNicRows.Keys) {
+        $nicAverages[$k] = [math]::Round(($perNicRows[$k] | Measure-Object -Average).Average, 3)
+    }
+    $bestNic = ($nicAverages.GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 1)
+    $bestSingleMean = [math]::Round([double]$bestNic.Value, 3)
+    $sumSingleMean = [math]::Round(($nicAverages.Values | ForEach-Object { [double]$_ } | Measure-Object -Sum).Sum, 3)
+    $allSingleMean = [math]::Round((($singleSet | ForEach-Object { Get-SingleThroughputGbps $_ }) | Measure-Object -Average).Average, 3)
+
+    $aggMean = [math]::Round(($aggSet | ForEach-Object { [double]$_.TotalGbps } | Measure-Object -Average).Average, 3)
     $aggCov = Get-Cov (@($aggSet | ForEach-Object { [double]$_.TotalGbps }))
-    $ratio = [math]::Round($aggMean / [math]::Max($singleMean, 0.001), 3)
+
+    # N1: 最速単独 NIC 比（ゲート）＋合算効率（併記報告）
+    $ratioBest = [math]::Round($aggMean / [math]::Max($bestSingleMean, 0.001), 3)
+    $efficiency = [math]::Round($aggMean / [math]::Max($sumSingleMean, 0.001), 3)
 
     $checks = @(
-        [PSCustomObject]@{ Item = "Aggregate 平均 >= ${MinAggregationRatio}x Single 平均"; Pass = ($ratio -ge $MinAggregationRatio); Detail = "$ratio x (Single $([math]::Round($singleMean,2)) Gbps / Aggregate $([math]::Round($aggMean,2)) Gbps)" }
+        [PSCustomObject]@{ Item = "Aggregate 平均 >= ${MinAggregationRatio}x 最速単独 NIC 平均 (N1)"; Pass = ($ratioBest -ge $MinAggregationRatio); Detail = "$ratioBest x (最速 NIC '$($bestNic.Key)' $bestSingleMean Gbps / Aggregate $aggMean Gbps)" }
         [PSCustomObject]@{ Item = "反復の CoV <= $MaxCoV"; Pass = ($aggCov -le $MaxCoV); Detail = "CoV $([math]::Round($aggCov,4)) ($($aggSet.Count) 回)" }
         [PSCustomObject]@{ Item = '全 Aggregate 送出検証合格 (F1)'; Pass = (@($aggSet | Where-Object { $_.Verified }).Count -eq $aggSet.Count); Detail = '' }
         [PSCustomObject]@{ Item = '全 Single 送出検証合格 + 対象外 NIC 静寂 (F1)'; Pass = (@($singleSet | Where-Object { $_.Verified }).Count -eq $singleSet.Count); Detail = '' }
     )
     foreach ($chk in $checks) {
         $mark = if ($chk.Pass) { 'PASS' } else { 'FAIL' }
-        Write-Host ("  [$mark] {0} {1}" -f $mark, $chk.Item, $chk.Detail)
+        # N2: 書式修正（旧版は [$mark] と {0} が重複し Detail が出力されていなかった）
+        Write-Host ("  [{0}] {1} — {2}" -f $mark, $chk.Item, $chk.Detail)
     }
     $allPass = (@($checks | Where-Object { -not $_.Pass }).Count -eq 0)
+
+    Write-Host ("  [情報] 合算効率 = Aggregate 平均 / Σ各 NIC 単独平均 = {0:N2} / {1:N2} = {2} (N1 併記)" -f $aggMean, $sumSingleMean, $efficiency)
+    Write-Host ("  [情報] NIC 別単独平均: " + (($nicAverages.GetEnumerator() | Sort-Object -Property Value -Descending | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ') + " Gbps")
+
     if ($candidates.Count -eq 2 -and $allPass) {
+        $verdict = 'PASS'
         Write-Host '=> 2 NIC 構成の帯域合算実証: 成功 (M1 ゲート定量条件充足)' -ForegroundColor Green
     }
     elseif ($candidates.Count -ne 2) {
-        Write-Host "=> 候補 NIC が $($candidates.Count) 枚です。1.8x 閾値は 2 NIC 構成の基準であり、$($candidates.Count) NIC 構成では ideal ratio ~$($candidates.Count) を目安に上記チェック結果を評価してください。" -ForegroundColor Yellow
+        $verdict = if ($allPass) { 'PASS_WITH_NOTE' } else { 'FAIL' }
+        Write-Host "=> 候補 NIC が $($candidates.Count) 枚です。${MinAggregationRatio}x 閾値は 2 NIC 構成の基準であり、$($candidates.Count) NIC 構成では ideal ratio ~$($candidates.Count) を目安に上記チェック結果を評価してください。" -ForegroundColor Yellow
     }
     else {
+        $verdict = 'FAIL'
         Write-Host '=> 帯域合算実証: 未達。VALIDATION_PLAN.md セクション 4 の切り分けを実施してください。' -ForegroundColor Red
     }
+
+    # N2: ゲート根拠の永続化
+    $gateResult.Checks = $checks
+    $gateResult.Verdict = $verdict
+    $gateResult.BestNic = $bestNic.Key
+    $gateResult.BestSingleMeanGbps = $bestSingleMean
+    $gateResult.SumSingleMeanGbps = $sumSingleMean
+    $gateResult.AllSingleMeanGbps = $allSingleMean
+    $gateResult.AggregateMeanGbps = $aggMean
+    $gateResult.AggregationRatioVsBest = $ratioBest
+    $gateResult.AggregationEfficiency = $efficiency
+    $gateResult.AggregateCoV = [math]::Round($aggCov, 4)
+    $gateResult.PerNicSingleMeanGbps = $nicAverages
 }
 elseif ($results.Count -gt 0) {
     Write-Host '  Single と Aggregate の両方が揃っていないため、合算比は評価できません。-Mode Both で実行してください。' -ForegroundColor Yellow
@@ -880,7 +989,32 @@ elseif ($results.Count -gt 0) {
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $jsonPath = Join-Path $OutputDir "velocix-verify_$stamp.json"
 $csvPath = Join-Path $OutputDir "velocix-verify_$stamp.csv"
-$results | ConvertTo-Json -Depth 8 | Set-Content -Path $jsonPath -Encoding UTF8
+
+# N2: パラメータ・候補 NIC・ゲート根拠・全結果を 1 つのレポートとして JSON 永続化
+$report = [PSCustomObject]@{
+    GeneratedAt = (Get-Date).ToString('s')
+    Parameters  = [PSCustomObject]@{
+        Mode                 = $Mode
+        Direction            = $direction
+        ServerIp             = $ServerIp
+        ServerPort           = $ServerPort
+        ParallelStreams      = $ParallelStreams
+        DurationSec          = $DurationSec
+        Runs                 = $Runs
+        ConnectionsPerNic    = $ConnectionsPerNic
+        MinSentRatio         = $MinSentRatio
+        QuietThresholdMB     = $QuietThresholdMB
+        QuietRelativePercent = $QuietRelativePercent
+        MinAggregationRatio  = $MinAggregationRatio
+        MaxCoV               = $MaxCoV
+        Reverse              = [bool]$Reverse
+        IncludeWifi          = [bool]$IncludeWifi
+    }
+    Candidates = @($candidates | Select-Object Name, ifIndex, IPv4, LinkSpeedMbps, Gateway)
+    Gate       = $gateResult
+    Results    = $results
+}
+$report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
 $results |
     Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, TotalGbps, AppMB, SentRatio, Verified |
     Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
