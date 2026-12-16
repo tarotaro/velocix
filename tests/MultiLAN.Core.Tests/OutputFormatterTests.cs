@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Detection;
+using MultiLAN.Core.Engine;
 using MultiLAN.Core.Output;
 using Xunit;
 
@@ -66,5 +67,69 @@ public class OutputFormatterTests
         using var doc = JsonDocument.Parse(json);
         Assert.Equal(3_000_000, doc.RootElement.GetProperty("Totals").GetProperty("TotalBytesSent").GetInt64());
         Assert.Contains("pktmon", doc.RootElement.GetProperty("MeasurementBasis").GetString());
+    }
+
+    private static EngineStatistics SampleEngineStatistics() => new()
+    {
+        GeneratedAtUtc = DateTimeOffset.UtcNow,
+        Strategy = "LeastConnections",
+        TotalConnections = 3,
+        Pending = 0,
+        Established = 1,
+        Closed = 1,
+        Failed = 1,
+        Cancelled = 0,
+        TotalBytesSent = 3_000_000,
+        TotalBytesReceived = 1_500_000,
+        AverageConnectLatency = TimeSpan.FromMilliseconds(12),
+        MaxConnectLatency = TimeSpan.FromMilliseconds(20),
+        PerNic = new[]
+        {
+            new NicStatistics
+            {
+                NicName = "NIC-A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                ConnectionsEstablished = 1, ConnectionsClosed = 1, ConnectionsFailed = 1,
+                ConnectAttempts = 4, BytesSent = 3_000_000, BytesReceived = 1_500_000,
+                AverageConnectLatency = TimeSpan.FromMilliseconds(12),
+                MaxConnectLatency = TimeSpan.FromMilliseconds(20),
+            },
+        },
+        Failures = new[]
+        {
+            new ConnectionFailureInfo { ConnectionId = 2, NicName = "NIC-A", Reason = "SocketException: refused" },
+        },
+    };
+
+    [Fact]
+    public void EngineStatsJson_ReportsTotalsPerNicAndFailures()
+    {
+        string json = OutputFormatter.EngineStatsToJson(SampleEngineStatistics());
+        using var doc = JsonDocument.Parse(json); // throws if invalid
+
+        var totals = doc.RootElement.GetProperty("Totals");
+        Assert.Equal(3, totals.GetProperty("TotalConnections").GetInt32());
+        Assert.Equal(1, totals.GetProperty("Failed").GetInt32());
+        Assert.Equal(3_000_000, totals.GetProperty("TotalBytesSent").GetInt64());
+        Assert.Equal(12, totals.GetProperty("AverageConnectLatencyMs").GetDouble(), 3);
+
+        var nic = doc.RootElement.GetProperty("PerNic")[0];
+        Assert.Equal("NIC-A", nic.GetProperty("NicName").GetString());
+        Assert.Equal(4, nic.GetProperty("ConnectAttempts").GetInt32());
+
+        var failure = doc.RootElement.GetProperty("Failures")[0];
+        Assert.Equal(2, failure.GetProperty("ConnectionId").GetInt32());
+        Assert.Equal("SocketException: refused", failure.GetProperty("Reason").GetString());
+    }
+
+    [Fact]
+    public void EngineStatsCsv_HasHeaderPerNicAndTotalRows()
+    {
+        string csv = OutputFormatter.EngineStatsToCsv(SampleEngineStatistics());
+        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length); // header + one NIC + TOTAL
+        Assert.StartsWith("NicName,LocalAddress,", lines[0]);
+        Assert.Contains("NIC-A", lines[1]);
+        Assert.Contains("TOTAL", lines[2]);
+        Assert.Contains("3000000", lines[2]);
     }
 }
