@@ -1,16 +1,17 @@
-# VELOCIX / MultiLAN Accelerator
+# velocix
 
-Windows 11 x64 上で複数の物理 LAN アダプターを同時利用し、接続単位で通信を複数の
-物理 NIC に分散してアプリケーションレベルの合計スループットを高めることを目指す
-ネットワーク高速化アプリケーション。本リポジトリは **Phase 0/1 のユーザーモード縦切り**
-（CLI による NIC 検出・NIC 指定 TCP・複数 NIC 分散ベンチマーク）を含む。
+VELOCIX Network Accelerator — Beyond the Single Link.
+Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続単位で通信を複数の物理 NIC に
+分散してアプリケーションレベルの合計スループットを向上させるネットワーク高速化アプリケーション。
+
+![Windows CI](https://github.com/tarotaro/velocix/actions/workflows/windows-ci.yml/badge.svg)
 
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
 ## 現在の到達点（Phase 1 最初の成果物）
 
-`MultiLAN.sln` に 3 プロジェクト:
+`MultiLAN.sln` に 3 プロジェクト（**.NET 10 / `net10.0`**、ADR 0001）:
 
 | プロジェクト | 役割 |
 |---|---|
@@ -18,16 +19,20 @@ Windows 11 x64 上で複数の物理 LAN アダプターを同時利用し、接
 | `src/MultiLAN.Cli` (`multilan`) | `list` / `benchmark` / `sink` コマンド |
 | `tests/MultiLAN.Core.Tests` | xUnit ユニット + ループバック結合テスト |
 
-## ビルドとテスト
+## Build & Test
+
+- 共通入口（ローカルと CI）: `scripts/build.ps1` — 詳細は `docs/BUILD_GUIDE.md`。
+- CI: GitHub Actions「Windows CI」（`.github/workflows/windows-ci.yml`、windows-latest runner、.NET 10 SDK）。
+  `MultiLAN.sln` を自動検出して restore / build / test を実行する。
+- 実機帯域検証（`scripts/verify-bandwidth.ps1`）は CI の成功条件に含めない（Windows 11 実機 +
+  LAN 内許可済み iperf3 サーバーが必要）。検証方針は `docs/VALIDATION_PLAN.md`。
+
+直接呼ぶ場合（.NET 10 SDK が必要）:
 
 ```bash
 dotnet build MultiLAN.sln -c Release
 dotnet test  MultiLAN.sln -c Release
 ```
-
-> **フレームワーク注記:** 製品ターゲットは **.NET 10 (LTS)**（`docs/adr/0001-target-framework.md`）。
-> 現在のビルド/開発ランタイムに入っている SDK が .NET 7 のみのため、暫定的に `net7.0` で
-> ビルド・テストしている。.NET 10 SDK が利用可能になり次第 `<TargetFramework>` を引き上げる。
 
 ## 使い方
 
@@ -58,10 +63,12 @@ multilan benchmark --host 192.168.1.50 --port 5201 \
 4. 外部 TCP 受信側を用いた両 NIC の実送受信
 5. Tailscale 併存時の非干渉と、停止後のネットワーク設定の正常復元
 
-実機受入ゲートの手順とスクリプトは `docs/adr/0002-usermode-connection-distribution.md`
-および（別ブランチ/PR の）`scripts/verify-bandwidth.ps1` を参照。
+実機受入ゲートの手順は `docs/adr/0002-usermode-connection-distribution.md`、
+`docs/VALIDATION_PLAN.md`、`scripts/verify-bandwidth.ps1` を参照。
 
-## 開発状況
+## 設計と開発状況
 
-`DEVELOPMENT_STATUS.md` を参照。WFP ドライバー・Service・WPF・インストーラー・透過プロキシ
-は未着手（ユーザーモードでの帯域合算実証を優先する方針のため）。
+- アーキテクチャ全体: `docs/ARCHITECTURE.md`
+- Phase 1 の実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
+- WFP ドライバー・Service・WPF・インストーラー・透過プロキシは未着手
+  （ユーザーモードでの帯域合算実証を優先する方針のため）。

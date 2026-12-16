@@ -1,0 +1,59 @@
+# VELOCIX Windows CI (VELO-4)
+#
+# 役割と境界（詳細は docs/BUILD_GUIDE.md）:
+#   - windows-latest runner で .NET プロジェクトの restore / build / test を
+#     scripts/build.ps1 経由で実行する（ローカルと CI の共通入口）。
+#     PowerShell 構文チェック（scripts/*.ps1 の静的パース）も build.ps1 内で実行。
+#   - 成功条件に含めないもの:
+#       * 実機帯域検証（scripts/verify-bandwidth.ps1 — 物理 NIC・LAN 内許可済み
+#         iperf3 サーバー・M1 ゲートの 10GbE サーバー構成が必要。手動実行）。
+#       * ドライバー導入、ネットワーク設定変更、管理者権限を要する操作。
+#   - リポジトリは現時点でビルド対象プロジェクトを持たない（Phase 1 ソリューションは
+#     VELO-2 で導入予定）。build.ps1 は検出方式で動作し、プロジェクト無しの
+#     no-op（成功）になる。ソリューションがマージされると自動的に
+#     ビルド/テスト対象になる（壊れた固定パスを作らないため）。
+
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Restore / build / test (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # SDK 方針（docs/BUILD_GUIDE.md セクション 4）:
+      #   - Phase 1 の対象ランタイムは未確定（VELO-2 のプロジェクト導入で確定）。
+      #     ここでは .NET 10（現行 LTS、docs/VALIDATION_PLAN.md セクション 5 参照）を
+      #     インストールする。
+      #   - dotnet CLI が実際に使う SDK は global.json（導入された場合）が決定する。
+      #     別 SDK を固定する global.json が導入されたら dotnet-version を
+      #     合わせて更新すること（更新しないと呼び出し時に明確なエラーになる）。
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Show toolchain
+        shell: pwsh
+        run: dotnet --version
+
+      # ローカルと CI の共通入口（docs/BUILD_GUIDE.md セクション 1）。
+      # 終了コード: 0 = 成功（ビルド対象プロジェクト無しの no-op 含む）/ 非 0 = 失敗。
+      - name: Restore / build / test (scripts/build.ps1)
+        shell: pwsh
+        run: ./scripts/build.ps1 -Configuration Release
