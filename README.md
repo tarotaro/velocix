@@ -95,6 +95,11 @@ dotnet run --project src/MultiLAN.Service -- --console
 実機受入ゲートの手順は `docs/adr/0002-usermode-connection-distribution.md`、
 `docs/VALIDATION_PLAN.md`、`scripts/verify-bandwidth.ps1` を参照。
 
+物理 NIC の実機受入ツール（VELO-8、Windows 11 実機・手動実行）:
+`scripts/nic-inventory.ps1`（読み取り専用診断）→ `scripts/accept-physical-nics.ps1`
+（CLI `list`/`transfer` + NIC カウンタ検証による単独/複数 NIC 比較・JSON/CSV 永続化）。
+手順は `docs/BUILD_GUIDE.md` セクション 9。スクリプト自体の Windows 実機実行は未検証。
+
 ## 設計と開発状況
 
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`

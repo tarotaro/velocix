@@ -1,8 +1,9 @@
 # VELOCIX ビルド & CI ガイド（Phase 1 スキャフォールド）
 
 作成: opencode-win (QA / CI) / 2026-12-16 (VELO-4)
+更新: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8 — セクション 9: 物理 NIC 実機受入ゲート手順)
 位置づけ: Phase 1 の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
-関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）。
+関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）。
 
 ## 0. 現状（本コミット時点）
 
@@ -56,6 +57,7 @@
 | .NET 単体/結合テスト（モック中心、`dotnet test`） | はい（プロジェクト導入後） | 同上 |
 | 実機帯域検証（`verify-bandwidth.ps1`、仮説 H1–H4） | **いいえ — 手動** | Windows 11 x64 実機、物理 2.5GbE×2、LAN 内許可済み iperf3 サーバー（10GbE 推奨） |
 | M1 ゲート定量判定（Aggregate >= 1.8x 最速単独 NIC、CoV <= 0.10 等） | **いいえ — 手動** | 同上。詳細は `docs/VALIDATION_PLAN.md` |
+| 物理 NIC 受入ゲート（`nic-inventory.ps1` / `accept-physical-nics.ps1`、VELO-8） | **いいえ — 手動** | Windows 11 x64 実機、物理 NIC 2 本以上、LAN 内生 TCP 受信側（`multilan sink` 等）。手順はセクション 9 |
 
 境界の原則: **CI は「ビルドが通り、実機を要さない単体/結合テストが通る」ことのみを保証する。**
 帯域合算の実現可能性は実機検証（M1 ゲート）でのみ判定する。CI の成功は帯域の実証ではない。
@@ -99,6 +101,8 @@ RESULT: NO_PROJECTS (成功扱い。実機帯域検証は対象外 ...)
 
 実機帯域検証（CI 対象外・手動）: `docs/VALIDATION_PLAN.md` セクション 6 と `scripts/verify-bandwidth.ps1` の冒頭コメント（`Get-Help`）を参照。**初回は必ず `-ListOnly` を実行すること。**
 
+物理 NIC 受入ゲート（CI 対象外・手動、VELO-8）: セクション 9（`scripts/nic-inventory.ps1` → `scripts/accept-physical-nics.ps1`）。**初回は必ず `nic-inventory.ps1`（読み取り専用）を実行すること。**
+
 ## 6. 検証状況（誠実な報告 — 未検証を完成と書かない）
 
 実施済み（2026-12-16、macOS 上の PowerShell 7.4.6 / .NET SDK 7.0.203。Windows 実機ではない）:
@@ -118,6 +122,32 @@ RESULT: NO_PROJECTS (成功扱い。実機帯域検証は対象外 ...)
 - **GitHub Actions windows-latest runner 上での実行**: 結果は PR のチェックとして報告する（VELO-4 のコメント参照）。未実行の場合は成功扱いにしない。
 - Phase 1 実際のプロジェクトのビルド/テスト: プロジェクト未存在のため未検証（VELO-2 マージ後に再検証）。
 - 実機帯域検証（M1 ゲート）: Windows 11 x64 実機 + LAN 内 10GbE サーバーが必要。未実施。
+
+### 6.1 VELO-8 受入ツールの検証状況（2026-12-17、macOS / pwsh 7.7.1 / .NET SDK 10.0.405）
+
+実施済み（macOS 上。Windows 実機ではない — 誠実な報告）:
+
+- `scripts/lib/VelocixAcceptance.ps1` / `nic-inventory.ps1` / `accept-physical-nics.ps1` /
+  `tests/Test-VelocixAcceptance.ps1` の構文パース OK（CI の `build.ps1` step 1 と同じ
+  静的パースを再帰で全 `scripts/*.ps1`（6 ファイル）に対し実施、失敗 0）。
+- `tests/Test-VelocixAcceptance.ps1`: 純粋関数ロジック 81 項目 PASS
+  （統計 / NIC フィルター判定 / `--nic` 曖昧性検出 / JSON・CSV 入出力の正常系・異常系）。
+  **期待値はすべて合成データ由来** — 実測ではない。
+- JSON パーサーの実 CLI クロスチェック: `MultiLAN.Cli` を .NET 10 でビルドし、
+  macOS 上で `list --json` と `sink` + `transfer --json`（loopback）を実行、
+  実出力を `ConvertFrom-AdapterListJson` / `ConvertFrom-TransferStats` に通して
+  全フィールドの読み取りを確認（実機形状の完了後スナップショット
+  `Established=0 / Closed=N / Failed=0` もフィクスチャとしてテストに収録）。
+- 既存 .NET テスト: `dotnet test MultiLAN.sln -c Release` — 141 件全パス
+  （Core 74 / Presentation 41 / Service 26、失敗 0。本 PR はスクリプト・ドキュメントのみのため影響なし）。
+
+未実施・未検証（Windows 実機でのみ可能）:
+
+- `nic-inventory.ps1` / `accept-physical-nics.ps1` の **Windows 実機実行全体**
+  （`Get-NetAdapter` / `Get-NetAdapterStatistics` / `Get-NetRoute` 等の
+  Windows 固有情報の取得と、物理 NIC を用いた実測）。セクション 9 の手順で実施すること。
+- 帯域合算の定量実証（M1 ゲート）は本ツールの範囲外 — `VALIDATION_PLAN.md` セクション 3.3
+  （`verify-bandwidth.ps1` + iperf3）が正本。
 
 ## 7. Phase 4: Windows サービスの実行と登録（`MultiLAN.Service`）
 
@@ -174,3 +204,113 @@ sc.exe start MultiLAN
 - C++ プロジェクトを導入したら: `build.ps1` を Msbuild/Vsbuild へ拡張し、セクション 1 / 4 を更新。
 - VELO-2 ソリューションがマージされたら: CI が実際にビルド/テストすることを確認し、セクション 0 の現状記述とセクション 6 の検証状況を更新。
 - 実機検証を CI の成功条件に追加しないこと（セクション 2 / 3 の境界 — スクワッドルール「モックと実測を区別し、未検証は未検証と明示する」）。
+
+## 9. 物理 NIC 実機受入ゲート手順（VELO-8）
+
+Windows 11 x64 実機で、製品 CLI（`MultiLAN.Cli`）と LAN 内の外部 TCP 受信側を組み合わせた
+**単独 NIC / 複数 NIC の再現可能な比較測定**と、**実送出 NIC 確認（NIC カウンタ検証）**を
+第三者が実行する手順。ツールのロジックは macOS 上で静的検証済みだが、**スクリプト自体の
+Windows 実機実行は未検証**（セクション 6.1）。
+
+### 9.1 必要環境・準備
+
+| 項目 | 要件 |
+|---|---|
+| 測定側マシン | Windows 11 x64、物理 NIC 2 本以上（Up・IPv4 あり）、PowerShell 5.1 以上（7 推奨） |
+| 受信側マシン | LAN 内で到達可能な任意のマシン。**.NET 10 SDK** またはビルド済み `multilan`（受信側は `multilan sink` のみで可） |
+| 測定側のビルド | .NET 10 SDK（スクリプトが `dotnet build src/MultiLAN.Cli -c Release` を自動実行）または `-CliPath` / `-SkipBuild` で既ビルド指定 |
+| Tailscale（任意） | H3（Tailscale 併存）を検証する場合のみ。`-CheckTailscale` 指定時は Tailscale の存在が**必須**（不在なら FAIL — 黙って成功にしない） |
+| 権限 | **管理者権限不要**。ドライバー導入なし。Windows ネットワーク設定の変更なし（読み取りのみ） |
+
+受信側の起動（**受信側マシンで**・常駐させる）:
+
+```powershell
+multilan sink --port 5201
+# または（リポジトリから）:
+.\scripts\verify-bandwidth.ps1 -Sink -ListenPort 5201
+```
+
+> **注意: `iperf3 -s` は `multilan transfer` と非互換。** iperf3 は独自制御プロトコルを
+> 要求し、`multilan transfer` の生バイト列書き込みを受け付けない。iperf3 ベースの帯域
+> 測定は `scripts/verify-bandwidth.ps1`（M1 ゲート、セクション 3）の役割であり、本ゲート
+> では使用しない。受信側は必ず**生 TCP シンク**（`multilan sink` 等）であること。
+
+### 9.2 手順
+
+```powershell
+cd <リポジトリ ルート>
+
+# 1. 事前診断（読み取り専用・トラフィック生成なし・初回は必須）
+.\scripts\nic-inventory.ps1 -SampleIntervalSec 10
+#    → 全アダプター / 物理候補判定（除外理由付き）/ ifIndex / IP / リンク速度 /
+#      Get-NetAdapterStatistics カウンタ差分 / Tailscale 状態 / 既定ルート
+#    → 候補 NIC が 2 本未満ならここで中断してアダプター状態を確認
+
+# 2. 受入測定（単独 NIC ベースライン → 複数 NIC 同時 → 検証 → 判定 → 永続化）
+.\scripts\accept-physical-nics.ps1 -ServerIp 192.168.1.50 -Runs 3 -CheckTailscale
+
+# （任意）復元チェックに DNS プローブを追加:
+#   -RestoreProbeDomain example.com
+```
+
+スクリプトが自動で実施する内容（`accept-physical-nics.ps1`）:
+
+1. 受信側の生 TCP 接続 + 64 バイト カナリア書き込みの事前チェック（接続性確認）。
+2. `multilan list --json` による製品の候補 NIC 検出 + `Get-NetAdapter` 診断との
+   cross-check（判定差は**情報のみ** — 両者は判定基準が異なる）。
+3. `--nic` 部分一致の曖昧性検出（9.3 の既知の制限）。
+4. 単独 NIC ベースライン: 候補ごとに `multilan transfer --nic <name>` を `-Runs` 回。
+   各 run で (a) 対象 NIC のカウンタ増分 >= `MinSentRatio`(0.9) x アプリ転送量、
+   (b) 対象外 NIC の静寂（<= max(1MB, 転送量 x 0.5%)）、(c) PerNic に対象外 NICが
+   混入していないこと、を検証。
+5. 複数 NIC 同時: 全候補を `--connections`（NIC 数 x `ConnectionsPerNic`）で
+   `multilan transfer`（`--nic` 不使用）を `-Runs` 回。全 NIC で転送成立
+   （分散成立）+ NIC ごとのカウンタ検証。
+6. 統計: 平均・中央値・CoV（変動係数）+ 合算比（Aggregate 平均 / 最速単独 NIC 平均）
+   と合算効率（Aggregate 平均 / 単独平均の合計）。
+7. H3（`-CheckTailscale` 時）: Tailscale アダプター/ルート/`tailscale status` の前後比較。
+8. H4: 停止後復元 — 既定ルート (0.0.0.0/0) の前後比較 + 受信側 TCP 再接続 +（任意）DNS。
+9. 永続化: `artifacts\acceptance\` に
+   - `acceptance_<stamp>.json` — 実行パラメータ・候補・統計・チェック一覧・総合判定・run 一覧・注記
+   - `acceptance_runs_<stamp>.csv` / `acceptance_pernic_<stamp>.csv` — run ごと / NIC ごとの
+     カウンタ増分・比・Verified
+   - `list_<stamp>.json` / `transfer_*.json` — CLI の生 JSON（再解析可能な原件）
+
+### 9.3 判定の読み方
+
+| 判定 | 終了コード | 意味 |
+|---|---|---|
+| PASS | 0 | 全チェック充足（送出検証・分散・定量条件・H3/H4） |
+| PARTIAL | 0 | 測定は完了したが比較が不完全（候補 1 本のみ / `--nic` 曖昧で BLOCKED NIC あり / 単独ベースライン未測定）。**PARTIAL を成功扱いにしない** — 理由（`VerdictNotes`）を確認すること |
+| FAIL | 1 | 実測信号が基準未達、または H3/H4 失敗、または送出検証失敗 |
+
+**既知の制限 — `--nic` 部分一致の曖昧性**: `multilan transfer --nic` は部分一致
+（`Contains`、大文字小文字を区別しない）でバインドを絞り込むため、Windows 既定名の
+「Ethernet」と「Ethernet 2」のように他候補名がターゲット名を含む構成では、単独 NIC を
+一意に指定できない。本スクリプトは実行前にこの曖昧性を検出し、該当 NIC の単独
+ベースラインを **BLOCKED**（run 0 行として記録、統計に混入させない）として総合判定を
+PARTIAL にする。複数 NIC 測定（`--nic` 不使用）は影響を受けない。
+恒久対策は CLI への完全一致オプション（`--nic-exact` 等）の追加（フォローアップイシュー推奨）。
+
+**注意**:
+- スループットはアプリレベル（CLI の書き込みバイト数）。実送出の主要根拠は NIC カウンタ検証。
+- 経過時間は CLI プロセス起動 + 接続確立を含む → スループットは**下限値**。
+- カウンタ増分には実行中の他トラフィック（Tailscale keepalive 等）ノイズが含まれ得る →
+  測定中は他の大容量転送を行わないこと。
+- 本スクリプトの判定は「製品 CLI の実機受入ゲート」。**M1 ゲートの帯域合算定量基準
+  （Aggregate >= 1.8x 等）の正本は `docs/VALIDATION_PLAN.md` セクション 3.3**
+  （`verify-bandwidth.ps1` + iperf3 サーバー）。本ツールは `-MinAggregationRatio` /
+  `-MaxCoV` で同じ既定値を参考チェックするが、M1 ゲート判定の代替ではない。
+- トラフィックは `-ServerIp` で明示指定した受信側へのみ送信する（既定値なし =
+  意図しない宛先を作らない）。既定転送量は控えめ（4 接続 x 8MB/接続/run）。
+  実行前にスクリプトが予定転送量と送信先を表示する。
+
+### 9.4 ツール自身のロジック検証（macOS / CI でも可）
+
+```powershell
+pwsh -File scripts/tests/Test-VelocixAcceptance.ps1   # 純粋関数 81 項目（合成データ）
+```
+
+このテストはスクリプトの**ロジック**（統計・フィルター判定・JSON パース）を検証するもので
+あり、実機での帯域計測や Windows 固有情報の取得は検証しない。それらは 9.1–9.3 の
+実機手順が正本。

@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / opencode-mac（VELO-7: Phase 4 Windows Service + ローカル IPC 基盤）
+最終更新: 2026-12-17 / opencode-mac（VELO-8: 物理 NIC 実機受入ツール — nic-inventory / accept-physical-nics）
 
 ## フェーズ進捗
 
@@ -188,6 +188,50 @@ Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service �
   電源イベント（スリープ復帰）時の挙動、Windows 実機での GUI⇄サービス実接続と
   ライブ統計表示。実機手順は `docs/BUILD_GUIDE.md` 参照。
 
+## VELO-8: 物理 NIC 実機受入ツール（スクリプト・コード変更なし）
+
+Windows 実機での受入ゲート（下記 1–6 項）を**第三者が再現可能な形で実行するための
+PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はなし。
+
+- `scripts/nic-inventory.ps1` — 読み取り専用診断: 全アダプター（物理 + 仮想/VPN/Tailscale）の
+  名前 / ifIndex / IP / リンク速度 / `Get-NetAdapterStatistics` カウンタ（`-SampleIntervalSec`
+  で差分）/ 既定ルート / Tailscale 状態を JSON・CSV 出力。候補判定は
+  `scripts/lib/VelocixAcceptance.ps1`（`verify-bandwidth.ps1` と同じ除外基準）。
+- `scripts/accept-physical-nics.ps1` — CLI 受入測定: `multilan list` / `transfer` と
+  LAN 内生 TCP 受信側（`multilan sink` 等）を組み合わせて、単独 NIC ベースライン
+  （`--nic` 指定・対象外 NIC 静寂検証含む）と複数 NIC 同時（全 NIC 転送成立検証）を
+  `-Runs` 反復し、NIC ごとのカウンタ増分 vs アプリ転送量（既定しきい値 0.9）で
+  **実送出 NIC を確認**。平均・中央値・CoV・合算比を算出し、
+  Tailscale 併存（H3）と停止後復元（H4）を前後比較、判定（PASS/PARTIAL/FAIL）と
+  run/NIC 単位のデータを `artifacts\acceptance\` に JSON・CSV 永続化。
+- `scripts/lib/VelocixAcceptance.ps1` — 両スクリプト共有の純粋関数（OS 中立）。
+- `scripts/tests/Test-VelocixAcceptance.ps1` — 上記ロジックの合成データテスト
+  （macOS / CI でも実行可）。
+- 安全性: 管理者権限・ドライバー・ネットワーク設定変更なし。トラフィックは
+  `-ServerIp`（必須・既定値なし）で指定した受信側へのみ送信。
+- 既知の制限: `multilan transfer --nic` の部分一致曖昧性（"Ethernet" vs "Ethernet 2"）は
+  実行前に検出し該当 NIC を BLOCKED（判定 PARTIAL）として記録。恒久対策は CLI への
+  `--nic-exact` 追加（フォローアップ推奨）。詳細は `docs/BUILD_GUIDE.md` セクション 9。
+- 受信側の注意: **`iperf3 -s` は `multilan transfer` と非互換**（独自制御プロトコル）。
+  生 TCP シンク（`multilan sink` / `verify-bandwidth.ps1 -Sink`）が必要。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET 10 SDK 10.0.405）
+
+- 全 `scripts/*.ps1`（6 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
+- `tests/Test-VelocixAcceptance.ps1` → **81 項目すべて合格**（統計 / NIC フィルター /
+  `--nic` 曖昧性検出 / JSON パースの正常系・異常系。**合成データ**であり実測ではない）。
+- JSON パーサーの実 CLI クロスチェック: `MultiLAN.Cli` を .NET 10 でビルドし、macOS 上で
+  `list --json`・`sink` + `transfer --json`（loopback）を実行、実出力を
+  `ConvertFrom-AdapterListJson` / `ConvertFrom-TransferStats` で全フィールドの読み取り確認。
+  完了後スナップショットの形状（`Established=0 / Closed=N / Failed=0` — 接続は正常完了で
+  Closed へ遷移）を実出力で確認し、判定ロジックもこの形状で実装（時点値の
+  `Established` だけで成否判定しない）。
+- `dotnet test MultiLAN.sln -c Release` → **141 件すべて合格**
+  （Core 74 + Presentation 41 + Service 26。本 PR はスクリプト・ドキュメントのみで影響なし）。
+- **未実施（この環境では成功扱いにしない）**: 両スクリプトの Windows 実機実行全体
+  （`Get-NetAdapter` 等 Windows 固有情報の取得と物理 NIC を用いた実測）。
+  手順は `docs/BUILD_GUIDE.md` セクション 9。
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -207,6 +251,13 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
    イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出による）、
    GUI⇄サービスの実接続とライブ統計表示。現状はコンソールモード（macOS）と
    クロスプラットフォームの自動テストのみで、上記はいずれも未検証。
+
+上記 1–4・6 項の受け入れに使うツール（VELO-8）: `scripts/nic-inventory.ps1`（事前診断・
+読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
+検証による単独/複数 NIC 比較）。手順は `docs/BUILD_GUIDE.md` セクション 9。
+ツール自体の Windows 実機実行は未検証。4 項の受信側は iperf3 ではなく**生 TCP シンク**
+（`multilan sink` 等）が必要 — iperf3 ベースの M1 帯域検証は `scripts/verify-bandwidth.ps1`
+（`docs/VALIDATION_PLAN.md` セクション 3.3）が正本。
 
 ## 既知の制約 / TODO
 
