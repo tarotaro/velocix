@@ -152,13 +152,20 @@ public sealed class IpcServiceConnection : IServiceConnection, IAsyncDisposable
             TimeSpan pollInterval = interval ?? _options.PollInterval;
             CancellationTokenSource cts = new();
             _pollCts = cts;
+
+            // Capture the token ONCE: StopPollingAsync disposes the CTS as soon as it
+            // cancels it, and touching the (disposed) source afterwards — e.g.
+            // cts.Token or cts.IsCancellationRequested from another thread — would throw
+            // ObjectDisposedException. A captured CancellationToken stays safe to read
+            // and pass along after its source is disposed.
+            CancellationToken token = cts.Token;
             _pollLoop = Task.Run(async () =>
             {
-                while (!cts.IsCancellationRequested)
+                while (!token.IsCancellationRequested)
                 {
                     try
                     {
-                        await Task.Delay(pollInterval, cts.Token).ConfigureAwait(false);
+                        await Task.Delay(pollInterval, token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -167,7 +174,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IAsyncDisposable
 
                     try
                     {
-                        await RefreshAsync(cts.Token).ConfigureAwait(false);
+                        await RefreshAsync(token).ConfigureAwait(false);
                     }
                     catch (Exception)
                     {

@@ -11,7 +11,7 @@ public class MultiLANServiceOptionsTests
     {
         var options = new MultiLANServiceOptions();
         Assert.Same(options, options.Validate());
-        Assert.Equal("MultiLAN.Ipc.v1", options.PipeName);
+        Assert.Equal(IpcProtocol.DefaultPipeName, options.PipeName);
         Assert.Equal(IpcProtocol.DefaultMaxRequestBytes, options.MaxRequestBytes);
         Assert.Equal(IpcProtocol.DefaultMaxResponseBytes, options.MaxResponseBytes);
     }

@@ -16,10 +16,10 @@ public sealed class MultiLANServiceOptions
 
     /// <summary>
     /// Named pipe name (Windows: <c>\\.\pipe\&lt;PipeName&gt;</c>; Unix: the runtime maps it to a
-    /// Unix domain socket). Keep the ".v1" suffix: a breaking protocol change ships as a new
-    /// pipe name so old and new sides never silently talk.
+    /// Unix domain socket). Defaults to the shared <see cref="IpcProtocol.DefaultPipeName"/>
+    /// constant so server and client can never drift apart.
     /// </summary>
-    public string PipeName { get; init; } = "MultiLAN.Ipc.v1";
+    public string PipeName { get; init; } = IpcProtocol.DefaultPipeName;
 
     /// <summary>Maximum inbound request frame body size in bytes (larger frames are rejected).</summary>
     public int MaxRequestBytes { get; init; } = IpcProtocol.DefaultMaxRequestBytes;

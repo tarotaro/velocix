@@ -7,8 +7,12 @@ namespace MultiLAN.Presentation.Services.Ipc;
 /// </summary>
 public sealed class IpcServiceConnectionOptions
 {
-    /// <summary>Named pipe name (Windows) / Unix domain socket name (development hosts).</summary>
-    public string PipeName { get; init; } = "MultiLAN.Ipc.v1";
+    /// <summary>
+    /// Named pipe name (Windows) / Unix domain socket name (development hosts). Defaults to
+    /// the shared <see cref="MultiLAN.Core.Ipc.IpcProtocol.DefaultPipeName"/> constant, so the
+    /// client cannot drift from the service's pipe name.
+    /// </summary>
+    public string PipeName { get; init; } = MultiLAN.Core.Ipc.IpcProtocol.DefaultPipeName;
 
     /// <summary>How long a single connect attempt waits for the service pipe to appear.</summary>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(2);

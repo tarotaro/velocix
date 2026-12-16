@@ -171,42 +171,53 @@ public sealed class IpcServer : IAsyncDisposable
     private async Task AcceptLoopAsync(NamedPipeServerStream initialPipe, CancellationToken ct)
     {
         NamedPipeServerStream? pending = initialPipe;
-        int consecutiveFaults = 0;
-
-        while (!ct.IsCancellationRequested)
+        try
         {
-            await _slots.WaitAsync(ct); // backpressure: full ⇒ stop accepting (OCE on cancel)
+            int consecutiveFaults = 0;
 
-            NamedPipeServerStream pipe;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                pipe = pending ?? _pipeFactory();
-                pending = null;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
+                await _slots.WaitAsync(ct); // backpressure: full ⇒ stop accepting (OCE on cancel)
+
+                NamedPipeServerStream pipe;
+                try
+                {
+                    pipe = pending ?? _pipeFactory();
+                    pending = null;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    _slots.Release();
+                    if (!RegisterFault(ref consecutiveFaults, ex)) return;
+                    if (!await DelayFaultRetryAsync(ct)) return;
+                    pending = TryCreateReplacementPipe();
+                    continue;
+                }
+
+                Interlocked.Exchange(ref _currentPipe, pipe);
+                if (await TryWaitForConnectionAsync(pipe, ct))
+                {
+                    consecutiveFaults = 0;
+                    Interlocked.Exchange(ref _currentPipe, null);
+                    TrackHandler(Task.Run(() => HandleConnectionAsync(pipe, ct)));
+                    continue;
+                }
+
                 _slots.Release();
-                if (!RegisterFault(ref consecutiveFaults, ex)) return;
+                if (ct.IsCancellationRequested) return;
+
+                if (!RegisterFault(ref consecutiveFaults, null)) return;
                 if (!await DelayFaultRetryAsync(ct)) return;
                 pending = TryCreateReplacementPipe();
-                continue;
             }
-
-            Interlocked.Exchange(ref _currentPipe, pipe);
-            if (await TryWaitForConnectionAsync(pipe, ct))
-            {
-                consecutiveFaults = 0;
-                Interlocked.Exchange(ref _currentPipe, null);
-                TrackHandler(Task.Run(() => HandleConnectionAsync(pipe, ct)));
-                continue;
-            }
-
-            _slots.Release();
-            if (ct.IsCancellationRequested) return;
-
-            if (!RegisterFault(ref consecutiveFaults, null)) return;
-            if (!await DelayFaultRetryAsync(ct)) return;
-            pending = TryCreateReplacementPipe();
+        }
+        finally
+        {
+            // Shutdown can arrive while a re-created replacement pipe is still pending
+            // (e.g. OCE from the semaphore wait); dispose it so the handle never waits
+            // on the finalizer. Once a pipe is handed to a connection, the handler owns
+            // it (pending is null by then).
+            pending?.Dispose();
         }
     }
 

@@ -23,6 +23,15 @@ public static class IpcProtocol
     /// </summary>
     public const int Version = 1;
 
+    /// <summary>
+    /// Default pipe name shared by server and client (single source of truth — both option
+    /// classes default to it). Windows: <c>\\.\pipe\MultiLAN.Ipc.v1</c>; on Unix the runtime
+    /// maps it to a Unix domain socket. Keep the ".v1" suffix in sync with <see cref="Version"/>:
+    /// a breaking protocol change ships as a new pipe name so old and new sides never silently
+    /// talk to each other.
+    /// </summary>
+    public const string DefaultPipeName = "MultiLAN.Ipc.v1";
+
     /// <summary>Size of the little-endian length prefix in front of every frame.</summary>
     public const int LengthPrefixBytes = 4;
 
