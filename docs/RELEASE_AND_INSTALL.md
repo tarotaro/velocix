@@ -17,7 +17,7 @@
 | `installer/release-manifest.json` | 上記の機械可読 SSOT（配布対象ファイル一覧・設定の初期値・パス・安全フラグ・将来ゲート）。**データのみ — 実行されるものではない** |
 | `scripts/lib/VelocixReleaseManifest.ps1` | 検証ロジック（純粋関数・OS 中立） |
 | `scripts/verify-release-manifest.ps1` | マニフェスト ↔ リポジトリ実物の静的検証（読み取り専用）。`-CheckPublishOutput` で publish 成果物のパッケージ構成検査 |
-| `scripts/tests/Test-VelocixReleaseManifest.ps1` | 検証ロジックの単体テスト（合成データ 106 項目） |
+| `scripts/tests/Test-VelocixReleaseManifest.ps1` | 検証ロジックの単体テスト（合成データ 107 項目） |
 | CI（`.github/workflows/windows-ci.yml`） | 上記ロジックテスト + マニフェスト検証 + publish 構成検査を Windows runner で実行 |
 
 **このタスクで実行しないもの（すべて将来の明示的な承認・検証ゲート — セクション 8）:**
@@ -96,9 +96,16 @@ manifest の `target.deployment = framework-dependent`。理由:
    スキーマversion + 楽観的ロック + アトミック永続化（ARCHITECTURE §5）を守る。
 5. **manifest 自体のスキーマバージョン**は `manifestVersion`（整数）。スキーマ変更で bump し、
    検証ロジック（`Test-ReleaseManifest`）がサポート範囲外を拒否する。
-6. **G4 の実装要件（未実装）:** 全 csproj の `<Version>` を単一ソース（例: `Directory.Build.props`）で
-   マニフェストの `product.version` と同期し、アセンブリバージョン（現在未設定 = デフォルト 1.0.0）も
-   製品バージョンに揃える。リリースゲートとしてマニフェスト検証の PASS を必須化する。
+6. **現状の不一致（明示 — 未検証を成功と書かない境界）:** マニフェストは `product.version = 0.1.0` を
+   主張するが、全 csproj は `<Version>` 未設定であり、実アセンブリバージョンは MSBuild の既定値
+   **1.0.0** のまま — **manifest と実アセンブリは今すでに食い違っている**。CI の `product-version`
+   チェックは SemVer 構文のみを検証し、実アセンブリ/csproj への束縛は行わない（G4 まで未束縛）。
+   つまり「0.1.0」は現在の配布物の実測バージョンの宣言ではなく、**設計上の意思決定値**である。
+7. **G4 の実装要件（未実装）:** 上記を解消するため、全 csproj の `<Version>` を単一ソース
+   （例: `Directory.Build.props`）でマニフェストの `product.version` と同期し、アセンブリバージョン
+   （現在未設定 = デフォルト 1.0.0）も製品バージョンに揃える。同期検証（publish 成果物の
+   アセンブリバージョン ↔ manifest）を G4 に追加し、リリースゲートとしてマニフェスト検証の
+   PASS を必須化する。
 
 ## 3. インストール設計（サービス登録を含む）
 
@@ -220,7 +227,8 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 3. インバウンドポートなし（IPC = ACL 付きローカルパイプのみ: SYSTEM/Administrators FullControl +
    INTERACTIVE ReadWrite、それ以外は拒否 — ADR 0004 §8）。
 4. インストールは管理者権限を要する（`safety.installRequiresElevation = true` を CI で強制 —
-   権限境界の偽装 = 検証失敗）。コンソールモードは管理者不要。
+   権限境界の偽装 = 検証失敗）。コンソールモードは管理者不要
+   （`safety.consoleModeRequiresElevation = false` に pin — `true` は検証失敗）。
 5. 資格情報・TLS 鍵は保存も転送もしない。
 6. 上記 1–5 は manifest の `safety` フラグ / `uninstall.neverTouch` として宣言され、
    **CI が反転を検出して失敗する**（セクション 9）。
@@ -232,7 +240,7 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 | G1 | コード署名 | 全バイナリ + 将来 MSI の Authenticode 署名。証明書調達、CI 署名パイプライン、SmartScreen レピュテーション | 明示的承認 + 証明書調達 |
 | G2 | 実機サービス登録 | Windows 11 実機での SCM 登録・開始/停止/復旧、イベントログソース、実パイプ ACL 強制（非対話ユーザー拒否）、GUI⇄サービス実接続、スリープ復帰時の NIC 再検出 | 管理者権限 + Windows 11 x64 実機。手順: `docs/BUILD_GUIDE.md` §7、`DEVELOPMENT_STATUS.md` 実機受入ゲート 8 |
 | G3 | WFP ドライバー（Phase 5） | トラフィック誘導用カーネルドライバー + ドライバー署名（WHQL/attestation）+ HVCI/メモリ整合性との互換性。**テスト署名は開発 VM まで** | **M1 ゲート（物理 NIC 帯域合算の実機実証）通過が前提**。明示的承認。本 manifest のいかなるパッケージにも含まれない |
-| G4 | MSI パッケージング | WiX MSI（`ServiceInstall`/`ServiceControl`、アップグレード/ロールバック）、リリース publish パイプライン、ランタイム前提の検出、署名付きインストーラー。本 manifest を配布 SSOT として消費し、ビルド済みパッケージのレイアウト検査を追加 | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
+| G4 | MSI パッケージング | WiX MSI（`ServiceInstall`/`ServiceControl`、アップグレード/ロールバック）、リリース publish パイプライン、ランタイム前提の検出、署名付きインストーラー。本 manifest を配布 SSOT として消費し、ビルド済みパッケージのレイアウト検査 + `product.version` ↔ csproj/アセンブリバージョンの同期検証（セクション 2.6–2.7）を追加 | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
 
 **ゲートルール:** G1–G4 のいずれも未通過の間、本設計のいかなる部分も「インストール可能」「署名済み」
 「サービス登録済み」として報告してはならない。未検証の成功を完成と書かない（スクワッドルール）。
@@ -243,7 +251,7 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 
 | 検証 | ローカル（任意 OS） | CI（windows-ci.yml） |
 |---|---|---|
-| `scripts/tests/Test-VelocixReleaseManifest.ps1` — 検証ロジックの単体テスト（合成データ 106 項目 + 実リポジトリ統合スモーク） | 可 | **はい** |
+| `scripts/tests/Test-VelocixReleaseManifest.ps1` — 検証ロジックの単体テスト（合成データ 107 項目 + 実リポジトリ統合スモーク） | 可 | **はい** |
 | `scripts/verify-release-manifest.ps1` — マニフェスト ↔ リポジトリ実物の静的整合（読み取り専用） | 可 | **はい** |
 | `scripts/verify-release-manifest.ps1 -CheckPublishOutput` — 各コンポーネントを win-x64 framework-dependent で publish し、`requiredFiles` の存在 + `runtimeconfig.json` のランタイム宣言を検証 | 可（win-x64 向け publish は macOS/Linux でも可） | **はい** |
 
@@ -260,7 +268,9 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 - **アンインストールの保持／削除範囲:** 削除 ⊆ `installRoot`/`startMenuRoot`、
   保持 ⊆ `programDataRoot`/`userLocalRoot`、`neverTouch` 必須、`..` / 絶対パス禁止。
 - **安全フラグ:** ネットワーク設定変更・セキュリティ機能無効化・ドライバー導入・インバウンドポートは
-  すべて `false` 必須、インストールは昇格必須（`installRequiresElevation = true`）。
+  すべて `false` 必須、インストールは昇格必須（`installRequiresElevation = true`）、
+  コンソールモードは管理者不要で固定（`consoleModeRequiresElevation = false` に pin —
+  `true` は権限境界の誤宣言として拒否）。
 - **将来ゲート:** `futureGates` が `requiresApproval = true` で宣言されていること。
 - **実機検証フラグ:** `service.verifiedOnRealMachine` は `true` にできない（未検証を主張しない）。
 
@@ -284,9 +294,9 @@ publish 成果物の静的整合」であり、Windows インストールの成�
 実施済み（2026-12-17、macOS / pwsh 7.7.1 / .NET SDK 11.0.101 で `net10.0` をビルド）:
 
 - 全 `scripts/*.ps1`（9 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
-- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **106 項目すべて合格**
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **107 項目すべて合格**
   （SemVer/定数抽出/パス安全/深比較/publish 照合の単体 + `Test-ReleaseManifest` の
-  正常系・変異 34 種 + 実リポジトリ統合スモーク。**期待値はすべて合成データ由来**）。
+  正常系・変異 35 種 + 実リポジトリ統合スモーク。**期待値はすべて合成データ由来**）。
 - `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
 - `scripts/verify-release-manifest.ps1 -CheckPublishOutput` → PASS:
   3 コンポーネントを **win-x64 framework-dependent** で publish し、`requiredFiles`
@@ -299,6 +309,8 @@ publish 成果物の静的整合」であり、Windows インストールの成�
 
 未実施（この環境では成功扱いにしない）:
 
+- **manifest `product.version = 0.1.0` ↔ 実アセンブリバージョン（既定 1.0.0）の同期**
+  （csproj `<Version>` 未設定・未束縛 — セクション 2.6 の現状不一致。G4 で同期検証を追加）。
 - **実 MSI のビルド・インストール・アップグレード・アンインストール**（G4 未実装 —
   WiX プロジェクトは存在しない。manifest は設計契約）。
 - **SCM でのサービス登録・開始/停止/復旧、イベントログ、実パイプ ACL 強制**（G2 — 管理者 + 実機必須）。

@@ -334,7 +334,7 @@ pwsh -File scripts/verify-release-manifest.ps1
 #   一時ディレクトリへ成果物を書き込むが、ソース/ネットワーク/サービス登録には触れない）
 pwsh -File scripts/verify-release-manifest.ps1 -CheckPublishOutput
 
-# 検証ロジック自身の単体テスト（合成データ 106 項目 + 実リポジトリ統合スモーク）
+# 検証ロジック自身の単体テスト（合成データ 107 項目 + 実リポジトリ統合スモーク）
 pwsh -File scripts/tests/Test-VelocixReleaseManifest.ps1
 ```
 

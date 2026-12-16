@@ -18,7 +18,7 @@
       - Get-MissingPublishFiles     : publish 成果物の必須ファイル照合（大文字小文字忽略）
       - Get-RuntimeConfigFrameworks : runtimeconfig.json パース（正常/欠落/破損）
       - Test-ReleaseManifest        : 合成フィクスチャ リポジトリに対する
-                                      正常系 + 各チェックの異常系（34 変異）
+                                      正常系 + 各チェックの異常系（35 変異）
                                       + 実リポジトリ マニフェストの統合スモーク
 
     注意（誠実な報告）:
@@ -444,7 +444,7 @@ try {
     # -----------------------------------------------------------------------
     # Test-ReleaseManifest — 正常系（合成フィクスチャ リポジトリ）
     # -----------------------------------------------------------------------
-    Write-Host '--- Test-ReleaseManifest: 正常系 + 変異 34 種 ---' -ForegroundColor Cyan
+    Write-Host '--- Test-ReleaseManifest: 正常系 + 変異 35 種 ---' -ForegroundColor Cyan
     $findings = @(Test-ReleaseManifest -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
     Assert-NoErrorFindings $findings '正常系: error 0（warning も 0 のこと）'
     Assert-Equal 0 $findings.Count '正常系: 指摘ゼロ'
@@ -490,6 +490,7 @@ try {
     Invoke-Mutation { param($m) $m.safety.changesNetworkConfiguration = $true } 'safety' '変異: ネットワーク設定変更フラグ'
     Invoke-Mutation { param($m) $m.safety.installsDrivers = $true } 'safety' '変異: ドライバー導入フラグ'
     Invoke-Mutation { param($m) $m.safety.installRequiresElevation = $false } 'safety' '変異: インストール権限境界の偽装'
+    Invoke-Mutation { param($m) $m.safety.consoleModeRequiresElevation = $true } 'safety' '変異: consoleModeRequiresElevation true（設計既定 false への pin — 低権限パスの誤宣言）'
     Invoke-Mutation { param($m) $m.futureGates = @() } 'future-gates' '変異: ゲート宣言なし'
     Invoke-Mutation { param($m) $m.futureGates[0].requiresApproval = $false } 'future-gates' '変異: ゲート承認必須でなし'
 

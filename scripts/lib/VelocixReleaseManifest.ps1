@@ -587,8 +587,11 @@ function Test-ReleaseManifest {
     if ($Manifest.safety.installRequiresElevation -isnot [bool] -or $Manifest.safety.installRequiresElevation -ne $true) {
         Add-Finding 'error' 'safety' 'safety.installRequiresElevation は true でなければなりません（Program Files へのインストールは管理者権限が必要 — 境界の偽装になる）'
     }
-    if ($Manifest.safety.consoleModeRequiresElevation -isnot [bool]) {
-        Add-Finding 'error' 'safety' 'safety.consoleModeRequiresElevation は真偽値でなければなりません（コンソールモードは管理者不要が設計前提）'
+    # consoleModeRequiresElevation は型チェックではなく設計既定値 false に pin する
+    # （コンソールモードは管理者不要 = 低権限パスが設計前提。true は権限境界の
+    # 誤った宣言になるため拒否 — 独立レビュー #1 / Codex 指示 2026-12-16）。
+    if ($Manifest.safety.consoleModeRequiresElevation -isnot [bool] -or $Manifest.safety.consoleModeRequiresElevation -ne $false) {
+        Add-Finding 'error' 'safety' "safety.consoleModeRequiresElevation は false でなければなりません（コンソールモードは管理者不要が設計前提 — 現在: '$($Manifest.safety.consoleModeRequiresElevation)'）"
     }
 
     # --- futureGates: 承認ゲートの宣言 ----------------------------------------

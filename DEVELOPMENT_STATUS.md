@@ -262,11 +262,19 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
 インバウンドポートなし（`safety` フラグ + `uninstall.neverTouch` を CI が強制し、
 反転を検出して失敗する）。サービス登録・管理者権限操作・実機ネットワーク変更は未実行。
 
+独立レビュー（Claude / PR #8 HEAD `43fe576`）はブロッカーなしで合格。minor 指摘
+2 件を反映（2026-12-16・再作業コミット）:
+(1) `safety.consoleModeRequiresElevation` を型チェックから設計既定値 `false` への
+pin へ変更（`true` は権限境界の誤宣言として error。変異テスト追加）。
+(2) manifest `product.version = 0.1.0` ↔ 実アセンブリ既定 `1.0.0` の現状不一致を
+`docs/RELEASE_AND_INSTALL.md` §2.6 に明記（CI は SemVer 構文のみ検証で実アセンブリに
+未束縛 — 同期は G4。「0.1.0」は設計上の意思決定値であり実測宣言ではない）。
+
 ### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
 
 - 全 `scripts/*.ps1`（9 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
-- `tests/Test-VelocixReleaseManifest.ps1` → **106 項目すべて合格**
-  （検証ロジックの単体 + `Test-ReleaseManifest` の正常系・変異 34 種 +
+- `tests/Test-VelocixReleaseManifest.ps1` → **107 項目すべて合格**
+  （検証ロジックの単体 + `Test-ReleaseManifest` の正常系・変異 35 種 +
   実リポジトリ統合スモーク。**期待値はすべて合成データ由来** — 実測ではない）。
 - `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
 - `scripts/verify-release-manifest.ps1 -CheckPublishOutput` → PASS: 3 コンポーネントを
@@ -277,10 +285,12 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
   （Core 74 + Presentation 41 + Service 26。本変更はスクリプト・ドキュメント・
   manifest のみで影響なし）。注: この Mac には .NET 11 ランタイムのみ存在するため
   `DOTNET_ROLL_FORWARD=Major` 付きで実行した（CI は .NET 10 SDK のため無関係）。
-- **未実施（この環境では成功扱いにしない）**: 実 MSI のビルド/インストール/
-  アップグレード/アンインストール（G4 — WiX プロジェクト未存在）、SCM サービス登録・
-  イベントログ・実パイプ ACL 強制（G2）、コード署名（G1）、WFP（G3）、Windows 実機での
-  GUI 実行、検証スクリプトの Windows CI runner 上での実行結果（PR の CI run で確認）。
+- **未実施（この環境では成功扱いにしない）**: manifest `product.version = 0.1.0` ↔
+  実アセンブリ既定 `1.0.0` の同期（csproj `<Version>` 未設定 — G4、§2.6 の現状不一致）、
+  実 MSI のビルド/インストール/アップグレード/アンインストール（G4 — WiX プロジェクト
+  未存在）、SCM サービス登録・イベントログ・実パイプ ACL 強制（G2）、コード署名（G1）、
+  WFP（G3）、Windows 実機での GUI 実行、検証スクリプトの Windows CI runner 上での
+  実行結果（PR の CI run で確認）。
 
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
