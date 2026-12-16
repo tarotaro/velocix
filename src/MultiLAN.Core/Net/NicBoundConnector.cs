@@ -23,7 +23,7 @@ public sealed class NicBoundConnection : IDisposable
 /// interface rather than left to the routing table (spec requirement: bind alone is
 /// not sufficient to guarantee the egress NIC).
 /// </summary>
-public sealed class NicBoundConnector
+public sealed class NicBoundConnector : INicBoundConnector
 {
     private readonly bool _applyUnicastInterface;
 

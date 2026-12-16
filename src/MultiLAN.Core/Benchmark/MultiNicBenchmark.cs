@@ -59,13 +59,22 @@ public sealed class MultiNicBenchmark
                 unicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
 
                 long sent = 0;
-                while (!deadlineToken.IsCancellationRequested)
+                try
                 {
-                    int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
-                    if (n <= 0) break;
-                    sent += n;
+                    while (!deadlineToken.IsCancellationRequested)
+                    {
+                        int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                        if (n <= 0) break;
+                        sent += n;
+                    }
                 }
-                sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                finally
+                {
+                    // The duration deadline usually cancels an in-flight send; record the
+                    // bytes transferred so far instead of losing the whole accounting
+                    // (fix: otherwise a deadline-hit send discarded the connection's stats).
+                    sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                }
             }
             catch (OperationCanceledException) { /* duration elapsed */ }
             catch (Exception ex)
