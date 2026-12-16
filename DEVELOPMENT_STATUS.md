@@ -1,0 +1,62 @@
+# DEVELOPMENT_STATUS
+
+最終更新: 2026-12-16 / Claude（主任開発者・品質管理）
+
+## フェーズ進捗
+
+| Phase | 内容 | 状態 |
+|---|---|---|
+| 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
+| 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | 未着手 |
+| 3 | WPF GUI | 未着手 |
+| 4 | Windows Service | 未着手 |
+| 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
+| 6 | UDP/QUIC | 未着手 |
+| 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | 未着手 |
+| 8 | Release/MSI/マニュアル | 未着手 |
+
+## Phase 1 実装済み（検証済み＝コードレベル）
+
+- 動的アダプター検出（`System.Net.NetworkInformation`）: 名前/IP/ifIndex をハードコードせず、
+  状態・種別・リンク速度・MTU・MAC・ユニキャスト/ゲートウェイ/DNS を取得。
+- 仮想/VPN/トンネル/無線の除外ポリシー（`AdapterFilter`、純粋関数・ユニットテスト可能）。
+  Tailscale/wintun/TAP-Windows/WireGuard/Hyper-V/WSL/VMware/VirtualBox/Docker/Bluetooth/Loopback
+  等を名前・種別で既定除外。無線は既定除外（オプトイン可）。USB NIC を誤除外しない。
+- NIC 指定 TCP（`NicBoundConnector`）: ソース IP への `bind` に加え `IP_UNICAST_IF`
+  （IPv4 はネットワークバイトオーダ）/`IPV6_UNICAST_IF`（IPv6 はホストバイトオーダ）を
+  Connect 前に適用。非対応環境では例外を投げずフォールバック。
+- 接続分散（`ConnectionPlanner`）: RoundRobin / WeightedByLinkSpeed / LeastConnections。
+- ベンチマークエンジン（`MultiNicBenchmark`）+ 自己完結 TCP シンク。
+- JSON/CSV 出力（`OutputFormatter`、RFC4180 クォート）。
+- CLI `list` / `benchmark` / `sink`。
+
+### 検証ログ（この環境 = macOS / .NET 7 SDK）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release` → **34 件すべて合格**。
+  - フィルタ分類、`IP_UNICAST_IF` バイトオーダ、分散プランナー、JSON/CSV、
+    ループバック実データ転送＋集計を網羅。
+- CLI 実行: `list`（実環境のアダプターを検出）、`sink` + `benchmark`（ループバック相当で
+  実データ転送・per-NIC 集計を確認、JSON/CSV 出力）。
+
+> macOS 上では `IP_UNICAST_IF` が拒否されフォールバック（`unicastIF=no`）する。これは想定動作。
+> Windows 実機での送出 NIC 確定確認が受入条件（下記）。
+
+## 未検証（成功扱いにしない）— 実機受入ゲート
+
+Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
+
+1. NIC 検出・候補フィルタの正しさ（物理 2 本が候補、仮想/Tailscale が除外）。
+2. `bind` + `IP_UNICAST_IF` による送出 NIC 実測（`Get-NetAdapterStatistics` 増分 / pktmon）。
+3. 単独 NIC を再現可能に上回る合計スループット（同条件を複数回、平均・中央値・CoV を比較）。
+   目標: 十分な上流帯域下で 2.5Gbps×2 の実効 4.0Gbps 以上（理想 4.5–4.7、保証値ではない）。
+4. 外部 TCP 受信側（LAN 内 iperf3 等）での両 NIC 実送受信。
+5. Tailscale 併存時の非干渉、停止後のネットワーク設定復元。
+
+## 既知の制約 / TODO
+
+- ターゲットフレームワークは暫定 `net7.0`（ビルド環境の SDK 制約）。製品は .NET 10 LTS（ADR 0001）。
+- 送受信（ダウンロード方向）測定はアップロードのみ実装。Reverse 方向は Phase 2 で追加。
+- IPv6 経路は実装はあるが Phase 1 では IPv4 を主検証。IPv6 の送出確定は実機個別検証。
+- アプリ転送量ベースの測定であり NIC カウンタ/パケットキャプチャ検証は実機ゲートに委ねる。

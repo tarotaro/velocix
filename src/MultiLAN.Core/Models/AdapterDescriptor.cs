@@ -1,0 +1,38 @@
+using System.Net;
+using System.Net.NetworkInformation;
+
+namespace MultiLAN.Core.Models;
+
+/// <summary>
+/// Raw, OS-independent view of a network adapter. Produced by an
+/// <see cref="Detection.INetworkAdapterSource"/> and consumed by the (pure,
+/// unit-testable) <see cref="Detection.AdapterFilter"/> and the discovery layer.
+/// Keeping this separate from the live OS enumeration is what lets the filtering
+/// policy be tested without real hardware.
+/// </summary>
+public sealed class AdapterDescriptor
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public required string Description { get; init; }
+
+    /// <summary>IPv4 interface index (ifIndex). 0 when unknown.</summary>
+    public int IPv4InterfaceIndex { get; init; }
+
+    /// <summary>IPv6 interface index (ifIndex). 0 when unknown.</summary>
+    public int IPv6InterfaceIndex { get; init; }
+
+    public NetworkInterfaceType InterfaceType { get; init; }
+    public OperationalStatus OperationalStatus { get; init; }
+
+    /// <summary>Link speed in bits per second (-1 when unknown).</summary>
+    public long SpeedBitsPerSecond { get; init; }
+
+    public int Mtu { get; init; }
+    public string MacAddress { get; init; } = string.Empty;
+    public bool IsReceiveOnly { get; init; }
+
+    public IReadOnlyList<IpAddressInfo> UnicastAddresses { get; init; } = Array.Empty<IpAddressInfo>();
+    public IReadOnlyList<IPAddress> GatewayAddresses { get; init; } = Array.Empty<IPAddress>();
+    public IReadOnlyList<IPAddress> DnsAddresses { get; init; } = Array.Empty<IPAddress>();
+}
