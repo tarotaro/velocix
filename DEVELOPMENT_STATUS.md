@@ -1,15 +1,16 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / Qwen4-mac（VELO-16: Phase 7 検証計画 + 長時間観測ハーネス `observe-longrun.ps1`）
+最終更新: 2026-12-18 / Qwen4-mac（VELO-21: README・本ドキュメントを現行ソース/直近コミット
+（〜VELO-18 マージ、VELO-19 レビュー完了、VELO-20 進行中）と同期。コード/スクリプト変更なし）
 
 ## フェーズ進捗
 
 | Phase | 内容 | 状態 |
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
-| 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算・送出 NIC 実測は未検証 |
-| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
+| 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算ゲートは未達** |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算ゲートは未達。送出 NIC 実測は初回実機実行で 1 NIC（Killer）のカウンタ検証 PASS を観測、2本目（USB）は統計欠落で検証不能（下記 VELO-10 セクション） |
+| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・提案/独立レビュー待ち）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は VELO-10 ゲートに委任 |
@@ -269,6 +270,9 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
 - **未実施（この環境では成功扱いにしない）**: 両スクリプトの Windows 実機実行全体
   （`Get-NetAdapter` 等 Windows 固有情報の取得と物理 NIC を用いた実測）。
   手順は `docs/BUILD_GUIDE.md` セクション 9。
+  （その後の実機実行状況は下記参照 — `nic-inventory.ps1` は VELO-18 で Windows 実機
+  完走済み、`accept-physical-nics.ps1` は 2026-12-18 に初回実行済み（総合判定 FAIL・
+  下記 VELO-10 セクション）。）
 
 ## VELO-9: リリース パッケージング & インストーラー設計（ドキュメント + manifest + 静的検証・製品コード変更なし）
 
@@ -629,6 +633,74 @@ WFP・ドライバー・管理者権限・ネットワーク設定変更は行�
   これらは `docs/BUILD_GUIDE.md` セクション 11.3 の B1〜B8（**すべて未実施**）であり、
   Windows 11 実機でのみ実施・判定可能。未実施の項目を成功として扱わない。
 
+## VELO-17: Phase 6 UDP/QUIC 実現可否と設計（ドキュメントのみ・提案）
+
+設計の根拠は `docs/adr/0009-udp-quic-usermode-feasibility.md`（状態: **提案 — 独立レビュー待ち**）。
+**実装コードはなし**（フェーズ進捗表の Phase 6 行と同一内容の要約）。UDP フロー単位の
+NIC 固定（`bind` + `IP_UNICAST_IF` の UDP 再利用）を採用候補として設計。QUIC は
+`System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーションとの
+相性が未確定なため帯域合算機能としては非採用（検証用 no-op seam のみ）。WFP・管理者権限・
+ネットワーク設定変更は対象外。実機検証は VELO-10 ゲートに委任。
+
+## VELO-18: nic-inventory 統計互換（Windows 実機検証済み・PR #16 マージ済み）
+
+`scripts/nic-inventory.ps1` は `Get-NetAdapterStatistics` が `-InterfaceIndex` を
+サポートしない Windows 11 ホスト差分で `ParameterBindingException` → exit 1 となり停止していた。
+`scripts/lib/VelocixAcceptance.ps1` に `Get-NetAdapterStatisticsPlan`（パラメーター検出による
+セレクター計画: InterfaceIndex > Name > InterfaceDescription・非対応時はカウンタ採取を
+スキップしてインベントリ継続）とアダプター単位のタイムアウト（子ランスペース・既定 10 秒）を
+追加。JSON/CSV スキーマ・NIC 識別・仮想 NIC 除外判定は変更なし。
+
+- **Windows 11 実機で完走検証済み**（Killer E3100G + USB Ethernet + Tailscale 構成・
+  pwsh 7.6.11。統計インスタンスなしのアダプターは診断サマリーに分類。詳細は
+  `docs/BUILD_GUIDE.md` セクション 6.3）。
+- ロジックテスト `scripts/tests/Test-NicInventoryStatistics.ps1` を CI に追加。
+- **注意（計測経路への未結線）**: この互換プランは `accept-physical-nics.ps1` の計測経路
+  （`Get-CounterSnapshot` が `-InterfaceIndex` 直書き）には**未結線**。結線は VELO-20 の
+  対象（VELO-19 レビュー指摘 N1）。
+
+## VELO-10 初回実機受入実行 + VELO-19 独立レビュー + VELO-20（進行中）
+
+**初回実行（2026-12-18・VELO-10・Windows 11 x64 実機）**: ホスト `MURAKUMO`
+（Killer E3100G 2.5GbE「イーサネット 2」ifIndex 26 + USB 2.5GbE「イーサネット 8」
+ifIndex 18 + Tailscale）で、受信側 Mac `192.168.0.161:5201`（`multilan sink`・生 TCP）を
+起動した状態のまま `accept-physical-nics.ps1 -Runs 3 -CheckTailscale` を実行
+（成果物 `acceptance_20261218_022504.json` / per-NIC CSV・VELO-10 に添付）:
+
+- 製品 CLI ビルド・受信側接続・カナリア: 成功。物理 NIC 候補 2 本
+  （製品候補 = 診断候補・CrossCheck 差分空）。
+- Tailscale 併存（H3）: **PASS**。停止後の TCP 再接続・ルート復元（H4）: **PASS**。
+- NIC カウンタ検証: ifIndex 26（Killer）は全 run **PASS**（カウンタ増分 ≈ アプリ転送量 —
+  `bind` + `IP_UNICAST_IF` による送出 NIC ピン留めの実機観測）。ifIndex 18（USB）は
+  `Get-NetAdapterStatistics` が統計オブジェクトを返さず**検証不能（NOT_OBSERVABLE）** —
+  アプリ転送自体は成立し CLI は per-NIC バイト数を報告している。
+- 合算平均 0.480 Gbps / 最速単独 NIC 平均 0.649 Gbps → **合算比 0.74x**
+  （しきい値 1.8x 未達）・合算 CoV 0.0786。**総合判定: FAIL**。
+
+**独立レビュー（VELO-19・完了・コード変更なし）**: この FAIL は**測定方法と判定ロジックの
+欠陥に起因し、製品側の帯域合算失敗を立証しない**:
+
+1. スループットが固定オーバーヘッド支配: `transfer --bytes 8388608`（単独 32 MiB /
+   合算 64 MiB）の Elapsed はプロセス起動 + JIT + 接続確立を含むため、2.5GbE では実転送
+   約 0.1 秒に対し 0.4〜1.2 秒が起動オーバーヘッド。0.74x はこのアーティファクトの
+   値でリンク合算の指標になっておらず、「Aggregate ≥ 1.8x」チェックは**この測定設計では
+   評価不能**。
+2. 判定ロジックが「統計取得不能」と「未送出」を同一視している（送出検証に三値がない）:
+   単独ベースラインが USB NIC の全 run を Verified 必須としており、NOT_OBSERVABLE が
+   単に FAIL 扱い → 総合 FAIL に直結。
+3. 分散機能支持の反証データ: 各 Aggregate run で ifIndex 26 のカウンタ増分 ≈ アプリ合計の
+   半分（残り ~32MB は 2本目への分散と整合）— rr 分散は機能している可能性が高い。
+
+帯域合算の受入 PASS に必要な blocking 項目: **B1** オーバーヘッド非支配方式
+（`benchmark --duration` または GB 級転送）での再測定、**B2** 2本目（USB）NIC の実送出の
+独立証拠（読み取り専用手段）、**B3** 単独ベースラインの Verified / NOT_OBSERVABLE の
+三値分離（NOT_OBSERVABLE を PASS にも FAIL にもしない）。
+
+**後続対応**: VELO-18 の統計互換プランの計測経路への結線（N1）を含む修正・実機再測定は
+**VELO-20（進行中・Qwen4-win）** が担当（USB NIC 統計の代替取得・0.74x の原因切り分け・
+判定の三値化）。VELO-10 は B1〜B3 解消まで **blocked** のまま。**帯域合算ゲートを
+達成済みとも、合算失敗と断定とも書かない。**
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -652,9 +724,26 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 上記 1–4・6 項の受け入れに使うツール（VELO-8）: `scripts/nic-inventory.ps1`（事前診断・
 読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
 検証による単独/複数 NIC 比較）。手順は `docs/BUILD_GUIDE.md` セクション 9。
-ツール自体の Windows 実機実行は未検証。4 項の受信側は iperf3 ではなく**生 TCP シンク**
+ツール自体の Windows 実機実行状況: `nic-inventory.ps1` は完走済み（VELO-18・
+`docs/BUILD_GUIDE.md` セクション 6.3）、`accept-physical-nics.ps1` は初回実行済み
+（2026-12-18・VELO-10 — 総合判定 FAIL。原因切り分けとゲート状態は上記 VELO-10
+セクション参照・再測定は VELO-20 進行中）。4 項の受信側は iperf3 ではなく**生 TCP シンク**
 （`multilan sink` 等）が必要 — iperf3 ベースの M1 帯域検証は `scripts/verify-bandwidth.ps1`
 （`docs/VALIDATION_PLAN.md` セクション 3.3）が正本。
+
+### 初回実機実行（2026-12-18）での各項の観測状態
+
+- **1 項（検出・フィルタの正しさ）**: 部分観測 — 実機で物理候補 2 本を検出、製品候補と
+  診断候補が一致（CrossCheck 差分空）。完全なゲートはクローズしていない。
+- **2 項 / 6 項（送出 NIC 実測・エンジン送出）**: ifIndex 26（Killer）は**実機 PASS 観測**
+  （カウンタ増分 ≈ アプリ転送量）。ifIndex 18（USB）は NOT_OBSERVABLE — 送出の独立証拠
+  欠落（blocking B2）。
+- **3 項（合計スループット）**: 現行測定設計では**評価不能**（起動オーバーヘッド支配・
+  VELO-19 レビュー参照）。再測定必要（blocking B1）。**ゲートは未達のまま**。
+- **4 項（両 NIC 実送受信）**: 両 NIC でアプリ転送は成立。USB 側のカウンタ裏取り欠落。
+- **5 項（Tailscale 併存・停止後復元）**: 実機 **PASS 観測**（CLI 経路・`-CheckTailscale`・
+  H3/H4）。Service 経路のゲート（BUILD_GUIDE セクション 11.3 の B4/B5）は未実施。
+- **7 項 / 8 項（WPF GUI・Service SCM 等）**: 未実施 — 未検証のまま。
 
 ## 既知の制約 / TODO
 

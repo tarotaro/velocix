@@ -9,24 +9,30 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
-## 現在の到達点（Phase 1 + Phase 2/3/4 部分実装）
+## 現在の到達点（Phase 1 + Phase 2/3/4 部分実装・コードレベル — 実機受入ゲートは未達）
 
-`MultiLAN.sln` に 8 プロジェクト（**.NET 10**、ADR 0001）:
+`MultiLAN.sln` に 9 プロジェクト（ソース 5 + テスト 4・**.NET 10**、ADR 0001）:
 
 | プロジェクト | TFM | 役割 |
 |---|---|---|
-| `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
-| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `sink` コマンド |
+| `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**Adaptive バランサ / NIC 健康状態 / TCP 中継 / プロキシネゴシエーション（Phase 2 拡張）**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
+| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `sink` コマンド |
 | `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・読み取り専用 status/nics/statistics）。コンソール実行でも同一ロジック（`--console`） |
 | `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
 | `tests/MultiLAN.Core.Tests` | `net10.0` | xUnit ユニット + ループバック結合テスト |
 | `tests/MultiLAN.Service.Tests` | `net10.0` | サービスホスト/IPC の単体 + 実パイプ経由の結合テスト（E2E 転送統計含む） |
 | `tests/MultiLAN.Presentation.Tests` | `net10.0` | ビューモデル/変換/IPC クライアントの単体テスト |
+| `tests/MultiLAN.Cli.Tests` | `net10.0` | CLI の NIC 選択（`--nic-exact` 等）単体 + 終了コード契約テスト（トラフィックは開かない） |
 
 Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キャンセル可能な NIC 固定接続・
 接続失敗時の別 NIC リトライ・RR/Weighted/Least Connections 分散・構造化統計を提供する。
-確立済み接続の NIC 移動は行わない。プロキシ（HTTP CONNECT/SOCKS5）は未着手。
+確立済み接続の NIC 移動は行わない。その上の拡張（いずれも**コードレベル実装済み・
+Windows 実機での検証は未実施**）: HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継
+（VELO-11、ADR 0005、CLI `--proxy`・既定は直接接続）、ユーザーモード TCP 中継リッスン
+（VELO-13、ADR 0006、CLI `relay`・既定 loopback 限定）、Adaptive 分散
+（VELO-14、ADR 0007、CLI `--strategy adaptive`・opt-in）、NIC 健康状態と安全な再参加
+（VELO-15、ADR 0008、Service 経路）。
 
 Phase 3 の WPF ダッシュボード（VELO-6）は Core の NIC 検出/フィルタと接続統計モデルを再利用し、
 サービス状態・物理候補 NIC 数・NIC 別リンク速度（**OS 報告値。実測スループットとは明確に区別**）・
@@ -45,7 +51,9 @@ Windows 実機でのみ検証可能で**未検証**（手順は `docs/BUILD_GUID
 
 - 共通入口（ローカルと CI）: `scripts/build.ps1` — 詳細は `docs/BUILD_GUIDE.md`。
 - CI: GitHub Actions「Windows CI」（`.github/workflows/windows-ci.yml`、windows-latest runner、.NET 10 SDK）。
-  `MultiLAN.sln` を自動検出して restore / build / test を実行する。
+  `MultiLAN.sln` を自動検出して restore / build / test を実行する。加えて受入/観測/
+  リリースマニフェストスクリプトのロジックテスト（`scripts/tests/`・合成データ）と
+  リリースマニフェストの静的検証（publish 構成検査を含む）を実行する。
 - 実機帯域検証（`scripts/verify-bandwidth.ps1`）は CI の成功条件に含めない（Windows 11 実機 +
   LAN 内許可済み iperf3 サーバーが必要）。検証方針は `docs/VALIDATION_PLAN.md`。
 
@@ -70,21 +78,27 @@ multilan sink --port 5201
 multilan benchmark --host 192.168.1.50 --port 5201 \
     --connections 8 --duration 30 --strategy rr --json
 
-# Phase 2 エンジン経由で分散送信し、接続統計（per-NIC バイト数・失敗・接続レイテンシ）を確認
+# Phase 2 エンジン経由で分散送信し、接続統計（per-NIC バイト数・失敗・接続レイテンシ）を確認。
+# 任意: --proxy http|socks5（フォワードプロキシ中継）・--nic-exact（単一 NIC 完全一致指定）・
+#       --strategy adaptive（ランタイム観測による分散・opt-in）
 multilan transfer --host 192.168.1.50 --port 5201 \
     --connections 8 --bytes 16777216 --strategy leastconn --json
+
+# ユーザーモード TCP 中継（既定 loopback でリッスンし、エンジン経由で上流へ転送）
+multilan relay --listen-port 9000 --upstream-host 192.168.1.50 --upstream-port 80
 
 # Phase 4 サービスホスト（コンソールモード・管理者不要。GUI はこのパイプに接続する）
 dotnet run --project src/MultiLAN.Service -- --console
 ```
 
-負荷分散方式: `rr`（ラウンドロビン）/ `weighted`（リンク速度加重）/ `leastconn`。
-製品既定の Adaptive Bandwidth Balancing は後続フェーズ。
+負荷分散方式: `rr`（ラウンドロビン・CLI 既定）/ `weighted`（リンク速度加重）/ `leastconn` /
+`adaptive`（ランタイム観測による分散 — `transfer`/`relay` 限定の opt-in。静的プランナーの
+`benchmark` は `adaptive` を拒否する）。
 
-## 重要: 測定の位置づけ（未検証事項）
+## 重要: 測定の位置づけ（実機受入ゲートは未達）
 
 `benchmark` が報告するスループットは **アプリケーションが書き込んだバイト数ベース** であり、
-以下は **本リポジトリでは未検証**。成功扱いにしない:
+以下は **実機受入ゲートとして未クローズ**。成功扱いにしない:
 
 1. Windows 11 x64 実機での NIC 検出・候補フィルタの正しさ
 2. `bind` + `IP_UNICAST_IF` による **送出 NIC の実測確認**（`Get-NetAdapterStatistics` カウンタ増分 / pktmon）
@@ -98,12 +112,29 @@ dotnet run --project src/MultiLAN.Service -- --console
 物理 NIC の実機受入ツール（VELO-8、Windows 11 実機・手動実行）:
 `scripts/nic-inventory.ps1`（読み取り専用診断）→ `scripts/accept-physical-nics.ps1`
 （CLI `list`/`transfer` + NIC カウンタ検証による単独/複数 NIC 比較・JSON/CSV 永続化）。
-手順は `docs/BUILD_GUIDE.md` セクション 9。スクリプト自体の Windows 実機実行は未検証。
+手順は `docs/BUILD_GUIDE.md` セクション 9。
+
+**初回実機受入実行は実施済み（2026-12-18・VELO-10）**: Windows 11 x64 実機
+（Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale）で
+`accept-physical-nics.ps1 -Runs 3 -CheckTailscale` → 総合判定 **FAIL**
+（合算比 0.74x・しきい値 1.8x 未達。Tailscale 併存と停止後復元は PASS。
+2本目（USB）NIC は OS 統計オブジェクト欠落で送出検証不能）。独立レビュー（VELO-19）は
+この FAIL が **測定方法（経過時間に CLI 起動オーバーヘッドが支配的）と判定ロジック
+（「統計取得不能」と「未送出」の混同）に起因** し、製品側の帯域合算失敗を立証しない
+と結論づけた。帯域合算ゲートは未決のまま — 原因切り分けと再測定が進行中（VELO-20）、
+VELO-10 は blocked のまま。詳細は `DEVELOPMENT_STATUS.md` の VELO-10 セクション参照。
+**成功扱いにしない。**
 
 ## 設計と開発状況
 
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`
 - フェーズごとの実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
+- Phase 6（UDP/QUIC）は**実現可否・設計のみ**（VELO-17、ADR 0009・提案/独立レビュー待ち）。
+  実装コードはない。
+- Phase 7 は**検証計画 + 読み取り専用観測ハーネス**（VELO-16、`docs/BUILD_GUIDE.md`
+  セクション 11、`scripts/observe-longrun.ps1`）。Windows 実機ゲート B1〜B8
+  （長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は
+  **すべて未実施**。
 - リリース/インストーラーは**設計のみ**（VELO-9）: `docs/RELEASE_AND_INSTALL.md` +
   `installer/release-manifest.json`（配布 SSOT）+ `scripts/verify-release-manifest.ps1`
   （CI の静的・publish 構成検査）。MSI 実装・署名・実機サービス登録は将来ゲート
