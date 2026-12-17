@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / Qwen4-mac（VELO-15: NIC 健康状態 `NicHealthTracker` + 安全な再参加・クールダウン）
+最終更新: 2026-12-17 / Qwen4-mac（VELO-16: Phase 7 検証計画 + 長時間観測ハーネス `observe-longrun.ps1`）
 
 ## フェーズ進捗
 
@@ -13,7 +13,7 @@
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・提案/独立レビュー待ち）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は VELO-10 ゲートに委任 |
-| 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | 未着手 |
+| 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
 | 8 | Release/MSI/マニュアル | **設計済み（VELO-9）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証。MSI 実装・署名・実機サービス登録は未着手（将来ゲート G1–G4） |
 
 ## Phase 1 実装済み（検証済み＝コードレベル）
@@ -566,6 +566,68 @@ NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalid
 - **macOS の合成テストであり、Windows 実機でのリンクイベント実検知（ケーブル抜き差しでの
   OS 報告変化・WM_DEVICECHANGE 相当）、SCM・WFP・物理 NIC 帯域合算は検証していない。**
   リンク状態の即時検知は周期再検出間隔（既定 30s）粒度で、実機ゲート（VELO-10）で検証する。
+
+## VELO-16: Phase 7 検証計画 + 長時間観測ハーネス（ドキュメント + スクリプト・製品コード変更なし）
+
+Phase 7（`docs/ROADMAP.md`: プロファイリング/リーク/高帯域/長時間 5〜24 時間/再起動/多数接続/
+NIC 切断復旧/Tailscale 実機/Speedtest）の**検証計画・観測仕様・読み取り専用観測ハーネス**を
+追加した。Windows 実機なしで先行できる部分（Tier A）と、後に Windows 11 実機で実施する
+ゲート（Tier B・B1〜B8）を明示的に分離している。帯域合算・M1 ゲート・物理 NIC 受入は
+スコープ外（`docs/VALIDATION_PLAN.md` / `scripts/accept-physical-nics.ps1` が正本）。
+WFP・ドライバー・管理者権限・ネットワーク設定変更は行わない。
+
+- `docs/BUILD_GUIDE.md` セクション 11（新規）: 検証計画（11.1）/ Tier A・Tier B の分離
+  （11.2・11.3）/ ハーネス使い方（11.4）/ 観測仕様 — サンプルスキーマ・イベント種別・
+  二重計上防止規則 R1〜R6・PASS/FAIL 判定（11.5）/ Speedtest 形式検証方針
+  （11.6・sink は iperf3 ではなく生 TCP・公式アプリは参照のみ）/ 検証状況（11.7）。
+  セクション 3 の CI 境界表とセクション 8 の保守メモも更新。
+- `scripts/observe-longrun.ps1`（新規・読み取り専用観測ハーネス）: IPC
+  （status/nics/statistics — Phase 4 の読み取り専用メソッドのみ）を周期サンプリングし、
+  サービス状態遷移・uptime/統計リセット・IPC gap・NIC 健康状態変化・プロセス生死・
+  メモリ傾向をイベント化して JSONL/CSV/JSON に永続化する。managed モード
+  （サービスを自動起動して観測・任意 OS）と attach モード（起動中サービスへ接続・
+  SCM サービスや再起動シナリオ向け・`-ServicePid` でプロセス/メモリ追跡・`-ExpectRestart`）
+  の 2 モード。判定 PASS/FAIL + チェック一覧 + 注記を summary JSON に記録し、
+  終了コード 0/1 を返す。ネットワーク設定変更・トラフィック生成・管理者権限なし。
+- `scripts/lib/VelocixLongRun.ps1`（新規・純粋関数のみ）: サンプル検証
+  （`ConvertFrom-LongRunSample`）/ イベント抽出（`Get-LongRunEvents`）/ 要約
+  （`Get-LongRunSummary`）/ インターバルスループット（`Get-LongRunThroughputIntervals`・
+  `Get-LongRunIntervalStats`）/ 判定（`Get-LongRunVerdict`）/ サービスログ既知パターン集計
+  （`Measure-ServiceLogEvidence`）。OS 中立・ファイル I/O なしのため合成データで
+  全 OS のロジック検証が可能。二重計上防止（隣接ペアのみ・無効行は監査可能に残す・
+  速率の合計を出さない・リセットはイベント化）を設計原則とする。
+- `scripts/tests/Test-VelocixLongRun.ps1`（新規・合成データ 127 項目）: 解析ロジックの
+  検証（サンプル パース異常系・全イベント種別の検出と重複なし記録・gap 集約・
+  cold start・判定条件・注記の性格・ログ集計）。Windows 実機・プロセス・ネットワークを
+  一切使わないため CI に組み込み可能。
+- `.github/workflows/windows-ci.yml`: `Test-VelocixLongRun.ps1` のステップを追加
+  （コメントに「実機の長時間運転・SCM・物理 NIC・Tailscale は検証しない」ことを明記）。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- `pwsh -File scripts/tests/Test-VelocixLongRun.ps1` → **127 項目すべて合格**
+  （合成データによるロジック検証）。
+- `pwsh -File scripts/tests/Test-VelocixAcceptance.ps1` → 92 項目すべて合格（回帰なし）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`、
+  `TMPDIR=/private/tmp/vtst`）→ Core **164**・Service **34**・Cli **24**・
+  Presentation **41** = 全 **263 件合格**（回帰なし・製品コード変更なしのため当然の結果）。
+- `scripts/observe-longrun.ps1` の実行走査（macOS・コンソールモード + Unix ドメイン
+  ソケット IPC）:
+  - managed: 25 秒観測 → 5/5 サンプル・IPC 可用性 100%・サービス・ライフサイクル
+    （host started → inventory changed → engine created → 停止 exit 0）をログエビデンスで
+    確認・判定 PASS。
+  - attach（`-ServicePid` 指定）: 15 秒観測 → 3/3 サンプル + プロセス生死/メモリ追跡・
+    判定 PASS。
+  - スモーク中に実バグを検出し修正: IPC レスポンス長さ前置の読み取りで PowerShell の
+    `-shl` が `[byte]` 被演算子だと byte 内でラップされ、256 バイトを超えるレスポンス
+    （nics/statistics）を切り捨てていた（`[int]` 昇格 + 乗算で修正。256 バイト未満の
+    レスポンスでは表れないため既存の IPC 自動テストでは検出不可能だった）。
+- **macOS 上の合成テスト + 実行走査であり、以下は検証していない**: Windows 実機での
+  5〜24 時間の長時間運転・実際の NIC 抜き差し（ケーブル → OS 報告の変化）・SCM での
+  再起動/復旧・実名前パイプ ACL・Tailscale アダプタの実際の挙動・スリープ復帰・
+  帯域合算・Speedtest 形式検証・`observe-longrun.ps1` 自体の Windows 実機実行。
+  これらは `docs/BUILD_GUIDE.md` セクション 11.3 の B1〜B8（**すべて未実施**）であり、
+  Windows 11 実機でのみ実施・判定可能。未実施の項目を成功として扱わない。
 
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
