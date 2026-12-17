@@ -8,6 +8,7 @@ using MultiLAN.Core.Detection;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
+using MultiLAN.Core.Net.Proxy;
 using MultiLAN.Core.Output;
 
 namespace MultiLAN.Cli;
@@ -143,11 +144,25 @@ internal static class Program
         }
         var remote = new IPEndPoint(remoteAddress, port);
 
-        Console.Error.WriteLine($"Transferring via {bindings.Count} NIC(s) -> {host}:{port}, " +
+        ProxySettings proxy;
+        try
+        {
+            proxy = await ParseProxyAsync(o).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message);
+        }
+        INicBoundConnector connector = ProxyConnectorFactory.Create(proxy);
+
+        string via = proxy.Kind == ProxyKind.Direct
+            ? "direct"
+            : $"{proxy.Kind} proxy {proxy.ProxyEndPoint}";
+        Console.Error.WriteLine($"Transferring via {bindings.Count} NIC(s) [{via}] -> {host}:{port}, " +
                                 $"{connections} conn(s), {bytesPerConnection} B/conn, {options.Strategy}...");
 
         Stopwatch sw = Stopwatch.StartNew();
-        await using var engine = new ConnectionEngine(bindings, options, linkSpeeds: speeds);
+        await using var engine = new ConnectionEngine(bindings, options, connector, speeds);
 
         IReadOnlyList<EngineConnection> opened = await engine.OpenManyAsync(connections, remote).ConfigureAwait(false);
         if (opened.Count == 0)
@@ -185,6 +200,46 @@ internal static class Program
         else if (o.Has("csv")) Console.Write(OutputFormatter.EngineStatsToCsv(stats));
         else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray());
         return 0;
+    }
+
+    /// <summary>
+    /// Parses the optional --proxy selection into a validated <see cref="ProxySettings"/>.
+    /// With no --proxy flag the result is <see cref="ProxySettings.Direct"/> (unchanged
+    /// behaviour). --proxy http|socks5 requires --proxy-host and --proxy-port.
+    /// </summary>
+    private static async Task<ProxySettings> ParseProxyAsync(ArgMap o)
+    {
+        string? kindText = o.Value("proxy");
+        if (kindText is null) return ProxySettings.Direct;
+
+        ProxyKind kind = kindText.ToLowerInvariant() switch
+        {
+            "http" or "httpconnect" or "connect" => ProxyKind.HttpConnect,
+            "socks5" or "socks" => ProxyKind.Socks5,
+            "direct" or "none" => ProxyKind.Direct,
+            _ => throw new ArgumentException($"Unknown --proxy value '{kindText}' (use http|socks5)."),
+        };
+        if (kind == ProxyKind.Direct) return ProxySettings.Direct;
+
+        string? proxyHost = o.Value("proxy-host");
+        if (proxyHost is null)
+            throw new ArgumentException("--proxy requires --proxy-host <ip|name>.");
+        if (!o.Has("proxy-port"))
+            throw new ArgumentException("--proxy requires --proxy-port <N>.");
+        int proxyPort = o.Int("proxy-port", 0);
+
+        IPAddress proxyAddress;
+        try
+        {
+            proxyAddress = await ResolveHostAsync(proxyHost).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new ArgumentException($"cannot resolve proxy host '{proxyHost}': {ex.Message}");
+        }
+
+        int maxHandshake = o.Int("proxy-max-handshake", ProxySettings.DefaultMaxHandshakeResponseBytes);
+        return ProxySettings.Create(kind, new IPEndPoint(proxyAddress, proxyPort), maxHandshake);
     }
 
     private static async Task<IPAddress> ResolveHostAsync(string host)
@@ -296,11 +351,16 @@ Usage:
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn] [--nic <substr>]
                     [--connect-timeout S] [--attempts N] [--op-timeout S]
+                    [--proxy http|socks5 --proxy-host <ip|name> --proxy-port N]
+                    [--proxy-max-handshake BYTES]
                     [--include-wireless] [--json|--csv]
       Send --bytes per connection over N connections opened through the Phase 2
       connection engine (NIC-pinned, with connect retries on other NICs), then
       report structured engine statistics: per-NIC bytes, failures and connect
       latency. Requires a reachable TCP sink (see 'sink', or an iperf3 server).
+      With --proxy, each connection is tunnelled through the given HTTP CONNECT
+      or SOCKS5 (no-auth) forward proxy over the pinned NIC; the default is a
+      direct connection.
 
   multilan sink [--port N] [--bind <ip>]
       Run a local TCP sink that drains received bytes (for loopback/LAN tests).
