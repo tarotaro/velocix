@@ -61,8 +61,18 @@ public class LoopbackBenchmarkTests
         BenchmarkResult result = await benchmark.RunAsync(nics, options);
 
         Assert.Single(result.PerNic);
-        Assert.Equal(4, result.PerNic[0].ConnectionsEstablished);
-        Assert.True(result.TotalBytesSent > 0, "expected some bytes to be sent over loopback");
+        var nic = result.PerNic[0];
+
+        // The duration deadline caps connect establishment as well as sending, so how
+        // many planned connections are established within the fixed window depends on
+        // machine speed — a loaded CI runner can miss some in time (VELO-23: intermittent
+        // "Expected: 4 / Actual: 2" on Windows). Assert the timing-independent invariants
+        // instead of an exact count: the full plan is reported, at least one connection
+        // is established and its transfer is measured, and the established count never
+        // exceeds the plan.
+        Assert.Equal(options.ConnectionCount, nic.ConnectionsPlanned);
+        Assert.InRange(nic.ConnectionsEstablished, 1, options.ConnectionCount);
+        Assert.True(nic.BytesSent > 0, "expected some bytes to be sent over loopback");
         Assert.True(result.TotalMbitsPerSecond > 0);
     }
 
@@ -110,7 +120,11 @@ public class LoopbackBenchmarkTests
         var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
         BenchmarkResult result = await benchmark.RunAsync(nics, options); // no caller cancellation
 
-        Assert.Equal(2, result.PerNic[0].ConnectionsEstablished);
+        // Same timing-independent invariants as above: the deadline caps connect
+        // establishment, so require ≥1 established connection with measured transfer
+        // instead of an exact count within the fixed window (VELO-23).
+        Assert.Equal(options.ConnectionCount, result.PerNic[0].ConnectionsPlanned);
+        Assert.InRange(result.PerNic[0].ConnectionsEstablished, 1, options.ConnectionCount);
         Assert.True(result.TotalBytesSent > 0);
         // The run ends at the internal deadline and returns a result instead of throwing.
         Assert.InRange(result.DurationSeconds, 0.9, 30);
