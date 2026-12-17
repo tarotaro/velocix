@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / opencode-mac（VELO-9: リリース パッケージング & インストーラー設計 — docs / manifest / 静的検証）
+最終更新: 2026-12-17 / opencode-mac（VELO-12: CLI 完全一致 NIC 指定 `--nic-exact` + 受入スクリプト統合）
 
 ## フェーズ進捗
 
@@ -244,9 +244,12 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
   （macOS / CI でも実行可）。
 - 安全性: 管理者権限・ドライバー・ネットワーク設定変更なし。トラフィックは
   `-ServerIp`（必須・既定値なし）で指定した受信側へのみ送信。
-- 既知の制限: `multilan transfer --nic` の部分一致曖昧性（"Ethernet" vs "Ethernet 2"）は
-  実行前に検出し該当 NIC を BLOCKED（判定 PARTIAL）として記録。恒久対策は CLI への
-  `--nic-exact` 追加（フォローアップ推奨）。詳細は `docs/BUILD_GUIDE.md` セクション 9。
+- 既知の制限（VELO-12 で解消）: `multilan transfer --nic` の部分一致曖昧性
+  （"Ethernet" vs "Ethernet 2"）は実行前に検出し該当 NIC を BLOCKED（判定 PARTIAL）
+  として記録していた。恒久対策の `--nic-exact`（完全一致 NIC 指定）は VELO-12 で
+  CLI に追加済み — 受入スクリプトはサポートを自動判定し、対応 CLI では
+  `--nic-exact` で単独 NIC を一意に指定する（旧 CLI では従来どおり --nic + BLOCKED
+  フォールバック）。詳細は `docs/BUILD_GUIDE.md` セクション 9 および下記 VELO-12。
 - 受信側の注意: **`iperf3 -s` は `multilan transfer` と非互換**（独自制御プロトコル）。
   生 TCP シンク（`multilan sink` / `verify-bandwidth.ps1 -Sink`）が必要。
 
@@ -326,6 +329,62 @@ pin へ変更（`true` は権限境界の誤宣言として error。変異テス
   未存在）、SCM サービス登録・イベントログ・実パイプ ACL 強制（G2）、コード署名（G1）、
   WFP（G3）、Windows 実機での GUI 実行、検証スクリプトの Windows CI runner 上での
   実行結果（PR の CI run で確認）。
+
+## VELO-12: CLI 完全一致 NIC 指定（`--nic-exact`）+ 受入スクリプト統合
+
+物理 NIC 実機受入（VELO-8 の既知の制限）で単独 NIC を一意に指定できない問題の恒久対策。
+`--nic`（部分一致）は後方互換のためそのまま残す。
+
+- CLI（`src/MultiLAN.Cli`）: `transfer` / `benchmark` に `--nic-exact <name|id|ifIndex>`
+  を追加（`NicSelection.cs`、内部クラス + `InternalsVisibleTo` で単体テスト可能）。
+  - 照合ルール（`--help` および `docs/BUILD_GUIDE.md` に記載）: アダプター名 /
+    アダプター Id（Windows の GUID）/ IPv4 ifIndex（`list --json` の
+    `IPv4InterfaceIndex`・10 進整数のみ・0 は不一致）に対し**完全一致**
+    （部分一致なし・トリムなし・大文字小文字を区別しない OrdinalIgnoreCase）。
+  - **送信前に検証**し、次のいずれも exit 2 で個別エラー終了（トラフィックなし）:
+    不一致（NotFound）/ 複数一致（Ambiguous — 推測で実行しない）/ 候補外
+    アダプター一致（Excluded — 除外理由を表示）/ 候補だが有効 IPv4 なし
+    （NoUsableIPv4）。`--nic` と `--nic-exact` の同時指定も exit 2（排他）。
+  - `--nic`（部分一致・候補名への Contains）は挙動 unchanged。
+- 受入スクリプト（`scripts/accept-physical-nics.ps1`）: `multilan --help` の出力で
+  `--nic-exact` サポートを判定（古い CLI は未知オプションを黙って無視し得るため
+  仮定しない）。対応 CLI では単独 NIC ベースラインを `--nic-exact <name>` で実行し、
+  曖昧性事前チェックも「完全一致する名前が全アダプター中複数個」のケースに
+  切り替え（`list --all --json` の全件名を照合。Id / ifIndex は Windows 上で
+  アダプターごとに一意なため、名前以外の曖昧性は CLI の exit 2 が受け皿）。
+  非対応 CLI では従来どおり `--nic` + 部分一致曖昧性 BLOCKED（判定 PARTIAL）。
+  報告 JSON に `Cli.NicSelectionMode` を追加。
+- `scripts/lib/VelocixAcceptance.ps1`: `Test-NicExactNameAmbiguity` を追加
+  （CLI と同じ `[string]::Equals(OrdinalIgnoreCase)` 判定の純粋関数）。
+- テスト:
+  - 新規 `tests/MultiLAN.Cli.Tests`（ソリューション 9 プロジェクト目）:
+    `NicSelectionTests`（一意解決・名/Id/ifIndex 照合・大文字小文字・部分一致
+    ではないこと・同名曖昧・クロスフィールド衝突・候補外/IPv4 なしの個別結果・
+    `--nic` 後方互換・排他検証）+ `CliExitCodeTests`（ビルド済み `multilan.dll`
+    を起動する終了コード契約: `--help` に `--nic-exact` が含まれること、
+    不一致/排他/値なしの exit 2、旧 `--nic` の既存エラー形状の回帰。
+    **失敗パスと --help のみ — トラフィックは開かない**）。
+  - `scripts/tests/Test-VelocixAcceptance.ps1`: `Test-NicExactNameAmbiguity` の
+    合成データテスト 11 項目追加（部分一致検出との対照を含む）。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・9 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → **191 件すべて合格**
+  （Core 101 + Presentation 41 + Service 26 + **Cli 23 新規**）。注: この Mac には
+  .NET 11 ランタイムのみ存在するため `DOTNET_ROLL_FORWARD=Major` 付きで実行
+  （CI は .NET 10 SDK のため無関係）。
+- CLI 実行走査（macOS・ループバック・実アダプター名）: `--nic-exact 31`（ifIndex）/
+  `en29`（名）/ `EN29`（大文字違い）は exit 0・対象 1 NIC のみ転送。
+  `lo0`（候補外・loopback）/ 不一致名 / 両フラグ同時指定は送信前に exit 2・
+  個別エラーメッセージを確認。**macOS のループバックであり Windows 実機での
+  NIC バインド（IP_UNICAST_IF）検証ではない。**
+- 全 `scripts/*.ps1`（9 ファイル）の静的パース OK。
+  `tests/Test-VelocixAcceptance.ps1` → **92 項目すべて合格**（81 + 11 新規・合成データ）。
+- **未実施（この環境では成功扱いにしない）**: Windows 11 実機での
+  `accept-physical-nics.ps1` 全体実行（`--nic-exact` 経由の単独 NIC ベースラインと
+  NIC カウンタ検証含む）、Windows 上の GUID（アダプター Id）照合の実データ検証。
+  手順は `docs/BUILD_GUIDE.md` セクション 9。
 
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 

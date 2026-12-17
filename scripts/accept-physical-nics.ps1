@@ -8,7 +8,9 @@
 
       1. multilan list --json    — 製品の NIC 検出・候補判定（Get-NetAdapter
                                    診断との cross-check は情報として併記）
-      2. 単独 NIC ベースライン   — multilan transfer --nic <name>（候補ごとに Runs 回）
+       2. 単独 NIC ベースライン   — multilan transfer --nic-exact <name>
+                                   （--nic-exact 非対応の古い CLI では --nic <name>。
+                                    候補ごとに Runs 回）
       3. 複数 NIC 同時           — multilan transfer（全候補、Runs 回）
       4. 実送出 NIC 確認         — 各測定の前後で Get-NetAdapterStatistics を採取し、
                                    対象 NIC のカウンタ増分 >= MinSentRatio x アプリ転送量
@@ -41,16 +43,21 @@
         -BytesPerConnection / -Runs で調整し、実行前に予定転送量を表示する。
       - 測定中に他の大容量転送を行わないこと（カウンタ検証のノイズになる）。
 
-    既知の制限（CLI の --nic 部分一致）:
-      multilan transfer --nic は部分一致（Contains、大文字小文字を区別しない）で
-      バインドを絞り込むため、他の候補 NIC 名がターゲット名を含む場合（Windows
-      既定名の "Ethernet" と "Ethernet 2" 等）単独 NIC を一意に指定できない。
-      本スクリプトは実行前にこの曖昧性を検出し、該当 NIC の単独ベースラインを
-      BLOCKED として記録する（混測 run は統計に含めない）。複数 NIC 測定
-      （--nic 不使用）は影響を受けない。この場合、単独 NIC との合算比較は
-      PARTIAL となる。
-      → 恒久対策は CLI への完全一致オプション（--nic-exact 等）の追加。
-        詳細は docs/BUILD_GUIDE.md セクション 9 および PR 説明参照。
+    NIC 指定（VELO-12: --nic-exact 対応）:
+      単独 NIC ベースラインは、CLI が --nic-exact をサポートする場合は
+      multilan transfer --nic-exact <name>（完全一致・部分一致なし・大文字小文字を
+      区別しない。アダプター名 / アダプター Id / IPv4 ifIndex に対し、送信前に
+      一意性検証 — 不一致・曖昧・候補外はいずれも exit 2 で送信なし）を使用する。
+      サポート判定は multilan --help の出力スキャンで行う（古い CLI は未知のオプションを
+      黙って無視し得るため、サポートを仮定しない）。
+      古い CLI（--nic-exact 未サポート）では従来どおり --nic <name>（部分一致）に
+      フォールバックする。その場合、他の NIC 名がターゲット名を含む構成
+      （Windows 既定名の "Ethernet" と "Ethernet 2" 等）では単独 NIC を一意に
+      指定できず、本スクリプトは実行前に曖昧性を検出し該当 NIC の単独ベースラインを
+      BLOCKED として記録する（混測 run は統計に含めない → 判定 PARTIAL）。
+      --nic-exact 使用時も「完全一致する名前が重複する」NIC は同様に BLOCKED
+      （CLI は exit 2 で送信前失敗するため、計測前に除外する）。
+      詳細は docs/BUILD_GUIDE.md セクション 9 および VELO-12 参照。
 
     結果の位置づけ（誠実な報告）:
       - スループットはアプリレベル（CLI が書き込んだバイト数）。実送出の主要根拠は
@@ -426,6 +433,16 @@ Write-Host "受信側: ${ServerIp}:${ServerPort} / 戦略: $Strategy / 反復: $
 $script:Cli = Resolve-MultiLanCli -CliPath $CliPath -RepositoryRoot $RepoRoot -SkipBuild:$SkipBuild
 Write-Host "CLI: $($script:Cli.Description)"
 
+# --- CLI の --nic-exact サポート判定（VELO-12）---
+# 古い CLI ビルドは未知のオプションを黙って無視し得るため、サポートを仮定せず
+# --help の出力で確認する（CLI 側 CliExitCodeTests が --help に --nic-exact が
+# 含まれることを保証している）。トラフィックは発生しない（読み取りのみの実行）。
+$helpFile = Join-Path $OutputDir "cli_help.txt"
+$helpRes = Invoke-MultiLan -CliArguments @('--help') -StdOutFile $helpFile -StdErrFile "$helpFile.err"
+$script:SupportsNicExact = ($helpRes.ExitCode -eq 0) -and ($helpRes.StdOut -match '--nic-exact')
+$script:NicSelectionMode = if ($script:SupportsNicExact) { 'exact (--nic-exact)' } else { 'partial (--nic, 旧 CLI)' }
+Write-Host "NIC 指定モード: $script:NicSelectionMode"
+
 # --- 受信側チェック（生 TCP + カナリア）---
 $receiverCheck = Test-RawTcpReceiver -Ip $ServerIp -Port $ServerPort
 if (-not $receiverCheck.Ok) {
@@ -446,6 +463,20 @@ if ($listRes.ExitCode -ne 0) {
     throw "multilan list が失敗しました (exit $($listRes.ExitCode)): $($listRes.StdErr)"
 }
 $adapterRows = @(ConvertFrom-AdapterListJson -Json $listRes.StdOut)
+
+# --nic-exact の曖昧性事前チェックには「全アダプター（候補外を含む）」の名前が必要:
+# CLI の --nic-exact は候補だけでなく全アダプターと照合するため（除外済みアダプターが
+# 同名なら曖昧 → CLI は送信前に exit 2）。list --json は既定で候補のみを表示するため、
+# exact モードでは --all で全件を別途取得する（読み取りのみ・トラフィックなし）。
+$allAdapterRows = $adapterRows
+if ($script:SupportsNicExact) {
+    $allListFile = Join-Path $OutputDir "list_all_$stamp.json"
+    $allListRes = Invoke-MultiLan -CliArguments @('list', '--all', '--json') -StdOutFile $allListFile -StdErrFile "$allListFile.err"
+    if ($allListRes.ExitCode -ne 0) {
+        throw "multilan list --all が失敗しました (exit $($allListRes.ExitCode)): $($allListRes.StdErr)"
+    }
+    $allAdapterRows = @(ConvertFrom-AdapterListJson -Json $allListRes.StdOut)
+}
 
 Write-Host ''
 Write-Host '--- multilan list（製品の候補判定）---'
@@ -490,14 +521,29 @@ if ($crossCheckDiff.Count -gt 0) {
     }
 }
 
-# --- --nic 部分一致の曖昧性検出（既知の制限）---
+# --- NIC 指定の曖昧性事前検出 ---
+# exact モード（VELO-12）: 単独ベースラインは --nic-exact <name>（完全一致）を使用する。
+#   曖昧性は「完全一致する名前が全アダプター中複数個ある」ケースのみ
+#   （Id / ifIndex は Windows 上でアダプターごとに一意。名前以外のクロスフィールド
+#    衝突は CLI 自身の exit 2 = 送信前失敗が受け皿 → 下の CLI 失敗行として記録される）。
+# partial モード（--nic-exact 非対応の古い CLI）: 従来どおり --nic の部分一致曖昧性
+#   （候補名同士の包含関係。CLI は候補バインドに部分一致フィルターを適用するため、
+#    照合対象は候補のみでよい）。
 foreach ($c in $candidates) {
-    $amb = Test-NicFilterAmbiguity -TargetName $c.Name -AllNames ($adapterRows | ForEach-Object { $_.Name })
+    if ($script:SupportsNicExact) {
+        $amb = Test-NicExactNameAmbiguity -TargetName $c.Name -AllNames ($allAdapterRows | ForEach-Object { $_.Name })
+        if ($amb.Ambiguous) {
+            Write-Warning "NIC '$($c.Name)' は完全一致する名前が重複します（一致: $($amb.Matches -join ', ')）。--nic-exact で一意に指定できないため単独ベースラインは BLOCKED になります。"
+        }
+    }
+    else {
+        $amb = Test-NicFilterAmbiguity -TargetName $c.Name -AllNames ($adapterRows | ForEach-Object { $_.Name })
+        if ($amb.Ambiguous) {
+            Write-Warning "NIC '$($c.Name)' は --nic 部分一致が曖昧です（一致: $($amb.Matches -join ', ')）。単独ベースラインは BLOCKED になります（既知の制限: docs/BUILD_GUIDE.md セクション 9）。--nic-exact 対応 CLI（VELO-12 以降）では解消します。"
+        }
+    }
     $c | Add-Member -NotePropertyName FilterAmbiguous -NotePropertyValue ([bool]$amb.Ambiguous)
     $c | Add-Member -NotePropertyName FilterMatches -NotePropertyValue ($amb.Matches -join ', ')
-    if ($amb.Ambiguous) {
-        Write-Warning "NIC '$($c.Name)' は --nic 部分一致が曖昧です（一致: $($amb.Matches -join ', ')）。単独ベースラインは BLOCKED になります（既知の制限: docs/BUILD_GUIDE.md セクション 9）。"
-    }
 }
 
 # --- Tailscale 事前状態（H3）---
@@ -573,13 +619,19 @@ function New-RunRow {
 }
 
 # ---------------------------------------------------------------------------
-# 単独 NIC ベースライン（multilan transfer --nic）
+# 単独 NIC ベースライン（--nic-exact <name>、旧 CLI では --nic <name>）
 # ---------------------------------------------------------------------------
 foreach ($nic in $candidates) {
     if ($nic.FilterAmbiguous) {
+        $blockedNote = if ($script:SupportsNicExact) {
+            "BLOCKED: --nic-exact の完全一致名前重複（一致: $($nic.FilterMatches)）。一意に指定不能"
+        }
+        else {
+            "BLOCKED: --nic 部分一致が曖昧（一致: $($nic.FilterMatches)）。既知の制限（docs/BUILD_GUIDE.md セクション 9）"
+        }
         $runRows += New-RunRow -Mode 'Single' -Scope $nic.Name -Run 0 -ElapsedSeconds 0 -Connections 0 `
             -AppMB 0 -TotalGbps 0 -Established 0 -Failed 0 -Verified $false `
-            -Note "BLOCKED: --nic 部分一致が曖昧（一致: $($nic.FilterMatches)）。既知の制限（docs/BUILD_GUIDE.md セクション 9）"
+            -Note $blockedNote
         continue
     }
 
@@ -589,9 +641,13 @@ foreach ($nic in $candidates) {
 
         $before = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
         $outFile = Join-Path $OutputDir "transfer_single_if$($nic.IfIndex)_run$r.json"
+        # NIC 指定: --nic-exact（完全一致・VELO-12）が使える場合は常にそれを使う。
+        # 解決に失敗した場合（名前重複等 — 事前チェックで通常は除外済み）CLI は
+        # 送信前に exit 2 で失敗し、下の「CLI 失敗」行として記録される（混測しない）。
+        $nicSelector = if ($script:SupportsNicExact) { '--nic-exact' } else { '--nic' }
         $cliArgs = @('transfer', '--host', $ServerIp, '--port', "$ServerPort",
             '--connections', "$ConnectionsPerNic", '--bytes', "$BytesPerConnection",
-            '--strategy', $Strategy, '--nic', $nic.Name, '--op-timeout', "$OpTimeoutSec", '--json')
+            '--strategy', $Strategy, $nicSelector, $nic.Name, '--op-timeout', "$OpTimeoutSec", '--json')
         if ($IncludeWifi) { $cliArgs += '--include-wireless' }
 
         $res = Invoke-MultiLan -CliArguments $cliArgs -StdOutFile $outFile -StdErrFile "$outFile.err"
@@ -1003,7 +1059,8 @@ foreach ($chk in $checks) {
 #             （送出検証失敗・定量条件未達・Tailscale/復元チェック失敗）
 #   PARTIAL — 測定は完了したが比較が不完全:
 #             単独ベースラインが未測定（候補 1 本のみ / 全て BLOCKED）、
-#             候補 2 未満、または --nic 曖昧による BLOCKED NIC あり
+#             候補 2 未満、または NIC 指定が曖昧（--nic-exact 名前重複 /
+#             旧 CLI の --nic 部分一致曖昧）による BLOCKED NIC あり
 #   PASS    — 上記すべて充足
 #   ※ BLOCKED は「ツール/CLI の制限で測定不能」であり製品失敗ではないため
 #     PARTIAL 扱う（報告で明示し、PARTIAL を成功扱いにしない）。
@@ -1040,7 +1097,12 @@ elseif ($candidates.Count -lt 2) {
 }
 elseif ($blockedNics.Count -gt 0) {
     $verdict = 'PARTIAL'
-    $verdictNotes += "--nic 部分一致が曖昧な NIC あり（単独ベースライン BLOCKED: $($blockedNics.Name -join ', ')）。CLI への完全一致オプション（--nic-exact 等）の追加を推奨"
+    $verdictNotes += if ($script:SupportsNicExact) {
+        "--nic-exact の完全一致名前重複あり（単独ベースライン BLOCKED: $($blockedNics.Name -join ', ')）"
+    }
+    else {
+        "--nic 部分一致が曖昧な NIC あり（単独ベースライン BLOCKED: $($blockedNics.Name -join ', ')）。--nic-exact 対応 CLI（VELO-12 以降）への更新を推奨"
+    }
 }
 
 $verdictColor = switch ($verdict) { 'PASS' { 'Green' } 'PARTIAL' { 'Yellow' } default { 'Red' } }
@@ -1079,9 +1141,10 @@ $report = [PSCustomObject]@{
         OpTimeoutSec         = $OpTimeoutSec
     }
     Cli         = [PSCustomObject]@{
-        Exe         = $script:Cli.Exe
-        Description = $script:Cli.Description
-        ListJson    = $listFile
+        Exe              = $script:Cli.Exe
+        Description      = $script:Cli.Description
+        ListJson         = $listFile
+        NicSelectionMode = $script:NicSelectionMode
     }
     Candidates  = @($candidates | ForEach-Object {
             [PSCustomObject]@{
@@ -1121,7 +1184,12 @@ $report = [PSCustomObject]@{
         '経過時間は CLI プロセス起動 + 接続確立を含むため、スループットは下限値。',
         'カウンタ増分には実行中の他トラフィック（Tailscale keepalive 等）のノイズが含まれ得る。',
         'iperf3 -s は multilan transfer と非互換（独自制御プロトコル）。受信側は生 TCP シンクであること。',
-        'transfer --nic は部分一致のため、NIC 名が重複する構成では単独ベースライン不能（BLOCKED）。'
+        $(if ($script:SupportsNicExact) {
+            '単独ベースラインは transfer --nic-exact（完全一致・VELO-12）を使用。完全一致する名前が重複する NIC のみ単独ベースライン不能（BLOCKED）。'
+        }
+        else {
+            'CLI が --nic-exact をサポートしない（--nic-exact 非対応の古いビルド）: 単独ベースラインは transfer --nic（部分一致）を使用するため、NIC 名が包含関係になる構成では単独ベースライン不能（BLOCKED）。'
+        })
     )
 }
 $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8

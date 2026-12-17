@@ -151,6 +151,30 @@ RESULT: NO_PROJECTS (成功扱い。実機帯域検証は対象外 ...)
 - 帯域合算の定量実証（M1 ゲート）は本ツールの範囲外 — `VALIDATION_PLAN.md` セクション 3.3
   （`verify-bandwidth.ps1` + iperf3）が正本。
 
+### 6.2 VELO-12（`--nic-exact` 完全一致 NIC 指定）の検証状況（2026-12-17、macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+実施済み（macOS 上。Windows 実機ではない — 誠実な報告）:
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・9 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → 191 件全パス（Core 101 / Presentation 41 /
+  Service 26 / **Cli 23 新規**、失敗 0）。新規 `tests/MultiLAN.Cli.Tests`:
+  `NicSelection` の解決ルール（一意・名/Id/ifIndex・大文字小文字・部分一致ではない・
+  同名曖昧・候補外/IPv4 なしの個別結果・`--nic` 後方互換）+ ビルド済み `multilan.dll`
+  の終了コード契約（**失敗パスと `--help` のみ — トラフィックは開かない**）。
+- CLI 実行走査（macOS・ループバック・実アダプター名）: `--nic-exact <ifIndex>` /
+  `<name>` / `<NAME>`（大文字違い）は exit 0・対象 1 NIC のみ転送。候補外アダプター
+  （`lo0`）・不一致・`--nic`+`--nic-exact` 同時指定は**送信前に** exit 2・個別エラー。
+- 全 `scripts/*.ps1`（9 ファイル）静的パース OK。
+  `tests/Test-VelocixAcceptance.ps1` → 92 項目 PASS（`Test-NicExactNameAmbiguity`
+  11 項目新規・合成データ）。
+
+未実施・未検証（Windows 実機でのみ可能）:
+
+- `accept-physical-nics.ps1` の **Windows 実機実行全体**（`--nic-exact` 経由の単独 NIC
+  ベースライン、NIC カウンタ検証、Windows のアダプター Id（GUID）照合の実データ）。
+  セクション 9 の手順で実施すること。macOS のループバック走査は Windows 上の
+  NIC バインド（`IP_UNICAST_IF`）検証ではない。
+
 ## 7. Phase 4: Windows サービスの実行と登録（`MultiLAN.Service`）
 
 設計は `docs/adr/0004-service-host-and-ipc.md`。ホストロジックは OS 中立で、コンソール実行と
@@ -260,8 +284,11 @@ cd <リポジトリ ルート>
 1. 受信側の生 TCP 接続 + 64 バイト カナリア書き込みの事前チェック（接続性確認）。
 2. `multilan list --json` による製品の候補 NIC 検出 + `Get-NetAdapter` 診断との
    cross-check（判定差は**情報のみ** — 両者は判定基準が異なる）。
-3. `--nic` 部分一致の曖昧性検出（9.3 の既知の制限）。
-4. 単独 NIC ベースライン: 候補ごとに `multilan transfer --nic <name>` を `-Runs` 回。
+3. NIC 指定の曖昧性事前検出（9.3 参照）。CLI が `--nic-exact` をサポートする場合は
+   `multilan --help` の出力で判定し、完全一致する名前が全アダプター中複数個ある
+   NIC のみ BLOCKED。非対応の古い CLI では `--nic` 部分一致の曖昧性検出にフォールバック。
+4. 単独 NIC ベースライン: 候補ごとに `multilan transfer --nic-exact <name>`
+   （`--nic-exact` 非対応の古い CLI では `--nic <name>`）を `-Runs` 回。
    各 run で (a) 対象 NIC のカウンタ増分 >= `MinSentRatio`(0.9) x アプリ転送量、
    (b) 対象外 NIC の静寂（<= max(1MB, 転送量 x 0.5%)）、(c) PerNic に対象外 NICが
    混入していないこと、を検証。
@@ -283,16 +310,31 @@ cd <リポジトリ ルート>
 | 判定 | 終了コード | 意味 |
 |---|---|---|
 | PASS | 0 | 全チェック充足（送出検証・分散・定量条件・H3/H4） |
-| PARTIAL | 0 | 測定は完了したが比較が不完全（候補 1 本のみ / `--nic` 曖昧で BLOCKED NIC あり / 単独ベースライン未測定）。**PARTIAL を成功扱いにしない** — 理由（`VerdictNotes`）を確認すること |
+| PARTIAL | 0 | 測定は完了したが比較が不完全（候補 1 本のみ / NIC 指定が曖昧で BLOCKED NIC あり / 単独ベースライン未測定）。**PARTIAL を成功扱いにしない** — 理由（`VerdictNotes`）を確認すること |
 | FAIL | 1 | 実測信号が基準未達、または H3/H4 失敗、または送出検証失敗 |
 
-**既知の制限 — `--nic` 部分一致の曖昧性**: `multilan transfer --nic` は部分一致
-（`Contains`、大文字小文字を区別しない）でバインドを絞り込むため、Windows 既定名の
-「Ethernet」と「Ethernet 2」のように他候補名がターゲット名を含む構成では、単独 NIC を
-一意に指定できない。本スクリプトは実行前にこの曖昧性を検出し、該当 NIC の単独
-ベースラインを **BLOCKED**（run 0 行として記録、統計に混入させない）として総合判定を
-PARTIAL にする。複数 NIC 測定（`--nic` 不使用）は影響を受けない。
-恒久対策は CLI への完全一致オプション（`--nic-exact` 等）の追加（フォローアップイシュー推奨）。
+**NIC 指定と曖昧性（VELO-12: `--nic-exact`）**:
+
+- `multilan transfer --nic-exact <name|id|ifIndex>` は**完全一致**で NIC を 1 本に
+  絞り込む（部分一致なし・トリムなし・大文字小文字を区別しない OrdinalIgnoreCase）。
+  照合対象はアダプター名 / アダプター Id（Windows の GUID）/ IPv4 ifIndex
+  （`multilan list --json` の `IPv4InterfaceIndex`・10 進整数のみ・0 は不一致）。
+  **送信前に検証**され、不一致・複数一致（曖昧 — 推測で実行しない）・候補外
+  アダプター（除外理由を表示）・候補だが有効 IPv4 なしのいずれも exit 2 で個別の
+  エラー終了する（トラフィックなし）。`--nic` との同時指定も exit 2（排他）。
+- 本スクリプトは `multilan --help` の出力で `--nic-exact` サポートを判定する
+  （古い CLI は未知のオプションを黙って無視し得るため仮定しない）。対応 CLI では
+  単独 NIC ベースラインが `--nic-exact <name>` を使用し、「Ethernet」と
+  「Ethernet 2」の包含関係による曖昧性は解消される。BLOCKED になるのは
+  **完全一致する名前が重複する NIC**のみ（判定は `list --all --json` の全件名による
+  事前チェック。Id / ifIndex は Windows 上でアダプターごとに一意なため、名前以外の
+  クロスフィールド衝突は CLI の exit 2 = 送信前失敗が受け皿）。
+- `--nic-exact` 非対応の古い CLI では従来どおり `--nic <name>`（部分一致・
+  `Contains`）にフォールバックする。この場合、他候補名がターゲット名を含む構成では
+  単独 NIC を一意に指定できず、本スクリプトは実行前に曖昧性を検出し該当 NIC の
+  単独ベースラインを **BLOCKED**（run 0 行として記録、統計に混入させない）として
+  総合判定を PARTIAL にする。→ `--nic-exact` 対応 CLI への更新で解消。
+- 複数 NIC 測定（NIC 指定フラグ不使用）はどちらのモードでも影響を受けない。
 
 **注意**:
 - スループットはアプリレベル（CLI の書き込みバイト数）。実送出の主要根拠は NIC カウンタ検証。
@@ -310,7 +352,7 @@ PARTIAL にする。複数 NIC 測定（`--nic` 不使用）は影響を受け�
 ### 9.4 ツール自身のロジック検証（macOS / CI でも可）
 
 ```powershell
-pwsh -File scripts/tests/Test-VelocixAcceptance.ps1   # 純粋関数 81 項目（合成データ）
+pwsh -File scripts/tests/Test-VelocixAcceptance.ps1   # 純粋関数 92 項目（合成データ）
 ```
 
 このテストはスクリプトの**ロジック**（統計・フィルター判定・JSON パース）を検証するもので
