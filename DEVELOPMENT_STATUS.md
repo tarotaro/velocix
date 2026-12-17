@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / opencode-mac（VELO-8: 物理 NIC 実機受入ツール — nic-inventory / accept-physical-nics）
+最終更新: 2026-12-17 / opencode-mac（VELO-9: リリース パッケージング & インストーラー設計 — docs / manifest / 静的検証）
 
 ## フェーズ進捗
 
@@ -14,7 +14,7 @@
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | 未着手 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | 未着手 |
-| 8 | Release/MSI/マニュアル | 未着手 |
+| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証。MSI 実装・署名・実機サービス登録は未着手（将来ゲート G1–G4） |
 
 ## Phase 1 実装済み（検証済み＝コードレベル）
 
@@ -231,6 +231,66 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
 - **未実施（この環境では成功扱いにしない）**: 両スクリプトの Windows 実機実行全体
   （`Get-NetAdapter` 等 Windows 固有情報の取得と物理 NIC を用いた実測）。
   手順は `docs/BUILD_GUIDE.md` セクション 9。
+
+## VELO-9: リリース パッケージング & インストーラー設計（ドキュメント + manifest + 静的検証・製品コード変更なし）
+
+既存の Core / Desktop / Service / CLI 成果物を、将来の Windows 11 x64 配布へつなげる
+リリース・インストーラー設計。製品コード（`src/`・`tests/`）の変更はなし。
+物理 NIC 実機受入、WFP ドライバー実装、実 MSI ビルド、サービス登録、署名はいずれも実行していない。
+
+- `docs/RELEASE_AND_INSTALL.md` — 設計文書: 配布構成（framework-dependent、
+  `%ProgramFiles%\VELOCIX` レイアウト、配布対象ファイル一覧）、バージョニング方針
+  （SemVer 2.0.0 + IPC プロトコルバージョン + 設定既定値の manifest ピン止め）、
+  サービス登録設計（サービス名 `MultiLAN` / LocalService / automatic-delayed /
+  復旧 restart / 登録機構は MSI ServiceInstall 予定・暫定 sc.exe）、GUI とサービス
+  の起動順序（ハード依存なし・明示的な unavailable/error 契約）、設定・ログの保存場所
+  （ProgramData/LOCALAPPDATA は予定・現状はファイル書き込みなし）、アンインストールの
+  保持／削除範囲（削除は installRoot のみ・ユーザーデータは保持）、アップグレード/
+  ロールバック（統計リセットの明示・バージョン乖離は ProtocolMismatch で明示的失敗）、
+  セキュリティ不変条件、将来ゲート G1–G4（署名 / 実機サービス登録 / WFP / MSI）。
+- `installer/release-manifest.json` — 機械可読 SSOT（配布対象ファイル一覧・設定の初期値・
+  パス・安全フラグ・ゲート）。**データのみ — 実行されるものではない**。
+- `scripts/verify-release-manifest.ps1` + `scripts/lib/VelocixReleaseManifest.ps1` +
+  `scripts/tests/Test-VelocixReleaseManifest.ps1` — 静的検証（読み取り専用）とその
+  ロジックテスト。`-CheckPublishOutput` は win-x64 framework-dependent で publish し、
+  requiredFiles（Desktop 6 / Service 6 / CLI 5）と runtimeconfig のランタイム宣言を実物検証。
+- CI（`windows-ci.yml`）がロジックテスト + 静的検証 + publish 構成検査を実行
+  （`docs/BUILD_GUIDE.md` セクション 10）。
+
+安全性要件は全て充足し、機械検証可能にしてある: ネットワーク設定変更なし・
+セキュリティ機能（Defender/Firewall/Secure Boot/HVCI）無効化なし・ドライバー導入なし・
+インバウンドポートなし（`safety` フラグ + `uninstall.neverTouch` を CI が強制し、
+反転を検出して失敗する）。サービス登録・管理者権限操作・実機ネットワーク変更は未実行。
+
+独立レビュー（Claude / PR #8 HEAD `43fe576`）はブロッカーなしで合格。minor 指摘
+2 件を反映（2026-12-16・再作業コミット）:
+(1) `safety.consoleModeRequiresElevation` を型チェックから設計既定値 `false` への
+pin へ変更（`true` は権限境界の誤宣言として error。変異テスト追加）。
+(2) manifest `product.version = 0.1.0` ↔ 実アセンブリ既定 `1.0.0` の現状不一致を
+`docs/RELEASE_AND_INSTALL.md` §2.6 に明記（CI は SemVer 構文のみ検証で実アセンブリに
+未束縛 — 同期は G4。「0.1.0」は設計上の意思決定値であり実測宣言ではない）。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- 全 `scripts/*.ps1`（9 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
+- `tests/Test-VelocixReleaseManifest.ps1` → **107 項目すべて合格**
+  （検証ロジックの単体 + `Test-ReleaseManifest` の正常系・変異 35 種 +
+  実リポジトリ統合スモーク。**期待値はすべて合成データ由来** — 実測ではない）。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
+- `scripts/verify-release-manifest.ps1 -CheckPublishOutput` → PASS: 3 コンポーネントを
+  win-x64 framework-dependent で publish し、requiredFiles とランタイム宣言を確認。
+  **publish 成果物の形状検証であり、Windows インストールの成功ではない。**
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・8 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → **141 件すべて合格**
+  （Core 74 + Presentation 41 + Service 26。本変更はスクリプト・ドキュメント・
+  manifest のみで影響なし）。注: この Mac には .NET 11 ランタイムのみ存在するため
+  `DOTNET_ROLL_FORWARD=Major` 付きで実行した（CI は .NET 10 SDK のため無関係）。
+- **未実施（この環境では成功扱いにしない）**: manifest `product.version = 0.1.0` ↔
+  実アセンブリ既定 `1.0.0` の同期（csproj `<Version>` 未設定 — G4、§2.6 の現状不一致）、
+  実 MSI のビルド/インストール/アップグレード/アンインストール（G4 — WiX プロジェクト
+  未存在）、SCM サービス登録・イベントログ・実パイプ ACL 強制（G2）、コード署名（G1）、
+  WFP（G3）、Windows 実機での GUI 実行、検証スクリプトの Windows CI runner 上での
+  実行結果（PR の CI run で確認）。
 
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 

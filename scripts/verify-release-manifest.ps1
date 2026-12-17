@@ -1,0 +1,212 @@
+<#
+.SYNOPSIS
+    VELOCIX — リリースマニフェストの静的検証（読み取り専用・VELO-9）
+
+.DESCRIPTION
+    installer/release-manifest.json（配布構成・設定の初期値・インストール/
+    アンインストール範囲・安全フラグ・将来ゲートの機械可読 SSOT）を、
+    リポジトリの実物と突き合わせて検証する。設計の正本は
+    docs/RELEASE_AND_INSTALL.md。
+
+    検証内容（デフォルト = 静的チェックのみ・リポジトリへ一切の変更なし）:
+      - マニフェストの構造（manifestVersion / product / target / components /
+        service / ipc / configDefaults / paths / uninstall / safety / futureGates）
+      - 配布対象ファイル一覧（components[].requiredFiles が宣言されていること）
+      - 設定の初期値（configDefaults ↔ src/MultiLAN.Service/appsettings.json の
+        双方向深比較。appsettings を変えたらマニフェストの更新が必須になる）
+      - サービス名 / IPC パイプ名・プロトコルバージョン・サイズ上限 ↔
+        コード定数（MultiLANServiceOptions.DefaultServiceName /
+        IpcProtocol.DefaultPipeName 等）の一致
+      - アンインストール時の保持／削除範囲（削除は installRoot/startMenuRoot 配下のみ、
+        保持は programDataRoot/userLocalRoot 配下のみ、neverTouch は必須、
+        絶対パス・".." は禁止）
+      - 安全フラグ（ネットワーク設定変更なし / セキュリティ機能無効化なし /
+        ドライバー導入なし / インバウンドポート開放なし / インストールは昇格必須 /
+        コンソールモードは管理者不要 false に固定）
+      - 将来ゲート（署名 G1 / 実機サービス登録 G2 / WFP G3 / MSI G4）が
+        requiresApproval=true で宣言されていること
+
+    -CheckPublishOutput 指定時のみ追加で実行する（ビルド成果物を書き込むが、
+    ソース・ネットワーク・サービス登録には一切の変更を加えない）:
+      - 各コンポーネントを dotnet publish（-r win-x64 --self-contained false =
+        manifest の target と同じ Windows x64 framework-dependent 形状）で
+        一時ディレクトリへパブリッシュし、requiredFiles が実物に存在することと
+        runtimeconfig.json の frameworks に宣言 runtime が含まれることを確認。
+
+    以下は本スクリプトの成功条件に含めない（実機ゲート。docs/RELEASE_AND_INSTALL.md
+    セクション 8 参照）:
+      - 実 MSI のビルド・インストール・アンインストール（ゲート G4 — 未実装）。
+      - Windows サービスの SCM 登録・開始/停止/復旧・Event Log・パイプ ACL 強制（G2）。
+      - コード署名（G1）・WFP ドライバー（G3）。
+
+.PARAMETER RepoRoot
+    リポジトリ ルート ディレクトリ。既定は本スクリプトの親ディレクトリ（scripts/..）。
+
+.PARAMETER ManifestPath
+    リリースマニフェストのパス。既定は <RepoRoot>/installer/release-manifest.json。
+
+.PARAMETER CheckPublishOutput
+    各コンポーネントを publish して配布ファイル一覧を実物検証する（Windows CI で
+    実行する「パッケージ構成検査」。一時ディレクトリへ成果物を書き込む）。
+
+.PARAMETER PublishOutputRoot
+    publish 成果物の出力ルート。既定はシステム一時目录下の一意ディレクトリ
+    （実行後に削除）。
+
+.EXAMPLE
+    .\scripts\verify-release-manifest.ps1
+    静的チェックのみ（macOS/Linux/Windows どの OS でも可・読み取り専用）。
+
+.EXAMPLE
+    .\scripts\verify-release-manifest.ps1 -CheckPublishOutput
+    静的チェック + publish 成果物のファイル一覧検証（CI: windows-ci.yml）。
+
+.NOTES
+    作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-9)
+    必要環境: PowerShell 5.1 以上（7 推奨）。-CheckPublishOutput には .NET 10 SDK。
+    終了コード: 0 = 全チェック合格 / 1 = error 指摘あり。
+    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+#>
+
+[CmdletBinding()]
+param(
+    [string]$RepoRoot,
+
+    [string]$ManifestPath,
+
+    [switch]$CheckPublishOutput,
+
+    [string]$PublishOutputRoot
+)
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'lib/VelocixReleaseManifest.ps1')
+
+if (-not $RepoRoot) {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+}
+if (-not (Test-Path -LiteralPath $RepoRoot -PathType Container)) {
+    throw "RepoRoot が存在しません: $RepoRoot"
+}
+if (-not $ManifestPath) {
+    $ManifestPath = Join-Path $RepoRoot 'installer/release-manifest.json'
+}
+
+Write-Host '=== VELOCIX リリースマニフェスト検証（読み取り専用）===' -ForegroundColor Cyan
+Write-Host "  RepoRoot: $RepoRoot"
+Write-Host "  Manifest: $ManifestPath"
+
+# ---------------------------------------------------------------------------
+# [1/2] 静的チェック（マニフェスト <-> リポジトリ実物）
+# ---------------------------------------------------------------------------
+$manifest = Read-ReleaseManifestJson -ManifestPath $ManifestPath
+$findings = @(Test-ReleaseManifest -Manifest $manifest -RepoRoot $RepoRoot)
+
+# ---------------------------------------------------------------------------
+# [2/2] （任意）publish 成果物のパッケージ構成検査
+# ---------------------------------------------------------------------------
+$publishFindings = @()
+$publishRootCreated = $false
+if ($CheckPublishOutput) {
+    if (-not $PublishOutputRoot) {
+        $PublishOutputRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('velocix-pkgcheck-' + $PID)
+        $publishRootCreated = $true
+    }
+
+    Write-Host ''
+    Write-Host '--- publish パッケージ構成検査（dotnet publish → requiredFiles 照合）---' -ForegroundColor Cyan
+
+    try {
+        foreach ($component in @($manifest.components)) {
+            $componentId = [string]$component.id
+            if ([string]::IsNullOrWhiteSpace($component.project)) {
+                # project 不在は静的チェック（Test-ReleaseManifest）が error として報告する。
+                continue
+            }
+            $projectPath = Join-Path $RepoRoot ($component.project.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+            $outDir = Join-Path $PublishOutputRoot $componentId
+
+            Write-Host "  [..] publish $componentId (win-x64, framework-dependent) → $outDir"
+            # 配布対象は Windows 11 x64 + framework-dependent（manifest の target）。
+            # RID 指定 publish にすることで .exe エントリポイントを含む Windows 形状の
+            # 成果物を検証する（macOS/Linux 上でも win-x64 向けに publish できる）。
+            dotnet publish $projectPath -c Release -r win-x64 --self-contained false -o $outDir --nologo
+            if ($LASTEXITCODE -ne 0) {
+                $publishFindings += [pscustomobject]@{
+                    Level = 'error'; Check = "publish:$componentId"
+                    Message = "dotnet publish が失敗しました (exit $LASTEXITCODE): $($component.project)"
+                }
+                Write-Host "  [NG] $componentId — publish 失敗" -ForegroundColor Red
+                continue
+            }
+
+            $missing = @(Get-MissingPublishFiles -RequiredFiles @($component.requiredFiles) -OutputDir $outDir)
+            foreach ($m in $missing) {
+                $publishFindings += [pscustomobject]@{
+                    Level = 'error'; Check = "publish:$componentId"
+                    Message = "必須ファイルが publish 成果物に存在しません: $m"
+                }
+            }
+
+            $runtimeConfigPath = Join-Path $outDir ([string]$component.assemblyName + '.runtimeconfig.json')
+            $frameworks = @(Get-RuntimeConfigFrameworks -RuntimeConfigPath $runtimeConfigPath)
+            if ($frameworks.Count -eq 0) {
+                $publishFindings += [pscustomobject]@{
+                    Level = 'error'; Check = "publish:$componentId"
+                    Message = "runtimeconfig.json を検出/パースできません: $runtimeConfigPath"
+                }
+            }
+            elseif (-not ($frameworks | Where-Object { $_ -ieq [string]$component.runtime })) {
+                $publishFindings += [pscustomobject]@{
+                    Level = 'error'; Check = "publish:$componentId"
+                    Message = "runtimeconfig.json の frameworks ($($frameworks -join ', ')) に宣言 runtime '$($component.runtime)' がありません"
+                }
+            }
+
+            if ($missing.Count -eq 0 -and $frameworks.Count -gt 0) {
+                Write-Host "  [OK] $componentId — requiredFiles $($component.requiredFiles.Count) ファイル + runtime '$($component.runtime)'" -ForegroundColor Green
+            }
+            else {
+                Write-Host "  [NG] $componentId — 不足あり（上記指摘参照）" -ForegroundColor Red
+            }
+        }
+    }
+    finally {
+        if ($publishRootCreated -and (Test-Path -LiteralPath $PublishOutputRoot)) {
+            Remove-Item -LiteralPath $PublishOutputRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 結果表示
+# ---------------------------------------------------------------------------
+$allFindings = @($findings) + @($publishFindings)
+$errors = @($allFindings | Where-Object { $_.Level -eq 'error' })
+$warnings = @($allFindings | Where-Object { $_.Level -eq 'warning' })
+
+Write-Host ''
+if ($allFindings.Count -eq 0) {
+    Write-Host '  [OK] 指摘なし' -ForegroundColor Green
+}
+foreach ($f in $allFindings) {
+    if ($f.Level -eq 'error') {
+        Write-Host "  [NG] $($f.Check): $($f.Message)" -ForegroundColor Red
+    }
+    else {
+        Write-Host "  [!!] $($f.Check): $($f.Message)" -ForegroundColor Yellow
+    }
+}
+
+Write-Host ''
+if ($errors.Count -eq 0) {
+    Write-Host ("RESULT: PASS（error 0 / warning {0}）— マニフェストはリポジトリ実物と整合。" -f $warnings.Count) -ForegroundColor Green
+    Write-Host '  注意: これは「マニフェストとリポジトリの静的整合」の合格であり、'
+    Write-Host '  Windows 実機でのインストール成功・サービス登録・署名とは無関係（ゲート G1–G4 参照）。'
+    exit 0
+}
+else {
+    Write-Host ("RESULT: FAIL（error {0} / warning {1}）" -f $errors.Count, $warnings.Count) -ForegroundColor Red
+    exit 1
+}

@@ -1,0 +1,160 @@
+{
+  "$comment": "VELOCIX release / distribution manifest (VELO-9). Machine-readable SSOT for the distribution layout, pinned configuration defaults, install/uninstall paths and safety invariants. Verified statically by scripts/verify-release-manifest.ps1 (local + Windows CI) and unit-tested by scripts/tests/Test-VelocixReleaseManifest.ps1. Design rationale: docs/RELEASE_AND_INSTALL.md. This file is DATA ONLY — nothing in it is executed, and no installer is produced from it yet (MSI packaging is a future gate, G4).",
+  "manifestVersion": 1,
+  "product": {
+    "name": "VELOCIX Network Accelerator",
+    "internalName": "MultiLAN",
+    "version": "0.1.0",
+    "versioningPolicy": "semver-2.0.0"
+  },
+  "target": {
+    "os": "Windows 11 x64",
+    "runtime": ".NET 10",
+    "deployment": "framework-dependent"
+  },
+  "components": [
+    {
+      "id": "MultiLAN.Desktop",
+      "kind": "gui",
+      "project": "src/MultiLAN.Desktop/MultiLAN.Desktop.csproj",
+      "targetFramework": "net10.0-windows",
+      "assemblyName": "MultiLAN.Desktop",
+      "entryPoint": "MultiLAN.Desktop.exe",
+      "runtime": "Microsoft.WindowsDesktop.App",
+      "osSupport": "windows-only",
+      "requiredFiles": [
+        "MultiLAN.Desktop.exe",
+        "MultiLAN.Desktop.dll",
+        "MultiLAN.Core.dll",
+        "MultiLAN.Presentation.dll",
+        "MultiLAN.Desktop.deps.json",
+        "MultiLAN.Desktop.runtimeconfig.json"
+      ]
+    },
+    {
+      "id": "MultiLAN.Service",
+      "kind": "service",
+      "project": "src/MultiLAN.Service/MultiLAN.Service.csproj",
+      "targetFramework": "net10.0",
+      "assemblyName": "MultiLAN.Service",
+      "entryPoint": "MultiLAN.Service.exe",
+      "runtime": "Microsoft.NETCore.App",
+      "osSupport": "windows-service-or-console",
+      "configFile": "appsettings.json",
+      "requiredFiles": [
+        "MultiLAN.Service.exe",
+        "MultiLAN.Service.dll",
+        "MultiLAN.Core.dll",
+        "appsettings.json",
+        "MultiLAN.Service.deps.json",
+        "MultiLAN.Service.runtimeconfig.json"
+      ]
+    },
+    {
+      "id": "multilan",
+      "kind": "cli",
+      "project": "src/MultiLAN.Cli/MultiLAN.Cli.csproj",
+      "targetFramework": "net10.0",
+      "assemblyName": "multilan",
+      "entryPoint": "multilan.exe",
+      "runtime": "Microsoft.NETCore.App",
+      "osSupport": "cross-platform",
+      "requiredFiles": [
+        "multilan.exe",
+        "multilan.dll",
+        "MultiLAN.Core.dll",
+        "multilan.deps.json",
+        "multilan.runtimeconfig.json"
+      ]
+    }
+  ],
+  "service": {
+    "serviceName": "MultiLAN",
+    "displayName": "VELOCIX Network Accelerator Service",
+    "startMode": "automatic-delayed",
+    "runUnder": "LocalService",
+    "recoveryOnFailure": "restart",
+    "registration": "planned: WiX MSI ServiceInstall/ServiceControl (gate G4); interim manual procedure: sc.exe (docs/BUILD_GUIDE.md section 7.2)",
+    "verifiedOnRealMachine": false
+  },
+  "ipc": {
+    "pipeName": "MultiLAN.Ipc.v1",
+    "protocolVersion": 1,
+    "maxRequestBytes": 65536,
+    "maxResponseBytes": 1048576
+  },
+  "configDefaults": {
+    "source": "src/MultiLAN.Service/appsettings.json",
+    "section": "MultiLANService",
+    "values": {
+      "MaxRequestBytes": 65536,
+      "MaxResponseBytes": 1048576,
+      "MaxConcurrentConnections": 8,
+      "ConnectionIdleTimeout": "00:05:00",
+      "NicRefreshInterval": "00:00:30",
+      "AcceptLoopRetryDelay": "00:00:00.500",
+      "MaxAcceptLoopRetries": 5
+    }
+  },
+  "paths": {
+    "installRoot": "%ProgramFiles%\\VELOCIX",
+    "programDataRoot": "%ProgramData%\\VELOCIX",
+    "userLocalRoot": "%LOCALAPPDATA%\\VELOCIX",
+    "startMenuRoot": "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"
+  },
+  "uninstall": {
+    "remove": [
+      "%ProgramFiles%\\VELOCIX",
+      "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\VELOCIX"
+    ],
+    "keep": [
+      "%ProgramData%\\VELOCIX",
+      "%LOCALAPPDATA%\\VELOCIX"
+    ],
+    "keepPolicy": "User data (future machine-wide config/logs under ProgramData, per-user GUI settings under LOCALAPPDATA) survives uninstall by default so a reinstall keeps settings. An explicit opt-in purge is a future MSI option (gate G4) and is NOT implemented. Uninstall never deletes anything outside the declared roots.",
+    "neverTouch": [
+      "Windows network configuration (routes, DNS, IP settings, adapters, firewall rules)",
+      "Tailscale / VPN state and configuration",
+      "Windows security features (Defender, Firewall, Secure Boot, memory integrity / HVCI)",
+      "Any file outside the declared paths roots above"
+    ]
+  },
+  "safety": {
+    "changesNetworkConfiguration": false,
+    "disablesSecurityFeatures": false,
+    "installsDrivers": false,
+    "opensInboundPorts": false,
+    "installRequiresElevation": true,
+    "consoleModeRequiresElevation": false
+  },
+  "futureGates": [
+    {
+      "id": "G1",
+      "name": "code-signing",
+      "description": "Authenticode signing of every shipped binary and the future MSI (certificate procurement + CI signing pipeline; SmartScreen reputation). Requires explicit approval; not performed by this design task.",
+      "status": "not-started",
+      "requiresApproval": true
+    },
+    {
+      "id": "G2",
+      "name": "service-registration-real-machine",
+      "description": "Windows 11 real-machine verification: service registration / start / stop / recovery, Event Log source registration, named-pipe ACL enforcement, GUI<->service live connection. Requires elevation. Procedure: docs/BUILD_GUIDE.md section 7; NOT executed by this task or by CI.",
+      "status": "not-started",
+      "requiresApproval": true
+    },
+    {
+      "id": "G3",
+      "name": "wfp-driver-phase5",
+      "description": "Phase 5 WFP traffic redirection: kernel driver + driver signing (WHQL / attestation) + HVCI/memory-integrity compatibility. Only after the M1 physical-NIC bandwidth gate; explicit approval required. No driver ships in any package defined by this manifest.",
+      "status": "blocked-by-m1-gate",
+      "requiresApproval": true
+    },
+    {
+      "id": "G4",
+      "name": "msi-packaging",
+      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, upgrade/rollback), release publish pipeline, and signed installer. Consumes this manifest as the distribution SSOT; the manifest verifier then checks the built package layout against requiredFiles.",
+      "status": "not-started",
+      "requiresApproval": true
+    }
+  ]
+}
