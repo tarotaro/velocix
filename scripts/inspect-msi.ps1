@@ -66,8 +66,9 @@ if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (-not $ManifestPath) { $ManifestPath = Join-Path $RepoRoot 'installer/release-manifest.json' }
 
 # MSI の読み取りは Windows Installer COM に依存する（Windows 専用）。
-$isWindows = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
-if (-not $isWindows) {
+# NOTE: $IsWindows は PowerShell の自動変数（読み取り専用）なので別名を使う。
+$runningOnWindows = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
+if (-not $runningOnWindows) {
     Write-Host 'inspect-msi: Windows 以外では MSI データベースを開けません（検査不能）。' -ForegroundColor Yellow
     Write-Host '  この検査は Windows CI（windows-ci.yml）で実行される。'
     exit 2
