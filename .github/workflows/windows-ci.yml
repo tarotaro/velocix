@@ -62,6 +62,16 @@ jobs:
         shell: pwsh
         run: ./scripts/build.ps1 -Configuration Release
 
+      # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
+      #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
+      #   読み取り専用・ネットワーク/プロセス起動なし）。
+      # 注意: これは「解析ロジック」の検証であり、Windows 実機での長時間運転・
+      #       SCM 再起動・物理 NIC フラップ・Tailscale 併存の検証ではない
+      #       （実機ゲートは docs/BUILD_GUIDE.md セクション 11.3 の B1〜B8）。
+      - name: Long-run observation logic tests (scripts/tests/Test-VelocixLongRun.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixLongRun.ps1
+
       # VELO-9: リリースマニフェスト検証（docs/RELEASE_AND_INSTALL.md セクション 9）。
       #   1. 検証ロジックの単体テスト（合成データ・実リポジトリ統合スモーク）。
       #   2. マニフェスト ↔ リポジトリ実物の静的整合（読み取り専用）。

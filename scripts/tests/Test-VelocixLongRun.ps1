@@ -1,0 +1,684 @@
+<#
+.SYNOPSIS
+    VELOCIX — lib/VelocixLongRun.ps1 のロジック検証（クロスプラットフォーム・VELO-16）
+
+.DESCRIPTION
+    scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する
+    テストハーネス。Windows 固有情報・ネットワーク・プロセス起動を
+    一切使わないため macOS / Linux / Windows の pwsh 7（5.1 想定）で
+    実行でき、CI に組み込める。
+
+    検証対象:
+      - ConvertFrom-LongRunSample       : JSONL サンプルの検証・正規化 + 異常系
+      - Get-LongRunEvents               : 状態遷移 / uptime・stats リセット /
+                                          IPC gap / 健康状態 / プロセス生死 /
+                                          時刻逆行の検出と重複なし記録
+      - Get-LongRunSummary              : 可用性・継続性・メモリ傾向・集計
+      - Get-LongRunThroughputIntervals  : インターバル算出と無効行の監査可能性
+      - Get-LongRunIntervalStats        : 有効行のみの統計
+      - Get-LongRunVerdict              : PASS/FAIL 条件と注記
+      - Measure-ServiceLogEvidence      : ログ パターン集計
+
+    注意（誠実な報告）:
+      このテストは「解析ロジック」を検証するもので、実サービス の長時間
+      運転・Windows 実機での名前パイプ ACL・SCM 再起動・物理 NIC 挙動を
+      検証するものではない。それらは docs/BUILD_GUIDE.md セクション 11 の
+      実機ゲート手順（Windows 11 実機で実施）が正本。
+      期待値はすべて合成データ由来（実測値ではない）。
+
+.EXAMPLE
+    pwsh -File scripts/tests/Test-VelocixLongRun.ps1
+    pwsh -File scripts/tests/Test-VelocixLongRun.ps1 -Verbose
+
+.NOTES
+    作成: Qwen4-mac (Multica) / 2026-12-17 (VELO-16)
+    実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
+    終了コード: 0 = 全パス / 1 = 失敗あり。
+#>
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot '../lib/VelocixLongRun.ps1')
+
+$script:Pass = 0
+$script:Fail = 0
+
+function Assert-True {
+    param([bool]$Condition, [string]$Name)
+    if ($Condition) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Name)
+    $eq = ($null -eq $Expected -and $null -eq $Actual) -or ($null -ne $Expected -and $null -ne $Actual -and $Expected -eq $Actual)
+    if ($eq) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (期待: '$Expected' / 実際: '$Actual')" -ForegroundColor Red
+    }
+}
+
+function Assert-Throws {
+    param([scriptblock]$Block, [string]$Name)
+    try {
+        & $Block | Out-Null
+        $script:Fail++
+        Write-Host "FAIL: $Name (例外が投げられませんでした)" -ForegroundColor Red
+    }
+    catch {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 合成サンプル生成ヘルパー（テスト内专用 — lib には持たせない）
+# ---------------------------------------------------------------------------
+
+function New-SyntheticSampleJson {
+    <#
+    observe-longrun.ps1 が書く JSONL 行と同じ形状を作る（テストは lib の
+    パース → 解析経路を通すため JSON 文字列から始める）。
+    #>
+    param(
+        [string]$TimestampUtc = '2026-12-17T00:00:00.000Z',
+        [bool]$IpcOk = $true,
+        [string]$IpcError = $null,
+        [string]$State = 'Running',
+        [long]$UptimeSeconds = 100,
+        [long]$TotalBytesSent = 0,
+        [long]$TotalBytesReceived = 0,
+        [AllowNull()]$HealthState = $null,
+        [string]$HealthReason = '',
+        [string[]]$NicNames = @('Ethernet', 'Ethernet 2'),
+        [AllowNull()]$WorkingSetMB = $null,
+        [AllowNull()]$ProcessAlive = $null,
+        [int]$Seq = 0
+    )
+
+    $status = $null
+    $statistics = $null
+    $nics = $null
+    if ($IpcOk) {
+        $status = [PSCustomObject]@{
+            state              = $State
+            version            = '1.0.0.0'
+            uptimeSeconds      = $UptimeSeconds
+            accelerationActive = $false
+            candidateNicCount  = @($NicNames).Count
+            detail             = $null
+        }
+        $statistics = [PSCustomObject]@{
+            generatedAtUtc     = $TimestampUtc
+            strategy           = 'LeastConnections'
+            totalConnections   = 0
+            pending            = 0
+            established        = 0
+            closed             = 0
+            failed             = 0
+            cancelled          = 0
+            totalBytesSent     = $TotalBytesSent
+            totalBytesReceived = $TotalBytesReceived
+        }
+        $nics = @($NicNames | ForEach-Object {
+                [PSCustomObject]@{
+                    name         = $_
+                    isCandidate  = $true
+                    healthState  = $HealthState
+                    healthReason = $HealthReason
+                }
+            })
+    }
+
+    $process = $null
+    if ($null -ne $WorkingSetMB -or $null -ne $ProcessAlive) {
+        $process = [PSCustomObject]@{ pid = 4242; workingSetMB = $WorkingSetMB }
+    }
+
+    return ([PSCustomObject]@{
+            seq          = $Seq
+            timestampUtc = $TimestampUtc
+            ipcOk        = $IpcOk
+            ipcError     = $IpcError
+            processAlive = $ProcessAlive
+            status       = $status
+            statistics   = $statistics
+            nics         = $nics
+            process      = $process
+        } | ConvertTo-Json -Compress -Depth 6)
+}
+
+function Convert-Samples {
+    param([string[]]$JsonLines)
+    $out = @()
+    foreach ($line in $JsonLines) { $out += ,(ConvertFrom-LongRunSample -Json $line) }
+    return $out
+}
+
+Write-Host '=== lib/VelocixLongRun.ps1 ロジック検証（合成データ）===' -ForegroundColor Cyan
+
+# ---------------------------------------------------------------------------
+# ConvertFrom-LongRunSample
+# ---------------------------------------------------------------------------
+
+$json = New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 42 -TotalBytesSent 12345
+$s = ConvertFrom-LongRunSample -Json $json
+Assert-Equal 'Running' $s.State 'サンプル: state 正規化'
+Assert-Equal 42 ([long]$s.UptimeSeconds) 'サンプル: uptimeSeconds 正規化'
+Assert-Equal 12345 ([long]$s.TotalBytesSent) 'サンプル: totalBytesSent 正規化'
+Assert-Equal ([DateTime]::Parse('2026-12-17T00:00:00Z', $null, [Globalization.DateTimeStyles]::AdjustToUniversal)) $s.TimestampUtc 'サンプル: timestampUtc は UTC DateTime'
+Assert-Equal 'UTC' $s.TimestampUtc.Kind 'サンプル: TimestampUtc の Kind=Utc'
+Assert-Equal 2 $s.Nics.Count 'サンプル: nics 件数'
+Assert-Equal $true $s.IpcOk 'サンプル: ipcOk'
+
+# オフセット付きタイムスタンプは UTC に正規化される
+$json = New-SyntheticSampleJson -TimestampUtc '2026-12-17T09:00:00.000+09:00'
+$s = ConvertFrom-LongRunSample -Json $json
+Assert-Equal '2026-12-17T00:00:00.000Z' (Format-LongRunUtc $s.TimestampUtc) 'サンプル: +09:00 オフセット → UTC 正規化'
+
+# IPC 失敗行（status/statistics なし）は正常にパースできる
+$json = New-SyntheticSampleJson -IpcOk $false -IpcError 'connect timeout'
+$s = ConvertFrom-LongRunSample -Json $json
+Assert-Equal $false $s.IpcOk 'サンプル: ipcOk=false 行'
+Assert-Equal 'connect timeout' $s.IpcError 'サンプル: ipcError 保持'
+Assert-Equal $null $s.State 'サンプル: ipcOk=false では state なし'
+Assert-Equal 0 $s.Nics.Count 'サンプル: ipcOk=false では nics 空'
+
+# プロセス情報の正規化
+$json = New-SyntheticSampleJson -WorkingSetMB 88.5 -ProcessAlive $true
+$s = ConvertFrom-LongRunSample -Json $json
+Assert-Equal $true $s.ProcessAlive 'サンプル: processAlive'
+Assert-Equal 88.5 ([double]$s.WorkingSetMB) 'サンプル: workingSetMB'
+
+# healthState の透過
+$json = New-SyntheticSampleJson -HealthState 'Stopped' -HealthReason 'link down'
+$s = ConvertFrom-LongRunSample -Json $json
+Assert-Equal 'Stopped' $s.Nics[0].HealthState 'サンプル: healthState 透過'
+Assert-Equal 'link down' $s.Nics[0].HealthReason 'サンプル: healthReason 透過'
+
+# 異常系
+Assert-Throws { ConvertFrom-LongRunSample -Json '' } 'サンプル: 空文字は例外'
+Assert-Throws { ConvertFrom-LongRunSample -Json 'not json' } 'サンプル: 不正 JSON は例外'
+Assert-Throws { ConvertFrom-LongRunSample -Json '{"ipcOk":true}' } 'サンプル: timestampUtc 欠如は例外'
+Assert-Throws { ConvertFrom-LongRunSample -Json '{"timestampUtc":"not-a-date","ipcOk":false}' } 'サンプル: 不正な時刻は例外'
+Assert-Throws { ConvertFrom-LongRunSample -Json '{"timestampUtc":"2026-12-17T00:00:00.000Z","ipcOk":true}' } 'サンプル: ipcOk=true + status 欠如は例外'
+Assert-Throws {
+    ConvertFrom-LongRunSample -Json '{"timestampUtc":"2026-12-17T00:00:00.000Z","ipcOk":true,"status":{"state":"Running","uptimeSeconds":1},"statistics":{}}'
+} 'サンプル: statistics.totalBytesSent 欠如は例外'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: 正常系はイベント 0 件
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -Seq 3)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 0 $events.Count 'イベント: 正常サンプル列では 0 件'
+
+$events = @(Get-LongRunEvents -Samples @())
+Assert-Equal 0 $events.Count 'イベント: 空サンプル列 → 0 件'
+
+$events = @(Get-LongRunEvents -Samples (Convert-Samples @((New-SyntheticSampleJson -Seq 1))))
+Assert-Equal 0 $events.Count 'イベント: サンプル 1 件では 0 件'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: サービス状態遷移
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -State 'Running' -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -State 'Error' -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 1 $events.Count 'イベント: 状態遷移は 1 件'
+Assert-Equal 'service-state-change' $events[0].Type 'イベント: 種別 service-state-change'
+Assert-Equal 'Error' $events[0].Severity 'イベント: Error 遷移は Severity=Error'
+Assert-Equal 'Running' $events[0].From 'イベント: From=Running'
+Assert-Equal 'Error' $events[0].To 'イベント: To=Error'
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -State 'Running' -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -State 'Stopped' -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 'Warning' $events[0].Severity 'イベント: Stopped は既定で Warning'
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines) -ExpectRestart)
+Assert-Equal 'Info' $events[0].Severity 'イベント: ExpectRestart 時は Stopped が Info'
+
+# 連続する 2 回の変化 → ちょうど 2 件（重複計上されない）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -State 'Running' -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -State 'Stopping' -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -State 'Stopped' -Seq 3)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines) -ExpectRestart)
+Assert-Equal 2 $events.Count 'イベント: 2 回の変化はちょうど 2 件（重複なし）'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: uptime / stats リセット
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 100 -TotalBytesSent 5000 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 5 -TotalBytesSent 0 -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$uptimeEvents = @($events | Where-Object { $_.Type -eq 'uptime-reset' })
+$statsEvents = @($events | Where-Object { $_.Type -eq 'stats-reset' })
+Assert-Equal 1 $uptimeEvents.Count 'イベント: uptime 減少 → uptime-reset 1 件'
+Assert-Equal 'Warning' $uptimeEvents[0].Severity 'イベント: uptime-reset は既定で Warning'
+Assert-Equal 1 $statsEvents.Count 'イベント: 統計減少 → stats-reset 1 件'
+Assert-Equal $true $statsEvents[0].Explained 'イベント: 再起動を伴う stats-reset は Explained=true'
+Assert-Equal 'Info' $statsEvents[0].Severity 'イベント: 説明あり stats-reset は Info'
+
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines) -ExpectRestart)
+$uptimeEvents = @($events | Where-Object { $_.Type -eq 'uptime-reset' })
+Assert-Equal 'Info' $uptimeEvents[0].Severity 'イベント: ExpectRestart 時の uptime-reset は Info'
+
+# 再起動を伴わない stats リセット（エンジン再構築の兆候）→ Warning + Explained=false
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 100 -TotalBytesSent 5000 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 110 -TotalBytesSent 0 -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$statsEvents = @($events | Where-Object { $_.Type -eq 'stats-reset' })
+Assert-Equal 1 $statsEvents.Count 'イベント: 再起動なしの統計減少 → stats-reset 1 件'
+Assert-Equal $false $statsEvents[0].Explained 'イベント: 説明なし stats-reset は Explained=false'
+Assert-Equal 'Warning' $statsEvents[0].Severity 'イベント: 説明なし stats-reset は Warning'
+
+# 統計の増加はイベントにならない
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 100 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -TotalBytesSent 200 -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 0 $events.Count 'イベント: 統計増加では 0 件'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: IPC gap
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'timeout' -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -IpcOk $false -IpcError 'timeout' -Seq 3),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:30.000Z' -IpcOk $false -IpcError 'timeout' -Seq 4),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:40.000Z' -UptimeSeconds 50 -Seq 5)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$gaps = @($events | Where-Object { $_.Type -eq 'ipc-gap' })
+Assert-Equal 1 $gaps.Count 'イベント: 連続 3 失敗 → ipc-gap 1 件（集約）'
+Assert-Equal 3 ([int]$gaps[0].Count) 'イベント: gap の Count=3'
+Assert-Equal 30 ([double]$gaps[0].DurationSec) 'イベント: gap の DurationSec=30（初回失敗 00:10 → 復旧確認 00:40）'
+
+# 実行終了時点で進行中の gap も記録される
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'timeout' -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$gaps = @($events | Where-Object { $_.Type -eq 'ipc-gap' })
+Assert-Equal 1 $gaps.Count 'イベント: 終端の進行中 gap も 1 件記録'
+
+# gap を挟んでも状態/統計の誤イベントが出ない（前後の正常サンプル間で比較）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 100 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'timeout' -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -TotalBytesSent 300 -Seq 3)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$nonGap = @($events | Where-Object { $_.Type -ne 'ipc-gap' })
+Assert-Equal 0 $nonGap.Count 'イベント: gap 前後の増加では状態/統計イベント 0 件'
+Assert-Equal 1 $events.Count 'イベント: gap のみ 1 件'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: NIC 健康状態とインベントリ増減
+# ---------------------------------------------------------------------------
+
+# 単一 NIC の健康状態遷移（2 回変化 → 2 件。NIC 名は一意）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -HealthState 'Available' -NicNames @('Ethernet') -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -HealthState 'Stopped' -HealthReason 'link down' -NicNames @('Ethernet') -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -HealthState 'Available' -HealthReason 'probe ok' -NicNames @('Ethernet') -Seq 3)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$health = @($events | Where-Object { $_.Type -eq 'health-change' })
+Assert-Equal 2 $health.Count 'イベント: 健康状態の 2 回変化 → 2 件'
+Assert-Equal 'Available' $health[0].From 'イベント: health-change From'
+Assert-Equal 'Stopped' $health[0].To 'イベント: health-change To'
+Assert-Equal 'Ethernet' $health[0].Nic 'イベント: health-change の NIC 名'
+
+# 複数 NIC は NIC ごとに独立して遷移を検出する（2 NIC × 2 遷移 = 4 件）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -HealthState 'Available' -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -HealthState 'Stopped' -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 2 @($events | Where-Object { $_.Type -eq 'health-change' }).Count 'イベント: 2 NIC の同時遷移 → NIC ごとに 1 件ずつ（計 2 件）'
+
+# 同じ健康状態の繰り返しではイベントにならない
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -HealthState 'Available' -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -HealthState 'Available' -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 0 $events.Count 'イベント: 健康状態の変化なしでは 0 件'
+
+# インベントリ増減（先頭サンプルの cold start では added を出さない）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -NicNames @('Ethernet') -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -NicNames @('Ethernet', 'USB LAN') -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -NicNames @('Ethernet') -Seq 3)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$added = @($events | Where-Object { $_.Type -eq 'nic-added' })
+$removed = @($events | Where-Object { $_.Type -eq 'nic-removed' })
+Assert-Equal 1 $added.Count 'イベント: NIC 追加 → nic-added 1 件'
+Assert-Equal 1 $removed.Count 'イベント: NIC 削除 → nic-removed 1 件'
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -NicNames @('Ethernet', 'USB LAN') -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -NicNames @('Ethernet') -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 0 @($events | Where-Object { $_.Type -eq 'nic-added' }).Count 'イベント: 先頭サンプルの NIC は added にならない（cold start）'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: プロセス生死と時刻逆行
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -ProcessAlive $true -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'gone' -ProcessAlive $false -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -IpcOk $false -IpcError 'gone' -ProcessAlive $false -Seq 3),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:30.000Z' -UptimeSeconds 5 -ProcessAlive $true -Seq 4)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 1 @($events | Where-Object { $_.Type -eq 'process-gone' }).Count 'イベント: process-gone 1 件'
+Assert-Equal 1 @($events | Where-Object { $_.Type -eq 'process-back' }).Count 'イベント: process-back 1 件'
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 10 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -Seq 2)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+Assert-Equal 1 @($events | Where-Object { $_.Type -eq 'timestamp-regression' }).Count 'イベント: 時刻逆行 → 1 件'
+Assert-Equal 'Error' @($events | Where-Object { $_.Type -eq 'timestamp-regression' })[0].Severity 'イベント: 時刻逆行は Severity=Error'
+
+# イベントの形状が全種別で一致（Export-Csv の列安定）
+$expectedProps = @('Index', 'TimestampUtc', 'Type', 'Severity', 'Detail', 'From', 'To', 'Nic', 'DurationSec', 'Count', 'Explained')
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -HealthState 'Available' -ProcessAlive $true -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 5 -HealthState 'Stopped' -ProcessAlive $false -TotalBytesSent 0 -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -IpcOk $false -IpcError 'x' -ProcessAlive $false -Seq 3),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:30.000Z' -UptimeSeconds 60 -HealthState 'Available' -ProcessAlive $true -TotalBytesSent 10 -Seq 4)
+)
+$events = @(Get-LongRunEvents -Samples (Convert-Samples $lines))
+$shapeOk = $true
+foreach ($e in $events) {
+    $names = @($e.PSObject.Properties | ForEach-Object { $_.Name })
+    if (@(Compare-Object $expectedProps $names -SyncWindow 0).Count -gt 0) { $shapeOk = $false }
+}
+Assert-True $shapeOk 'イベント: 全イベントが共通形状（11 プロパティ）'
+Assert-True ($events.Count -gt 3) 'イベント: 複合シナリオで複数種別が検出される'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunSummary
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 1000 -WorkingSetMB 100 -ProcessAlive $true -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'x' -WorkingSetMB 101 -ProcessAlive $true -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -TotalBytesSent 2000 -WorkingSetMB 102 -ProcessAlive $true -Seq 3),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:30.000Z' -UptimeSeconds 40 -TotalBytesSent 3000 -WorkingSetMB 202 -ProcessAlive $true -HealthState 'Available' -Seq 4)
+)
+$sampleList = Convert-Samples $lines
+$events = @(Get-LongRunEvents -Samples $sampleList)
+$sum = Get-LongRunSummary -Samples $sampleList -Events $events
+Assert-Equal 4 $sum.SampleCount 'サマリー: SampleCount'
+Assert-Equal 3 $sum.OkSampleCount 'サマリー: OkSampleCount'
+Assert-Equal 1 $sum.FailedSampleCount 'サマリー: FailedSampleCount'
+Assert-Equal 75 $sum.AvailabilityPercent 'サマリー: 可用性 75 %'
+Assert-Equal 30 $sum.ObservedDurationSec 'サマリー: 観測時間 30 s'
+Assert-Equal 1 $sum.IpcGapCount 'サマリー: gap 1 件'
+Assert-Equal 10 $sum.LongestGapSec 'サマリー: 最長 gap 10 s'
+Assert-Equal 2000 ([long]$sum.TotalBytesSentDelta) 'サマリー: 統計デルタ（連続）'
+Assert-Equal $true $sum.StatsContinuityOk 'サマリー: 統計連続'
+Assert-Equal 100 ([double]$sum.MemoryWorkingSetFirstMB) 'サマリー: メモリ開始値'
+Assert-Equal 202 ([double]$sum.MemoryWorkingSetLastMB) 'サマリー: メモリ終了値'
+# (202-100) MB / (30/3600) h = 12240 MB/h
+Assert-Equal 12240 ([double]$sum.MemoryGrowthMBPerHour) 'サマリー: メモリ増加 MB/h'
+Assert-Equal 'Available' $sum.FinalHealth[0].HealthState 'サマリー: 最終健康状態'
+Assert-True ($sum.EventCounts.PSObject.Properties.Name -contains 'ipc-gap') 'サマリー: EventCounts に全既知種別'
+Assert-Equal 0 ([int]$sum.EventCounts.'uptime-reset') 'サマリー: EventCounts のゼロ種別'
+
+# リセットがあるときは TotalBytesSentDelta = null（二重計上防止）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 5000 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -TotalBytesSent 100 -Seq 2)
+)
+$sampleList = Convert-Samples $lines
+$events = @(Get-LongRunEvents -Samples $sampleList)
+$sum = Get-LongRunSummary -Samples $sampleList -Events $events
+Assert-Equal $null $sum.TotalBytesSentDelta 'サマリー: リセットありではデルタ null'
+Assert-Equal $false $sum.StatsContinuityOk 'サマリー: StatsContinuityOk=false'
+Assert-Equal 1 $sum.StatsResetCount 'サマリー: StatsResetCount'
+Assert-Equal 1 $sum.StatsResetUnexplainedCount 'サマリー: StatsResetUnexplainedCount'
+
+# 空サンプル列は安全
+$sum = Get-LongRunSummary -Samples @() -Events @()
+Assert-Equal 0 $sum.SampleCount 'サマリー: 空列でも SampleCount=0'
+Assert-Equal 0 $sum.AvailabilityPercent 'サマリー: 空列でも可用性 0'
+Assert-Equal $null $sum.TotalBytesSentDelta 'サマリー: 空列ではデルタ null'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunThroughputIntervals / Get-LongRunIntervalStats
+# ---------------------------------------------------------------------------
+
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 0 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -TotalBytesSent 83886080 -Seq 2)  # 80 MiB / 10 s
+)
+$sampleList = Convert-Samples $lines
+$intervals = @(Get-LongRunThroughputIntervals -Samples $sampleList)
+Assert-Equal 1 $intervals.Count 'インターバル: 2 サンプル → 1 行'
+Assert-Equal $true $intervals[0].Valid 'インターバル: 正常行は Valid'
+$expectedGbps = [math]::Round(83886080 * 8 / 10 / 1e9, 3)
+Assert-Equal $expectedGbps ([double]$intervals[0].Gbps) 'インターバル: Gbps = Bytes x 8 / s / 1e9'
+
+# リセット行は Valid=false で残る（静かに除外しない）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 5000 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -TotalBytesSent 100 -Seq 2)
+)
+$intervals = @(Get-LongRunThroughputIntervals -Samples (Convert-Samples $lines))
+Assert-Equal 1 $intervals.Count 'インターバル: リセットでも行は残る'
+Assert-Equal $false $intervals[0].Valid 'インターバル: リセット行は Valid=false'
+Assert-True ($intervals[0].Note -like '*stats-reset*') 'インターバル: リセット行は Note に理由'
+
+# gap を挟む行は Valid=false
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 0 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'x' -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -TotalBytesSent 83886080 -Seq 3)
+)
+$intervals = @(Get-LongRunThroughputIntervals -Samples (Convert-Samples $lines))
+Assert-Equal 1 $intervals.Count 'インターバル: gap しても 1 行'
+Assert-Equal $false $intervals[0].Valid 'インターバル: gap 行は Valid=false'
+
+# 行数 = IPC 成功ペア数（重複なし）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 0 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -TotalBytesSent 1000 -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -TotalBytesSent 2000 -Seq 3),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:30.000Z' -IpcOk $false -IpcError 'x' -Seq 4),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:40.000Z' -UptimeSeconds 50 -TotalBytesSent 3000 -Seq 5)
+)
+$intervals = @(Get-LongRunThroughputIntervals -Samples (Convert-Samples $lines))
+Assert-Equal 3 $intervals.Count 'インターバル: 成功 4 サンプル + 失敗 1 → 3 行（ペア数と一致）'
+
+$stats = Get-LongRunIntervalStats -Intervals $intervals
+Assert-Equal 3 $stats.IntervalCount 'インターバル統計: IntervalCount'
+Assert-Equal 2 $stats.ValidCount 'インターバル統計: ValidCount（gap 行除外）'
+Assert-Equal 1 $stats.ExcludedCount 'インターバル統計: ExcludedCount'
+$stats = Get-LongRunIntervalStats -Intervals @()
+Assert-Equal $null $stats.MeanGbps 'インターバル統計: 空列では null'
+
+# ---------------------------------------------------------------------------
+# Get-LongRunVerdict
+# ---------------------------------------------------------------------------
+
+function New-CleanSummary {
+    $lines = @(
+        (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -Seq 1),
+        (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -Seq 2),
+        (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 30 -Seq 3)
+    )
+    $sampleList = Convert-Samples $lines
+    $events = @(Get-LongRunEvents -Samples $sampleList)
+    return (Get-LongRunSummary -Samples $sampleList -Events $events)
+}
+
+$v = Get-LongRunVerdict -Summary (New-CleanSummary)
+Assert-Equal 'PASS' $v.Verdict '判定: クリーンな観測 → PASS'
+Assert-True (($v.Notes -join ' ') -like '*長時間安定性*') '判定: 注記にスコープ限定（長時間安定性の証明ではない）'
+
+# 成功サンプル 0 件 → FAIL
+$sum = Get-LongRunSummary -Samples @() -Events @()
+$v = Get-LongRunVerdict -Summary $sum
+Assert-Equal 'FAIL' $v.Verdict '判定: サンプル 0 件 → FAIL'
+
+# 可用性不足 → FAIL
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -IpcOk $false -IpcError 'x' -Seq 2),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -IpcOk $false -IpcError 'x' -Seq 3),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:30.000Z' -IpcOk $false -IpcError 'x' -Seq 4)
+)
+$sampleList = Convert-Samples $lines
+$sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samples $sampleList)
+$v = Get-LongRunVerdict -Summary $sum -MinAvailabilityPercent 99
+Assert-Equal 'FAIL' $v.Verdict '判定: 可用性 25 % < 99 % → FAIL'
+
+# Error 状態 → FAIL
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -State 'Running' -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -State 'Error' -Seq 2)
+)
+$sampleList = Convert-Samples $lines
+$sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samples $sampleList)
+$v = Get-LongRunVerdict -Summary $sum
+Assert-Equal 'FAIL' $v.Verdict '判定: Error 状態の観測 → FAIL'
+
+# 予期しない再起動 → FAIL / ExpectRestart なら PASS
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 100 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 5 -Seq 2)
+)
+$sampleList = Convert-Samples $lines
+$sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samples $sampleList)
+$v = Get-LongRunVerdict -Summary $sum
+Assert-Equal 'FAIL' $v.Verdict '判定: 予期しない再起動 → FAIL'
+$v = Get-LongRunVerdict -Summary $sum -ExpectRestart
+Assert-Equal 'PASS' $v.Verdict '判定: ExpectRestart 時の再起動 → PASS'
+Assert-True (($v.Notes -join ' ') -like '*予期イベント*') '判定: ExpectRestart の注記'
+
+# 時刻逆行 → FAIL
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:20.000Z' -UptimeSeconds 10 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -Seq 2)
+)
+$sampleList = Convert-Samples $lines
+$sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samples $sampleList)
+$v = Get-LongRunVerdict -Summary $sum
+Assert-Equal 'FAIL' $v.Verdict '判定: 時刻逆行 → FAIL'
+
+# パースエラー → FAIL
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -ParseErrors @('bad line 3')
+Assert-Equal 'FAIL' $v.Verdict '判定: パースエラー → FAIL'
+
+# managed 終了コード → FAIL / 0 なら PASS
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -ManagedMode $true -ManagedExitCode 1
+Assert-Equal 'FAIL' $v.Verdict '判定: managed 終了コード 1 → FAIL'
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -ManagedMode $true -ManagedExitCode 0
+Assert-Equal 'PASS' $v.Verdict '判定: managed 終了コード 0 → PASS'
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -ManagedMode $false -ManagedExitCode 1
+Assert-Equal 'PASS' $v.Verdict '判定: attach モードでは終了コードチェックなし'
+
+# メモリ増加は注記のみ（FAIL にしない）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -WorkingSetMB 100 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:01:40.000Z' -UptimeSeconds 110 -WorkingSetMB 600 -Seq 2)
+)
+$sampleList = Convert-Samples $lines
+$sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samples $sampleList)
+$v = Get-LongRunVerdict -Summary $sum -MaxMemoryGrowthMBPerHour 50
+Assert-Equal 'PASS' $v.Verdict '判定: メモリ増加超過でも PASS（注記のみ — ヒューリスティック）'
+Assert-True (($v.Notes -join ' ') -like '*MB/h*') '判定: メモリ増加の注記'
+
+# 説明なし stats-reset は注記のみ（PASS）
+$lines = @(
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:00.000Z' -UptimeSeconds 10 -TotalBytesSent 5000 -Seq 1),
+    (New-SyntheticSampleJson -TimestampUtc '2026-12-17T00:00:10.000Z' -UptimeSeconds 20 -TotalBytesSent 0 -Seq 2)
+)
+$sampleList = Convert-Samples $lines
+$sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samples $sampleList)
+$v = Get-LongRunVerdict -Summary $sum
+Assert-Equal 'PASS' $v.Verdict '判定: 説明なし stats-reset は PASS（エンジン再構築は既知の挙動）'
+Assert-True (($v.Notes -join ' ') -like '*stats-reset*') '判定: stats-reset の注記'
+
+# ---------------------------------------------------------------------------
+# Measure-ServiceLogEvidence
+# ---------------------------------------------------------------------------
+
+$evidence = Measure-ServiceLogEvidence -Lines @(
+    '12:00:00.000 info: MultiLAN.Service.MultiLANServiceHost[0] MultiLAN service host started (version 1.0.0.0, pipe ''MultiLAN.Ipc.v1'', 2 candidate NIC(s), engine active)',
+    '12:00:01.000 info: MultiLAN.Service.Engine.EngineSession[0] Engine session created with 2 NIC binding(s)',
+    '12:00:31.000 info: MultiLAN.Service.MultiLANServiceHost[0] NIC inventory changed (periodic): 2 candidate(s), engine rebuilt',
+    '12:00:31.100 info: MultiLAN.Service.Engine.EngineSession[0] Engine session disposed',
+    '12:00:31.200 info: MultiLAN.Service.Engine.EngineSession[0] Engine session created with 2 NIC binding(s)'
+)
+Assert-Equal 5 $evidence.TotalLines 'ログ: TotalLines'
+Assert-Equal 1 ([int]$evidence.Counts.HostStarted) 'ログ: host started 1 件'
+Assert-Equal 2 ([int]$evidence.Counts.EngineCreated) 'ログ: engine created 2 件'
+Assert-Equal 1 ([int]$evidence.Counts.InventoryChanged) 'ログ: inventory changed 1 件'
+Assert-Equal 1 ([int]$evidence.Counts.EngineDisposed) 'ログ: engine disposed 1 件'
+Assert-Equal 0 ([int]$evidence.Counts.DetectionFailed) 'ログ: detection failed 0 件'
+Assert-Equal 0 ([int]$evidence.Counts.IpcFatalError) 'ログ: ipc fatal 0 件'
+Assert-True ($evidence.FirstMatch.HostStarted -like '*host started*') 'ログ: FirstMatch 取得'
+
+$evidence = Measure-ServiceLogEvidence -Lines @('NIC detection failed (periodic); keeping the previous inventory')
+Assert-Equal 1 ([int]$evidence.Counts.DetectionFailed) 'ログ: 検出失敗パターン'
+
+$evidence = Measure-ServiceLogEvidence -Lines @()
+Assert-Equal 0 $evidence.TotalLines 'ログ: 空列でも安全'
+Assert-Equal 0 ([int]$evidence.Counts.HostStarted) 'ログ: 空列ではカウント 0'
+
+# ---------------------------------------------------------------------------
+# 結果
+# ---------------------------------------------------------------------------
+
+Write-Host ''
+Write-Host ("結果: {0} 項目中 {1} 合格 / {2} 失敗" -f ($script:Pass + $script:Fail), $script:Pass, $script:Fail)
+if ($script:Fail -gt 0) {
+    Write-Host 'FAIL あり — ロジックの修正が必要です（合成データによる検証であり実機検証ではない）。' -ForegroundColor Red
+    exit 1
+}
+Write-Host '全項目合格（合成データによるロジック検証 — 実機での長時間運転は docs/BUILD_GUIDE.md セクション 11 の実機ゲートが正本）。' -ForegroundColor Green
+exit 0

@@ -1,0 +1,694 @@
+<#
+.SYNOPSIS
+    VELOCIX — Phase 7 長時間観測ハーネス: サービスの IPC サンプリング + 異常検出 + 永続化（VELO-16）
+
+.DESCRIPTION
+    MultiLAN.Service（コンソールモードまたは SCM 登録済みサービス）を
+    **読み取り専用**で観測するハーネス。IPC（status / nics / statistics —
+    Phase 4 の読み取り専用メソッドのみ）を周期サンプリングし、
+    サービス状態遷移・uptime/統計リセット・IPC gap・NIC 健康状態変化・
+    プロセス生死・メモリ傾向をイベント化して JSON/CSV/JSONL に永続化する。
+
+    2 つのモード:
+      - managed（既定）: このスクリプトがサービスを起動して観測する
+        （任意 OS で可 — macOS/Linux のコンソールモード + Unix ドメインソケット
+        IPC、Windows ではコンソールモードまたは -ServicePath 指定の exe）。
+        観測終了後、このスクリプトがプロセスを停止して後始末する。
+      - attach（-Attach）: すでに起動中のサービスに接続して観測する
+        （Windows の SCM サービスや別ターミナルのコンソールモード）。
+        -ServicePid を指定するとプロセス生死とメモリも追跡する
+        （再起動シナリオ: サービスの再起動中に観測を継続し、
+         uptime-reset / ipc-gap イベントと復旧を確認する — -ExpectRestart と併用）。
+
+    判定（docs/BUILD_GUIDE.md セクション 11.5 の観測仕様）:
+      PASS — 全チェック充足（有効サンプルあり・IPC 可用性・Error 状態なし・
+             予期しない再起動なし・時刻単調・パースエラーなし・managed 終了コード 0）
+      FAIL — いずれかのチェック不足（理由は Checks / Notes に列挙）
+      ※ 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが
+        当該時間帯に健全だったこと」であり、5〜24 時間の長時間安定性の
+        証明ではない（実機ゲートは別途 — セクション 11.4）。
+
+    二重計上防止（セクション 11.5 の規則 R1–R6 を実装）:
+      - イベント/デルタは隣接サンプルペアからのみ算出（各遷移 1 回記録）。
+      - 統計リセット / IPC gap を挟むインターバルはスループット統計から除外
+        （行は Valid=false / Note 付きで intervals CSV に残す — 静かに消さない）。
+      - 要約はインターバル速率の合計を出さない（平均・中央値・最大のみ）。
+      - uptime / 統計のリセットは負のデルタではなくイベントとして記録。
+
+    安全上の注意:
+      - 読み取り専用。IPC は Phase 4 の読み取り専用メソッド（status/nics/
+        statistics）のみを使用する。ネットワーク設定変更・ドライバー・
+        管理者権限・TRAFFIC 生成なし（サービス自体がトラフィックを誘導しない
+        Phase 4 であるため、本ハーネスはトラフィックを生成しない）。
+      - managed モードの終了時停止は Windows では Stop-Process（強制終了）
+        であり、Graceful 停止（Ctrl+C / sc stop）の検証は別シナリオ
+        （セクション 11.7 の手順 4）。Unix では SIGTERM（Graceful）。
+      - 同一パイプ名で複数サービスを同時起動しないこと
+        （Unix ドメインソケット / 名前パイプは 1 名 = 1 リッスン）。
+
+    成果物（-OutputDir、既定 .\artifacts\longrun）:
+      - longrun_samples_<stamp>.jsonl  — サンプル原件（1 行 = 1 サンプル・追記専用）
+      - longrun_events_<stamp>.csv     — イベント 1 行 = 1 イベント（Index+Type 一意）
+      - longrun_intervals_<stamp>.csv  — インターバルスループット（監査用・無効行含む）
+      - longrun_summary_<stamp>.json   — パラメータ・要約・判定・ログエビデンス
+      - service_log_<stamp>.log / _err — サービスの stdout/stderr（managed モードのみ）
+
+    既知の制限（誠実な報告）:
+      - このスクリプト自体の Windows 実機実行は未検証（macOS 上の実行走査のみ。
+        ロジックは scripts/tests/Test-VelocixLongRun.ps1 で合成データ検証済み）。
+      - NIC カウンタ（Get-NetAdapterStatistics）サンプリングは含まない
+        （Windows 固有情報。実送出 NIC の検証は accept-physical-nics.ps1 の役割）。
+      - スループットはアプリレベル（エンジンの総送信バイト）。Phase 4 サービスは
+        トラフィックを誘導しないため、既定の長時間観測では统计はゼロのままで
+        正常（ライフサイクル・健康状態・IPC の観測が目的）。
+      - Unix で attach するサービスと別 TMPDIR の場合、.NET の名前パイプ →
+        Unix ドメインソケット写像先が異なり接続できない
+        （同一環境からの起動なら一致する）。
+
+.PARAMETER DurationSec
+    観測時間（秒・既定 300）。5〜24 時間の長時間運転は実機ゲートで指定する。
+
+.PARAMETER SampleIntervalSec
+    サンプリング間隔（秒・既定 10）。
+
+.PARAMETER PipeName
+    IPC パイプ名（既定 MultiLAN.Ipc.v1 = IpcProtocol.DefaultPipeName）。
+    サービス側の変更（appsettings の PipeName）と一致させること。
+
+.PARAMETER Attach
+    起動中のサービスに接続して観測する（managed 起動をスキップ）。
+
+.PARAMETER ServicePid
+    attach モードで追跡するサービスプロセス ID（任意。指定時は
+    プロセス生死とメモリ使用量もサンプリングする）。
+
+.PARAMETER ServicePath
+    managed モードのサービスバイナリ（.dll → dotnet 起動 / .exe → 直接起動）。
+    省略時はリポジトリの src/MultiLAN.Service をビルドして使用。
+
+.PARAMETER RepoRoot / SkipBuild
+    リポジトリルート（既定は本スクリプトの親ディレクトリ）/ ビルド省略。
+
+.PARAMETER ExpectRestart
+    再起動シナリオ検証中: uptime-reset と Stopping/Stopped 状態を
+    予期イベント（Info）として扱い、判定 FAIL にしない。
+
+.PARAMETER MinAvailabilityPercent
+    IPC 可用性的下限（%・既定 99）。
+
+.PARAMETER MaxMemoryGrowthMBPerHour
+    ワーキングセット増加のしきい値（MB/h・既定 0 = 報告のみ・FAIL にしない）。
+    超過は注記のみ（GC 影響を含むヒューリスティックのため）。
+
+.PARAMETER ConnectTimeoutMs / StartupTimeoutSec / OutputDir
+    IPC 接続タイムアウト（既定 5000）/ 起動待ち上限（既定 30）/ 成果物ディレクトリ。
+
+.EXAMPLE
+    # 任意 OS での smoke 観測（5 分・10 秒間隔・サービスを自動起動）:
+    ./scripts/observe-longrun.ps1
+
+.EXAMPLE
+    # Windows: SCM 登録済みサービスにアタッチして 1 時間観測:
+    ./scripts/observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec 3600
+
+.EXAMPLE
+    # 再起動シナリオ（別ターミナル/管理者で sc stop → sc start する間観測を継続）:
+    ./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -ExpectRestart
+
+.NOTES
+    作成: Qwen4-mac (Multica) / 2026-12-17 (VELO-16)
+    必要環境: PowerShell 5.1 以上（7 推奨）、managed モードでは .NET SDK または
+      -ServicePath 指定のビルド済みバイナリ。attach モードでは OS 中立。
+    このスクリプトは macOS 環境で作成（Windows 実機未実行 — 誠実な報告:
+    未検証）。ロジック部分の静的検証は scripts/tests/Test-VelocixLongRun.ps1、
+    構文チェックは scripts/build.ps1（CI 含む）で実施。
+    実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 11。
+    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+#>
+
+[CmdletBinding()]
+param(
+    [ValidateRange(10, 604800)]
+    [double]$DurationSec = 300,
+
+    [ValidateRange(1, 3600)]
+    [int]$SampleIntervalSec = 10,
+
+    [string]$PipeName = 'MultiLAN.Ipc.v1',
+
+    [switch]$Attach,
+
+    [ValidateRange(1, 2147483647)]
+    [int]$ServicePid = 0,
+
+    [string]$ServicePath,
+
+    [string]$RepoRoot,
+
+    [switch]$SkipBuild,
+
+    [switch]$ExpectRestart,
+
+    [ValidateRange(1, 100)]
+    [double]$MinAvailabilityPercent = 99,
+
+    [ValidateRange(0, 1000000)]
+    [double]$MaxMemoryGrowthMBPerHour = 0,
+
+    [ValidateRange(500, 60000)]
+    [int]$ConnectTimeoutMs = 5000,
+
+    [ValidateRange(5, 600)]
+    [int]$StartupTimeoutSec = 30,
+
+    [string]$OutputDir = '.\artifacts\longrun'
+)
+
+$ErrorActionPreference = 'Stop'
+
+# PS 7.3+: $ErrorActionPreference='Stop' 下でネイティブコマンドの終了コードが
+# 例外になる挙動を無効化する（$LASTEXITCODE を自前で判定するため。
+# PowerShell 5.1 では未定義の変数に代入するだけで、害はない）。
+$PSNativeCommandUseErrorActionPreference = $false
+
+. (Join-Path $PSScriptRoot 'lib/VelocixLongRun.ps1')
+
+$script:IsWindowsPlatform = if ($null -ne $IsWindows) { [bool]$IsWindows } else { $env:OS -eq 'Windows_NT' }
+$script:IpcRequestId = 0
+
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+
+if ($Attach -and $ServicePath) {
+    throw '-Attach モードでは -ServicePath は使えません（起動するサービスがないため）。'
+}
+
+# ===========================================================================
+# IPC クライアント（IpcProtocol: 4 バイト LittleEndian 長さ前置 + UTF-8 JSON。
+# プロトコルバージョン 1 は IpcProtocol.Version と同期させること —
+# 不一致はサーバーが ProtocolMismatch エラーを返し、サンプルの ipcError に
+# 明示的に記録される（黙って誤読しない）。）
+# ===========================================================================
+
+function Read-ExactStreamBytes {
+    param(
+        [System.IO.Stream]$Stream,
+        [int]$Count
+    )
+    $buf = New-Object byte[] $Count
+    $offset = 0
+    while ($offset -lt $Count) {
+        $read = $Stream.Read($buf, $offset, $Count - $offset)
+        if ($read -le 0) {
+            throw "ストリームがフレーム途中で閉じられました（必要 $Count バイト中 $offset バイト読み取り）。"
+        }
+        $offset += $read
+    }
+    return $buf
+}
+
+function Invoke-LongRunIpc {
+    <# 1 接続あたり複数の読み取り専用メソッドを往復する（GUI 実装と同じ
+       短命接続方針。リクエストは {id, method, protocol} のみ — 書き込みメソッドは
+       Phase 4 のプロトコルに存在しない）。戻り値: メソッド名 → result。 #>
+    param(
+        [string]$PipeName,
+        [string[]]$Methods,
+        [int]$ConnectTimeoutMs,
+        [int]$MaxResponseBytes = 1048576
+    )
+
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(
+        '.', $PipeName, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::None)
+    try {
+        $pipe.Connect($ConnectTimeoutMs)
+        $results = @{}
+        foreach ($m in $Methods) {
+            $script:IpcRequestId++
+            $req = [PSCustomObject]@{ id = $script:IpcRequestId; method = $m; protocol = 1 }
+            $body = [System.Text.Encoding]::UTF8.GetBytes(($req | ConvertTo-Json -Compress))
+            $len = $body.Length
+            # LittleEndian 長さ前置（プラットフォームのエンディアンに依存しない明示的な変換）
+            $hdr = [byte[]](($len -band 0xFF), (($len -shr 8) -band 0xFF), (($len -shr 16) -band 0xFF), (($len -shr 24) -band 0xFF))
+            $pipe.Write($hdr, 0, 4)
+            $pipe.Write($body, 0, $body.Length)
+            $pipe.Flush()
+
+            $headerBuf = Read-ExactStreamBytes -Stream $pipe -Count 4
+            # LittleEndian 32 バイト長。明示的な [int] 昇格で計算する:
+            # PowerShell の -shl は [byte] の被演算子だと byte 内でラップされ
+            # 上位バイトが切り離されるため、長さを過小読みしてレスポンスが途中で切れる
+            # （VELO-16 の smoke 観測で nics/statistics レスポンス > 255 バイト時に
+            # 顕在化することを検出し修正 — 256 バイト未満のレスポンスでは表れない）。
+            $respLen = [int]$headerBuf[0] + ([int]$headerBuf[1] * 256) +
+                ([int]$headerBuf[2] * 65536) + ([int]$headerBuf[3] * 16777216)
+            if ($respLen -le 0) { throw "無効なレスポンス長: $respLen バイト" }
+            if ($respLen -gt $MaxResponseBytes) { throw "レスポンスが上限 ($MaxResponseBytes バイト) を超過: $respLen バイト" }
+            $respBuf = Read-ExactStreamBytes -Stream $pipe -Count $respLen
+            $resp = ([System.Text.Encoding]::UTF8.GetString($respBuf)) | ConvertFrom-Json
+
+            if (-not $resp.ok) {
+                $code = if ($resp.error -and $resp.error.code) { [string]$resp.error.code } else { 'Unknown' }
+                throw "IPC エラー ($m): $code"
+            }
+            $results[$m] = $resp.result
+        }
+        return $results
+    }
+    finally {
+        $pipe.Dispose()
+    }
+}
+
+# ===========================================================================
+# サンプル採取（IPC 3 メソッド + プロセス情報。失敗は例外ではなく
+# サンプル内の ipcOk=false / ipcError として記録する — 観測を継続するため）
+# ===========================================================================
+
+function Get-LongRunSampleRecord {
+    param(
+        [int]$Seq,
+        [int]$ObservePid
+    )
+
+    $record = [PSCustomObject]@{
+        seq          = $Seq
+        timestampUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+        ipcOk        = $false
+        ipcError     = $null
+        processAlive = $null
+        status       = $null
+        statistics   = $null
+        nics         = $null
+        process      = $null
+    }
+
+    if ($ObservePid -gt 0) {
+        $gp = Get-Process -Id $ObservePid -ErrorAction SilentlyContinue
+        if ($gp) {
+            $record.processAlive = $true
+            $wsMB = $null
+            try {
+                if ($gp.PSObject.Properties['WorkingSet64'] -and $gp.WorkingSet64) {
+                    $wsMB = [math]::Round([double]$gp.WorkingSet64 / 1MB, 1)
+                }
+            }
+            catch { $wsMB = $null }
+            $record.process = [PSCustomObject]@{ pid = $ObservePid; workingSetMB = $wsMB }
+        }
+        else {
+            $record.processAlive = $false
+        }
+    }
+
+    try {
+        $res = Invoke-LongRunIpc -PipeName $PipeName -Methods @('status', 'nics', 'statistics') -ConnectTimeoutMs $ConnectTimeoutMs
+        $record.ipcOk = $true
+        $record.status = $res['status']
+        $record.statistics = $res['statistics']
+        if ($res['nics'] -and $res['nics'].PSObject.Properties['nics'] -and $res['nics'].nics) {
+            $record.nics = @($res['nics'].nics | ForEach-Object {
+                    [PSCustomObject]@{
+                        name         = [string]$_.name
+                        isCandidate  = if ($_.PSObject.Properties['isCandidate']) { [bool]$_.isCandidate } else { $false }
+                        healthState  = if ($_.PSObject.Properties['healthState'] -and $null -ne $_.healthState) { [string]$_.healthState } else { $null }
+                        healthReason = if ($_.PSObject.Properties['healthReason'] -and $null -ne $_.healthReason) { [string]$_.healthReason } else { '' }
+                    }
+                })
+        }
+        else {
+            $record.nics = @()
+        }
+    }
+    catch {
+        $record.ipcError = $_.Exception.Message
+    }
+
+    return $record
+}
+
+# ===========================================================================
+# サービスの解決と起動（managed モード）
+# ===========================================================================
+
+function Resolve-LongRunService {
+    param(
+        [string]$ServicePath,
+        [string]$RepositoryRoot,
+        [switch]$SkipBuild
+    )
+
+    if ($ServicePath) {
+        if (-not (Test-Path $ServicePath)) {
+            throw "サービスバイナリが見つかりません: $ServicePath"
+        }
+        $ext = [System.IO.Path]::GetExtension($ServicePath).ToLowerInvariant()
+        if ($ext -eq '.exe') {
+            return @{ Exe = $ServicePath; Arguments = '--console'; Description = $ServicePath }
+        }
+        if ($ext -eq '.dll') {
+            $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
+            if (-not $dotnet) { $dotnet = 'dotnet' }
+            return @{ Exe = $dotnet; Arguments = ('"{0}" --console' -f $ServicePath); Description = "$dotnet `"$ServicePath`"" }
+        }
+        throw "-ServicePath は .dll または .exe を指定してください: $ServicePath"
+    }
+
+    if (-not $SkipBuild) {
+        if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+            throw 'dotnet CLI が見つかりません。-ServicePath でビルド済みバイナリを指定するか、.NET SDK をインストールしてください。'
+        }
+        $csproj = Join-Path $RepositoryRoot 'src/MultiLAN.Service/MultiLAN.Service.csproj'
+        if (-not (Test-Path $csproj)) {
+            throw "サービスプロジェクトが見つかりません: $csproj （-RepoRoot を指定してください）"
+        }
+        Write-Host 'MultiLAN.Service をビルドします (dotnet build -c Release)...'
+        & dotnet build $csproj -c Release
+        if ($LASTEXITCODE -ne 0) { throw "dotnet build が失敗しました (exit $LASTEXITCODE)" }
+    }
+
+    $binDir = Join-Path $RepositoryRoot 'src/MultiLAN.Service/bin/Release'
+    if (Test-Path $binDir) {
+        $exe = @(Get-ChildItem -Path $binDir -Recurse -Filter 'MultiLAN.Service.exe' -ErrorAction SilentlyContinue |
+            Select-Object -First 1)
+        if ($exe.Count -gt 0) {
+            return @{ Exe = $exe[0].FullName; Arguments = '--console'; Description = $exe[0].FullName }
+        }
+        $dll = @(Get-ChildItem -Path $binDir -Recurse -Filter 'MultiLAN.Service.dll' -ErrorAction SilentlyContinue |
+            Select-Object -First 1)
+        if ($dll.Count -gt 0) {
+            $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
+            if (-not $dotnet) { $dotnet = 'dotnet' }
+            return @{ Exe = $dotnet; Arguments = ('"{0}" --console' -f $dll[0].FullName); Description = "$dotnet `"$($dll[0].FullName)`"" }
+        }
+    }
+    throw 'ビルド済みのサービスバイナリが見つかりません。-SkipBuild なしで再実行するか、-ServicePath で指定してください。'
+}
+
+function Stop-LongRunService {
+    <# managed モードの後始末。Unix では SIGTERM（Graceful — .NET ホストが
+       正常シャットダウンして exit 0）。Windows では Stop-Process（強制終了）:
+       Graceful 停止（Ctrl+C / sc stop）の検証は別シナリオ
+       （docs/BUILD_GUIDE.md セクション 11.7 手順 4）。 #>
+    param($Proc)
+
+    if ($Proc.HasExited) { return }
+    if ($script:IsWindowsPlatform) {
+        Stop-Process -Id $Proc.Id -ErrorAction SilentlyContinue
+    }
+    else {
+        & /bin/kill '-TERM' $Proc.Id 2>$null
+    }
+    if (-not $Proc.WaitForExit(10000)) {
+        Write-Warning 'サービスが 10 秒以内に終了しませんでした。強制終了します。'
+        if ($script:IsWindowsPlatform) {
+            Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
+        }
+        else {
+            & /bin/kill '-KILL' $Proc.Id 2>$null
+        }
+        $Proc.WaitForExit(5000) | Out-Null
+    }
+}
+
+# ===========================================================================
+# メイン
+# ===========================================================================
+
+$ManagedMode = -not $Attach
+$ObservePid = $ServicePid
+$proc = $null
+$svc = $null
+$copyOut = $null
+$copyErr = $null
+$fsOut = $null
+$fsErr = $null
+$serviceLogOut = $null
+$serviceLogErr = $null
+$managedExitCode = $null
+$earlyExit = $false
+$ready = $false
+
+if (-not (Test-Path $OutputDir)) {
+    New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+}
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$samplesPath = Join-Path $OutputDir "longrun_samples_$stamp.jsonl"
+$eventsPath = Join-Path $OutputDir "longrun_events_$stamp.csv"
+$intervalsPath = Join-Path $OutputDir "longrun_intervals_$stamp.csv"
+$summaryPath = Join-Path $OutputDir "longrun_summary_$stamp.json"
+
+Write-Host '=== VELOCIX 長時間観測ハーネス (scripts/observe-longrun.ps1) ===' -ForegroundColor Cyan
+Write-Host "モード        : $(if ($ManagedMode) { 'managed（サービスを起動して観測）' } else { 'attach（起動中サービスに接続）' })"
+Write-Host "観測時間      : $DurationSec s（間隔 $SampleIntervalSec s）"
+Write-Host "パイプ        : $PipeName"
+if ($ExpectRestart) { Write-Host '再起動シナリオ: -ExpectRestart（uptime-reset / Stopping・Stopped を予期イベント扱い）' }
+Write-Host "成果物        : $OutputDir"
+
+# --- サービス起動（managed）---
+if ($ManagedMode) {
+    $svc = Resolve-LongRunService -ServicePath $ServicePath -RepositoryRoot $RepoRoot -SkipBuild:$SkipBuild
+    $serviceLogOut = Join-Path $OutputDir "service_log_$stamp.log"
+    $serviceLogErr = Join-Path $OutputDir "service_log_err_$stamp.log"
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $svc.Exe
+    $psi.Arguments = $svc.Arguments
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    # appsettings.json はバイナリと同じディレクトリに配置されるため、
+    # そこを作業ディレクトリにすると設定が読み込まれる（見つからなければ既定値）。
+    $psi.WorkingDirectory = (Get-Item $svc.Exe).Directory.FullName
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $ObservePid = $proc.Id
+    Write-Host "サービス起動  : $($svc.Description) (pid $($proc.Id))"
+    Write-Host "サービスログ  : $serviceLogOut"
+
+    $fsOut = [System.IO.File]::Create($serviceLogOut)
+    $fsErr = [System.IO.File]::Create($serviceLogErr)
+    $copyOut = $proc.StandardOutput.BaseStream.CopyToAsync($fsOut)
+    $copyErr = $proc.StandardError.BaseStream.CopyToAsync($fsErr)
+
+    # 起動待ち（IPC が応答するまで。プロセスの早期終了は即時失敗）
+    $deadline = (Get-Date).AddSeconds($StartupTimeoutSec)
+    while ($true) {
+        if ($proc.HasExited) {
+            throw "サービスプロセスが起動直後に終了しました (exit $($proc.ExitCode))。ログを確認: $serviceLogOut"
+        }
+        try {
+            $null = Invoke-LongRunIpc -PipeName $PipeName -Methods @('status') -ConnectTimeoutMs 2000
+            $ready = $true
+            break
+        }
+        catch {
+            if ((Get-Date) -ge $deadline) { break }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+else {
+    $ready = $true # attach モード: 接続試行はサンプリングループ内で行う
+}
+
+# --- サンプリングループ ---
+$writer = $null
+try {
+    if (-not $ready) {
+        Write-Warning "サービスが ${StartupTimeoutSec} 秒以内に IPC 応答しませんでした（FAIL として記録します）。"
+    }
+    else {
+        $writer = New-Object System.IO.StreamWriter($samplesPath, $false, (New-Object System.Text.UTF8Encoding($false)))
+        $writer.AutoFlush = $true
+        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $seq = 0
+        while ($stopwatch.Elapsed.TotalSeconds -lt $DurationSec) {
+            if ($ManagedMode -and $proc.HasExited) {
+                # サービスの早期終了: 最後のサンプル（processAlive=false になる）を記録して終了
+                $seq++
+                $rec = Get-LongRunSampleRecord -Seq $seq -ObservePid $ObservePid
+                $writer.WriteLine(($rec | ConvertTo-Json -Compress -Depth 6))
+                $earlyExit = $true
+                Write-Warning "サービスプロセスが観測中に終了しました (exit $($proc.ExitCode))。観測を打ち切ります。"
+                break
+            }
+            $seq++
+            $rec = Get-LongRunSampleRecord -Seq $seq -ObservePid $ObservePid
+            $writer.WriteLine(($rec | ConvertTo-Json -Compress -Depth 6))
+            $waitSec = [math]::Min(($seq * $SampleIntervalSec) - $stopwatch.Elapsed.TotalSeconds,
+                $DurationSec - $stopwatch.Elapsed.TotalSeconds)
+            if ($waitSec -gt 0) { Start-Sleep -Seconds $waitSec }
+        }
+        Write-Host "サンプリング完了: $seq サンプル（$($stopwatch.Elapsed.TotalSeconds.ToString('F1')) s）"
+    }
+}
+finally {
+    if ($writer) { $writer.Dispose() }
+    if ($ManagedMode -and $proc) {
+        Stop-LongRunService -Proc $proc
+        if ($proc.HasExited) { $managedExitCode = $proc.ExitCode }
+        if ($copyOut) { $copyOut.Wait(5000) | Out-Null }
+        if ($copyErr) { $copyErr.Wait(5000) | Out-Null }
+        if ($fsOut) { $fsOut.Dispose() }
+        if ($fsErr) { $fsErr.Dispose() }
+    }
+}
+
+# ===========================================================================
+# 解析と永続化
+# ===========================================================================
+
+$sampleObjects = @()
+$parseErrors = @()
+if (Test-Path $samplesPath) {
+    foreach ($line in @(Get-Content -Path $samplesPath)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        try { $sampleObjects += ,(ConvertFrom-LongRunSample -Json $line) }
+        catch { $parseErrors += $_.Exception.Message }
+    }
+}
+
+$events = @(Get-LongRunEvents -Samples $sampleObjects -ExpectRestart:$ExpectRestart)
+$summary = Get-LongRunSummary -Samples $sampleObjects -Events $events
+$intervals = @(Get-LongRunThroughputIntervals -Samples $sampleObjects)
+$intervalStats = Get-LongRunIntervalStats -Intervals $intervals
+
+$logLines = @()
+if ($serviceLogOut -and (Test-Path $serviceLogOut)) { $logLines = @(Get-Content -Path $serviceLogOut) }
+$evidence = Measure-ServiceLogEvidence -Lines $logLines
+$stderrLines = @()
+if ($serviceLogErr -and (Test-Path $serviceLogErr)) { $stderrLines = @(Get-Content -Path $serviceLogErr) }
+
+$verdict = Get-LongRunVerdict -Summary $summary `
+    -ExpectRestart:$ExpectRestart `
+    -MinAvailabilityPercent $MinAvailabilityPercent `
+    -MaxMemoryGrowthMBPerHour $MaxMemoryGrowthMBPerHour `
+    -ManagedMode:([bool]$ManagedMode) `
+    -ManagedExitCode $(if ($ManagedMode -and $null -ne $managedExitCode) { $managedExitCode } else { $null }) `
+    -ParseErrors $parseErrors
+
+# --- イベント CSV（1 行 = 1 イベント。空でもヘッダのみ書いて形状を安定）---
+if ($events.Count -gt 0) {
+    $events | Export-Csv -Path $eventsPath -NoTypeInformation -Encoding UTF8
+}
+else {
+    'Index,TimestampUtc,Type,Severity,Detail,From,To,Nic,DurationSec,Count,Explained' |
+        Set-Content -Path $eventsPath -Encoding UTF8
+}
+
+# --- インターバル CSV（監査用。無効行も残す — 静かに除外しない）---
+if ($intervals.Count -gt 0) {
+    $intervals | Export-Csv -Path $intervalsPath -NoTypeInformation -Encoding UTF8
+}
+else {
+    'FromUtc,ToUtc,Seconds,BytesDelta,Gbps,Valid,Note' |
+        Set-Content -Path $intervalsPath -Encoding UTF8
+}
+
+# --- サマリー JSON ---
+$report = [PSCustomObject]@{
+    GeneratedAt      = (Get-Date).ToString('s')
+    Verdict          = $verdict.Verdict
+    Checks           = $verdict.Checks
+    Notes            = $verdict.Notes
+    Mode             = $(if ($ManagedMode) { 'managed' } else { 'attach' })
+    Parameters       = [PSCustomObject]@{
+        DurationSec              = $DurationSec
+        SampleIntervalSec        = $SampleIntervalSec
+        PipeName                 = $PipeName
+        ExpectRestart            = [bool]$ExpectRestart
+        MinAvailabilityPercent   = $MinAvailabilityPercent
+        MaxMemoryGrowthMBPerHour = $MaxMemoryGrowthMBPerHour
+        ConnectTimeoutMs         = $ConnectTimeoutMs
+        StartupTimeoutSec        = $StartupTimeoutSec
+        Service                  = $(if ($svc) { $svc.Description } else { $null })
+        ServicePid               = $(if ($ObservePid -gt 0) { $ObservePid } else { $null })
+    }
+    ServiceExitCode  = $managedExitCode
+    EarlyServiceExit = [bool]$earlyExit
+    ServiceReady     = [bool]$ready
+    LogEvidence      = $evidence
+    ServiceStderr    = [PSCustomObject]@{
+        LineCount = $stderrLines.Count
+        Lines     = $(if ($stderrLines.Count -gt 0 -and $stderrLines.Count -le 20) { $stderrLines } else { @() })
+    }
+    Summary          = $summary
+    Throughput       = $intervalStats
+    Artifacts        = [PSCustomObject]@{
+        Samples       = $samplesPath
+        Events        = $eventsPath
+        Intervals     = $intervalsPath
+        Summary       = $summaryPath
+        ServiceLog    = $serviceLogOut
+        ServiceLogErr = $serviceLogErr
+    }
+    Caveats          = @(
+        '本観測はサービス ライフサイクル / IPC / NIC 健康状態の観測であり、帯域測定ではない。帯域合算は M1 ゲート（scripts/verify-bandwidth.ps1 + docs/VALIDATION_PLAN.md）と物理 NIC 受入（scripts/accept-physical-nics.ps1）が正本。',
+        'スループットはアプリレベル（エンジンの総送信バイト）。実送出の主要根拠は NIC カウンタ検証（実機ゲート・accept-physical-nics.ps1）。',
+        'メモリ増加はヒューリスティック（GC 影響を含む）。PASS 判定でもリーク不在の証明ではない。',
+        'NIC インベントリ変化によるエンジン再構築時の stats リセットは既知の製品挙動（統計はリセットされる）。イベント（stats-reset）として記録し、スループット統計から除外する。',
+        '短時間観測の PASS は 5〜24 時間の長時間安定性の証明ではない。長時間運転は実機ゲート（docs/BUILD_GUIDE.md セクション 11.4 のブロッカー一覧）で実施すること。'
+    )
+}
+$report | ConvertTo-Json -Depth 10 | Set-Content -Path $summaryPath -Encoding UTF8
+
+# --- 結果表示 ---
+Write-Host ''
+Write-Host '=== チェック一覧 ===' -ForegroundColor Cyan
+foreach ($chk in $verdict.Checks) {
+    $mark = if ($chk.Pass) { 'PASS' } else { 'FAIL' }
+    Write-Host ("  [{0}] {1} — {2}" -f $mark, $chk.Item, $chk.Detail)
+}
+
+Write-Host ''
+Write-Host '=== 観測要約 ===' -ForegroundColor Cyan
+Write-Host ("  サンプル: {0}（成功 {1} / 失敗 {2}）可用性 {3} % / 観測時間 {4} s" -f `
+        $summary.SampleCount, $summary.OkSampleCount, $summary.FailedSampleCount,
+        $summary.AvailabilityPercent, $summary.ObservedDurationSec)
+Write-Host ("  サービス状態: 観測 {0} / 最終 {1} / 再起動 {2} 回 / stats-reset {3} 件（説明なし {4}）" -f `
+        $summary.StatesObserved, $summary.FinalState, $summary.RestartCount,
+        $summary.StatsResetCount, $summary.StatsResetUnexplainedCount)
+Write-Host ("  IPC gap: {0} 件（最長 {1} s）/ 健康状態遷移: {2} 件 / 最終健康状態: {3}" -f `
+        $summary.IpcGapCount, $(if ($null -eq $summary.LongestGapSec) { 'n/a' } else { $summary.LongestGapSec }),
+        $summary.HealthTransitionsCount,
+        $(if ($summary.FinalHealth.Count -gt 0) { ($summary.FinalHealth | ForEach-Object { "$($_.Nic)=$($_.HealthState)" }) -join ', ' } else { '追跡 NIC なし' }))
+if ($null -ne $summary.MemoryWorkingSetFirstMB) {
+    Write-Host ("  メモリ (WorkingSet): 開始 {0} MB → 終了 {1} MB（Min {2} / Max {3} / 平均 {4}・増加 {5} MB/h）" -f `
+            $summary.MemoryWorkingSetFirstMB, $summary.MemoryWorkingSetLastMB,
+            $summary.MemoryWorkingSetMinMB, $summary.MemoryWorkingSetMaxMB,
+            $summary.MemoryWorkingSetAvgMB,
+            $(if ($null -eq $summary.MemoryGrowthMBPerHour) { 'n/a' } else { $summary.MemoryGrowthMBPerHour }))
+}
+if ($ManagedMode) {
+    Write-Host ("  サービス終了コード: {0}$(if ($earlyExit) { '（観測中の早期終了あり）' })" -f $managedExitCode)
+    Write-Host ("  ログエビデンス:  started={0} inventoryChanged={1} engineCreated={2} detectionFailed={3} ipcFatal={4}" -f `
+            $evidence.Counts.HostStarted, $evidence.Counts.InventoryChanged,
+            $evidence.Counts.EngineCreated, $evidence.Counts.DetectionFailed, $evidence.Counts.IpcFatalError)
+}
+if ($intervalStats.ValidCount -gt 0) {
+    Write-Host ("  スループット（有効インターバルのみ）: 平均 {0} / 中央値 {1} / 最大 {2} Gbps（{3}/{4} 行）" -f `
+            $intervalStats.MeanGbps, $intervalStats.MedianGbps, $intervalStats.MaxGbps,
+            $intervalStats.ValidCount, $intervalStats.IntervalCount)
+}
+foreach ($note in $verdict.Notes) {
+    Write-Host "  注: $($note.Trim())" -ForegroundColor Yellow
+}
+
+$verdictColor = if ($verdict.Verdict -eq 'PASS') { 'Green' } else { 'Red' }
+Write-Host ''
+Write-Host "=> 総合判定: $($verdict.Verdict)" -ForegroundColor $verdictColor
+Write-Host '   注: 短時間観測の PASS は長時間安定性の証明ではない（実機ゲートは docs/BUILD_GUIDE.md セクション 11）。' -ForegroundColor Yellow
+
+Write-Host ''
+Write-Host "JSONL (samples)  : $samplesPath"
+Write-Host "CSV   (events)   : $eventsPath"
+Write-Host "CSV   (intervals): $intervalsPath"
+Write-Host "JSON  (summary)  : $summaryPath"
+if ($ManagedMode) {
+    Write-Host "ログ  (service)          : $serviceLogOut"
+    Write-Host "ログ  (service stderr)   : $serviceLogErr"
+}
+Write-Host ''
+Write-Host '完了。判定とイベント（events CSV）、およびサマリー JSON をレビューしてください。'
+
+if ($verdict.Verdict -eq 'FAIL') { exit 1 }
+exit 0

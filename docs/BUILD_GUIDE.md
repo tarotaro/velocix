@@ -3,8 +3,9 @@
 作成: opencode-win (QA / CI) / 2026-12-16 (VELO-4)
 更新: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8 — セクション 9: 物理 NIC 実機受入ゲート手順)
 更新: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-9 — セクション 10: リリースマニフェスト検証)
+更新: Qwen4-mac (Multica) / 2026-12-17 (VELO-16 — セクション 11: Phase 7 長時間運転・復旧・Tailscale 併存 検証計画 + 観測仕様)
 位置づけ: Phase 1 の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
-関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計、セクション 10）。
+関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
 ## 0. 現状（本コミット時点）
 
@@ -60,9 +61,12 @@
 | M1 ゲート定量判定（Aggregate >= 1.8x 最速単独 NIC、CoV <= 0.10 等） | **いいえ — 手動** | 同上。詳細は `docs/VALIDATION_PLAN.md` |
 | 物理 NIC 受入ゲート（`nic-inventory.ps1` / `accept-physical-nics.ps1`、VELO-8） | **いいえ — 手動** | Windows 11 x64 実機、物理 NIC 2 本以上、LAN 内生 TCP 受信側（`multilan sink` 等）。手順はセクション 9 |
 | リリースマニフェスト検証（`verify-release-manifest.ps1`、VELO-9） | はい | 静的整合 + publish 構成検査（読み取り専用）。実 MSI/サービス登録/署名は含めない — セクション 10 |
+| 長時間観測 解析ロジック（`Test-VelocixLongRun.ps1`、VELO-16） | はい | 合成データによるロジック検証（OS 中立）。実機の長時間運転・SCM・物理 NIC 挙動は含めない — セクション 11 |
+| 長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 観測（`observe-longrun.ps1`、VELO-16） | **いいえ — 手動** | Windows 11 x64 実機 + SCM 登録済みサービス（B3 のみ管理者権限）。手順はセクション 11.3 |
 
 境界の原則: **CI は「ビルドが通り、実機を要さない単体/結合テストが通る」ことのみを保証する。**
 帯域合算の実現可能性は実機検証（M1 ゲート）でのみ判定する。CI の成功は帯域の実証ではない。
+長時間観測のロジックテストの成功も、5〜24 時間の長時間安定性の証明ではない（セクション 11.1）。
 
 ## 4. SDK / 構成 / 対象ランタイム
 
@@ -230,6 +234,12 @@ sc.exe start MultiLAN
 - C++ プロジェクトを導入したら: `build.ps1` を Msbuild/Vsbuild へ拡張し、セクション 1 / 4 を更新。
 - VELO-2 ソリューションがマージされたら: CI が実際にビルド/テストすることを確認し、セクション 0 の現状記述とセクション 6 の検証状況を更新。
 - 実機検証を CI の成功条件に追加しないこと（セクション 2 / 3 の境界 — スクワッドルール「モックと実測を区別し、未検証は未検証と明示する」）。
+- サービスのログ文言（`MultiLANServiceHost` / `EngineSession` / `IpcServer`）を変えたら
+  `scripts/lib/VelocixLongRun.ps1` の `Measure-ServiceLogEvidence` パターンと
+  `docs/BUILD_GUIDE.md` セクション 11.5 を更新する（ログエビデンス集計の同期）。
+- IPC プロトコル（`IpcProtocol` / メソッド / フィールド）を変えたら
+  `scripts/observe-longrun.ps1` の IPC クライアントとセクション 11.5 のサンプルスキーマを
+  更新する（プロトコルバージョン 1 の読み取り専用メソッドのみを使用する前提）。
 
 ## 9. 物理 NIC 実機受入ゲート手順（VELO-8）
 
@@ -403,3 +413,203 @@ WFP ドライバー（G3）、Windows 実機での GUI 実行。**CI の成功�
   （検証がコード定数との同期を強制する）。
 - 新しいコンポーネントは manifest に追加する（csproj の実在・AssemblyName/TFM/
   entryPoint を検証）。詳細は `docs/RELEASE_AND_INSTALL.md` セクション 9.4。
+## 11. Phase 7: 長時間運転・復旧・Tailscale 併存 検証計画（VELO-16）
+
+`docs/ROADMAP.md` の Phase 7（プロファイリング、リーク、高帯域、長時間 5〜24 時間、再起動、
+多数接続、NIC 切断復旧、Tailscale 実機、Speedtest）について、**Windows 実機なしで先行できる
+検証（計画・観測仕様・ロジック検証）**と、**後に Windows 11 実機で実施するゲート手順**を
+定義する。帯域合算そのものは本节のスコープではない — M1 ゲート
+（`docs/VALIDATION_PLAN.md`・`scripts/verify-bandwidth.ps1`）と物理 NIC 受入
+（`scripts/accept-physical-nics.ps1`・セクション 9）が正本。
+
+### 11.1 スコープと原則
+
+- 検証対象はサービスの**ライフサイクルと可観測性**: 長時間運転、NIC 抜き差し（フラップ）と
+  安全な再参加、サービス再起動・復旧、Tailscale 併存、停止後の復元、多数接続。
+- **読み取り専用**: 観測は Phase 4 の IPC 読み取り専用メソッド（status / nics / statistics）のみ。
+  ドライバー導入・ネットワーク設定変更・管理者権限・トラフィック生成はしない
+  （Phase 4 サービスはトラフィックを誘導しないため、既定の長時間観測では統計はゼロのままで正常）。
+- **モックと実測を区別する**（スクワッドルール）: 合成データによるロジック検証（Tier A）は
+  実機検証として書かない。未実施の Windows 項目（Tier B）は成功に数えない。
+- 判定の性格: 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが当該時間帯に
+  健全だったこと」を示すものであり、5〜24 時間の長時間安定性の**証明ではない**。
+
+### 11.2 Tier A: macOS / CI で実行可能（実機不要）
+
+| 項目 | コマンド | 検証状況（2026-12-17・macOS / pwsh 7.7.1） |
+|---|---|---|
+| 長時間観測 解析ロジック（合成データ 127 項目） | `pwsh -File scripts/tests/Test-VelocixLongRun.ps1` | 実施済み・全合格 |
+| 受入ツール ロジック（合成データ 92 項目） | `pwsh -File scripts/tests/Test-VelocixAcceptance.ps1` | 実施済み・全合格 |
+| .NET 単体/結合テスト（263 件） | `dotnet test MultiLAN.sln -c Release` | 実施済み・全合格 |
+| 観測ハーネス smoke（managed: サービス自動起動 + IPC サンプリング + 判定） | `pwsh -File scripts/observe-longrun.ps1 -DurationSec 25 -SampleIntervalSec 5` | 実施済み・5/5 サンプル・PASS |
+| 観測ハーネス smoke（attach: 外部起動サービスへ接続 + プロセス追跡） | `pwsh -File scripts/observe-longrun.ps1 -Attach -ServicePid <pid> -DurationSec 15` | 実施済み・3/3 サンプル・PASS |
+
+Tier A が**証明しないもの**（明示 — 未検証のまま完成と書かない）:
+Windows 実機での実際の NIC リンクイベント検知（ケーブル抜き差し → OS 報告の変化）、
+実名前パイプ ACL の強制、SCM での登録・再起動・復旧、物理 NIC の帯域合算、
+Windows 上の Tailscale アダプタの実際の挙動、長時間運転にわたるメモリ挙動、
+`observe-longrun.ps1` 自体の Windows 実機実行（macOS 上の実行走査のみ）。
+
+### 11.3 Tier B: Windows 11 実機ゲート（すべて未実施 — 成功に数えない）
+
+前提: Windows 11 x64 実機、物理 NIC 2 本以上、.NET 10 ランタイム（または SDK）、
+PowerShell 5.1 以上（7 推奨）。再起動シナリオ（B3）は SCM 登録済みサービスが前提
+（セクション 7.2 — 管理者権限必須・CI 対象外）。
+
+| # | シナリオ | 手順（要点） | 証拠 / 判定 | 状態 |
+|---|---|---|---|---|
+| B1 | 長時間運転 5〜24 時間 | `observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec 18000`（8 時間）または `86400`（24 時間）。別ターミナルで観測し、サービスログも保存 | summary JSON: 可用性 >= 99%、Error 状態なし、予期しない再起動なし、メモリ傾向は報告のみ（リーク absence の証明ではない） | **未実施** |
+| B2 | NIC フラップ / 再参加 | 観測中にケーブルを抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態を確認しながら | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`stats-reset` がエンジン再構築として説明可能、`uptime-reset` なし（サービスは再起動しない） | **未実施** |
+| B3 | サービス再起動 / 復旧 | 観測中に `sc stop MultiLAN; sc start MultiLAN`（`-ExpectRestart` 指定で実行）。追加でクラッシュ想定（`Stop-Process -Name MultiLAN.Service -Force`）→ SCM 復旧設定（`sc failure`）での自動再起動も確認 | `uptime-reset` / `ipc-gap` / `process-gone`→`process-back` イベントと復旧、再起動後の `Running` 復帰、Graceful 停止（`sc stop`）の exit 0 | **未実施** |
+| B4 | Tailscale 併存 | Tailscale 起動状態での観測 + `multilan transfer` トラフィック（M1 ゲートとの組み合わせ、H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉（`docs/VALIDATION_PLAN.md` の H3） | **未実施** |
+| B5 | 停止後の復元 | サービス停止・削除後のネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の読み取りスナップショットと比較 — `nic-inventory.ps1`）、残留ルートなし | **未実施** |
+| B6 | 多数接続 | `multilan transfer` で高接続数（例: 100 接続以上）を観測中に流す | `statistics`: totalConnections/established の増加、IPC の可用性低下なし、予期しない stats-reset なし | **未実施** |
+| B7 | Speedtest 形式 | 定量ゲートは M1（`multilan sink` + `verify-bandwidth.ps1`・セクション 9 / VALIDATION_PLAN）。Speedtest 公式アプリ/ブラウザは**ユーザー向け参照のみ**（11.6） | M1 の定量判定（Aggregate >= 1.8x・CoV <= 0.10 等）が正本。公式アプリの値は参照記録 | **未実施** |
+| B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN の T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧 | **未実施** |
+
+各シナリオで収集する成果物: `artifacts/longrun/` の一式（samples JSONL / events CSV /
+intervals CSV / summary JSON + サービスログ）と `DEVELOPMENT_STATUS.md` の検証ログ更新
+（実施済み / 未実施 / 部分実施を明示 — 未実施を成功と書かない）。
+
+### 11.4 観測ハーネス: `scripts/observe-longrun.ps1`
+
+2 つのモード（どちらもの読み取り専用・ネットワーク設定変更なし・管理者権限不要）:
+
+- **managed（既定）**: スクリプトが `MultiLAN.Service`（コンソールモード）を起動して観測し、
+  終了後に停止・後始末する。任意 OS で可（macOS/Linux はコンソールモード + Unix ドメイン
+  ソケット IPC、Windows はコンソールモードまたは `-ServicePath` 指定の exe）。
+- **attach（`-Attach`）**: 起動中のサービス（SCM サービスや別ターミナルのコンソールモード）に
+  接続して観測する。`-ServicePid` 指定時はプロセス生死とワーキングセットもサンプリングする。
+  再起動シナリオ（B3）は「別ターミナル/管理者で `sc stop` → `sc start`」する間このモードで
+  観測を継続し、`-ExpectRestart` と併用する。
+
+```powershell
+# macOS/Linux smoke（サービスを自動起動・5 分観測）
+./scripts/observe-longrun.ps1 -DurationSec 300
+
+# Windows: SCM サービスにアタッチして 8 時間観測（B1）
+./scripts/observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec 28800
+
+# 再起動シナリオ（B3: 別ターミナルで sc stop → sc start する間）
+./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -ExpectRestart
+```
+
+主要パラメータ: `-DurationSec`（既定 300）/ `-SampleIntervalSec`（既定 10）/ `-PipeName`
+（既定 `MultiLAN.Ipc.v1` = サービス側 `appsettings.json` の PipeName と一致させること）/
+`-MinAvailabilityPercent`（既定 99）/ `-MaxMemoryGrowthMBPerHour`（既定 0 = 報告のみ・
+FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\longrun`）。
+
+成果物（`-OutputDir` 配下・実行時刻付き）:
+
+| ファイル | 内容 |
+|---|---|
+| `longrun_samples_<stamp>.jsonl` | サンプル原件（1 行 = 1 サンプル・追記専用）。IPC 3 メソッド + プロセス情報のスナップショット |
+| `longrun_events_<stamp>.csv` | イベント 1 行 = 1 イベント（Index + Type で一意）。11.5 の種別 |
+| `longrun_intervals_<stamp>.csv` | インターバルスループット（監査用）。無効行は Valid=false / Note 付きで残す |
+| `longrun_summary_<stamp>.json` | パラメータ・要約・判定（Checks/Notes）・ログエビデンス・注記 |
+| `service_log_<stamp>.log` / `_err` | サービスの stdout/stderr（managed モードのみ） |
+
+終了コード: **0 = 判定 PASS / 1 = 判定 FAIL**（チェック一覧と注記が画面と summary JSON に残る）。
+
+既知の制限（誠実な報告）:
+
+- スクリプト自体の Windows 実機実行は未検証（macOS 上の実行走査のみ。解析ロジックは
+  合成データで 127 項目検証済み — 11.2）。
+- NIC カウンタ（`Get-NetAdapterStatistics`）サンプリングは含まない（Windows 固有情報。
+  実送出 NIC の検証は `accept-physical-nics.ps1` の役割 — セクション 9）。
+- Unix で attach するサービスと別 `TMPDIR` の場合、.NET の名前パイプ → Unix ドメイン
+  ソケット写像先が異なり接続できない（同一環境からの起動なら一致する）。
+- managed モードの終了時停止は Windows では `Stop-Process`（強制終了）であり、Graceful 停止
+  （`sc stop` / Ctrl+C）の検証は B3 の手順で別途実施する（Unix では SIGTERM = Graceful）。
+- 同一パイプ名で複数サービスを同時起動しないこと（名前パイプ/ Unix ソケットは 1 名 = 1 リッスン）。
+
+### 11.5 観測仕様: サンプル / イベント / 二重計上防止 / 判定
+
+**サンプルスキーマ**（JSONL 1 行。IPC の camelCase・文字列 enum をそのまま写像）:
+
+```jsonc
+{
+  "seq": 1, "timestampUtc": "2026-12-17T00:00:00.000Z",
+  "ipcOk": true, "ipcError": null, "processAlive": true,
+  "status":     { "state": "Running", "version": "1.0.0.0", "uptimeSeconds": 0,
+                  "accelerationActive": false, "candidateNicCount": 2, "detail": null },
+  "statistics": { "totalBytesSent": 0, "totalBytesReceived": 0, "totalConnections": 0,
+                  "established": 0, "closed": 0, "failed": 0, "cancelled": 0,
+                  "pending": 0, "strategy": "LeastConnections" },
+  "nics": [ { "name": "…", "isCandidate": true, "healthState": "Available", "healthReason": "" } ],
+  "process": { "pid": 4321, "workingSetMB": 66.5 }
+}
+```
+
+`ipcOk=false` の行は `ipcError` のみを持つ（IPC 到達失敗の記録 — 観測は継続する）。
+
+**イベント種別**（隣接サンプルペアからのみ算出）:
+
+| Type | 意味 | Severity |
+|---|---|---|
+| `service-state-change` | `status.state` の変化 | Error 遷移は Error / Stopping・Stopped は既定 Warning（`-ExpectRestart` なら Info）/ それ以外 Info |
+| `uptime-reset` | `uptimeSeconds` の減少（サービスプロセス再起動の兆候） | 既定 Warning（`-ExpectRestart` なら Info） |
+| `stats-reset` | `totalBytesSent` の減少（エンジン再構築 / 再起動） | 再起動を伴えば Info（説明可能）/ 伴わなければ Warning（NIC インベントリ変化によるエンジン再構築は既知の挙動 — ログエビデンスと突き合わせ） |
+| `ipc-gap` | 連続する IPC 到達失敗（1 イベントに集約: Count + DurationSec = 初回失敗 → 復旧確認） | Warning |
+| `process-gone` / `process-back` | `processAlive` の反転（attach + `-ServicePid` 時のみ） | Warning / Info |
+| `health-change` | NIC ごとの `healthState` 変化（From/To/Nic/理由） | Info |
+| `nic-added` / `nic-removed` | 候補インベントリの増減（先頭サンプルは cold start の基準 — emit しない） | Info |
+| `timestamp-regression` | サンプル時刻の逆行（観測側の異常） | Error |
+
+**二重計上防止の規則**（`scripts/lib/VelocixLongRun.ps1` の実装と一致させること）:
+
+- R1: イベントとデルタは**隣接サンプルペア**からのみ算出する（各遷移はちょうど 1 回記録）。
+- R2: サンプルは追記専用（1 行 = 1 サンプル）。再解析しても行数が増えない。
+- R3: 統計リセット / IPC gap を挟むインターバルはスループット統計から除外する
+  （行自体は intervals CSV に Valid=false / Note 付きで残す — 静かに消さない）。
+- R4: 要約はインターバル速率の**合計**を出さない（平均・中央値・最大のみ。総バイト数は
+  stats-reset が 0 件のときのみ最初〜最後のデルタ）。
+- R5: uptime / 統計のリセットは「負のデルタ」ではなくイベントとして記録する。
+- R6: 実行終了時点で進行中の IPC gap も記録する（静かに消さない）。
+
+**判定（PASS / FAIL）**:
+
+- FAIL 条件（いずれか）: IPC 成功サンプル 0 件 / IPC 可用性 < `-MinAvailabilityPercent` /
+  サービス Error 状態の観測 / 予期しないサービス再起動（`-ExpectRestart` 未指定時の
+  `uptime-reset`）/ タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでの
+  サービス終了コード 0 以外。
+- 注記のみ（FAIL にしないもの）: メモリ増加がしきい値超過（GC 影響を含むヒューリスティック —
+  リーク調査の推奨として記録）/ 説明のない stats-reset（エンジン再構築は既知の挙動）/
+  個々の IPC gap（可用性チェックが評価する）。
+
+**保守**: サービス側のログ文言（`MultiLANServiceHost` / `EngineSession` / `IpcServer` の
+英語メッセージ）を変えたら `Measure-ServiceLogEvidence` のパターン
+（`scripts/lib/VelocixLongRun.ps1`）と本セクションを更新すること（変更漏れは
+ログエビデンスの集計漏れになる — 黙って失敗しないが、証拠が薄れる）。
+
+### 11.6 Speedtest 形式検証の方針（sink は iperf3 ではなく生 TCP）
+
+- **定量ゲートは M1**（`docs/VALIDATION_PLAN.md` セクション 3.3・`scripts/verify-bandwidth.ps1`）:
+  受信側は LAN 内の**生 TCP シンク**（`multilan sink`）。iperf3 は `multilan transfer` の
+  フレーミング（生 TCP ストリーム）と制御プロトコルが互換ではないため受信側に使えない
+  （セクション 9 / `accept-physical-nics.ps1` の注記と同じ方針）。
+- **再現性**: 同一条件（同じ受信側・同じ時間帯・同じ NIC 構成）で複数回測定し、
+  平均・中央値・最大・CoV を報告する（1 回の値で判定しない — VALIDATION_PLAN セクション 3.3）。
+- **Speedtest 公式アプリ / ブラウザはユーザー向け参照のみ**（ROADMAP Phase 7 の記述どおり）。
+  公式アプリの値は CDN / 並列接続 / 測定点の違いで再現性が低く、**定量ゲートにしない**。
+  記録する場合は「参照値（公式アプリ・測定点不明）」と明記する。
+- Phase 4 サービスはトラフィックを誘導しないため、`observe-longrun.ps1` の単独実行では
+  統計はゼロのままで正常。トラフィックを伴う検証（B4/B6）は `multilan transfer` を
+  別途流し、観測ハーネスの events / availability と突き合わせる。
+
+### 11.7 検証状況（誠実な報告 — 2026-12-17・macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+実施済み（Tier A — セクション 11.2 の表）:
+
+- `Test-VelocixLongRun.ps1` 127 項目全合格（合成データによる解析ロジック検証）。
+- `Test-VelocixAcceptance.ps1` 92 項目全合格（回帰なし）。
+- `dotnet test MultiLAN.sln -c Release` 263 件全合格（回帰なし）。
+- `observe-longrun.ps1` の実行走査（macOS）: managed モード 5/5 サンプル・IPC 可用性 100%・
+  サービス・ライフサイクル（started → inventoryChanged → engineCreated → 停止 exit 0）をログエビデンス
+  で確認・判定 PASS。attach モード 3/3 サンプル + プロセス/メモリ追跡・判定 PASS。
+- スモーク観測中に検出し修正した実バグ: IPC レスポンス長さ前置の読み取りで
+  PowerShell の `-shl` が `[byte]` 被演算子だと byte 内でラップされ、256 バイトを超える
+  レスポンス（nics / statistics）を切り捨てていた（`observe-longrun.ps1` の `[int]` 昇格で修正）。
+
+未検証（Tier B — セクション 11.3 の B1〜B8 は**すべて未実施**。Windows 11 実機でのみ
+実施可能）。`observe-longrun.ps1` 自体の Windows 実機実行も未検証。
