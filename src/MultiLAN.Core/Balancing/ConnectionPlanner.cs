@@ -7,6 +7,17 @@ public enum LoadBalancingStrategy
     RoundRobin,
     WeightedByLinkSpeed,
     LeastConnections,
+
+    /// <summary>
+    /// Runtime-feedback NIC selection: a smoothed, hysteresis-damped score from live
+    /// per-NIC observations (link speed, active load, connect success/latency, recent
+    /// throughput) picks the NIC for each new connection. Dynamic — it only has effect
+    /// through <see cref="MultiLAN.Core.Engine.ConnectionEngine"/>, which owns the live
+    /// <see cref="AdaptiveNicBalancer"/>. <see cref="ConnectionPlanner"/> is a static batch
+    /// planner with no runtime feedback, so there it degrades to the link-speed prior
+    /// (the balancer's own cold-start behaviour) — see <see cref="ConnectionPlanner.Plan"/>.
+    /// </summary>
+    Adaptive,
 }
 
 /// <summary>
@@ -45,6 +56,12 @@ public sealed class ConnectionPlanner
             LoadBalancingStrategy.RoundRobin => PlanRoundRobin(connectionCount),
             LoadBalancingStrategy.WeightedByLinkSpeed => PlanWeighted(connectionCount),
             LoadBalancingStrategy.LeastConnections => PlanLeastConnections(connectionCount),
+            // Adaptive has no runtime feedback in a static batch plan, so it degrades to
+            // its link-speed prior — the same weighting the AdaptiveNicBalancer uses before
+            // it has observed any traffic. Keeping the enum total here avoids throwing for a
+            // caller that plans Adaptive without an engine; the live behaviour lives in
+            // ConnectionEngine via AdaptiveNicBalancer.
+            LoadBalancingStrategy.Adaptive => PlanWeighted(connectionCount),
             _ => throw new ArgumentOutOfRangeException(nameof(strategy)),
         };
     }

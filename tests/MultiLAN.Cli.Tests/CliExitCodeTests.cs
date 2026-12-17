@@ -99,6 +99,19 @@ public class CliExitCodeTests
     }
 
     [Fact]
+    public void Benchmark_StrategyAdaptive_Exits2WithDistinctError()
+    {
+        // VELO-14: benchmark is a static planner with no runtime feedback, so it must
+        // reject --strategy adaptive rather than silently run (and mislabel) the weighted
+        // prior. This fails before any connection, so no sink/host is required.
+        (int exitCode, _, string stderr) = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1", "--strategy", "adaptive");
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("does not support --strategy adaptive", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Transfer_LegacyNicNoMatch_StillExits2()
     {
         // Regression: the legacy --nic path keeps its existing behaviour — a substring

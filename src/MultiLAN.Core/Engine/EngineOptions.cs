@@ -31,7 +31,14 @@ public sealed class EngineOptions
     /// <summary>
     /// NIC selection strategy for new connections. Defaults to the dynamic
     /// LeastConnections policy (ROADMAP M2: deterministic policies are the default,
-    /// Adaptive stays opt-in for a later phase).
+    /// Adaptive stays opt-in). The default is unchanged by the Adaptive feature.
     /// </summary>
     public LoadBalancingStrategy Strategy { get; init; } = LoadBalancingStrategy.LeastConnections;
+
+    /// <summary>
+    /// Tuning for the <see cref="LoadBalancingStrategy.Adaptive"/> balancer. Ignored by
+    /// every other strategy; null (default) uses <see cref="AdaptiveBalancerOptions"/>
+    /// defaults.
+    /// </summary>
+    public AdaptiveBalancerOptions? Adaptive { get; init; }
 }

@@ -57,6 +57,20 @@ public class ConnectionPlannerTests
     }
 
     [Fact]
+    public void Adaptive_InStaticPlanner_DegradesToLinkSpeedPrior()
+    {
+        // ConnectionPlanner has no runtime feedback, so Adaptive must not throw: it degrades
+        // to the weighted link-speed prior (same batch as WeightedByLinkSpeed).
+        var speeds = new Dictionary<string, long> { ["NIC-A"] = 10_000_000_000, ["NIC-B"] = 2_500_000_000 };
+        var planner = new ConnectionPlanner(new[] { A, B }, speeds);
+
+        var adaptive = planner.Plan(100, LoadBalancingStrategy.Adaptive);
+        var weighted = planner.Plan(100, LoadBalancingStrategy.WeightedByLinkSpeed);
+
+        Assert.Equal(weighted.Select(n => n.NicName), adaptive.Select(n => n.NicName));
+    }
+
+    [Fact]
     public void ZeroConnections_YieldsEmptyPlan()
     {
         Assert.Empty(new ConnectionPlanner(new[] { A }).Plan(0, LoadBalancingStrategy.RoundRobin));
