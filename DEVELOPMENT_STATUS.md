@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / Claude（VELO-13: ユーザーモード TCP 中継（リッスン側）`TcpRelayListener` + CLI `relay`）
+最終更新: 2026-12-17 / Claude（VELO-14: Adaptive 帯域分散 `AdaptiveNicBalancer` + CLI `--strategy adaptive`）
 
 ## フェーズ進捗
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式は未着手 |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。実機帯域合算・送出 NIC 実測は未検証 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
@@ -437,6 +437,57 @@ Phase 5 の WFP 透過制御が前提とする「OS が誘導したトラフィ�
   既定で loopback 限定・候補 NIC 経由。**macOS のループバックであり Windows 実機の送出 NIC
   バインド（IP_UNICAST_IF）/ WFP / 物理 NIC 帯域合算は検証していない。**
 
+## VELO-14: Adaptive 帯域分散（ユーザーモード・接続単位）
+
+既存の決定論的 3 方式（RR / Weighted / LeastConnections）を壊さず、ランタイム観測値から
+新規接続の NIC を動的に選ぶ Adaptive 分散方式を opt-in として追加。WFP・ドライバー・管理者権限・
+Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）はスコープ外。設計の根拠は
+`docs/adr/0007-adaptive-bandwidth-balancing.md`。
+
+- `MultiLAN.Core.Balancing`:
+  - `LoadBalancingStrategy.Adaptive` を追加（既存 3 値は不変）。`ConnectionPlanner.Plan` は
+    ランタイム観測を持たない静的バッチプランナーのため、Adaptive はリンク速度プライア
+    （= WeightedByLinkSpeed、バランサのコールドスタート挙動）へ退行し例外を投げない。
+  - `AdaptiveNicBalancer`（ステートフル・スレッドセーフ）: NIC ごとの正規化観測値
+    （headroom=アクティブ/リンク速度重み、直近スループット EWMA、接続レイテンシ EWMA、
+    接続成功率 EWMA）の加重和 [0,1] で新規接続の NIC を選択。振動抑制は EWMA 平滑化
+    （サンプル数ベース・ウォールクロック非依存で決定論的）+ ヒステリシス余白（incumbent を
+    マージン超過まで維持）+ 最小探索枠（一定間隔で最小サンプル NIC を選び回復中 NIC を飢餓させない）。
+    未観測シグナルは中立/楽観プライアで新 NIC を探索。成功率が閾値を下回り十分なサンプルがある
+    NIC は不健全として除外、**全候補不健全なら最小アクティブ（同点は最小インデックス）を
+    決定論的に返し飢餓させない**。全試行済みは全 NIC 巡回。分散判断に資格情報/TLS 平文/ペイロードは
+    不使用（集計メトリクスのみ）。`AdaptiveBalancerOptions` で平滑化係数/ヒステリシス/探索間隔/
+    健全性閾値/重みを調整可、`Snapshot()` で観測値とスコアを診断公開。
+  - `AdaptiveNicScore`: 診断用の per-NIC スナップショット型。
+- `ConnectionEngine`: `Strategy == Adaptive` のとき `AdaptiveNicBalancer` を保持し、
+  `SelectNicForAttempt` が `Select(active, tried)` を呼ぶ。接続確立/失敗・接続レイテンシを
+  `RecordConnectResult`、クローズ時のスループット（総バイト / 存続秒・ペイロード非参照）を
+  `RecordThroughput` でフィードバック。**確立済み接続は NIC 移動しない**（ADR 0003 継承）。
+  `EngineOptions.Strategy` の既定は LeastConnections のまま（既定不変）。公開契約・プロキシ
+  （VELO-11）・中継（VELO-13）は unchanged。
+- CLI（`src/MultiLAN.Cli`）: `transfer` / `relay` に `--strategy adaptive`（別名 `ad`）とヘルプ・
+  注記を追加。静的 `benchmark` では Adaptive はリンク速度プライアに退行する旨を明記。
+- テスト（新規 17 件）:
+  - `AdaptiveNicBalancerTests`（単体・合成観測値）: 正規化、EWMA 平滑化（スループット/レイテンシ/
+    成功率）、ヒステリシス（マージン未満は incumbent 維持・超過で切替）、探索（最小サンプル NIC を
+    周期選択）、健全性ゲートと全不調フォールバック、単発失敗で除外しない、欠落値プライア、
+    リンク速度比への収束、tried 除外と全試行時の巡回、決定性、不正引数・非有限/負スループット拒否。
+  - `AdaptiveEngineTests`（結合）: Adaptive での確立と per-NIC 固定、不健全 NIC が新規接続を
+    受けなくなる（故障注入）、ループバック実転送での per-NIC 統計更新。
+  - `ConnectionPlannerTests`: Adaptive の静的プランナー退行（Weighted と同一バッチ）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`）→ Core **131 件合格**
+  （Adaptive 新規 17 件含む）・Cli 23・Presentation 41。Service Tests の 7 件は**この環境固有**
+  （長い `TMPDIR` が Unix ドメインソケット 104 文字上限を超過・名前付きパイプ生成失敗）で
+  Adaptive とは無関係・既存現象。短い `TMPDIR=/tmp/vtst` では Service 26 件も全合格を確認。
+- CLI 実行（macOS・ループバック）: `transfer --host 127.0.0.1 --strategy adaptive --connections 6`
+  が 6 接続を確立し統計を出力することを確認。未知の `--strategy` は exit 2 で拒否。
+- **macOS のループバックであり、Windows 実機の送出 NIC バインド（IP_UNICAST_IF）/ WFP /
+  物理 NIC 帯域合算、および Adaptive の有効性（4.0–4.7Gbps 合算）は検証していない。**
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -473,7 +524,9 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 - 統計のレイテンシは接続レイテンシのみ。RTT（TCP_INFO）サンプリングは未実装（Windows 依存、後続フェーズ）。
 - エンジンは TCP クライアント側のみ。発信側フォワードプロキシ（VELO-11）に加え、リッスン側
   TCP 中継（VELO-13、`TcpRelayListener`）を追加。認証・TLS 終端・プロトコル解釈・UDP は未着手。
-- 障害検知（NIC リンク状態監視・異常 NIC の自動除外）は未実装。現状は接続失敗時のリトライのみ。
+- 障害検知: Adaptive 分散方式（VELO-14）は接続成功率ベースで不健全 NIC を新規接続から
+  自動除外（全不調時は安全フォールバック）。ただし OS のリンク状態監視（NIC ダウンの即時検知）は
+  未実装で、他の 3 方式は接続失敗時のリトライのみ。リンク状態駆動の除外は後続フェーズ。
 - Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
   スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
   （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込みメソッド（設定変更等）は持たない。

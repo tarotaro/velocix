@@ -442,6 +442,7 @@ internal static class Program
         null or "roundrobin" or "rr" => LoadBalancingStrategy.RoundRobin,
         "weighted" or "wrr" => LoadBalancingStrategy.WeightedByLinkSpeed,
         "leastconn" or "lc" => LoadBalancingStrategy.LeastConnections,
+        "adaptive" or "ad" => LoadBalancingStrategy.Adaptive,
         _ => throw new ArgumentException($"Unknown strategy '{s}'."),
     };
 
@@ -523,7 +524,7 @@ Usage:
       (see 'sink' below, or an iperf3 server).
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
-                    [--strategy rr|weighted|leastconn] [--nic <substr>]
+                    [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]
                     [--nic-exact <name|id|ifIndex>]
                     [--connect-timeout S] [--attempts N] [--op-timeout S]
                     [--proxy http|socks5 --proxy-host <ip|name> --proxy-port N]
@@ -540,7 +541,7 @@ Usage:
   multilan relay --listen-port N --upstream-host <ip|name> --upstream-port N
                  [--listen-host <ip>] [--max-connections N] [--buffer BYTES]
                  [--connect-timeout S] [--idle-timeout S] [--attempts N]
-                 [--strategy rr|weighted|leastconn] [--nic <substr>]
+                 [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]
                  [--nic-exact <name|id|ifIndex>] [--include-wireless]
                  [--allow-nonloopback]
       Accept local TCP connections and forward each one to the upstream endpoint
@@ -570,6 +571,11 @@ Notes:
     resolve to exactly one usable candidate (no match, ambiguous match, non-
     candidate adapter, or candidate without a usable IPv4), the command stops
     with a distinct error and exit code 2.
+  * --strategy adaptive (transfer / relay) selects each NEW connection's NIC from a
+    smoothed, hysteresis-damped score over live per-NIC observations (link speed,
+    active load, connect success/latency, recent throughput). Established connections
+    are never migrated. It needs the engine's runtime feedback, so in the static
+    'benchmark' planner 'adaptive' degrades to the weighted link-speed prior.
   * Throughput reported is application-level. Real-machine acceptance requires
     NIC-counter (Get-NetAdapterStatistics) / pktmon verification on Windows 11.");
     }

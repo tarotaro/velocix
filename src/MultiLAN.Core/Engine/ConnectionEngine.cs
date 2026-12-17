@@ -24,6 +24,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
 {
     private readonly IReadOnlyList<NicBinding> _bindings;
     private readonly ConnectionPlanner _planner;
+    private readonly AdaptiveNicBalancer? _adaptive;
     private readonly INicBoundConnector _connector;
     private readonly EngineOptions _options;
 
@@ -57,6 +58,9 @@ public sealed class ConnectionEngine : IAsyncDisposable
 
         _bindings = bindings;
         _planner = new ConnectionPlanner(bindings, linkSpeeds);
+        _adaptive = _options.Strategy == LoadBalancingStrategy.Adaptive
+            ? new AdaptiveNicBalancer(bindings, _options.Adaptive, linkSpeeds)
+            : null;
         _connector = connector ?? new NicBoundConnector();
         _activeByBinding = new int[bindings.Count];
     }
@@ -104,6 +108,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
 
                     int index = IndexOf(binding);
                     if (index >= 0) Interlocked.Increment(ref _activeByBinding[index]);
+                    _adaptive?.RecordConnectResult(binding, success: true, sw.Elapsed);
 
                     var engineConnection = new EngineConnection(connection, stats, _options, OnConnectionClosed);
                     _openConnections[engineConnection] = 0;
@@ -118,11 +123,13 @@ public sealed class ConnectionEngine : IAsyncDisposable
                     // The connector's per-attempt timeout fired (caller token untouched).
                     lastError = new TimeoutException($"connect timed out after {_options.ConnectTimeout}");
                     stats.LastError = lastError.Message;
+                    _adaptive?.RecordConnectResult(binding, success: false, null);
                 }
                 catch (Exception ex)
                 {
                     lastError = ex;
                     stats.LastError = $"{ex.GetType().Name}: {ex.Message}";
+                    _adaptive?.RecordConnectResult(binding, success: false, null);
                 }
             }
         }
@@ -319,6 +326,9 @@ public sealed class ConnectionEngine : IAsyncDisposable
     /// </summary>
     private NicBinding SelectNicForAttempt(IReadOnlyCollection<NicBinding> tried)
     {
+        if (_adaptive is not null)
+            return _adaptive.Select(SnapshotActiveCounts(), tried);
+
         if (_options.Strategy == LoadBalancingStrategy.LeastConnections)
         {
             int best = -1;
@@ -391,6 +401,31 @@ public sealed class ConnectionEngine : IAsyncDisposable
         _openConnections.TryRemove(connection, out _);
         int index = IndexOf(connection.Binding);
         if (index >= 0) Interlocked.Decrement(ref _activeByBinding[index]);
+        FeedAdaptiveThroughput(connection);
+    }
+
+    /// <summary>
+    /// Feeds the closed connection's achieved throughput (total application bytes over its
+    /// lifetime) to the adaptive balancer. Derived purely from aggregate byte counters and
+    /// timestamps — never from payload content. No-op for non-adaptive strategies.
+    /// </summary>
+    private void FeedAdaptiveThroughput(EngineConnection connection)
+    {
+        if (_adaptive is null) return;
+        ConnectionStatistics s = connection.Statistics;
+        if (s.EndedAtUtc is not { } ended) return;
+        double seconds = (ended - s.StartedAtUtc).TotalSeconds;
+        long bytes = s.BytesSent + s.BytesReceived;
+        if (seconds > 0 && bytes > 0)
+            _adaptive.RecordThroughput(connection.Binding, bytes / seconds);
+    }
+
+    private int[] SnapshotActiveCounts()
+    {
+        var snapshot = new int[_bindings.Count];
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i] = Volatile.Read(ref _activeByBinding[i]);
+        return snapshot;
     }
 
     private int IndexOf(NicBinding binding)
