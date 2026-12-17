@@ -16,4 +16,9 @@
     <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- VELO-12: unit tests for the internal CLI NIC selection (NicSelection / ArgMap plumbing). -->
+    <InternalsVisibleTo Include="MultiLAN.Cli.Tests" />
+  </ItemGroup>
+
 </Project>

@@ -64,16 +64,18 @@ internal static class Program
 
         var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
             new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
-        var candidates = discovery.GetCandidates();
+        IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
 
         var bindings = new List<NicBinding>();
-        foreach (var c in candidates)
+        foreach (var c in adapters.Where(a => a.IsCandidate))
         {
             var b = NicBinding.FromAdapterIPv4(c);
             if (b is not null) bindings.Add(b);
         }
-        if (o.Value("nic") is { } nicFilter)
-            bindings = bindings.Where(b => b.NicName.Contains(nicFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        (string? nicError, _, IReadOnlyList<NicBinding>? selected) = SelectNicBindings(o, adapters, bindings);
+        if (nicError is not null) return Fail(nicError);
+        bindings = selected!.ToList();
 
         if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
 
@@ -109,19 +111,24 @@ internal static class Program
 
         var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
             new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
-        var candidates = discovery.GetCandidates();
+        IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
 
         var bindings = new List<NicBinding>();
         var speeds = new Dictionary<string, long>();
-        foreach (var c in candidates)
+        foreach (var c in adapters.Where(a => a.IsCandidate))
         {
             var b = NicBinding.FromAdapterIPv4(c);
             if (b is null) continue;
             bindings.Add(b);
             speeds[b.NicName] = c.Descriptor.SpeedBitsPerSecond;
         }
-        if (o.Value("nic") is { } nicFilter)
-            bindings = bindings.Where(b => b.NicName.Contains(nicFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        (string? nicError, NicExactResolution? resolution, IReadOnlyList<NicBinding>? selected) =
+            SelectNicBindings(o, adapters, bindings);
+        if (nicError is not null) return Fail(nicError);
+        bindings = selected!.ToList();
+        if (resolution is { Outcome: NicExactOutcome.Found, Binding: { } exactBinding, Adapter: { } exactAdapter })
+            speeds[exactBinding.NicName] = exactAdapter.Descriptor.SpeedBitsPerSecond;
 
         if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
 
@@ -201,6 +208,64 @@ internal static class Program
         else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray());
         return 0;
     }
+
+    /// <summary>
+    /// Shared NIC selection for <c>transfer</c> / <c>benchmark</c> (VELO-12): validates
+    /// the <c>--nic</c> / <c>--nic-exact</c> argument pair and applies it to the candidate
+    /// bindings. On success returns the selected bindings (all candidates when neither
+    /// flag is given, the legacy substring matches for <c>--nic</c>, exactly one binding
+    /// for <c>--nic-exact</c>) and the resolution when <c>--nic-exact</c> was used; on
+    /// failure returns the error message so the caller can exit 2 before any traffic.
+    /// </summary>
+    private static (string? Error, NicExactResolution? Resolution, IReadOnlyList<NicBinding>? Bindings)
+        SelectNicBindings(ArgMap o, IReadOnlyList<AdapterInfo> adapters, List<NicBinding> candidateBindings)
+    {
+        string? nicFilter = o.Value("nic");
+        string? nicExact = o.Value("nic-exact");
+
+        if (o.Has("nic-exact") && string.IsNullOrWhiteSpace(nicExact))
+            return ("--nic-exact requires a non-empty <name|id|ifIndex> value.", null, null);
+
+        if (NicSelection.ValidateMutuallyExclusive(nicFilter, nicExact) is { } conflict)
+            return (conflict, null, null);
+
+        if (nicExact is not null)
+        {
+            // Exact selection is resolved against all detected adapters (not just the
+            // candidates) so a non-candidate match is reported distinctly from "not found".
+            // This runs before host resolution and before any connection is opened.
+            NicExactResolution resolution = NicSelection.ResolveExact(adapters, nicExact);
+            if (resolution.Outcome != NicExactOutcome.Found)
+                return (DescribeNicExactFailure(nicExact, resolution), null, null);
+            return (null, resolution, new[] { resolution.Binding! });
+        }
+
+        if (nicFilter is not null)
+            return (null, null, NicSelection.ApplyPartialFilter(candidateBindings, nicFilter));
+
+        return (null, null, candidateBindings);
+    }
+
+    /// <summary>Builds the exit-2 error message for a failed <c>--nic-exact</c> resolution.</summary>
+    private static string DescribeNicExactFailure(string specifier, NicExactResolution resolution) => resolution.Outcome switch
+    {
+        NicExactOutcome.NotFound =>
+            $"--nic-exact '{specifier}' did not match any adapter. Matching is exact (case-insensitive) " +
+            "against the NIC name, the adapter Id, or the IPv4 ifIndex. Use 'multilan list --all' to " +
+            "see the available adapters and their identifiers.",
+        NicExactOutcome.Ambiguous =>
+            $"--nic-exact '{specifier}' matched {resolution.Matches.Count} adapters and is ambiguous: " +
+            $"{string.Join(", ", resolution.Matches.Select(m => $"'{m.Name}' (ifIndex {m.Descriptor.IPv4InterfaceIndex})"))}. " +
+            "Use the adapter Id or the IPv4 ifIndex from 'multilan list --json' to select exactly one adapter.",
+        NicExactOutcome.Excluded =>
+            $"--nic-exact '{specifier}' matched adapter '{resolution.Adapter!.Name}' but it is not a usable " +
+            $"candidate ({(string.IsNullOrWhiteSpace(resolution.Detail) ? "excluded by the adapter filter" : resolution.Detail)}). " +
+            "Only physical candidates can be selected.",
+        NicExactOutcome.NoUsableIPv4 =>
+            $"--nic-exact '{specifier}' matched candidate '{resolution.Adapter!.Name}' but it has no usable " +
+            "IPv4 address to bind.",
+        _ => throw new UnreachableException($"unexpected --nic-exact outcome {resolution.Outcome}"),
+    };
 
     /// <summary>
     /// Parses the optional --proxy selection into a validated <see cref="ProxySettings"/>.
@@ -343,6 +408,7 @@ Usage:
 
   multilan benchmark --host <ip|name> [--port N] [--connections N] [--duration S]
                      [--strategy rr|weighted|leastconn] [--nic <substr>]
+                     [--nic-exact <name|id|ifIndex>]
                      [--buffer BYTES] [--include-wireless] [--json|--csv]
       Open N TCP connections distributed across candidate NICs and measure
       per-NIC application-level throughput. Requires a reachable TCP sink
@@ -350,6 +416,7 @@ Usage:
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn] [--nic <substr>]
+                    [--nic-exact <name|id|ifIndex>]
                     [--connect-timeout S] [--attempts N] [--op-timeout S]
                     [--proxy http|socks5 --proxy-host <ip|name> --proxy-port N]
                     [--proxy-max-handshake BYTES]
@@ -366,6 +433,22 @@ Usage:
       Run a local TCP sink that drains received bytes (for loopback/LAN tests).
 
 Notes:
+  * NIC selection (transfer / benchmark):
+      --nic <substr>       legacy case-insensitive SUBSTRING filter on the NIC
+                           name (kept for backward compatibility; may match
+                           several adapters, e.g. 'Ethernet' matches 'Ethernet 2').
+      --nic-exact <name|id|ifIndex>
+                           selects EXACTLY ONE adapter. The specifier is matched
+                           by exact string equality (no substring, no trimming,
+                           case-insensitive) against the NIC name, the adapter Id
+                           (GUID on Windows), or — for a plain decimal integer —
+                           the IPv4 ifIndex shown by 'multilan list --json'
+                           (IPv4InterfaceIndex; 0 never matches). The two flags
+                           are mutually exclusive.
+  * --nic-exact is validated BEFORE any traffic: if the specifier does not
+    resolve to exactly one usable candidate (no match, ambiguous match, non-
+    candidate adapter, or candidate without a usable IPv4), the command stops
+    with a distinct error and exit code 2.
   * Throughput reported is application-level. Real-machine acceptance requires
     NIC-counter (Get-NetAdapterStatistics) / pktmon verification on Windows 11.");
     }

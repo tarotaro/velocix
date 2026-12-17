@@ -11,6 +11,7 @@
       - Convert-LinkSpeedToMbps       : bps 数値 / "2.5 Gbps" 文字列変換
       - Get-AdapterExclusionReason    : 物理候補 vs 除外判定（仮想/VPN/無線/状態/IPv4）
       - Test-NicFilterAmbiguity       : multilan transfer --nic 部分一致の曖昧性検出
+      - Test-NicExactNameAmbiguity    : multilan transfer --nic-exact 完全一致の名前重複検出（VELO-12）
       - Get-EffectiveQuietThresholdMB : 静寂閾値（固定 vs 転送量比）
       - Test-CounterVerification      : NIC カウンタ vs アプリ転送量の整合
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計の正しさ
@@ -153,6 +154,43 @@ Assert-True (-not $amb.Ambiguous) '他名に部分一致しない → 非曖昧�
 
 $amb = Test-NicFilterAmbiguity -TargetName 'ETHERNET' -AllNames @('Ethernet', 'Other')
 Assert-True (-not $amb.Ambiguous) '大文字小文字を無視しても 1 件 → 非曖昧'
+
+# ---------------------------------------------------------------------------
+# Test-NicExactNameAmbiguity（--nic-exact 完全一致の名前重複 — VELO-12）
+# ---------------------------------------------------------------------------
+$names = @('Ethernet', 'Ethernet 2', 'Tailscale', 'Wi-Fi')
+
+# 部分一致では曖昧（Ethernet ⊂ Ethernet 2）だが、完全一致では一意 —
+# これが VELO-12（--nic-exact）で解消する主要ケース。
+$amb = Test-NicExactNameAmbiguity -TargetName 'Ethernet' -AllNames $names
+Assert-True (-not $amb.Ambiguous) '"Ethernet" は完全一致では 1 件（"Ethernet 2" は部分一致のみ）→ 非曖昧'
+Assert-Equal 1 $amb.Matches.Count '完全一致は 1 件（Ethernet のみ）'
+Assert-Equal 'Ethernet' $amb.Matches[0] '完全一致の対象はターゲット名自身の行'
+
+# 部分一致検出（対照群: Test-NicFilterAmbiguity は曖昧と判定する）
+$partial = Test-NicFilterAmbiguity -TargetName 'Ethernet' -AllNames $names
+Assert-True $partial.Ambiguous '（対照）同じデータで部分一致検出は曖昧 → 完全一致と判定が異なる'
+
+# 同名の重複 → 曖昧（CLI はこのケースで送信前に exit 2 する）
+$amb = Test-NicExactNameAmbiguity -TargetName 'Ethernet' -AllNames @('Ethernet', 'Ethernet', 'Ethernet 2')
+Assert-True $amb.Ambiguous '同名 "Ethernet" が 2 本 → 曖昧（--nic-exact は exit 2）'
+Assert-Equal 2 $amb.Matches.Count '曖昧一致は 2 件'
+
+# 大文字小文字を区別しない完全一致（CLI の OrdinalIgnoreCase と同じ）
+$amb = Test-NicExactNameAmbiguity -TargetName 'ETHERNET' -AllNames @('Ethernet', 'Other')
+Assert-True (-not $amb.Ambiguous) '大文字違い "ETHERNET" vs "Ethernet" → 完全一致 1 件 → 非曖昧'
+
+$amb = Test-NicExactNameAmbiguity -TargetName 'Ethernet' -AllNames @('Ethernet', 'ethernet')
+Assert-True $amb.Ambiguous '"Ethernet" と "ethernet" の重複 → 大文字小文字を無視して 2 件 → 曖昧'
+
+# 部分一致は誤検出しない（"Ethernet 2" だけの手動構成で "Ethernet" は一致 0 件）
+$amb = Test-NicExactNameAmbiguity -TargetName 'Ethernet' -AllNames @('Ethernet 2')
+Assert-True (-not $amb.Ambiguous) '"Ethernet 2" のみ → 完全一致 0 件 → 非曖昧（部分一致と違い誤検出しない）'
+Assert-Equal 0 $amb.Matches.Count '完全一致 0 件'
+
+# 空白はトリムしない（CLI と同じ完全一致）
+$amb = Test-NicExactNameAmbiguity -TargetName ' Ethernet ' -AllNames @('Ethernet', ' Ethernet ')
+Assert-True (-not $amb.Ambiguous) '前後空白ありはトリムされず 1 件 → 非曖昧（"Ethernet" 行とは別文字列）'
 
 # ---------------------------------------------------------------------------
 # Get-EffectiveQuietThresholdMB

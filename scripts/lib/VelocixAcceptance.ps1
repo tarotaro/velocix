@@ -15,6 +15,7 @@
       - Convert-LinkSpeedToMbps        : LinkSpeed（数値 bps / "2.5 Gbps" 文字列）→ Mbps
       - Get-AdapterExclusionReason     : アダプター除外判定（物理候補か、理由付き）
       - Test-NicFilterAmbiguity        : multilan transfer --nic の部分一致曖昧性検出
+      - Test-NicExactNameAmbiguity     : multilan transfer --nic-exact の完全一致名前重複検出（VELO-12）
       - Get-EffectiveQuietThresholdMB  : 対象外 NIC 静寂閾値（固定 MB と転送量比の大きい方）
       - Test-CounterVerification       : NIC カウンタ増分 vs アプリ転送量の整合検証
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計（平均・中央値・CoV）
@@ -125,6 +126,39 @@ function Test-NicFilterAmbiguity {
 
     $matches = @($AllNames | Where-Object {
             $_.IndexOf($TargetName, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        })
+    return [PSCustomObject]@{
+        Ambiguous = ($matches.Count -gt 1)
+        Matches   = $matches
+    }
+}
+
+<#
+.SYNOPSIS
+    multilan transfer --nic-exact（完全一致・大文字小文字を区別しない）の名前重複を検出する（VELO-12）。
+.DESCRIPTION
+    CLI の --nic-exact はアダプター名 / アダプター Id / IPv4 ifIndex に「完全一致
+    （部分一致なし・トリムなし・大文字小文字を区別しない OrdinalIgnoreCase）」で
+    絞り込み、一致が 1 件でない場合は送信前に exit 2 で失敗する（曖昧な一致を
+    推測で実行しない）。この事前チェックは、そのうち「完全一致する名前が複数
+    アダプターに存在する」ケース（例: 同名の "Ethernet" が 2 本）を検出する。
+
+    範囲（CLI との差分）: CLI は Id（GUID）と ifIndex にも一致させるが、Windows
+    ではアダプター GUID と ifIndex はアダプターごとに一意なため、実運用で曖昧性を
+    作り得るのは名前重複のみ。名前以外（Id / ifIndex とのクロスフィールド衝突など）
+    の曖昧性は、CLI 自身の exit 2（送信前失敗）が受け皿になる。
+
+    判定は CLI と同様に [string]::Equals(OrdinalIgnoreCase) を使う
+    （-like のワイルドカードエスケープ問題を避けるため。Test-NicFilterAmbiguity と同じ方針）。
+#>
+function Test-NicExactNameAmbiguity {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetName,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$AllNames
+    )
+
+    $matches = @($AllNames | Where-Object {
+            [string]::Equals($_, $TargetName, [StringComparison]::OrdinalIgnoreCase)
         })
     return [PSCustomObject]@{
         Ambiguous = ($matches.Count -gt 1)
