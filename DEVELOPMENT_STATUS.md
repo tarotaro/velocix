@@ -8,7 +8,7 @@
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。プロキシ（HTTP CONNECT/SOCKS5/TCP 中継）と Adaptive 分散方式は未着手 |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。TCP 中継（リッスン側）と Adaptive 分散方式は未着手 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
@@ -89,6 +89,41 @@
 
 > RTT サンプリング（TCP_INFO）は Windows 依存のため未実装。統計のレイテンシは接続レイテンシ
 > （connect 開始〜確立）のみ。エンジンでの送出 NIC 実測・帯域合算は実機受入ゲート（ADR 0002）が未達。
+
+## Phase 2 プロキシ中継（VELO-11・検証済み＝コードレベル）
+
+設計の根拠は `docs/adr/0005-usermode-proxy-relay.md`。WFP・透過リダイレクト・管理者権限・
+Windows ネットワーク設定変更は対象外。
+
+- `MultiLAN.Core.Net.Proxy`:
+  - `ProxyKind`（`Direct`/`HttpConnect`/`Socks5`）と検証付き `ProxySettings`（プロキシ
+    エンドポイント・ポート範囲・ハンドシェイク応答サイズ上限を構築時に検証、既定は `Direct`）。
+  - `ITcpProxyNegotiator` seam と実装: `HttpConnectProxyNegotiator`（RFC 7231 §4.3.6, no-auth）、
+    `Socks5ProxyNegotiator`（RFC 1928, no-auth のみ、IPv4/IPv6 ターゲット、bound-address 応答を
+    厳密に消費）。応答は上限バイトで打ち切り、HTTP はヘッダ終端でトンネルデータを食わない。
+  - `ProxyConnector`: `INicBoundConnector` の装飾として *プロキシ* へ NIC 固定ソケットで接続し、
+    ハンドシェイクでトンネルへ昇格。NIC 固定（bind + `IP_UNICAST_IF`）とエンジンのリトライ/
+    キャンセル/タイムアウト契約（ADR 0003）を維持。connect + ハンドシェイクを単一デッドライン
+    （`ConnectTimeout`）配下で実行し、タイムアウトを `NicBoundConnector` と同形に正規化。
+  - `ProxyConnectorFactory`: `Direct` では内側コネクタをそのまま返し既存挙動を変えない。
+  - 資格情報非漏えい: 認証は提供せず、407 の `Proxy-Authenticate` チャレンジや SOCKS5 の生応答
+    バイトを例外に含めない。トンネルのペイロード/TLS 平文はハンドシェイク層を通らない。
+- CLI: `multilan transfer --proxy http|socks5 --proxy-host <ip|name> --proxy-port N`
+  （`--proxy-max-handshake` 任意）。フラグ未指定時は直接接続（後方互換、公開 API は追加のみ）。
+- テスト（新規 39 件）: スクリプト化プロキシサーバーによるハンドシェイク単体テスト（正常系・
+  IPv6・407 資格情報非漏えい・malformed/oversized/truncated 応答・SOCKS5 メソッド拒否/REP
+  コード/domain bound-address/バージョン不整合・キャンセル）+ エンジン経由のトンネル往復・
+  ハンドシェイク失敗時のリトライ/ソケット破棄・per-attempt タイムアウト/キャンセル・
+  `ProxySettings` 検証・`Direct` ファクトリ。
+
+### 検証ログ（この環境 = macOS / .NET 11 SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=LatestMajor`）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0、`TreatWarningsAsErrors`）。
+- `dotnet test tests/MultiLAN.Core.Tests` → **101 件すべて合格**（Phase 1/2 既存含む）。
+  `MultiLAN.Presentation.Tests` も 41 件合格。`MultiLAN.Service.Tests` の 7 件は macOS の
+  Unix ドメインソケットパス長上限による名前付きパイプテストの環境依存失敗で、本変更とは無関係。
+- Windows CI（windows-latest）での restore/build/test は PR の CI run で確認すること。実データ
+  往復はループバックのスクリプト化プロキシで検証。実機サービス登録・WFP・物理 NIC 帯域は未検証。
 
 ## Phase 3 実装済み（VELO-6・検証済み＝コードレベル）
 
