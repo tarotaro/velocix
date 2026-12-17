@@ -266,4 +266,97 @@ public class MultiLANServiceHostTests
         await host.StopAsync(); // must still stop cleanly from the Error state
         Assert.Equal(IpcServiceState.Stopped, host.State);
     }
+
+    // ---- NIC health (VELO-15) ----------------------------------------------------------------
+
+    [Fact]
+    public async Task NicList_ReportsHealthState_ForCandidates_NullForUntracked()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync(); // StartAsync seeds the inventory + health tracker
+
+        IpcNicListResult nics = host.BuildNicList();
+
+        IpcNicInfo etherA = Assert.Single(nics.Nics, n => n.Name == "ether-a");
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Available, etherA.HealthState);
+        IpcNicInfo tailscale = Assert.Single(nics.Nics, n => n.Name == "Tailscale");
+        Assert.Null(tailscale.HealthState); // excluded/virtual adapters are not health-tracked
+        Assert.Equal(string.Empty, tailscale.HealthReason);
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task LinkDownAndReaddition_HealthStateSurvivesEngineRebuilds()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        var time = new ManualTimeProvider();
+        List<int> engineBindingCounts = new();
+        EngineSession.EngineFactory factory = (bindings, linkSpeeds, options) =>
+        {
+            lock (engineBindingCounts) engineBindingCounts.Add(bindings.Count);
+            return new ConnectionEngine(bindings, options, linkSpeeds: linkSpeeds);
+        };
+
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, engineFactory: factory,
+            pipeFactory: TestPipeFactory(pipeName), timeProvider: time);
+        await host.StartAsync();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2 }, engineBindingCounts);
+
+        // ether-b link down: the binding set shrinks (engine rebuilt) and the health
+        // tracker stops the NIC — the state must outlive the rebuild.
+        source.SetOperationalStatus("ether-b", System.Net.NetworkInformation.OperationalStatus.Down);
+        host.RefreshNow();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2, 1 }, engineBindingCounts);
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Stopped,
+            HealthOf(host.BuildNicList(), "ether-b"));
+
+        // Link back up: engine rebuilt again, but the NIC stays stopped until the cooldown.
+        source.SetOperationalStatus("ether-b", System.Net.NetworkInformation.OperationalStatus.Up);
+        host.RefreshNow();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2, 1, 2 }, engineBindingCounts);
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Stopped,
+            HealthOf(host.BuildNicList(), "ether-b"));
+
+        // Cooldown elapsed: probe-eligible (rejoin requires a successful connection).
+        time.Advance(TimeSpan.FromSeconds(31));
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Revalidating,
+            HealthOf(host.BuildNicList(), "ether-b"));
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task DetectionFailure_KeepsPreviousHealthState()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync();
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Available,
+            HealthOf(host.BuildNicList(), "ether-a"));
+
+        // Enumeration fails: the host keeps the previous inventory AND the previous
+        // health state — a failed read must not fabricate "everything is down".
+        source.FailNextGetAdapters = true;
+        host.RefreshNow();
+        source.FailNextGetAdapters = false;
+
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Available,
+            HealthOf(host.BuildNicList(), "ether-a"));
+
+        await host.StopAsync();
+    }
+
+    private static MultiLAN.Core.Health.NicHealthState? HealthOf(IpcNicListResult nics, string name)
+    {
+        IpcNicInfo nic = Assert.Single(nics.Nics, n => n.Name == name);
+        return nic.HealthState;
+    }
 }

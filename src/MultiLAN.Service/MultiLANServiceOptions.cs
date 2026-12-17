@@ -1,4 +1,5 @@
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Health;
 using MultiLAN.Core.Ipc;
 
 namespace MultiLAN.Service;
@@ -61,6 +62,14 @@ public sealed class MultiLANServiceOptions
     /// creates. Null = engine defaults (LeastConnections).
     /// </summary>
     public EngineOptions? Engine { get; init; }
+
+    /// <summary>
+    /// NIC health management tuning (VELO-15): failure thresholds, rejoin cooldown and
+    /// flap damping for the <see cref="NicHealthTracker"/> the host runs. Null = tracker
+    /// defaults. Health state only shapes new-connection selection; established
+    /// connections are never migrated (docs/adr/0008).
+    /// </summary>
+    public NicHealthOptions? NicHealth { get; init; }
 
     /// <summary>Throws <see cref="ArgumentOutOfRangeException"/> on invalid values.</summary>
     public MultiLANServiceOptions Validate()

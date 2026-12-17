@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / Claude（VELO-14: Adaptive 帯域分散 `AdaptiveNicBalancer` + CLI `--strategy adaptive`）
+最終更新: 2026-12-17 / Qwen4-mac（VELO-15: NIC 健康状態 `NicHealthTracker` + 安全な再参加・クールダウン）
 
 ## フェーズ進捗
 
@@ -8,9 +8,9 @@
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。実機帯域合算・送出 NIC 実測は未検証 |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算・送出 NIC 実測は未検証 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
-| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
+| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | 未着手 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | 未着手 |
@@ -491,6 +491,82 @@ Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）は
 - **macOS のループバックであり、Windows 実機の送出 NIC バインド（IP_UNICAST_IF）/ WFP /
   物理 NIC 帯域合算、および Adaptive の有効性（4.0–4.7Gbps 合算）は検証していない。**
 
+## VELO-15: NIC 健康状態と安全な再参加（ユーザーモード・Service 基盤）
+
+NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalidating）を Core の
+ステートマシン `NicHealthTracker` に実装し、Service の周期再検出駆動で更新する。不健全 NIC は
+**新規接続の選択**からのみ除外され、確立済み接続は移動しない（ADR 0003 継承）。WFP・ドライバー・
+管理者権限・Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）・実機イベント購読は
+スコープ外。設計の根拠は `docs/adr/0008-nic-health-state-and-rejoin.md`。
+
+- `MultiLAN.Core.Health`（新規）:
+  - `NicHealthState`（4 値）/ `NicHealthOptions`（失敗しきい値 3/5、クールダウン 30s、
+    フラップバックオフ 2.0 倍・上限 10 分。`Validate()` で単調性/上限整合を検証）/
+    `NicHealthObservation`（周期再検出 1 回分の写像値）/ `NicHealthRecord`（診断スナップショット:
+    状態・理由・カウンタ・タイムスタンプのみ。資格情報/TLS 平文/ペイロードは持たない）。
+  - `NicHealthTracker`（スレッドセーフ・`TimeProvider` 注入で決定論）:
+    - 楽観コールドスタート: 初回観測候補は `Available`、未観測 NIC 名は選択可能
+      （VELO-15 前の既定動作を維持）。
+    - 接続失敗の連続回数が degrade 閾値で `Degraded`、stop 閾値で `Stopped`。成功で
+      リセット + `Available` 復帰（Stopped からの成功も再参加の検証になる）。
+    - `Degraded` / `Stopped` はともに対等な非 selectable 状態であり、両方とも
+      `RejoinCooldown` 経過後 `Revalidating` へ時限復帰する（PR #13 レビュー対応:
+      Degraded の恒久除外 dead path を解消 — 一時的失敗のみの NIC もプローブで復帰できる）。
+      Degraded 中の追加失敗はプローブゲートを更新（ヒステリシス）。
+    - リンクダウン / インベントリ削除 → `Stopped`。`Stopped` 遷移時
+      `EarliestProbe = now + cooldown`、経過まで `Revalidating` への遷移なし（周期再検出時の
+      遅延評価のみ・タイマー/イベント購読なし）。再試行が成功 → `Available`、失敗 →
+      クールダウンをバックオフ係数倍（上限まで）エスカレーション → 短いフラップで即時復帰しない。
+    - アドレス/ifIndex 変化 → 旧バインディング無効として即 `Revalidating`（クールダウン待たず
+      試行 1 回で再検証）。同一観測の繰り返しは冪等（クールダウンを延長しない）。
+    - 検出失敗では観測を適用せず前回状態を維持（失敗から「全部ダウン」を捏造しない）。
+- `ConnectionEngine`: 公開コンストラクタにオプトイン `NicHealthTracker? health = null` を追加
+  （既定 null = 変更なし）。選択は「選択可能かつ未試行 → 選択可能（試行済み）→ 全 NIC
+  （フォールバック）」の順で候補を絞り、**全 NIC 除外時は filter なしの決定論的経路そのまま**
+  （飢餓させない）。Adaptive は除外 NIC を tried 集合としてバランサに渡す。接続の
+  成否を `RecordConnectSuccess` / `RecordConnectFailure` にフィードバック。
+- `MultiLAN.Service`:
+  - `NicHealthMonitor`（Nics）: 毎回の `NicInventoryMonitor.RefreshResult`（全アダプタ）を
+    観測値へ写像（候補可否・OS のリンク状態・最初の利用可能 IPv4・ifIndex・除外理由）して
+    トラッカーに適用。検出/フィルタは Core の再実装なし。
+  - `EngineSession` にオプトイン `NicHealthTracker? health = null`（デフォルトファクトリが
+    全再構築エンジンへ同一インスタンスを渡す → エンジン再構築またぎで状態が持続）。
+    `MultiLANServiceOptions.NicHealth`（既定 = トラッカー既定値）、
+    `MultiLANServiceHost` のコンストラクタにテスト用 `TimeProvider` シームを追加。
+  - IPC: `IpcNicInfo` に `HealthState`（`NicHealthState?`・文字列 enum・未追跡アダプタは null）
+    と `HealthReason`（診断用短文）を追加フィールドのみ（プロトコルバージョン 1 据え置き・
+    非破壊: 旧クライアントは未知フィールドを無視、旧サーバー応答は null =「健康情報なし」）。
+- CLI は変更しない（単発プロセスでランタイム横断の健康状態を持たない。ADR 0008 決定 6）。
+- テスト（新規 41 件: Core 33 + Service 8）:
+  - `NicHealthTrackerTests`（単体・注入時計）: 状態遷移・しきい値・クールダウンゲート・
+    プローブの成功/失敗・エスカレーション上限・削除/再追加・アドレス/ifIndex 変化・
+    冪等な繰り返し観測・未観測 NIC の楽観選択・オプション検証・スナップショット・並行使用。
+    さらに **Degraded の非終端性回帰 4 件**（PR #13 レビュー対応: クールダウン経由の
+    Revalidating 復帰と成功による再参加、プローブ失敗によるエスカレーション付き Stopped 化、
+    Degraded 中失敗時のゲート更新、フォールバック成功時のゲート消去と fresh ゲート）。
+  - `HealthEngineTests`（エンジン結合・ScriptedConnector + ループバック実転送）:
+    不健全 NIC の新規接続除外、確立済み接続の非移動、全 NIC 除外時のフォールバック、
+    トラッカーなしの後方互換、Revalidating のプローブ復帰、RR/Adaptive での除外、
+    リンクダウン→再参加のライフサイクル一貫。さらに **Degraded NIC のクールダウン後
+    再プローブ→成功再接収 1 件**（インベントリイベントなしでの復旧経路）。
+  - `NicHealthMonitorTests`（Service 単体）: 観測写像（候補追跡/仮想除外）、削除→Stopped、
+    リンクダウン→クールダウン→再検証、アドレス変化→Revalidating、冪等性。
+  - `MultiLANServiceHostTests`（ホスト結合 +3 件）: IPC `nics` の health 投影（未追跡は null）、
+    エンジン再構築またぎの健康状態持続、検出失敗時の前回状態維持。
+  - `IpcProtocolTests`（+2 件）: health フィールドの直列化ラウンドトリップと旧ペイロードの
+    後方互換デシリアライズ。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`、
+  `TMPDIR=/private/tmp/vtst`）→ Core **164 件合格**（健康状態 新規 33 件含む）・Service **34**
+  （健康監視・ホスト結合 新規 8 件）・Cli **24**・Presentation **41** = 全 263 件。
+  （PR #13 レビューの blocking 指摘 — Degraded の恒久除外 — への修正後に再実行した結果。）
+- **macOS の合成テストであり、Windows 実機でのリンクイベント実検知（ケーブル抜き差しでの
+  OS 報告変化・WM_DEVICECHANGE 相当）、SCM・WFP・物理 NIC 帯域合算は検証していない。**
+  リンク状態の即時検知は周期再検出間隔（既定 30s）粒度で、実機ゲート（VELO-10）で検証する。
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -528,8 +604,11 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 - エンジンは TCP クライアント側のみ。発信側フォワードプロキシ（VELO-11）に加え、リッスン側
   TCP 中継（VELO-13、`TcpRelayListener`）を追加。認証・TLS 終端・プロトコル解釈・UDP は未着手。
 - 障害検知: Adaptive 分散方式（VELO-14）は接続成功率ベースで不健全 NIC を新規接続から
-  自動除外（全不調時は安全フォールバック）。ただし OS のリンク状態監視（NIC ダウンの即時検知）は
-  未実装で、他の 3 方式は接続失敗時のリトライのみ。リンク状態駆動の除外は後続フェーズ。
+  自動除外（全不調時は安全フォールバック）。NIC 健康状態（VELO-15）は Service 経路で
+  OS のリンク状態・インベントリ差分を周期再検出（既定 30s）駆動で拾い、新規接続の選択から
+  不健全 NIC を除外する（確立済み接続は移動しない、全不調時は安全フォールバック）。
+  ただしイベント購読による**即時**検知は未実装（周期再検出間隔の粒度）、CLI 単発経路には
+  健康管理がない。
 - Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
   スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
   （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込みメソッド（設定変更等）は持たない。

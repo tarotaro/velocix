@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Health;
 
 namespace MultiLAN.Core.Ipc;
 
@@ -156,4 +157,19 @@ public sealed class IpcNicInfo
 
     /// <summary>IPv4 interface index (ifIndex); 0 when unknown.</summary>
     public int InterfaceIndex { get; init; }
+
+    /// <summary>
+    /// NIC health state from the service's health tracker (VELO-15): the adapter is
+    /// tracked and its state for new-connection selection. Null when the adapter is not
+    /// tracked (e.g. excluded/virtual adapters, or a service older than this field) —
+    /// clients must treat null as "no health information", never as unhealthy.
+    /// </summary>
+    public NicHealthState? HealthState { get; init; }
+
+    /// <summary>
+    /// Short human-readable reason for <see cref="HealthState"/> (link down, removed,
+    /// cooldown, probe failed, ...); empty when unknown. Diagnostics only — never
+    /// credentials, TLS plaintext or payload content.
+    /// </summary>
+    public string HealthReason { get; init; } = string.Empty;
 }

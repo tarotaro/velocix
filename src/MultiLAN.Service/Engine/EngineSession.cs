@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Health;
 using MultiLAN.Core.Net;
 
 namespace MultiLAN.Service.Engine;
@@ -28,19 +29,29 @@ public sealed class EngineSession : IAsyncDisposable
     private readonly EngineOptions _options;
     private readonly EngineFactory _factory;
     private readonly ILogger<EngineSession> _logger;
+    private readonly NicHealthTracker? _health;
     private readonly object _lock = new();
 
     private ConnectionEngine? _engine;
     private string? _detail;
     private int _createdCount;
 
+    /// <param name="health">
+    /// Shared NIC health tracker (VELO-15). The host creates one tracker and passes the
+    /// same instance to every engine it (re)builds, so health state survives rebuilds and
+    /// only shapes new-connection selection. Null (default) = no health management; the
+    /// session behaves exactly as before VELO-15. Injected <paramref name="factory"/>s
+    /// that want health management close over the tracker themselves.
+    /// </param>
     public EngineSession(
         EngineOptions? options,
         ILogger<EngineSession> logger,
-        EngineFactory? factory = null)
+        EngineFactory? factory = null,
+        NicHealthTracker? health = null)
     {
         _options = options ?? new EngineOptions();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _health = health;
         _factory = factory ?? DefaultFactory;
     }
 
@@ -147,9 +158,9 @@ public sealed class EngineSession : IAsyncDisposable
         Failures = Array.Empty<ConnectionFailureInfo>(),
     };
 
-    private static ConnectionEngine DefaultFactory(
+    private ConnectionEngine DefaultFactory(
         IReadOnlyList<NicBinding> bindings,
         IReadOnlyDictionary<string, long> linkSpeeds,
         EngineOptions options)
-        => new(bindings, options, linkSpeeds: linkSpeeds);
+        => new(bindings, options, linkSpeeds: linkSpeeds, health: _health);
 }
