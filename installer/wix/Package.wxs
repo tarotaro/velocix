@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VELOCIX Network Accelerator — MSI package definition (VELO-22, gate G4).
+
+  Declarative WiX v5 authoring. Design SSOT: docs/RELEASE_AND_INSTALL.md; machine-readable
+  SSOT: installer/release-manifest.json. The install layout, upgrade/rollback behaviour and
+  uninstall scope here implement sections 1, 3, 5 and 6 of that design.
+
+  Custom actions are minimized: the only extension custom action is the Util extension's
+  service failure-action recovery (Service.wxs). Everything else — file install, service
+  install/control, shortcut, major-upgrade, rollback — uses native Windows Installer tables.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Package
+      Name="$(var.ProductName)"
+      Manufacturer="$(var.Manufacturer)"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="$(var.UpgradeCode)"
+      Scope="perMachine"
+      Compressed="yes"
+      InstallerVersion="500">
+
+    <SummaryInformation
+        Description="$(var.ProductName) $(var.ProductVersion) — framework-dependent .NET 10 (x64)"
+        Manufacturer="$(var.Manufacturer)" />
+
+    <!--
+      Major-upgrade only (design section 6): a new version installs over any older version
+      in place (stop service, replace files, reinstall/start service). Downgrades are
+      blocked with a clear message rather than silently failing. On a failed install,
+      Windows Installer performs native rollback to the previous state.
+    -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!--
+      64-bit Windows only: the payload is win-x64 framework-dependent .NET 10. (The .NET 10
+      runtime presence check itself is a G4 installer-UX refinement; this guard only prevents
+      installing the x64 payload on a 32-bit OS.)
+    -->
+    <Launch Condition="VersionNT64" Message="[ProductName] requires 64-bit Windows." />
+
+    <Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1">
+      <ComponentGroupRef Id="PayloadComponents" />
+      <ComponentGroupRef Id="ServiceComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+
+  <!--
+    Install layout (design section 1.3):
+      %ProgramFiles%\VELOCIX\   (64-bit)  — binaries + appsettings.json
+      Start Menu\Programs\VELOCIX\ (all users) — shortcut
+    %ProgramData%\VELOCIX and %LOCALAPPDATA%\VELOCIX are NOT created or written by the MSI
+    (they are future per-machine / per-user data roots — design section 4).
+
+    StandardDirectory cannot be a direct child of <Wix> (WiX v5: its parents are Package,
+    Fragment or Module). Placing it in a Fragment links it in via the Directory="INSTALLFOLDER"
+    / "VelocixStartMenuFolder" references from the other fragments (Files/Service/Shortcuts).
+  -->
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="VELOCIX" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="VelocixStartMenuFolder" Name="VELOCIX" />
+    </StandardDirectory>
+  </Fragment>
+
+</Wix>

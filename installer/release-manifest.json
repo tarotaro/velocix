@@ -1,5 +1,5 @@
 {
-  "$comment": "VELOCIX release / distribution manifest (VELO-9). Machine-readable SSOT for the distribution layout, pinned configuration defaults, install/uninstall paths and safety invariants. Verified statically by scripts/verify-release-manifest.ps1 (local + Windows CI) and unit-tested by scripts/tests/Test-VelocixReleaseManifest.ps1. Design rationale: docs/RELEASE_AND_INSTALL.md. This file is DATA ONLY — nothing in it is executed, and no installer is produced from it yet (MSI packaging is a future gate, G4).",
+  "$comment": "VELOCIX release / distribution manifest (VELO-9, extended VELO-22). Machine-readable SSOT for the distribution layout, pinned configuration defaults, install/uninstall paths, safety invariants and MSI packaging identity. Verified statically by scripts/verify-release-manifest.ps1 (local + Windows CI) and unit-tested by scripts/tests/Test-VelocixReleaseManifest.ps1. The WiX MSI (installer/wix, gate G4) consumes the 'packaging' section; scripts/inspect-msi.ps1 checks the built MSI against it on Windows CI. Design rationale: docs/RELEASE_AND_INSTALL.md. This file is DATA ONLY — nothing in it is executed. The MSI CI builds is UNSIGNED and is never installed by CI (signing = G1, real-machine install/registration = G2).",
   "manifestVersion": 1,
   "product": {
     "name": "VELOCIX Network Accelerator",
@@ -71,10 +71,31 @@
   "service": {
     "serviceName": "MultiLAN",
     "displayName": "VELOCIX Network Accelerator Service",
-    "startMode": "automatic-delayed",
+    "startMode": "automatic",
     "runUnder": "LocalService",
     "recoveryOnFailure": "restart",
-    "registration": "planned: WiX MSI ServiceInstall/ServiceControl (gate G4); interim manual procedure: sc.exe (docs/BUILD_GUIDE.md section 7.2)",
+    "registration": "implemented (VELO-22): WiX MSI ServiceInstall/ServiceControl (installer/wix, native Windows Installer tables) + util:ServiceConfig restart recovery. Delayed-auto-start tuning and real-machine registration/start/stop/recovery remain gate G2. Interim manual procedure: sc.exe (docs/BUILD_GUIDE.md section 7.2)",
+    "verifiedOnRealMachine": false
+  },
+  "packaging": {
+    "format": "wix-msi",
+    "wixProject": "installer/wix/MultiLAN.Installer.wixproj",
+    "wixToolsetMajorVersion": 5,
+    "productName": "VELOCIX Network Accelerator",
+    "manufacturer": "VELOCIX",
+    "installScope": "perMachine",
+    "architecture": "x64",
+    "upgradeStrategy": "major-upgrade",
+    "upgradeCode": "E48431DA-2EDB-4B2B-9C8E-3145AE3269A2",
+    "productVersionSource": "Directory.Build.props (VelocixProductVersion) — kept equal to product.version by scripts/verify-release-manifest.ps1",
+    "excludeFromPackage": [
+      "*.pdb",
+      "*Tests.dll",
+      "*.sys",
+      "accept-*.ps1",
+      "test artifacts and acceptance scripts (scripts/, tests/) — outside the product boundary"
+    ],
+    "builtByCi": "static only: Windows CI publishes the merged framework-dependent payload, builds the MSI with WiX 5, and inspects its File/ServiceInstall/ServiceControl/Property tables (scripts/inspect-msi.ps1). CI never installs the MSI, registers the service, signs anything or changes the network.",
     "verifiedOnRealMachine": false
   },
   "ipc": {
@@ -152,8 +173,8 @@
     {
       "id": "G4",
       "name": "msi-packaging",
-      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, upgrade/rollback), release publish pipeline, and signed installer. Consumes this manifest as the distribution SSOT; the manifest verifier then checks the built package layout against requiredFiles.",
-      "status": "not-started",
+      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, major-upgrade/rollback) and layout verification: IMPLEMENTED in VELO-22 (installer/wix + scripts/inspect-msi.ps1 + Windows CI build/inspect) consuming this manifest as the distribution SSOT. STILL PENDING under this gate: the signed public installer (needs G1 code-signing + certificate), real-machine install / service registration / upgrade / uninstall verification (G2), a .NET 10 runtime-presence check in the installer UX, and the release publish pipeline. The MSI built by CI is UNSIGNED and is never installed by CI.",
+      "status": "in-progress",
       "requiresApproval": true
     }
   ]

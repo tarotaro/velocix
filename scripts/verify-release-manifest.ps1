@@ -103,6 +103,10 @@ Write-Host "  Manifest: $ManifestPath"
 $manifest = Read-ReleaseManifestJson -ManifestPath $ManifestPath
 $findings = @(Test-ReleaseManifest -Manifest $manifest -RepoRoot $RepoRoot)
 
+# 製品バージョン同期（manifest ↔ Directory.Build.props）+ WiX MSI 同一性
+# （manifest ↔ installer/wix/*.wixproj）の静的検証（VELO-22 / ゲート G4）。
+$findings += @(Test-PackagingConsistency -Manifest $manifest -RepoRoot $RepoRoot)
+
 # ---------------------------------------------------------------------------
 # [2/2] （任意）publish 成果物のパッケージ構成検査
 # ---------------------------------------------------------------------------
@@ -164,8 +168,33 @@ if ($CheckPublishOutput) {
                 }
             }
 
-            if ($missing.Count -eq 0 -and $frameworks.Count -gt 0) {
-                Write-Host "  [OK] $componentId — requiredFiles $($component.requiredFiles.Count) ファイル + runtime '$($component.runtime)'" -ForegroundColor Green
+            # publish 成果物のアセンブリバージョン ↔ manifest.product.version（VELO-22 / G4）。
+            # <assemblyName>.dll のメタデータをリフレクションで読む（ロード/実行はしない）。
+            $asmVersionOk = $true
+            $mainDll = Join-Path $outDir ([string]$component.assemblyName + '.dll')
+            if (Test-Path -LiteralPath $mainDll -PathType Leaf) {
+                try {
+                    $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName($mainDll).Version
+                    $asmCore = ('{0}.{1}.{2}' -f $asmVer.Major, $asmVer.Minor, $asmVer.Build)
+                    $expCore = (([string]$manifest.product.version) -split '[-+]')[0]
+                    if ($asmCore -cne $expCore) {
+                        $asmVersionOk = $false
+                        $publishFindings += [pscustomobject]@{
+                            Level = 'error'; Check = "publish:$componentId"
+                            Message = "アセンブリバージョン ($asmCore) が manifest.product.version ($expCore) と不一致 — Directory.Build.props の同期を確認"
+                        }
+                    }
+                }
+                catch {
+                    $publishFindings += [pscustomobject]@{
+                        Level = 'warning'; Check = "publish:$componentId"
+                        Message = "アセンブリバージョンを読めませんでした: $mainDll ($($_.Exception.Message))"
+                    }
+                }
+            }
+
+            if ($missing.Count -eq 0 -and $frameworks.Count -gt 0 -and $asmVersionOk) {
+                Write-Host "  [OK] $componentId — requiredFiles $($component.requiredFiles.Count) ファイル + runtime '$($component.runtime)' + version $($manifest.product.version)" -ForegroundColor Green
             }
             else {
                 Write-Host "  [NG] $componentId — 不足あり（上記指摘参照）" -ForegroundColor Red

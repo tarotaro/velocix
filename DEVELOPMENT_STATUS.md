@@ -1,7 +1,9 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-18 / Qwen4-mac（VELO-21: README・本ドキュメントを現行ソース/直近コミット
-（〜VELO-18 マージ、VELO-19 レビュー完了、VELO-20 進行中）と同期。コード/スクリプト変更なし）
+最終更新: 2026-12-18 / Claude-mac（VELO-22: WiX MSI パッケージング（ゲート G4）をコードと CI の
+検査可能な形で実装 — `installer/wix/`・`scripts/publish-components.ps1`・`scripts/inspect-msi.ps1`・
+`Directory.Build.props`。署名 G1・実機サービス登録 G2・WFP G3 は引き続き未実装・未検証）
+前回: 2026-12-18 / Qwen4-mac（VELO-21: README・本ドキュメントを現行ソースと同期）
 
 ## フェーズ進捗
 
@@ -15,7 +17,7 @@
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・提案/独立レビュー待ち）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は VELO-10 ゲートに委任 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
-| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証。MSI 実装・署名・実機サービス登録は未着手（将来ゲート G1–G4） |
+| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。**CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
 
 ## Phase 1 実装済み（検証済み＝コードレベル）
 
@@ -766,3 +768,71 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
   （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
   検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
+
+## VELO-22: WiX MSI パッケージング & リリース検証（コード + CI の検査可能な実装）
+
+VELO-9 の設計（`docs/RELEASE_AND_INSTALL.md`）と `installer/release-manifest.json` を正本として、
+未実装だった WiX MSI パッケージング（ゲート G4）をコードと CI の検査可能な形で実装した。
+物理 NIC 帯域合算（VELO-10）および WFP（G3）とは独立。**未検証の実機インストールや署名は
+成功扱いにしていない。**
+
+実装:
+
+- `installer/wix/`（WiX v5・宣言的）: `Package.wxs`（`Package`/メジャーアップグレード/
+  ネイティブロールバック/64bit ガード）、`Service.wxs`（`ServiceInstall`/`ServiceControl` +
+  `util:ServiceConfig` 失敗時 restart）、`Shortcuts.wxs`（advertised Start Menu ショートカット +
+  アンインストール時フォルダー削除・レジストリ値不要）、`Files.wxs`（マージ publish をハーベスト・
+  Service/Desktop exe と `*.pdb` を除外）、`MultiLAN.Installer.wixproj`（WiX 5 固定 = OSMF EULA
+  ゲート回避）、`README.md`。カスタムアクションは失敗時復旧の 1 系統のみ、他はネイティブ
+  Windows Installer テーブル。
+- `Directory.Build.props`（リポジトリ ルート）: 製品バージョン単一ソース `VelocixProductVersion=0.1.0`。
+  全アセンブリの `Version`/`AssemblyVersion`/`FileVersion` を manifest `product.version` に束縛
+  （かつての 1.0.0 ドリフトを解消）。
+- `scripts/publish-components.ps1`: 3 コンポーネントを win-x64 framework-dependent で単一ディレクトリへ
+  マージ publish（MSI ペイロード・`*.pdb` 除外・`requiredFiles` 充足を確認）。
+- `scripts/inspect-msi.ps1`（Windows 専用）: ビルド済み MSI を読み取り専用で開き、File /
+  ServiceInstall / ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）を manifest と
+  突き合わせ、テスト DLL/ドライバー/受入スクリプトの混入を禁止パターンで検出。**インストールしない**。
+- `scripts/lib/VelocixReleaseManifest.ps1`: `Get-MSBuildProperty` / `Get-DirectoryBuildPropsVersion` /
+  `Test-PackagingConsistency` を追加（バージョン同期 + `.wixproj` ↔ manifest の MSI 同一性検証）。
+- `installer/release-manifest.json`: `packaging` セクション（format/wixProject/manufacturer/
+  upgradeCode/installScope/architecture 等）を追加、`service.startMode` を `automatic` に、
+  `service.registration` を実装済みに更新、G4 を in-progress に更新。
+- `.github/workflows/windows-ci.yml`: マージ publish → WiX で MSI ビルド → `inspect-msi.ps1` →
+  未署名 MSI を成果物保存、のステップを追加。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- 全 `scripts/*.ps1`（11 ファイル）静的パース OK。全 `installer/wix/*.wxs` + `*.wixproj` +
+  `Directory.Build.props` が XML well-formed（`xmllint`）。
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **124 項目すべて合格**（既存 107 + VELO-22 の
+  `Get-MSBuildProperty`/`Get-DirectoryBuildPropsVersion`/`Test-PackagingConsistency` 正常系・変異）。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
+- `scripts/verify-release-manifest.ps1 -CheckPublishOutput` → PASS: publish 成果物の requiredFiles +
+  ランタイム宣言 + **実アセンブリバージョン = 0.1.0**（同期の実測確認）。
+- `scripts/publish-components.ps1` → マージ publish 46 ファイル、`*.pdb` なし、テスト DLL/
+  ドライバー/受入スクリプトの混入なし。
+- `dotnet test MultiLAN.sln -c Release` → 全パス（`Directory.Build.props` 追加後も回帰なし）。
+- **未実施（成功扱いにしない）**: 実 MSI のビルドは Windows 専用（WiX の MSI 生成は macOS で
+  「未定義動作」）。この環境では WiX は XML well-formed + スキーマに基づくレビューまで。
+  **MSI 実ビルドと `inspect-msi.ps1` のテーブル検査は Windows CI runner（PR の CI run）が正本。**
+  実機インストール/サービス実登録・開始/停止/復旧（G2）、コード署名（G1）、WFP（G3）は未実施。
+
+### VELO-22 Windows CI 確認（独立レビュー指摘 MAJOR-1 のクローズ）
+
+独立レビュー（Qwen4-mac）で、初回 CI run が `build-test` 内の既存 flaky テスト（VELO-23）で
+停止し新規 MSI ステップが未実行だった点を受け、MSI パッケージングを独立ジョブ `package-msi` へ
+分離（テストゲートは不変）。Windows CI（run 50169494913 / commit `34f595a`）で `package-msi` が
+**全ステップ成功**:
+
+- `verify-release-manifest.ps1`（静的・バージョン同期・WiX 同一性）PASS。
+- マージ publish PASS。
+- **Build WiX MSI**（WiX 5）成功 → `VELOCIX-0.1.0-x64.msi`。
+- **inspect-msi.ps1** PASS（error 0 / warning 0）: File 46 ファイル・ServiceInstall /
+  ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）の manifest 整合。
+- 未署名成果物 `velocix-msi-unsigned`（≈940 KB）生成。
+
+これで「再現可能な WiX MSI ビルド定義と CI 検査が存在し、実際に成功実行された」ことが確認できた。
+G4 は引き続き in-progress（署名 G1・実機インストール/サービス登録 G2・ランタイム前提検出・
+publish パイプラインが残る）。build-test の flaky テストは VELO-23 で追跡（本変更と無関係・
+テストゲートは緩和していない）。
