@@ -407,8 +407,10 @@ internal static class Program
         Console.Error.WriteLine(
             $"Relay listening on {relay.ListenEndPoint} -> {upstreamHost}:{upstreamPort} via {bindings.Count} NIC(s) " +
             $"[{engineOptions.Strategy}], max {relayOptions.MaxConcurrentConnections} conn(s). Press Ctrl+C to stop.");
-        if (!relayOptions.AllowNonLoopbackListen && !IPAddress.IsLoopback(relayOptions.ListenEndPoint.Address))
-            Console.Error.WriteLine("warning: non-loopback listen address in use.");
+        if (relayOptions.AllowNonLoopbackListen && !IPAddress.IsLoopback(relayOptions.ListenEndPoint.Address))
+            Console.Error.WriteLine(
+                "warning: binding a non-loopback address exposes the relay beyond this host. " +
+                "Ensure the upstream and access are intended.");
 
         var tcs = new TaskCompletionSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };

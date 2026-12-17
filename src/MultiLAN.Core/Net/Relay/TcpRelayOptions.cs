@@ -69,13 +69,21 @@ public sealed class TcpRelayOptions
     /// <summary>Per-direction copy buffer size, in bytes.</summary>
     public int BufferSize { get; }
 
-    /// <summary>Per-attempt upstream connect timeout handed to the engine.</summary>
+    /// <summary>
+    /// Recommended per-attempt upstream connect timeout. The relay opens the upstream
+    /// through the injected engine, so this value is NOT enforced by <see cref="TcpRelayListener"/>
+    /// itself; the caller must configure it on that engine (<c>EngineOptions.ConnectTimeout</c>),
+    /// which the CLI does automatically. It is carried here so a single relay configuration
+    /// describes the intended connect behaviour; a direct API consumer that sets only this
+    /// value gets the engine's own default connect timeout.
+    /// </summary>
     public TimeSpan ConnectTimeout { get; }
 
     /// <summary>
-    /// Optional inactivity timeout for a single relayed connection: if neither direction
-    /// transfers a byte within this window the connection is torn down. Null = no idle
-    /// timeout.
+    /// Optional inactivity timeout applied by <see cref="TcpRelayListener"/> to every pump
+    /// direction (client receive/send and upstream receive/send): if a single read or write
+    /// does not make progress within this window the connection is torn down. Null = no idle
+    /// timeout. This is relay-enforced and independent of the engine's own operation timeout.
     /// </summary>
     public TimeSpan? IdleTimeout { get; }
 

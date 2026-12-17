@@ -40,7 +40,14 @@ Phase 2 の接続エンジン（ADR 0003）とフォワードプロキシ中継�
    同時接続数は `SemaphoreSlim` で上限管理し、空きスロットが出るまで accept しない
    （バックプレッシャ）。アイドルタイムアウトは各方向の読み書きに適用し、沈黙した接続を終端する。
    中継はペイロード内容をログ・統計・例外に出力しない。統計（`TcpRelayStatistics`）は受理数・
-   上流失敗数・アクティブ数・方向別バイト数のみを集計する。
+   上流失敗数・アクティブ数・方向別バイト数のみを集計する。アイドルタイムアウトは client 受信/送信・
+   上流受信/送信の**全 4 方向**に per-op で適用する（`TcpRelayOptions.IdleTimeout` のみ設定した
+   直接 API 消費側でも、上流送信のブロックで接続が生き残らない）。`DisposeAsync` はキャンセル後に
+   進行中の中継タスクを許容時間付きで drain してから共有プリミティブ（`CancellationTokenSource` /
+   `SemaphoreSlim`）を破棄し、遅延アンワインドが破棄済みプリミティブに触れないようにする
+   （スロット解放は防御的にガードも行う）。`TcpRelayOptions.ConnectTimeout` は上流接続を
+   注入エンジン経由で開くため listener 自身が強制せず、呼び出し側がエンジン（`EngineOptions.ConnectTimeout`）に
+   設定する前提とする（CLI は自動でミラーする）。
 
 ## 対象外（本 ADR では扱わない）
 

@@ -181,13 +181,15 @@ public class TcpRelayListenerTests
                 await c.SendAsync(new byte[] { 1 }, SocketFlags.None);
             }
 
-            // Give the relay time to accept everything it is willing to.
-            await Task.Delay(500);
+            // Give the relay time to accept everything it is willing to. The echo upstream
+            // keeps both admitted relays alive (neither side closes), so the active count
+            // settles at exactly the cap while the remaining 3 clients wait in the backlog.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (relay.Snapshot().ActiveConnections < 2 && DateTime.UtcNow < deadline)
+                await Task.Delay(25);
+            await Task.Delay(300); // give any over-admission a chance to show up
 
-            // At most 2 connections may be actively relayed at once; the rest are accepted
-            // only as slots free up (they stay queued in the listen backlog).
-            Assert.True(relay.Snapshot().ActiveConnections <= 2,
-                $"active={relay.Snapshot().ActiveConnections} exceeded the limit of 2");
+            Assert.Equal(2, relay.Snapshot().ActiveConnections);
         }
         finally
         {
@@ -217,6 +219,87 @@ public class TcpRelayListenerTests
         // The client's connection is torn down.
         int n = await client.ReceiveAsync(new byte[16], SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, n);
+    }
+
+    [Fact]
+    public async Task Dispose_WhileUpstreamConnecting_DrainsInFlightRelayTask()
+    {
+        // P2-1 regression: a relay whose upstream open is still in flight (and unwinds slowly
+        // after cancellation) must be awaited by DisposeAsync before _cts / _slots are
+        // disposed. We assert DisposeAsync blocks for the relay task's unwind, which proves
+        // the drain (and thereby that _slots.Release() cannot hit a disposed SemaphoreSlim).
+        var connector = new SlowCancelConnector(unwindDelay: TimeSpan.FromMilliseconds(600));
+        await using var engine = new ConnectionEngine(new[] { LoopbackNic() }, null, connector);
+
+        var options = TcpRelayOptions.Create(
+            new IPEndPoint(IPAddress.Loopback, 0),
+            new IPEndPoint(IPAddress.Loopback, 9)); // upstream irrelevant: connector intercepts
+        var relay = new TcpRelayListener(options, engine);
+        relay.Start();
+
+        using Socket client = await ConnectClientAsync(relay.ListenEndPoint);
+        await connector.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); // upstream open is in flight
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await relay.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        sw.Stop();
+
+        Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(400),
+            $"DisposeAsync returned in {sw.ElapsedMilliseconds} ms without draining the in-flight relay task");
+    }
+
+    [Fact]
+    public async Task Relay_IdleTimeout_TearsDownWhenUpstreamSendBlocks()
+    {
+        // P2-2 regression: a client that floods bytes into a relay whose upstream never reads
+        // but keeps sending (heartbeats) must still be torn down by the relay's own idle
+        // timeout on the UPSTREAM SEND path — with no EngineOptions.OperationTimeout set.
+        await using var upstream = new HeartbeatNoReadServer(heartbeatInterval: TimeSpan.FromMilliseconds(100));
+        await using var engine = LoopbackEngine(); // no OperationTimeout: idle timeout is relay-owned
+
+        var options = TcpRelayOptions.Create(
+            new IPEndPoint(IPAddress.Loopback, 0),
+            new IPEndPoint(IPAddress.Loopback, upstream.Port),
+            bufferSize: TcpRelayOptions.MinBufferSize,
+            idleTimeout: TimeSpan.FromMilliseconds(500));
+        await using var relay = new TcpRelayListener(options, engine);
+        relay.Start();
+
+        using Socket client = await ConnectClientAsync(relay.ListenEndPoint);
+
+        // Flood the relay so its upstream send buffer fills and the send blocks (the upstream
+        // never reads). Run in the background: our own send will also block once the pipe fills.
+        var floodCts = new CancellationTokenSource();
+        var payload = new byte[64 * 1024];
+        Task flood = Task.Run(async () =>
+        {
+            try { while (!floodCts.IsCancellationRequested) await client.SendAsync(payload, SocketFlags.None, floodCts.Token); }
+            catch { /* relay/socket torn down or cancelled */ }
+        });
+
+        // The relay must tear the connection down within a few idle windows despite the
+        // upstream's heartbeats resetting the opposite direction's timer. A clean EOF (0)
+        // or a reset (SocketException) both mean the relay closed the client side.
+        var buffer = new byte[64];
+        try
+        {
+            int n = await client.ReceiveAsync(buffer, SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(8));
+            while (n > 0) // drain any buffered heartbeat bytes first
+                n = await client.ReceiveAsync(buffer, SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(0, n);
+        }
+        catch (Exception ex) when (ex is SocketException or IOException or ObjectDisposedException)
+        {
+            // connection reset by the relay teardown — also an acceptable "closed"
+        }
+
+        floodCts.Cancel();
+        await flood;
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (relay.Snapshot().ActiveConnections > 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
+        Assert.Equal(0, relay.Snapshot().ActiveConnections);
     }
 
     [Fact]
@@ -256,6 +339,97 @@ public class TcpRelayListenerTests
         int port = ((IPEndPoint)probe.LocalEndpoint).Port;
         probe.Stop();
         return port;
+    }
+}
+
+/// <summary>
+/// An <see cref="INicBoundConnector"/> whose connect never completes until cancelled, then
+/// unwinds slowly (simulating a cancelled overlapped connect that completes asynchronously
+/// via IOCP). Used to exercise "dispose while the upstream open is in flight" (P2-1).
+/// </summary>
+internal sealed class SlowCancelConnector : INicBoundConnector
+{
+    private readonly TimeSpan _unwindDelay;
+
+    public SlowCancelConnector(TimeSpan unwindDelay) => _unwindDelay = unwindDelay;
+
+    /// <summary>Completes once <see cref="ConnectAsync"/> has been entered (the open is in flight).</summary>
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<NicBoundConnection> ConnectAsync(
+        NicBinding binding, IPEndPoint remote, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        Entered.TrySetResult();
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await Task.Delay(_unwindDelay, CancellationToken.None).ConfigureAwait(false); // slow unwind
+            throw;
+        }
+        throw new InvalidOperationException("unreachable");
+    }
+}
+
+/// <summary>
+/// Accepts a connection, never reads from it, and sends a 1-byte heartbeat at a fixed
+/// interval. Used to prove the relay's upstream-send idle timeout fires even while the
+/// opposite (upstream→client) direction stays active (P2-2).
+/// </summary>
+internal sealed class HeartbeatNoReadServer : IAsyncDisposable
+{
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly TimeSpan _interval;
+
+    public HeartbeatNoReadServer(TimeSpan heartbeatInterval)
+    {
+        _interval = heartbeatInterval;
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        _ = Task.Run(AcceptLoopAsync);
+    }
+
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    private async Task AcceptLoopAsync()
+    {
+        try
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                Socket socket = await _listener.AcceptSocketAsync(_cts.Token).ConfigureAwait(false);
+                _ = Task.Run(() => HeartbeatAsync(socket));
+            }
+        }
+        catch (Exception) { /* listener stopped */ }
+    }
+
+    private async Task HeartbeatAsync(Socket socket)
+    {
+        var one = new byte[1];
+        try
+        {
+            using (socket)
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    await socket.SendAsync(one, SocketFlags.None, _cts.Token).ConfigureAwait(false);
+                    await Task.Delay(_interval, _cts.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception) { /* client gone */ }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        _listener.Stop();
+        _cts.Dispose();
+        return ValueTask.CompletedTask;
     }
 }
 

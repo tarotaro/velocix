@@ -411,16 +411,27 @@ Phase 5 の WFP 透過制御が前提とする「OS が誘導したトラフィ�
   --strategy --nic/--nic-exact --allow-nonloopback]`。既存コマンドの既定動作は unchanged。
 - テスト（`tests/MultiLAN.Core.Tests/TcpRelayListenerTests.cs`・合成ループバックサーバー）:
   双方向転送、client 半クローズの上流伝播と応答排出（request-response サーバー）、上流接続失敗時の
-  インバウンドソケット破棄、アイドルタイムアウト終端、同時接続上限、dispose 時の中断、設定検証
-  （非 loopback 拒否・範囲外値）。
+  インバウンドソケット破棄、アイドルタイムアウト終端（client 沈黙・**上流送信ブロック**の両方）、
+  同時接続上限（settling 後 `== cap`）、**上流接続中の dispose で進行中中継タスクを drain**、
+  dispose 時の中断、設定検証（非 loopback 拒否・範囲外値）。
+- 独立レビュー（opencode-mac, PR #11）の指摘を反映:
+  - P2-1: `DisposeAsync` がキャンセル後に進行中の中継タスクを drain（追跡 + `Task.WhenAll` +
+    許容時間）してから `_cts`/`_slots` を破棄。スロット解放も `ObjectDisposedException` ガード。
+    未観測 `ObjectDisposedException`（破棄済み `SemaphoreSlim`）を解消。
+  - P2-2: アイドルタイムアウトを上流送信方向にも per-op 適用（全 4 方向）。ADR 0006 §4 と整合。
+  - P3（非ブロッカー）: CLI 非 loopback 警告のデッドコード修正、`ListenEndPoint` を dispose 後も
+    読めるようバインド済みエンドポイントを保持、`Start()` の bind 失敗時に `_started` を戻す、
+    accept 一過性エラーに短いバックオフ、`DisposeAsync` の二重実行ガードを `Interlocked.Exchange` 化、
+    `TcpRelayOptions.ConnectTimeout` の実際の消費箇所を docstring で明確化。
 
 ### 検証ログ（この環境 = macOS / .NET SDK 11.0.101）
 
 - `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
 - `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=LatestMajor` 付き・この Mac は
-  .NET 11 ランタイムのみ）→ Core **112 件合格**（TcpRelayListener 10 件新規含む）・Cli 23・
-  Presentation 41。Service Tests の 7 件は**この環境固有の失敗**（長い `TMPDIR` パスが Unix ドメイン
-  ソケットの 104 文字上限を超過し名前付きパイプ生成が失敗。中継の変更とは無関係・既存現象）。
+  .NET 11 ランタイムのみ）→ Core **114 件合格**（TcpRelayListener 新規・レビュー反映後の
+  P2-1/P2-2 回帰テスト含む）・Cli 23・Presentation 41。Service Tests の 7 件は**この環境固有の失敗**
+  （長い `TMPDIR` パスが Unix ドメインソケットの 104 文字上限を超過し名前付きパイプ生成が失敗。
+  中継の変更とは無関係・既存現象。レビュー担当の短い TMPDIR 環境では Service 26 件も全合格と報告あり）。
 - CLI 実行（macOS・ループバック）: `relay --listen-port … --upstream-host 127.0.0.1 --upstream-port …`
   を起動し、client → 中継 → 上流 echo の往復（半クローズ FIN 伝播含む）が正しく返ることを確認。
   既定で loopback 限定・候補 NIC 経由。**macOS のループバックであり Windows 実機の送出 NIC
