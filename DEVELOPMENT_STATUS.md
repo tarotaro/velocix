@@ -466,7 +466,9 @@ Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）は
   `EngineOptions.Strategy` の既定は LeastConnections のまま（既定不変）。公開契約・プロキシ
   （VELO-11）・中継（VELO-13）は unchanged。
 - CLI（`src/MultiLAN.Cli`）: `transfer` / `relay` に `--strategy adaptive`（別名 `ad`）とヘルプ・
-  注記を追加。静的 `benchmark` では Adaptive はリンク速度プライアに退行する旨を明記。
+  注記を追加。静的 `benchmark` コマンドはランタイム観測を持たないため `--strategy adaptive` を
+  exit 2 で拒否（退行を誤ラベルで報告しない。ライブラリ `ConnectionPlanner.Plan` はリンク速度
+  プライアへ退行・テスト済み）。独立レビュー（opencode-mac, PR #12）の non-blocking 指摘 2・4 を反映。
 - テスト（新規 17 件）:
   - `AdaptiveNicBalancerTests`（単体・合成観測値）: 正規化、EWMA 平滑化（スループット/レイテンシ/
     成功率）、ヒステリシス（マージン未満は incumbent 維持・超過で切替）、探索（最小サンプル NIC を
@@ -480,9 +482,10 @@ Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）は
 
 - `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
 - `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`）→ Core **131 件合格**
-  （Adaptive 新規 17 件含む）・Cli 23・Presentation 41。Service Tests の 7 件は**この環境固有**
-  （長い `TMPDIR` が Unix ドメインソケット 104 文字上限を超過・名前付きパイプ生成失敗）で
-  Adaptive とは無関係・既存現象。短い `TMPDIR=/tmp/vtst` では Service 26 件も全合格を確認。
+  （Adaptive 新規 17 件含む）・Cli **24**（benchmark の adaptive 拒否テストを追加）・Presentation 41。
+  Service Tests の 7 件は**この環境固有**（長い `TMPDIR` が Unix ドメインソケット 104 文字上限を
+  超過・名前付きパイプ生成失敗）で Adaptive とは無関係・既存現象。短い `TMPDIR=/tmp/vtst` では
+  Service 26 件も全合格を確認。
 - CLI 実行（macOS・ループバック）: `transfer --host 127.0.0.1 --strategy adaptive --connections 6`
   が 6 接続を確立し統計を出力することを確認。未知の `--strategy` は exit 2 で拒否。
 - **macOS のループバックであり、Windows 実機の送出 NIC バインド（IP_UNICAST_IF）/ WFP /

@@ -196,6 +196,11 @@ public sealed class AdaptiveNicBalancer
                 }
             }
 
+            // The incumbent is the last NIC actually selected, whichever branch chose it
+            // (score, exploration or all-unhealthy fallback). This is intentional: a NIC
+            // picked by an exploration probe becomes the hysteresis baseline for the next
+            // score-based selection, so a NIC just confirmed good is not immediately churned
+            // away from. Deterministic and harmless either way.
             _incumbent = chosen;
             _selections[chosen]++;
             return _nics[chosen];

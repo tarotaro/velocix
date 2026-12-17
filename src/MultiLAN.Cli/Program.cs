@@ -81,13 +81,23 @@ internal static class Program
 
         if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
 
+        LoadBalancingStrategy strategy = ParseStrategy(o.Value("strategy"));
+        // benchmark uses the static ConnectionPlanner directly, which has no runtime feedback
+        // for Adaptive (it would silently run the weighted prior and still label the report
+        // "Adaptive"). Reject it here rather than emit a misleading report; Adaptive is a
+        // runtime-feedback strategy exposed on the engine-backed 'transfer'/'relay' commands.
+        if (strategy == LoadBalancingStrategy.Adaptive)
+            return Fail("benchmark does not support --strategy adaptive (it is a static planner " +
+                        "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
+                        "choose rr|weighted|leastconn here.");
+
         var options = new BenchmarkOptions
         {
             Host = host,
             Port = port,
             ConnectionCount = o.Int("connections", 4),
             DurationSeconds = o.Int("duration", 10),
-            Strategy = ParseStrategy(o.Value("strategy")),
+            Strategy = strategy,
             BufferSizeBytes = o.Int("buffer", 64 * 1024),
         };
 
@@ -574,8 +584,8 @@ Notes:
   * --strategy adaptive (transfer / relay) selects each NEW connection's NIC from a
     smoothed, hysteresis-damped score over live per-NIC observations (link speed,
     active load, connect success/latency, recent throughput). Established connections
-    are never migrated. It needs the engine's runtime feedback, so in the static
-    'benchmark' planner 'adaptive' degrades to the weighted link-speed prior.
+    are never migrated. It needs the engine's runtime feedback, so the static
+    'benchmark' command rejects 'adaptive' (use transfer/relay instead).
   * Throughput reported is application-level. Real-machine acceptance requires
     NIC-counter (Get-NetAdapterStatistics) / pktmon verification on Windows 11.");
     }
