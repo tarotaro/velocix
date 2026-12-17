@@ -226,9 +226,9 @@ try {
         Add-Finding 'error' 'msi-service-install' 'ServiceInstall テーブルがありません（サービスが宣言されていない）'
     }
     else {
-        # ServiceInstall: 1 Id,2 Name,3 DisplayName,4 ServiceType,5 StartType,6 ErrorControl,
-        #                 7 LoadOrderGroup,8 Dependencies,9 StartName,10 Password,11 Arguments,
-        #                 12 Component_,13 Description
+        # ServiceInstall テーブル列（Microsoft 仕様）: ServiceInstall(主キー), Name, DisplayName,
+        #   ServiceType, StartType, ErrorControl, LoadOrderGroup, Dependencies, StartName, Password,
+        #   Arguments, Component_, Description。以下は名前付き列で SELECT する（順序非依存）。
         $svcRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Name`,`DisplayName`,`ServiceType`,`StartType`,`StartName` FROM `ServiceInstall`' -Columns 5
         $svc = @($svcRows | Where-Object { $_[0] -eq $expectedService })
         if ($svc.Count -eq 0) {

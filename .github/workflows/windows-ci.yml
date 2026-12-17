@@ -112,27 +112,57 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-release-manifest.ps1 -CheckPublishOutput
 
-      # VELO-22: WiX MSI パッケージング（docs/RELEASE_AND_INSTALL.md セクション 8 ゲート G4）。
-      #   1. マージ publish — 3 コンポーネントを win-x64 framework-dependent で単一ディレクトリへ
-      #      publish し、MSI ペイロード（installer/wix/publish）を生成（*.pdb 除外）。
-      #   2. WiX 5 で MSI をビルド — WixToolset.Sdk / WixToolset.Util.wixext を NuGet から復元して
-      #      dotnet build。WiX 5 は OSMF EULA ゲート（WIX7015, v6/v7）より前の系列なので、CI は
-      #      EULA 承認なしで復元・ビルドできる。
-      #   3. 静的レイアウト検査 — ビルド済み MSI の File / ServiceInstall / ServiceControl /
-      #      Property（ProductCode/UpgradeCode/ProductVersion）テーブルを manifest と突き合わせる。
-      # 注意（成功条件の境界）: ここでビルドするのは UNSIGNED な MSI であり、CI はそれを
-      #   インストールしない・サービスを登録しない・署名しない・ネットワークを変更しない。
-      #   実機インストール/サービス登録/アップグレード/アンインストールの検証は G2、
-      #   コード署名は G1（docs/RELEASE_AND_INSTALL.md セクション 8）。CI の成功 = 「MSI の
-      #   再現可能なビルドとレイアウト/サービス登録表の静的整合」であって実機インストール成功ではない。
+  # VELO-22: WiX MSI パッケージング（docs/RELEASE_AND_INSTALL.md セクション 8 ゲート G4）。
+  #
+  # build-test とは独立した専用ジョブにする（独立レビュー VELO-22 / MAJOR-1 の是正）。
+  # 理由: MSI のビルド/検査は製品ユニットテストとは別の検証ループであり、build-test 内の
+  #   既知の flaky テスト（例: LoopbackBenchmarkTests のタイミング依存アサートは main でも
+  #   断続失敗する）に巻き込まれて一度も実行されない状態を避ける。これは「テストゲートの緩和」
+  #   ではない — build-test は従来どおり全テストを実行し PR のゲートであり続ける。本ジョブは
+  #   パッケージング検証を独立に観測可能にするだけで、両ジョブとも成功が必要。
+  package-msi:
+    name: Package + inspect MSI (WiX v5, windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Show toolchain
+        shell: pwsh
+        run: dotnet --version
+
+      # 1. マニフェスト ↔ リポジトリ / バージョン同期（Directory.Build.props）/ WiX 同一性
+      #    （.wixproj）の静的整合（読み取り専用）。build-test とは独立に観測できるようここでも実行。
+      - name: Verify manifest + version + WiX identity (scripts/verify-release-manifest.ps1)
+        shell: pwsh
+        run: ./scripts/verify-release-manifest.ps1
+
+      # 2. マージ publish — 3 コンポーネントを win-x64 framework-dependent で単一ディレクトリへ
+      #    publish し、MSI ペイロード（installer/wix/publish）を生成（*.pdb 除外）。
       - name: Publish MSI payload (scripts/publish-components.ps1)
         shell: pwsh
         run: ./scripts/publish-components.ps1 -OutputDir installer/wix/publish
 
+      # 3. WiX 5 で MSI をビルド — WixToolset.Sdk / WixToolset.Util.wixext を NuGet から復元して
+      #    dotnet build。WiX 5 は OSMF EULA ゲート（WIX7015, v6/v7）より前の系列なので、CI は
+      #    EULA 承認なしで復元・ビルドできる。
       - name: Build WiX MSI (installer/wix, WiX Toolset v5)
         shell: pwsh
         run: dotnet build installer/wix/MultiLAN.Installer.wixproj -c Release -p:VelocixPayloadDir=${{ github.workspace }}\installer\wix\publish
 
+      # 4. 静的レイアウト検査 — ビルド済み MSI の File / ServiceInstall / ServiceControl /
+      #    Property（ProductCode/UpgradeCode/ProductVersion）テーブルを manifest と突き合わせる。
+      # 注意（成功条件の境界）: ここでビルドするのは UNSIGNED な MSI であり、CI はそれを
+      #   インストールしない・サービスを登録しない・署名しない・ネットワークを変更しない。
+      #   実機インストール/サービス登録/アップグレード/アンインストールの検証は G2、
+      #   コード署名は G1。CI の成功 = 「MSI の再現可能なビルドとレイアウト/サービス登録表の
+      #   静的整合」であって実機インストール成功ではない。
       - name: Inspect built MSI layout + service tables (scripts/inspect-msi.ps1)
         shell: pwsh
         run: ./scripts/inspect-msi.ps1

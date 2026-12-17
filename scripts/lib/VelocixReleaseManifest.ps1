@@ -456,6 +456,29 @@ function Test-PackagingConsistency {
         }
     }
 
+    # architecture ↔ .wixproj の <Platform>（宣言されている場合のみ照合。CLI -p:Platform 上書きは
+    # 対象外 — ドリフト検出が目的）。独立レビュー VELO-22 / MINOR-2。
+    $wixPlatform = Get-MSBuildProperty -ProjectPath $wixProjPath -Name 'Platform'
+    if ($null -ne $wixPlatform -and -not [string]::IsNullOrWhiteSpace([string]$pkg.architecture) -and
+        $wixPlatform -cne [string]$pkg.architecture) {
+        Add-PFinding 'error' 'wix-identity' "architecture 不一致: wixproj <Platform>='$wixPlatform' / manifest.packaging.architecture='$($pkg.architecture)'"
+    }
+
+    # installScope ↔ .wxs の <Package Scope="...">（wixproj と同じディレクトリの *.wxs を走査。
+    # Scope が見つかった場合のみ照合）。独立レビュー VELO-22 / MINOR-2。
+    $wixDir = Split-Path -Parent $wixProjPath
+    $declaredScope = $null
+    foreach ($wxs in @(Get-ChildItem -LiteralPath $wixDir -Filter '*.wxs' -File -ErrorAction SilentlyContinue)) {
+        $wxsText = Get-Content -LiteralPath $wxs.FullName -Raw -ErrorAction SilentlyContinue
+        if ($null -eq $wxsText) { continue }
+        $m = [regex]::Match($wxsText, '<Package\b[^>]*?\bScope\s*=\s*"([^"]+)"')
+        if ($m.Success) { $declaredScope = $m.Groups[1].Value; break }
+    }
+    if ($null -ne $declaredScope -and -not [string]::IsNullOrWhiteSpace([string]$pkg.installScope) -and
+        $declaredScope -cne [string]$pkg.installScope) {
+        Add-PFinding 'error' 'wix-identity' "installScope 不一致: Package Scope='$declaredScope' / manifest.packaging.installScope='$($pkg.installScope)'"
+    }
+
     return $findings
 }
 

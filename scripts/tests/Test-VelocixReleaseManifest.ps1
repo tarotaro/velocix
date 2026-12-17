@@ -196,6 +196,7 @@ public static class IpcProtocol
 <Project Sdk="WixToolset.Sdk/5.0.2">
   <PropertyGroup>
     <OutputType>Package</OutputType>
+    <Platform>x64</Platform>
     <ProductName>Fixture Product</ProductName>
     <Manufacturer>FixtureCorp</Manufacturer>
     <ProductVersion>0.1.0</ProductVersion>
@@ -204,6 +205,12 @@ public static class IpcProtocol
     <ServiceDisplayName>Fixture Service</ServiceDisplayName>
   </PropertyGroup>
 </Project>
+'@
+    Write-FixtureFile 'installer/wix/Fixture.Package.wxs' @'
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
+           UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes" />
+</Wix>
 '@
     Write-FixtureFile 'installer/release-manifest.json' $script:FixtureManifestJson
 }
@@ -577,6 +584,8 @@ try {
     Invoke-PkgMutation { param($m) $m.packaging.upgradeCode = '00000000-0000-0000-0000-000000000000' } 'wix-identity' '変異: UpgradeCode が wixproj と不一致'
     Invoke-PkgMutation { param($m) $m.service.displayName = 'Wrong Display' } 'wix-identity' '変異: ServiceDisplayName が wixproj と不一致'
     Invoke-PkgMutation { param($m) $m.product.name = 'Wrong Name' } 'wix-identity' '変異: ProductName が wixproj と不一致'
+    Invoke-PkgMutation { param($m) $m.packaging.architecture = 'x86' } 'wix-identity' '変異: architecture が wixproj <Platform> と不一致'
+    Invoke-PkgMutation { param($m) $m.packaging.installScope = 'perUser' } 'wix-identity' '変異: installScope が Package Scope と不一致'
 
     # -----------------------------------------------------------------------
     # 実リポジトリのマニフェスト against 実リポジトリ（統合スモーク）
