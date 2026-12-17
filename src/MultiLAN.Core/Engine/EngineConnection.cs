@@ -149,6 +149,19 @@ public sealed class EngineConnection : IAsyncDisposable
         return sent;
     }
 
+    /// <summary>
+    /// Half-closes the send direction (sends a TCP FIN) <b>without</b> finalizing the
+    /// connection, so the receive side keeps draining. A relay uses this to propagate an
+    /// inbound EOF to the upstream peer while still forwarding the upstream's reply.
+    /// No-op once the connection has been closed, failed or cancelled.
+    /// </summary>
+    public void ShutdownSend()
+    {
+        if (Volatile.Read(ref _finalized) != 0) return;
+        try { _connection.Socket.Shutdown(SocketShutdown.Send); }
+        catch (Exception) { /* socket already broken or closed */ }
+    }
+
     /// <summary>Closes the connection gracefully (initiates TCP shutdown) and records Closed.</summary>
     public void Close() => Finalize(ConnectionStatus.Closed, null);
 
