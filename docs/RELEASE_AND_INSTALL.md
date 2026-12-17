@@ -351,8 +351,11 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 
 - **実 MSI のビルド**は Windows 専用（WiX の MSI 生成は macOS では「未定義動作」）。この環境では
   WiX 認可は XML well-formed + スキーマに基づく手作業レビューまで。**MSI の実ビルドと
-  `inspect-msi.ps1` によるテーブル検査は Windows CI runner（PR の CI run）が正本** — macOS 結果のみで
-  「MSI ビルド成功」とは報告しない。
+  `inspect-msi.ps1` によるテーブル検査は Windows CI runner が正本** — macOS 結果のみで
+  「MSI ビルド成功」とは報告しない。**→ Windows CI（`package-msi` ジョブ）で確認済み**:
+  `VELOCIX-0.1.0-x64.msi` を WiX 5 でビルドし、`inspect-msi.ps1` が File 46 ファイル・
+  ServiceInstall / ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）の
+  manifest 整合を PASS（error 0 / warning 0）、未署名成果物 `velocix-msi-unsigned` を生成。
 - **実 MSI のインストール・アップグレード・アンインストールの実行**（G2 — 管理者 + 実機必須）。
 - **SCM でのサービス登録・開始/停止/復旧、イベントログ、実パイプ ACL 強制**（G2）。
 - **コード署名**（G1 — MSI は未署名）、**WFP ドライバー**（G3）。

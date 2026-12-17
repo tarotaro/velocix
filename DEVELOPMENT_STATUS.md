@@ -817,3 +817,22 @@ VELO-9 の設計（`docs/RELEASE_AND_INSTALL.md`）と `installer/release-manife
   「未定義動作」）。この環境では WiX は XML well-formed + スキーマに基づくレビューまで。
   **MSI 実ビルドと `inspect-msi.ps1` のテーブル検査は Windows CI runner（PR の CI run）が正本。**
   実機インストール/サービス実登録・開始/停止/復旧（G2）、コード署名（G1）、WFP（G3）は未実施。
+
+### VELO-22 Windows CI 確認（独立レビュー指摘 MAJOR-1 のクローズ）
+
+独立レビュー（Qwen4-mac）で、初回 CI run が `build-test` 内の既存 flaky テスト（VELO-23）で
+停止し新規 MSI ステップが未実行だった点を受け、MSI パッケージングを独立ジョブ `package-msi` へ
+分離（テストゲートは不変）。Windows CI（run 50169494913 / commit `34f595a`）で `package-msi` が
+**全ステップ成功**:
+
+- `verify-release-manifest.ps1`（静的・バージョン同期・WiX 同一性）PASS。
+- マージ publish PASS。
+- **Build WiX MSI**（WiX 5）成功 → `VELOCIX-0.1.0-x64.msi`。
+- **inspect-msi.ps1** PASS（error 0 / warning 0）: File 46 ファイル・ServiceInstall /
+  ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）の manifest 整合。
+- 未署名成果物 `velocix-msi-unsigned`（≈940 KB）生成。
+
+これで「再現可能な WiX MSI ビルド定義と CI 検査が存在し、実際に成功実行された」ことが確認できた。
+G4 は引き続き in-progress（署名 G1・実機インストール/サービス登録 G2・ランタイム前提検出・
+publish パイプラインが残る）。build-test の flaky テストは VELO-23 で追跡（本変更と無関係・
+テストゲートは緩和していない）。
