@@ -21,6 +21,18 @@
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計（平均・中央値・CoV）
       - ConvertFrom-TransferStats      : multilan transfer --json の正規化パース
       - ConvertFrom-AdapterListJson    : multilan list --json の正規化パース
+      - Get-NetAdapterStatisticsPlan   : Get-NetAdapterStatistics のサポートパラメーター
+                                         からセレクターを計画する（純粋関数・VELO-18）
+      - Invoke-AdapterStatisticsSnapshot : アダプター別カウンタ採取のランタイム
+                                         （子ランスペース + タイムアウト。取得ロジックは
+                                         注入式 — Windows 実機なしでモック検証可能・VELO-18）
+
+    Invoke-AdapterStatisticsSnapshot については「純粋関数のみ」の例外としての
+    位置づけ: Windows 固有情報（Get-NetAdapterStatistics 等）やネットワーク入力を
+    直接行わない — 取得ロジックは呼び出し側がテキストで注入し、子ランスペース内で
+    実行するだけ。そのため macOS / Linux の pwsh でも合成データ（モックガッター）で
+    タイムアウト / 失敗の捕捉 / 正常取得の全パスを検証できる（scripts/tests/
+    Test-NicInventoryStatistics.ps1）。
 
 .NOTES
     作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8)
@@ -407,4 +419,204 @@ function ConvertFrom-AdapterListJson {
         }
     }
     return $result
+}
+
+<#
+.SYNOPSIS
+    Get-NetAdapterStatistics のサポートパラメーターからアダプター指定セレクターを計画する（VELO-18）。
+.DESCRIPTION
+    Get-NetAdapterStatistics のパラメーターセットは Windows のバージョン / NetAdapter
+    モジュールの個体により異なる（実測: NetAdapter 2.0.0.0 には -InterfaceIndex が
+    存在せず、-Name と -InterfaceDescription のみ。この場合 -InterfaceIndex を渡すと
+    ParameterBindingException — -ErrorAction では抑止できない終了時エラー — となる）。
+    呼び出し側が (Get-Command Get-NetAdapterStatistics).Parameters.Keys を渡すと、
+    優先順 InterfaceIndex > Name > InterfaceDescription で使うセレクターと理由を返す。
+    比較は大文字小文字を無視する（PowerShell のパラメーター名は大小文字を区別しないため）。
+
+    戻り値:
+      Available : $false のときカウンタ採取全体をスキップすべき（理由を Reason に入る）
+      Selector  : 'InterfaceIndex' / 'Name' / 'InterfaceDescription' / ''（未指定時）
+      Reason    : 診断用の人間可読な説明（日本語）
+
+    純粋関数（Windows 呼び出しなし・合成データで検証可能）。
+#>
+function Get-NetAdapterStatisticsPlan {
+    param(
+        [AllowNull()][string[]]$SupportedParameters
+    )
+
+    if ($null -eq $SupportedParameters -or $SupportedParameters.Count -eq 0) {
+        return [PSCustomObject]@{
+            Available = $false
+            Selector  = ''
+            Reason    = 'Get-NetAdapterStatistics が利用不可（NetAdapter モジュール未検出またはパラメーター情報なし）'
+        }
+    }
+
+    $has = {
+        param($name)
+        foreach ($p in $SupportedParameters) {
+            if ([string]::Equals([string]$p, $name, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        return $false
+    }
+
+    if (& $has 'InterfaceIndex') {
+        return [PSCustomObject]@{
+            Available = $true
+            Selector  = 'InterfaceIndex'
+            Reason    = '-InterfaceIndex がサポートされています（ifIndex による正確一致）'
+        }
+    }
+    if (& $has 'Name') {
+        return [PSCustomObject]@{
+            Available = $true
+            Selector  = 'Name'
+            Reason    = '-InterfaceIndex がサポートされていないため -Name にフォールバック（アダプター名は一意）'
+        }
+    }
+    if (& $has 'InterfaceDescription') {
+        return [PSCustomObject]@{
+            Available = $true
+            Selector  = 'InterfaceDescription'
+            Reason    = '-InterfaceIndex / -Name がサポートされていないため -InterfaceDescription にフォールバック（同一説明のアダプターでは曖昧になるため名前でもう一段絞り込む）'
+        }
+    }
+
+    return [PSCustomObject]@{
+        Available = $false
+        Selector  = ''
+        Reason    = '-InterfaceIndex / -Name / -InterfaceDescription のいずれもサポートされていません'
+    }
+}
+
+<#
+.SYNOPSIS
+    アダプターごとの NIC カウンタを子ランスペース + タイムアウト付きで採取する（VELO-18）。
+.DESCRIPTION
+    Get-NetAdapterStatistics 系は WMI/CIM 応答スタールで無期限にハングし得る個体がある
+    （報告: Windows 11 ホスト差分で nic-inventory.ps1 が停止しない）。本関数は各
+    アダプターの取得を別ランスペースで実行し、TimeoutSec 以内に完了しなければ
+    そのアダプターを Timeout 記録として打ち切る（メインスレッドは継続し、プロセスも
+    正常終了する — 打ち切ったランスペースは Dispose のみで開放し、Stop は呼ばない:
+    ストールしたアンマネージド呼び出しで Stop がブロックされるリスクを避けるため）。
+
+    取得ロジックは呼び出し側が「外側波括弧なしの本文テキスト」で注入する
+    （param($adapter, $selector) を取り、SentBytes / ReceivedBytes を持つオブジェクト
+    または $null を返す。例外を投げてよい）。子ランスペース内で
+    [scriptblock]::Create で再パースして実行するため、注入テキストは
+    '{ ... }' のように波括弧で包んではならない（包むと ScriptBlock リテラル式として
+    パースされ、呼び出し時に内側の ScriptBlock が返ってしまい実行されない — 実測済み）。
+    注入式により Windows 実機なしでモック検証できる（ハング / 例外 / $null / 正常）。
+
+    各アダプターの記録（配列要素・入力順を保持）:
+      IfIndex / Name        : アダプター識別
+      Ok                    : カウンタを取得できたか
+      SentBytes / ReceivedBytes : Ok のときのみ
+      Failure               : 'Timeout' / 'Error' / 'NoData' / $null（Ok 時）
+      Detail                : 人間可読な診断（Timeout / Error / NoData 時）
+      ErrorId / ErrorCategory : 捕捉した FQID / カテゴリ（Error 時のみ）。
+                                FQID が 'CmdletizationQuery_NotFound*' のものは
+                                「統計インスタンスなし（このアダプタータイプでは正常な
+                                状態）」を示す locale 非依存のキー（呼び出し側が
+                                警告ではなくサマリーに回すための情報）
+
+    注: カウンタの「意味」の検証（増分 vs アプリ転送量）は Test-CounterVerification の
+    役割。本関数は採取と失敗の記録のみを行う。
+#>
+function Invoke-AdapterStatisticsSnapshot {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Adapters,
+
+        [Parameter(Mandatory)][string]$StatisticsGetterText,
+
+        [Parameter(Mandatory)][string]$SelectorName,
+
+        [ValidateRange(1, 3600)]
+        [int]$TimeoutSec = 10
+    )
+
+    # 子ランスペースで実行されるラッパー（リテラル ScriptBlock — AddScript で渡す）。
+    # 注入ガッターは本文テキストのまま渡され、ランスペース内で Create される。
+    $wrapperScript = {
+        param($getterText, $adapter, $selector)
+        try {
+            $sb = [scriptblock]::Create($getterText)
+            $result = & $sb $adapter $selector
+            [PSCustomObject]@{
+                Threw         = $false
+                Result        = $result
+                ErrorId       = ''
+                ErrorCategory = ''
+                Message       = ''
+            }
+        }
+        catch {
+            [PSCustomObject]@{
+                Threw         = $true
+                Result        = $null
+                ErrorId       = [string]$_.FullyQualifiedErrorId
+                ErrorCategory = [string]$_.CategoryInfo.Category
+                Message       = [string]$_.Exception.Message
+            }
+        }
+    }
+
+    $records = @()
+    foreach ($a in $Adapters) {
+        $record = [PSCustomObject]@{
+            IfIndex       = [int]$a.ifIndex
+            Name          = [string]$a.Name
+            Ok            = $false
+            SentBytes     = $null
+            ReceivedBytes = $null
+            Failure       = $null
+            Detail        = $null
+            ErrorId       = $null
+            ErrorCategory = $null
+        }
+
+        $ps = $null
+        try {
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript($wrapperScript).AddArgument($StatisticsGetterText).AddArgument($a).AddArgument($SelectorName)
+            $handle = $ps.BeginInvoke()
+            if (-not $handle.AsyncWaitHandle.WaitOne($TimeoutSec * 1000)) {
+                $record.Failure = 'Timeout'
+                $record.Detail = "${TimeoutSec} 秒以内にカウンタ取得が完了しませんでした（WMI/CIM 応答スタールの疑い）。このアダプターのカウンタは null として扱います。"
+                $records += $record
+                continue
+            }
+            $out = $ps.EndInvoke($handle)
+            if ($out.Threw) {
+                $record.Failure = 'Error'
+                $record.ErrorId = $out.ErrorId
+                $record.ErrorCategory = $out.ErrorCategory
+                $record.Detail = '{0} / {1}: {2}' -f $out.ErrorId, $out.ErrorCategory, $out.Message
+            }
+            elseif ($null -eq $out.Result -or
+                -not $out.Result.PSObject.Properties['SentBytes'] -or
+                -not $out.Result.PSObject.Properties['ReceivedBytes']) {
+                $record.Failure = 'NoData'
+                $record.Detail = 'カウンタ結果が取得できなかったか SentBytes / ReceivedBytes を含みませんでした。'
+            }
+            else {
+                $record.Ok = $true
+                $record.SentBytes = [long]$out.Result.SentBytes
+                $record.ReceivedBytes = [long]$out.Result.ReceivedBytes
+            }
+        }
+        catch {
+            $record.Failure = 'Error'
+            $record.ErrorCategory = [string]$_.CategoryInfo.Category
+            $record.Detail = "スナップショット処理中の例外: $($_.Exception.Message)"
+        }
+        finally {
+            # タイムアウトで打ち切ったランスペースも含め必ず開放する。
+            # ハングしたガッター（Start-Sleep 等）でも Dispose は即座に戻ることを実測済み。
+            if ($null -ne $ps) { $ps.Dispose() }
+        }
+        $records += $record
+    }
+    return $records
 }

@@ -16,6 +16,22 @@
       - 候補判定: 物理候補 vs 除外（理由付き。lib/VelocixAcceptance.ps1 の
         Get-AdapterExclusionReason — verify-bandwidth.ps1 と同じ判定基準）
 
+    Get-NetAdapterStatistics の環境差吸収（VELO-18）:
+      - パラメーターセットは Windows のバージョン / NetAdapter モジュールの個体により
+        異なる（実測: NetAdapter 2.0.0.0 には -InterfaceIndex が存在せず -Name /
+        -InterfaceDescription のみ。-InterfaceIndex を渡すと ParameterBindingException
+        — -ErrorAction では抑止できない終了時エラー — になる）。本スクリプトは
+        (Get-Command Get-NetAdapterStatistics).Parameters.Keys から使うセレクターを
+        計画し（優先順 InterfaceIndex > Name > InterfaceDescription）、サポート
+        範囲外の場合もインベントリ生成は継続する（カウンタは null + 診断表示）。
+      - 各アダプターの取得は子ランスペース + タイムアウト（既定 10 秒/アダプター）で
+        実行し、WMI/CIM 応答スタールによる無期限ハングを防止する（打ち切った
+        アダプターは Timeout として診断に表示し、スクリプトは完走する）。
+      - 「統計インスタンスなし」（CmdletizationQuery_NotFound* / ObjectNotFound —
+        仮想・一部非対応アダプターでは正常的な状態）は診断サマリーに count として
+        記録し、警告にはしない。予期しないエラー / タイムアウトはアダプター名付きで
+        警告する。出力スキーマ（JSON / CSV）は変更しない。
+
     位置づけ:
       - multilan list（製品側の AdapterFilter）とは独立した診断ビュー。
         両者の判定差はエラーではなく情報として扱う
@@ -48,11 +64,17 @@
 
 .NOTES
     作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8)
+    修正: Qwen4-win (Windows/QA) / 2026-12-17 (VELO-18) —
+      Get-NetAdapterStatistics の環境差（-InterfaceIndex 非対応 / WMI ストールによる
+      ハング）への対応。パラメーター検出 + フォールバック + アダプター別タイムアウト。
     必要環境: Windows 10/11 + NetAdapter モジュール（標準同梱）。
       PowerShell 5.1 以上（7 推奨 — 5.1 のコンソールでは日本語が
       コードページにより文字化けすることがある）。
-    このスクリプトは macOS 環境で作成のため Windows 実機未実行（誠実な報告:
-    未検証）。ロジック部分の静的検証は scripts/tests/Test-VelocixAcceptance.ps1、
+    検証状況: VELO-8 は macOS 環境で作成のため Windows 実機未実行だったが、
+    VELO-18 で Windows 11 実機での実行検証を実施済み（docs/BUILD_GUIDE.md
+    セクション 6.3 参照 — 帯域合算などの実機受入項目は VELO-10 の範囲であり
+    本修正では成功扱いしていない）。ロジック部分の静的検証は
+    scripts/tests/Test-VelocixAcceptance.ps1 / Test-NicInventoryStatistics.ps1、
     構文チェックは scripts/build.ps1（CI 含む）で実施。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
@@ -79,20 +101,81 @@ if (-not (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue)) {
 }
 
 # ---------------------------------------------------------------------------
-# カウンタ スナップショット（ifIndex -> SentBytes/ReceivedBytes）
+# Get-NetAdapterStatistics 互換性計画（VELO-18）
+#   パラメーターセットは個体により異なる: -InterfaceIndex を持たない環境では
+#   ParameterBindingException（-ErrorAction では抑止できない終了時エラー）になる。
+#   サポートされるパラメーターからセレクターを計画し（優先順
+#   InterfaceIndex > Name > InterfaceDescription）、非対応でもインベントリは継続する。
+# ---------------------------------------------------------------------------
+$script:StatisticsTimeoutSec = 10
+
+$statsCommand = Get-Command Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+$script:StatisticsPlan = Get-NetAdapterStatisticsPlan `
+    -SupportedParameters $(if ($statsCommand) { @($statsCommand.Parameters.Keys) } else { $null })
+
+if (-not $script:StatisticsPlan.Available) {
+    Write-Warning "NIC カウンタの採取をスキップします: $($script:StatisticsPlan.Reason)"
+    Write-Warning 'インベントリの生成は継続します（SentBytes / ReceivedBytes / 増分列は null になります）。'
+}
+
+# カウンタ取得ガッター（子ランスペース内で実行される —
+# Invoke-AdapterStatisticsSnapshot の注釈参照）。
+# 注意: [scriptblock]::Create 用の本文テキストのため外側波括弧で包まない
+# （包むと ScriptBlock リテラル式としてパースされ実行されない — 実測済み）。
+$script:StatisticsGetterText = @'
+param($adapter, $selector)
+$ErrorActionPreference = 'Stop'
+$params = @{}
+switch ($selector) {
+    'InterfaceIndex'       { $params['InterfaceIndex'] = [int]$adapter.ifIndex }
+    'Name'                 { $params['Name'] = [string]$adapter.Name }
+    'InterfaceDescription' { $params['InterfaceDescription'] = [string]$adapter.InterfaceDescription }
+    default { throw "Unknown selector: $selector" }
+}
+# -ErrorAction Stop は明示する: $ErrorActionPreference='Stop' だけでは
+# 「子ランスペース内の [scriptblock]::Create 済みスクリプトブロック」の文脈で
+# 終了時昇格が効かず、NotFound エラーが黙って 0 結果になる個所がある（実測済み）。
+# 明示指定では全文脈で捕捉可能な終了時エラーになることを確認済み。
+$results = @(Get-NetAdapterStatistics @params -ErrorAction Stop)
+if ($results.Count -eq 0) { return $null }
+if ($results.Count -gt 1) {
+    # -InterfaceDescription は同一説明のアダプターで複数結果になり得る:
+    # アダプター名で一意絞り込みする（一意にならない場合は推測せず null）
+    $results = @($results | Where-Object { [string]$_.Name -eq [string]$adapter.Name })
+    if ($results.Count -ne 1) { return $null }
+}
+return $results[0]
+'@
+
+# ---------------------------------------------------------------------------
+# カウンタ スナップショット（ifIndex -> SentBytes/ReceivedBytes）+ 診断（VELO-18）
+#   各アダプターの取得は子ランスペース + タイムアウト（$script:StatisticsTimeoutSec）
+#   で実行する — Get-NetAdapterStatistics の環境差 / WMI ストールによる無期限
+#   ハングからスクリプト完走を守る。Snapshot は従来と同じ hashtable
+#   （ifIndex -> @{SentBytes; ReceivedBytes}）、Diagnostics はアダプターごとの
+#   記録配列（入力順保持）。統計インスタンスなし（仮想 / 一部非対応アダプターで
+#   正常な状態）は呼び出し側で警告ではなくサマリーに回す。
 # ---------------------------------------------------------------------------
 function Get-CounterSnapshot {
+    if (-not $script:StatisticsPlan.Available) {
+        return [PSCustomObject]@{ Snapshot = @{}; Diagnostics = @() }
+    }
+    $adapters = @(Get-NetAdapter)
+    $records = @(Invoke-AdapterStatisticsSnapshot `
+            -Adapters $adapters `
+            -StatisticsGetterText $script:StatisticsGetterText `
+            -SelectorName $script:StatisticsPlan.Selector `
+            -TimeoutSec $script:StatisticsTimeoutSec)
     $snapshot = @{}
-    foreach ($a in @(Get-NetAdapter)) {
-        $s = Get-NetAdapterStatistics -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue
-        if ($s) {
-            $snapshot[[int]$a.ifIndex] = @{
-                SentBytes     = [long]$s.SentBytes
-                ReceivedBytes = [long]$s.ReceivedBytes
+    foreach ($r in $records) {
+        if ($r.Ok) {
+            $snapshot[[int]$r.IfIndex] = @{
+                SentBytes     = [long]$r.SentBytes
+                ReceivedBytes = [long]$r.ReceivedBytes
             }
         }
     }
-    return $snapshot
+    return [PSCustomObject]@{ Snapshot = $snapshot; Diagnostics = $records }
 }
 
 # ---------------------------------------------------------------------------
@@ -198,13 +281,15 @@ function Get-AdapterInventory {
 Write-Host '=== VELOCIX NIC 診断インベントリ (nic-inventory.ps1) ===' -ForegroundColor Cyan
 Write-Host "Computer: $env:COMPUTERNAME / 取得: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 
-$before = Get-CounterSnapshot
+$beforeResult = Get-CounterSnapshot
+$before = $beforeResult.Snapshot
+$statsDiagnostics = @($beforeResult.Diagnostics)
 $inv = Get-AdapterInventory -IncludeWifi:$IncludeWifi
 $after = $null
 if ($SampleIntervalSec -gt 0) {
     Write-Host "${SampleIntervalSec} 秒後にカウンタを再サンプリングします（この間は何も送信しません）..." -ForegroundColor Yellow
     Start-Sleep -Seconds $SampleIntervalSec
-    $after = Get-CounterSnapshot
+    $after = (Get-CounterSnapshot).Snapshot
 }
 
 $tsInfo = Get-TailscaleInfo
@@ -260,6 +345,59 @@ if ($candidates.Count -lt 2) {
 foreach ($c in $candidates) {
     if ($c.HwInterface -eq $false) {
         Write-Warning "NIC '$($c.Name)' は HardwareInterface=False です。物理 NIC 判定を確認してください。"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# NIC カウンタ サンプリング診断（VELO-18）
+#   「統計インスタンスなし」（CmdletizationQuery_NotFound* / ObjectNotFound —
+#   仮想・一部非対応アダプターでは正常的な状態）はサマリーに count としてのみ表示し、
+#   タイムアウト / 予期しないエラーはアダプター名付きで警告する。
+#   カウンタが取得できなかった候補 NIC は、カウンタ検証（送出検証 — VELO-10）が
+#   できないため個別に警告する。
+# ---------------------------------------------------------------------------
+if ($script:StatisticsPlan.Available) {
+    Write-Host ''
+    Write-Host '--- NIC カウンタ サンプリング診断 (Get-NetAdapterStatistics) ---'
+    Write-Host "モード: -$($script:StatisticsPlan.Selector) / アダプターごとタイムアウト: $($script:StatisticsTimeoutSec) 秒"
+    Write-Host "理由: $($script:StatisticsPlan.Reason)"
+
+    $okRecords        = @($statsDiagnostics | Where-Object { $_.Ok })
+    $timeoutRecords   = @($statsDiagnostics | Where-Object { $_.Failure -eq 'Timeout' })
+    $errorRecords     = @($statsDiagnostics | Where-Object { $_.Failure -eq 'Error' })
+    $noDataRecords    = @($statsDiagnostics | Where-Object { $_.Failure -eq 'NoData' })
+    # 「統計インスタンスなし」の判定キーは CIM の FQID パターンだけを使う
+    # （ObjectNotFound カテゴリは CommandNotFoundException なども含むため広すぎる —
+    #  本物のエラーを飲み込まないよう、不一致はすべて予期しないエラーとして警告する）
+    $noInstanceRecords = @($errorRecords | Where-Object { $_.ErrorId -like 'CmdletizationQuery_NotFound*' })
+    $unexpectedErrors  = @($errorRecords | Where-Object { $_.ErrorId -notlike 'CmdletizationQuery_NotFound*' })
+
+    $okNames = if ($okRecords.Count -gt 0) { ' (' + (($okRecords | ForEach-Object { $_.Name }) -join ', ') + ')' } else { '' }
+    Write-Host ("取得: {0}/{1} アダプター{2}" -f $okRecords.Count, $statsDiagnostics.Count, $okNames)
+    if ($noInstanceRecords.Count -gt 0) {
+        Write-Host ("統計インスタンスなし（このアダプタータイプでは正常な状態）: {0} 個（{1}）" -f `
+                $noInstanceRecords.Count, (($noInstanceRecords | ForEach-Object { $_.Name }) -join ', '))
+    }
+    Write-Host ("タイムアウト: {0} / その他のエラー: {1} / データなし: {2}" -f `
+            $timeoutRecords.Count, $unexpectedErrors.Count, $noDataRecords.Count)
+
+    foreach ($t in $timeoutRecords) {
+        Write-Warning "アダプター '$($t.Name)' (ifIndex $($t.IfIndex)): $($t.Detail)"
+    }
+    foreach ($e in $unexpectedErrors) {
+        Write-Warning "アダプター '$($e.Name)' (ifIndex $($e.IfIndex)): カウンタ取得失敗 [$($e.ErrorId) / $($e.ErrorCategory)]: $($e.Detail)"
+    }
+    foreach ($nd in $noDataRecords) {
+        Write-Warning "アダプター '$($nd.Name)' (ifIndex $($nd.IfIndex)): $($nd.Detail)"
+    }
+    if ($statsDiagnostics.Count -gt 0 -and $okRecords.Count -eq 0) {
+        Write-Warning 'NIC カウンタのサンプリングが全アダプターで失敗しました — 環境差の可能性があります。インベントリ自体は有効です（カウンタは null）。'
+    }
+
+    foreach ($c in $candidates) {
+        if (-not $before.ContainsKey($c.IfIndex)) {
+            Write-Warning "候補 NIC '$($c.Name)' (ifIndex $($c.IfIndex)) はカウンタを取得できていません — この NIC のカウンタ検証（送出検証 — VELO-10）はできません。"
+        }
     }
 }
 
