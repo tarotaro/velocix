@@ -100,6 +100,57 @@ public class HealthEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task HealthTracker_DegradedNicReprobesAfterCooldown_AndRejoinsOnSuccess()
+    {
+        // Regression (PR #13 review): a NIC with only transient connect failures must
+        // not be excluded permanently. After the rejoin cooldown elapses the degraded
+        // NIC becomes probe-eligible again; the probe succeeds and it carries new
+        // connections — all without any inventory event.
+        var time = new ManualTimeProvider();
+        var tracker = new NicHealthTracker(new NicHealthOptions
+        {
+            DegradedFailureThreshold = 2,
+            StoppedFailureThreshold = 4,
+            RejoinCooldown = TimeSpan.FromSeconds(30),
+            MaxRejoinCooldown = TimeSpan.FromMinutes(2),
+        }, time);
+        tracker.ObserveInventory(new[] { Candidate("NIC-A"), Candidate("NIC-B") });
+
+        // NIC-A refuses its first two attempts (per-NIC counter), then works.
+        var connector = new ScriptedConnector
+        {
+            Script = (binding, attempt, _) =>
+                binding.NicName == "NIC-A" && attempt <= 2 ? ScriptedConnector.Refused() : null,
+        };
+        await using var engine = new ConnectionEngine(new[] { A, B },
+            new EngineOptions { MaxConnectAttempts = 3 }, connector, health: tracker);
+
+        // Open 1: NIC-A attempt 1 refused → NIC-B carries it (A: 1 failure).
+        EngineConnection first = await engine.OpenAsync(_remote);
+        Assert.Equal("NIC-B", first.Statistics.EstablishedNicName);
+
+        // Open 2: NIC-A attempt 2 refused → 2nd failure → Degraded; NIC-B carries it.
+        EngineConnection second = await engine.OpenAsync(_remote);
+        Assert.Equal("NIC-B", second.Statistics.EstablishedNicName);
+        Assert.Equal(NicHealthState.Degraded, StateOf(tracker, "NIC-A"));
+        second.Close();
+        first.Close();
+
+        // Degraded is excluded while the cooldown runs ...
+        Assert.False(tracker.IsSelectable("NIC-A"));
+
+        // ... then becomes probe-eligible and the probe succeeds: NIC-A rejoins.
+        time.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal(NicHealthState.Revalidating, StateOf(tracker, "NIC-A"));
+        Assert.True(tracker.IsSelectable("NIC-A"));
+
+        EngineConnection probed = await engine.OpenAsync(_remote);
+        Assert.Equal(ConnectionStatus.Established, probed.Statistics.Status);
+        Assert.Equal(NicHealthState.Available, StateOf(tracker, "NIC-A"));
+        probed.Close();
+    }
+
+    [Fact]
     public async Task HealthTracker_EstablishedConnectionsAreNotMigrated()
     {
         var tracker = new NicHealthTracker(timeProvider: new ManualTimeProvider());

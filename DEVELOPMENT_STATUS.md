@@ -509,6 +509,10 @@ NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalid
       （VELO-15 前の既定動作を維持）。
     - 接続失敗の連続回数が degrade 閾値で `Degraded`、stop 閾値で `Stopped`。成功で
       リセット + `Available` 復帰（Stopped からの成功も再参加の検証になる）。
+    - `Degraded` / `Stopped` はともに対等な非 selectable 状態であり、両方とも
+      `RejoinCooldown` 経過後 `Revalidating` へ時限復帰する（PR #13 レビュー対応:
+      Degraded の恒久除外 dead path を解消 — 一時的失敗のみの NIC もプローブで復帰できる）。
+      Degraded 中の追加失敗はプローブゲートを更新（ヒステリシス）。
     - リンクダウン / インベントリ削除 → `Stopped`。`Stopped` 遷移時
       `EarliestProbe = now + cooldown`、経過まで `Revalidating` への遷移なし（周期再検出時の
       遅延評価のみ・タイマー/イベント購読なし）。再試行が成功 → `Available`、失敗 →
@@ -533,14 +537,18 @@ NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalid
     と `HealthReason`（診断用短文）を追加フィールドのみ（プロトコルバージョン 1 据え置き・
     非破壊: 旧クライアントは未知フィールドを無視、旧サーバー応答は null =「健康情報なし」）。
 - CLI は変更しない（単発プロセスでランタイム横断の健康状態を持たない。ADR 0008 決定 6）。
-- テスト（新規 36 件: Core 28 + Service 8）:
+- テスト（新規 41 件: Core 33 + Service 8）:
   - `NicHealthTrackerTests`（単体・注入時計）: 状態遷移・しきい値・クールダウンゲート・
     プローブの成功/失敗・エスカレーション上限・削除/再追加・アドレス/ifIndex 変化・
     冪等な繰り返し観測・未観測 NIC の楽観選択・オプション検証・スナップショット・並行使用。
+    さらに **Degraded の非終端性回帰 4 件**（PR #13 レビュー対応: クールダウン経由の
+    Revalidating 復帰と成功による再参加、プローブ失敗によるエスカレーション付き Stopped 化、
+    Degraded 中失敗時のゲート更新、フォールバック成功時のゲート消去と fresh ゲート）。
   - `HealthEngineTests`（エンジン結合・ScriptedConnector + ループバック実転送）:
     不健全 NIC の新規接続除外、確立済み接続の非移動、全 NIC 除外時のフォールバック、
     トラッカーなしの後方互換、Revalidating のプローブ復帰、RR/Adaptive での除外、
-    リンクダウン→再参加のライフサイクル一貫。
+    リンクダウン→再参加のライフサイクル一貫。さらに **Degraded NIC のクールダウン後
+    再プローブ→成功再接収 1 件**（インベントリイベントなしでの復旧経路）。
   - `NicHealthMonitorTests`（Service 単体）: 観測写像（候補追跡/仮想除外）、削除→Stopped、
     リンクダウン→クールダウン→再検証、アドレス変化→Revalidating、冪等性。
   - `MultiLANServiceHostTests`（ホスト結合 +3 件）: IPC `nics` の health 投影（未追跡は null）、
@@ -552,9 +560,9 @@ NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalid
 
 - `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
 - `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`、
-  `TMPDIR=/private/tmp/vtst`）→ Core **159 件合格**（健康状態 新規 28 件含む）・Service **34**
-  （健康監視・ホスト結合 新規 8 件）・Cli **24**・Presentation **41** = 全 258 件、2 回連続
-  実行で安定。
+  `TMPDIR=/private/tmp/vtst`）→ Core **164 件合格**（健康状態 新規 33 件含む）・Service **34**
+  （健康監視・ホスト結合 新規 8 件）・Cli **24**・Presentation **41** = 全 263 件。
+  （PR #13 レビューの blocking 指摘 — Degraded の恒久除外 — への修正後に再実行した結果。）
 - **macOS の合成テストであり、Windows 実機でのリンクイベント実検知（ケーブル抜き差しでの
   OS 報告変化・WM_DEVICECHANGE 相当）、SCM・WFP・物理 NIC 帯域合算は検証していない。**
   リンク状態の即時検知は周期再検出間隔（既定 30s）粒度で、実機ゲート（VELO-10）で検証する。

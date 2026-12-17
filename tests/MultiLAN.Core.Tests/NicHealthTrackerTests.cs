@@ -99,6 +99,103 @@ public class NicHealthTrackerTests
         Assert.False(tracker.IsSelectable("ether-a"));
     }
 
+    // ---- Degraded is not a terminal state (PR #13 review regressions) -----------------
+
+    [Fact]
+    public void Degraded_CooldownElapsed_Revalidates_ProbeSuccessRejoins()
+    {
+        // Regression: a NIC with only transient connect failures (link up, inventory
+        // present) was excluded from selection as Degraded forever — never retried, so
+        // it could never prove itself healthy again. Degraded now carries the same
+        // time-boxed return path as Stopped.
+        (NicHealthTracker tracker, ManualTimeProvider time) = NewTracker(); // cooldown 30s default
+        tracker.ObserveInventory(new[] { Candidate("ether-a") });
+
+        for (int i = 0; i < 3; i++) tracker.RecordConnectFailure("ether-a");
+        Assert.Equal(NicHealthState.Degraded, Record(tracker, "ether-a").State);
+        Assert.False(tracker.IsSelectable("ether-a"));
+        Assert.Equal(T0 + TimeSpan.FromSeconds(30), Record(tracker, "ether-a").EarliestProbeUtc);
+
+        // Cooldown elapsed: probe-eligible again (no inventory event needed).
+        time.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal(NicHealthState.Revalidating, Record(tracker, "ether-a").State);
+        Assert.True(tracker.IsSelectable("ether-a"));
+
+        // The probe (a successful connection attempt) completes the rejoin.
+        tracker.RecordConnectSuccess("ether-a");
+        Assert.Equal(NicHealthState.Available, Record(tracker, "ether-a").State);
+        Assert.True(tracker.IsSelectable("ether-a"));
+        Assert.Equal(0, Record(tracker, "ether-a").ConsecutiveFailures);
+    }
+
+    [Fact]
+    public void Degraded_FailedProbe_StopsWithEscalatedCooldown_ThenNormalRejoinCycle()
+    {
+        // Degraded → (cooldown) → Revalidating → probe fails → Stopped with the
+        // escalated cooldown: the failure-streak path now reaches the stop/probe
+        // machinery instead of dead-ending in Degraded.
+        (NicHealthTracker tracker, ManualTimeProvider time) = NewTracker(); // 30s, factor 2.0
+        tracker.ObserveInventory(new[] { Candidate("ether-a") });
+
+        for (int i = 0; i < 3; i++) tracker.RecordConnectFailure("ether-a");
+        time.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal(NicHealthState.Revalidating, Record(tracker, "ether-a").State);
+
+        tracker.RecordConnectFailure("ether-a"); // probe failed
+        Assert.Equal(NicHealthState.Stopped, Record(tracker, "ether-a").State);
+        Assert.Equal(1, Record(tracker, "ether-a").RejoinEscalation);
+        Assert.Equal(T0 + TimeSpan.FromSeconds(90), Record(tracker, "ether-a").EarliestProbeUtc); // 30 + 60
+
+        // From Stopped the regular cooldown/probe cycle continues to a full recovery.
+        time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(NicHealthState.Revalidating, Record(tracker, "ether-a").State);
+        tracker.RecordConnectSuccess("ether-a");
+        Assert.Equal(NicHealthState.Available, Record(tracker, "ether-a").State);
+        Assert.Equal(0, Record(tracker, "ether-a").RejoinEscalation);
+    }
+
+    [Fact]
+    public void Degraded_FurtherFailures_PushProbeGateBack()
+    {
+        // A NIC that keeps failing while degraded (e.g. through the engine's
+        // all-excluded fallback) does not get to probe sooner: each failure refreshes
+        // the gate (hysteresis), but the stop threshold still applies.
+        (NicHealthTracker tracker, ManualTimeProvider time) = NewTracker();
+        tracker.ObserveInventory(new[] { Candidate("ether-a") });
+
+        for (int i = 0; i < 3; i++) tracker.RecordConnectFailure("ether-a"); // → Degraded, gate T0+30
+        time.Advance(TimeSpan.FromSeconds(10));
+
+        tracker.RecordConnectFailure("ether-a"); // 4th failure (below stop 5): still Degraded
+        Assert.Equal(NicHealthState.Degraded, Record(tracker, "ether-a").State);
+        Assert.Equal(T0 + TimeSpan.FromSeconds(40), Record(tracker, "ether-a").EarliestProbeUtc); // refreshed
+
+        time.Advance(TimeSpan.FromSeconds(30)); // T0+40: the refreshed gate elapses, not the old one
+        Assert.Equal(NicHealthState.Revalidating, Record(tracker, "ether-a").State);
+    }
+
+    [Fact]
+    public void Degraded_SuccessViaFallback_ClearsGate_FreshGateOnNextDegrade()
+    {
+        // A success through the all-excluded fallback rejoins the NIC and clears any
+        // probe gate; a later failure streak degrades it again with a fresh (not stale,
+        // already-elapsed) gate.
+        (NicHealthTracker tracker, ManualTimeProvider time) = NewTracker();
+        tracker.ObserveInventory(new[] { Candidate("ether-a") });
+
+        for (int i = 0; i < 3; i++) tracker.RecordConnectFailure("ether-a");
+        Assert.Equal(NicHealthState.Degraded, Record(tracker, "ether-a").State);
+
+        tracker.RecordConnectSuccess("ether-a"); // fallback tried it anyway — and it worked
+        Assert.Equal(NicHealthState.Available, Record(tracker, "ether-a").State);
+        Assert.Null(Record(tracker, "ether-a").EarliestProbeUtc);
+
+        for (int i = 0; i < 3; i++) tracker.RecordConnectFailure("ether-a"); // new streak
+        Assert.Equal(NicHealthState.Degraded, Record(tracker, "ether-a").State);
+        Assert.Equal(T0 + TimeSpan.FromSeconds(30), Record(tracker, "ether-a").EarliestProbeUtc);
+        Assert.False(tracker.IsSelectable("ether-a")); // no phantom instant re-probe
+    }
+
     [Fact]
     public void Success_ResetsFailureStreakAndRejoinsFromDegradedOrStopped()
     {

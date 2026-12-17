@@ -18,6 +18,12 @@ public enum NicHealthState
     /// Connection failures accrued but below the stop threshold. Excluded from normal
     /// new-connection selection, but still participates in the engine's deterministic
     /// all-NICs-unusable fallback (connections are never starved).
+    /// Not a terminal state: like <see cref="Stopped"/>, a degraded NIC carries a
+    /// rejoin-cooldown gate, and once it elapses the NIC enters <see cref="Revalidating"/>
+    /// — a new connection attempt is the revalidation (success returns it to
+    /// <see cref="Available"/>, failure stops it with an escalated cooldown). A NIC with
+    /// only transient failures therefore probes its way back in instead of being excluded
+    /// forever (PR #13 review fix).
     /// </summary>
     Degraded,
 

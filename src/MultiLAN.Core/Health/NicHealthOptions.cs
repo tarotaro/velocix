@@ -22,10 +22,12 @@ public sealed class NicHealthOptions
     public int StoppedFailureThreshold { get; init; } = 5;
 
     /// <summary>
-    /// Minimum time a NIC stays <see cref="NicHealthState.Stopped"/> before it may re-enter
-    /// as <see cref="NicHealthState.Revalidating"/> (must be positive). This is the flap
+    /// Minimum time a NIC stays in a non-selectable state — <see cref="NicHealthState.Stopped"/>
+    /// or <see cref="NicHealthState.Degraded"/> — before it may re-enter as
+    /// <see cref="NicHealthState.Revalidating"/> (must be positive). This is the flap
     /// hysteresis: a NIC that flaps link down/up for a short time does not immediately
-    /// rejoin. Each failed probe (or repeated stop) escalates the effective cooldown by
+    /// rejoin, and a degraded NIC does not probe before the window elapses. Each failed
+    /// probe (or repeated stop/failure) escalates the effective cooldown by
     /// <see cref="FlapBackoffFactor"/> up to <see cref="MaxRejoinCooldown"/>.
     /// </summary>
     public TimeSpan RejoinCooldown { get; init; } = TimeSpan.FromSeconds(30);

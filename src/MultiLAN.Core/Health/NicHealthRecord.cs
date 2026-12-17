@@ -23,9 +23,10 @@ public sealed record NicHealthRecord
     public DateTimeOffset LastChangedUtc { get; init; }
 
     /// <summary>
-    /// When a <see cref="NicHealthState.Stopped"/> NIC may re-enter as
-    /// <see cref="NicHealthState.Revalidating"/> (UTC); null when not stopped or when the
-    /// tracker time source does not apply a cooldown gate.
+    /// When a non-selectable NIC (<see cref="NicHealthState.Stopped"/> or
+    /// <see cref="NicHealthState.Degraded"/>) may re-enter as
+    /// <see cref="NicHealthState.Revalidating"/> (UTC); null for selectable states or when
+    /// no cooldown gate applies.
     /// </summary>
     public DateTimeOffset? EarliestProbeUtc { get; init; }
 

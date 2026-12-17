@@ -13,11 +13,13 @@ namespace MultiLAN.Core.Health;
 /// <item><b>New connections only.</b> The tracker has no handle on live connections; state
 ///   changes never migrate established connections, they only shape selection of new ones
 ///   (the engine applies the eligible set; ADR 0003 pinning is inherited).</item>
-/// <item><b>Rejoin requires proof.</b> A stopped NIC (link down, removed, or stop-threshold
-///   failures) waits out a cooldown, then enters <see cref="NicHealthState.Revalidating"/>:
-///   new connection attempts double as the rejoin health check. A success rejoins it as
+/// <item><b>Rejoin requires proof.</b> A non-selectable NIC — stopped (link down, removed,
+///   stop-threshold failures) or degraded (degrade-threshold failures) — waits out a
+///   cooldown, then enters <see cref="NicHealthState.Revalidating"/>: new connection
+///   attempts double as the rejoin health check. A success rejoins it as
 ///   <see cref="NicHealthState.Available"/>; a failure stops it again with an escalated
-///   cooldown (flap damping — short flaps cannot rejoin immediately).</item>
+///   cooldown (flap damping — short flaps cannot rejoin immediately). Neither state is a
+///   dead end: a NIC with only transient connect failures probes its way back in.</item>
 /// <item><b>Optimistic cold start.</b> First-seen candidates start <see cref="NicHealthState.Available"/>
 ///   and unknown names are selectable, so a tracker without observations behaves exactly
 ///   like no health management at all (default behaviour preserved).</item>
@@ -84,6 +86,7 @@ public sealed class NicHealthTracker
             if (entry.State is not NicHealthState.Available)
                 TransitionLocked(entry, NicHealthState.Available, "rejoined after a successful connection");
             entry.RejoinEscalation = 0;
+            entry.EarliestProbeUtc = null; // clean rejoin: no stale gate can phantom a future probe
         }
     }
 
@@ -121,8 +124,19 @@ public sealed class NicHealthTracker
                     if (entry.ConsecutiveFailures >= _opt.StoppedFailureThreshold)
                         EnterStoppedLocked(entry, $"connect failure threshold reached ({entry.ConsecutiveFailures} consecutive)");
                     else if (entry.ConsecutiveFailures >= _opt.DegradedFailureThreshold)
-                        TransitionLocked(entry, NicHealthState.Degraded,
-                            $"degraded ({entry.ConsecutiveFailures} consecutive connect failures)");
+                    {
+                        if (entry.State is not NicHealthState.Degraded)
+                            TransitionLocked(entry, NicHealthState.Degraded,
+                                $"degraded ({entry.ConsecutiveFailures} consecutive connect failures)");
+                        // Degraded is NOT a terminal state: it gets the same time-boxed
+                        // return path as Stopped (PR #13 review fix). Without this gate a
+                        // degraded NIC is excluded from selection, never retried, its
+                        // failure streak freezes and the stop/probe machinery is dead —
+                        // a NIC with only transient failures would stay excluded forever.
+                        // The gate refreshes on each further failure (hysteresis): a NIC
+                        // that keeps failing does not probe sooner.
+                        entry.EarliestProbeUtc = _time.GetUtcNow() + CooldownFor(entry.RejoinEscalation);
+                    }
                     break;
             }
         }
@@ -249,7 +263,11 @@ public sealed class NicHealthTracker
                     Reason = entry.Reason,
                     ConsecutiveFailures = entry.ConsecutiveFailures,
                     LastChangedUtc = entry.LastChangedUtc,
-                    EarliestProbeUtc = entry.State is NicHealthState.Stopped ? entry.EarliestProbeUtc : null,
+                    // Both non-selectable states expose their probe gate (when the NIC
+                    // may become probe-eligible again); other states have none.
+                    EarliestProbeUtc = entry.State is NicHealthState.Stopped or NicHealthState.Degraded
+                        ? entry.EarliestProbeUtc
+                        : null,
                     RejoinEscalation = entry.RejoinEscalation,
                 });
             }
@@ -310,9 +328,11 @@ public sealed class NicHealthTracker
     }
 
     /// <summary>
-    /// Moves Stopped NICs whose cooldown elapsed into Revalidating (probe-eligible). Called
-    /// at the top of every public method so state materializes lazily without a timer —
-    /// no background thread, no event subscription, deterministic under an injected clock.
+    /// Moves Stopped and Degraded NICs whose cooldown elapsed into Revalidating
+    /// (probe-eligible) — both non-selectable states carry a time-boxed return path, so
+    /// neither can become a permanent exclusion. Called at the top of every public method
+    /// so state materializes lazily without a timer — no background thread, no event
+    /// subscription, deterministic under an injected clock.
     /// </summary>
     private void MaterializeCooldownsLocked()
     {
@@ -320,7 +340,7 @@ public sealed class NicHealthTracker
         foreach (string name in _order)
         {
             if (!_nics.TryGetValue(name, out Entry? entry)) continue;
-            if (entry.State is not NicHealthState.Stopped) continue;
+            if (entry.State is not (NicHealthState.Stopped or NicHealthState.Degraded)) continue;
             if (entry.EarliestProbeUtc is { } earliest && now < earliest) continue;
             entry.ConsecutiveFailures = 0;
             TransitionLocked(entry, NicHealthState.Revalidating, "cooldown elapsed; rejoin requires a successful probe");
