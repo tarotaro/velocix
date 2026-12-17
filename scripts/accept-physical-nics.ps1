@@ -12,9 +12,18 @@
                                    （--nic-exact 非対応の古い CLI では --nic <name>。
                                     候補ごとに Runs 回）
       3. 複数 NIC 同時           — multilan transfer（全候補、Runs 回）
-      4. 実送出 NIC 確認         — 各測定の前後で Get-NetAdapterStatistics を採取し、
+      4. 実送出 NIC 確認         — 各測定の前後で NIC カウンタを採取し（VELO-18:
+                                   Get-NetAdapterStatistics セレクター計画 + アダプター
+                                   ごとのタイムアウト / VELO-20: 統計インスタンスなしの
+                                   アダプターは Win32_PerfRawData_Tcpip_NetworkInterface
+                                   の累積バイトへフォールバック — 実測: USB Ethernet）、
                                    対象 NIC のカウンタ増分 >= MinSentRatio x アプリ転送量
-                                   （既定 0.9）。単独測定では対象外 NIC の静寂も必須
+                                   （既定 0.9）を検証する。判定は PASS / FAIL /
+                                   NOT_OBSERVABLE に分けて記録する（VELO-20:
+                                   「カウンタ取得不能」（環境制限）と「未送出」
+                                   （実失敗信号）を混同しない）。単独測定では対象外
+                                   NIC の静寂も必須（カウンタ取得不能の対象外 NIC は
+                                   静寂チェック不能として Note に記録）
       5. 合計スループット        — 平均・中央値・CoV（変動係数）+ 合算比
                                    （Aggregate 平均 / 最速単独 NIC 平均）と合算効率
       6. Tailscale 併存（H3）    — -CheckTailscale 時: アダプター/ルート状態と
@@ -142,12 +151,25 @@
 
 .NOTES
     作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8)
+    修正: Qwen4-win (Windows/QA) / 2026-12-18 (VELO-20) —
+      カウンタ採取を VELO-18 のセレクター計画 + タイムアウト機構に統一し、
+      統計インスタンスなしのアダプター（実測: USB Ethernet）向けに
+      Win32_PerfRawData_Tcpip_NetworkInterface フォールバックを追加。
+      送出検証の判定を PASS / FAIL / NOT_OBSERVABLE に分離
+      （「取得不能」と「未送出」の混同防止・判定は PARTIAL へ）。
     必要環境: Windows 11 x64 実機、物理 NIC 2 本以上（Up・IPv4 あり）、
       LAN 内受信側（multilan sink 等）、.NET 10 SDK またはビルド済み multilan。
       PowerShell 5.1 以上（7 推奨）。
-    このスクリプトは macOS 環境で作成のため Windows 実機未実行（誠実な報告:
-    未検証）。ロジック部分の静的検証は scripts/tests/Test-VelocixAcceptance.ps1、
-    構文チェックは scripts/build.ps1（CI 含む）で実施。
+    検証状況（誠実な報告）:
+      - VELO-8 版は macOS 環境で作成のため作成時点では Windows 実機未実行。
+      - VELO-10 実機実行（2026-12-18, MURAKUMO）はカウンタ取得にローカル
+        （未コミット）修正を適用した状態での実行だった。
+      - VELO-20 版: カウンタ経路は Windows 11 実機（MURAKUMO）で
+        scripts/diagnose-nic-statistics.ps1 により検証済み（USB NIC の
+        フォールバック取得含む）。判定ロジックは
+        scripts/tests/Test-VelocixAcceptance.ps1 / Test-NicInventoryStatistics.ps1
+        （合成データ）で検証。本スクリプトの受入測定一連の実機再実行は
+        受信側（multilan sink）の起動待ち — 未実行を成功扱いしない。
     実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 9。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
@@ -222,6 +244,33 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 if (-not (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue)) {
     throw 'Get-NetAdapter が見つかりません。NetAdapter モジュール（Windows 10/11 標準）が必要です。本スクリプトは Windows 専用です。'
+}
+
+# --- NIC カウンタ採取の計画とフォールバックソース（VELO-18 / VELO-20）---
+#   パラメーターセットは Windows のバージョン / NetAdapter モジュールの個体により
+#   異なる（実測: NetAdapter 2.0.0.0 には -InterfaceIndex が存在しない —
+#   ParameterBindingException は -ErrorAction では抑止できない終了時エラー）。
+#   セレクターは計画し、各アダプターの取得は子ランスペース + タイムアウトで行う
+#   （nic-inventory.ps1 と同じ機構・lib/VelocixAcceptance.ps1）。
+#   統計インスタンスなしのアダプター（実測: USB Ethernet）は
+#   Win32_PerfRawData_Tcpip_NetworkInterface の累積バイトへフォールバックする
+#   （ガッター = Get-AdapterStatisticsGetterText。インスタンス名は
+#   Resolve-AdapterPerfCounterInstance で厳密解決し、アダプターに注記する）。
+$script:StatisticsTimeoutSec = 10
+
+$statsCommand = Get-Command Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+$script:StatisticsPlan = Get-NetAdapterStatisticsPlan `
+    -SupportedParameters $(if ($statsCommand) { @($statsCommand.Parameters.Keys) } else { $null })
+$script:StatisticsGetterText = Get-AdapterStatisticsGetterText
+
+$script:PerfInstanceNames = @()
+$script:PerfInstanceQueryError = $null
+try {
+    $script:PerfInstanceNames = @(Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop |
+        ForEach-Object { [string]$_.Name })
+}
+catch {
+    $script:PerfInstanceQueryError = $_.Exception.Message
 }
 
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
@@ -313,20 +362,65 @@ function Invoke-MultiLan {
     }
 }
 
-# 候補 NIC のカウンタ スナップショット（ifIndex -> Sent/Recv bytes）
+# 候補 NIC のカウンタ スナップショット（ifIndex -> Sent/Recv bytes + 取得元）+ 診断
+# （VELO-18 / VELO-20: セレクター計画 + アダプターごとタイムアウト +
+#  統計インスタンスなしはパフォーマンスカウンターフォールバック）。
+# 戻り値: @{ Snapshot = @{ ifIndex = @{ SentBytes; ReceivedBytes; Source } };
+#            Diagnostics = Invoke-AdapterStatisticsSnapshot の記録配列;
+#            SnapshotUnavailableReason = 計画非対応時の理由 }
 function Get-CounterSnapshot {
     param([int[]]$IfIndexes)
-    $snapshot = @{}
-    foreach ($idx in $IfIndexes) {
-        $s = Get-NetAdapterStatistics -InterfaceIndex $idx -ErrorAction SilentlyContinue
-        if ($s) {
-            $snapshot[$idx] = @{
-                SentBytes     = [long]$s.SentBytes
-                ReceivedBytes = [long]$s.ReceivedBytes
+    $result = [PSCustomObject]@{
+        Snapshot                  = @{}
+        Diagnostics               = @()
+        SnapshotUnavailableReason = $null
+    }
+    if (-not $script:StatisticsPlan.Available) {
+        $result.SnapshotUnavailableReason = $script:StatisticsPlan.Reason
+        return $result
+    }
+    $adapters = @(Get-NetAdapter | Where-Object { $IfIndexes -contains [int]$_.ifIndex } | ForEach-Object {
+            $resolve = Resolve-AdapterPerfCounterInstance `
+                -Description ([string]$_.InterfaceDescription) `
+                -InstanceNames $script:PerfInstanceNames
+            [PSCustomObject]@{
+                ifIndex              = [int]$_.ifIndex
+                Name                 = [string]$_.Name
+                InterfaceDescription = [string]$_.InterfaceDescription
+                PerfInstanceName     = $(if ($resolve.Matched) { $resolve.InstanceName } else { $null })
+            }
+        })
+    $records = @(Invoke-AdapterStatisticsSnapshot `
+            -Adapters $adapters `
+            -StatisticsGetterText $script:StatisticsGetterText `
+            -SelectorName $script:StatisticsPlan.Selector `
+            -TimeoutSec $script:StatisticsTimeoutSec)
+    foreach ($r in $records) {
+        if ($r.Ok) {
+            $result.Snapshot[[int]$r.IfIndex] = @{
+                SentBytes     = [long]$r.SentBytes
+                ReceivedBytes = [long]$r.ReceivedBytes
+                Source        = [string]$r.Source
             }
         }
     }
-    return $snapshot
+    $result.Diagnostics = $records
+    return $result
+}
+
+# スナップショットに対象 ifIndex が無い（取得失敗 / アダプター変更）ときの理由文字列
+function Get-SnapshotMissReason {
+    param($Snap, [int]$IfIndex)
+    if ($null -ne $Snap -and $Snap.PSObject.Properties['SnapshotUnavailableReason'] -and $Snap.SnapshotUnavailableReason) {
+        return [string]$Snap.SnapshotUnavailableReason
+    }
+    $rec = @()
+    if ($null -ne $Snap) { $rec = @($Snap.Diagnostics | Where-Object { $_.IfIndex -eq $IfIndex }) }
+    if ($rec.Count -gt 0) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$rec[0].Detail)) { return [string]$rec[0].Detail }
+        if (-not [string]::IsNullOrWhiteSpace([string]$rec[0].Failure)) { return [string]$rec[0].Failure }
+    }
+    return 'スナップショットに該当アダプターの記録なし（アダプター構成が測定中に変更された可能性）'
 }
 
 # 受信側の生 TCP 接続 + カナリア書き込み（64 バイト）確認
@@ -581,6 +675,20 @@ if ($candidates.Count -ge 2) {
 Write-Host ("予定転送量 合計 約 {0:N1} MB — 送信先は {1}:${2} のみ" -f $estimatedMB, $ServerIp, $ServerPort)
 Write-Host '管理者権限・ドライバー・ネットワーク設定変更なし。トラフィックは上記送信先へのみ発生します。' -ForegroundColor Yellow
 
+# --- カウンタ取得源の状態（VELO-18 / VELO-20: 読み取り専用クエリの結果を表示）---
+if (-not $script:StatisticsPlan.Available) {
+    Write-Warning "NIC カウンタの採取をスキップします: $($script:StatisticsPlan.Reason) — 全 NIC の送出検証は NOT_OBSERVABLE になります（判定は PARTIAL 側）。"
+}
+else {
+    Write-Host "NIC カウンタ: -$($script:StatisticsPlan.Selector) セレクター + タイムアウト $($script:StatisticsTimeoutSec) 秒/アダプター"
+}
+if ($null -ne $script:PerfInstanceQueryError) {
+    Write-Warning "Win32_PerfRawData_Tcpip_NetworkInterface のクエリに失敗しました（フォールバックソース利用不可 — 統計インスタンスなしの NIC は NOT_OBSERVABLE になります）: $($script:PerfInstanceQueryError)"
+}
+else {
+    Write-Host "カウンタフォールバックソース: Win32_PerfRawData_Tcpip_NetworkInterface（インスタンス $($script:PerfInstanceNames.Count) 個）"
+}
+
 # ===========================================================================
 # 測定
 # ===========================================================================
@@ -600,6 +708,12 @@ function New-RunRow {
         [int]$Established,
         [int]$Failed,
         [bool]$Verified,
+        # VELO-20: 送出検証の分類（PASS / FAIL / NOT_OBSERVABLE / ''=未実施）。
+        # RealFailure: 実失敗信号（混測・完了接続 0・失敗接続・送出検証 FAIL・
+        # 対象外 NIC の増分超過・CLI/JSON 失敗）。NOT_OBSERVABLE（取得不能）は
+        # RealFailure に含めない — 「取得不能」と「未送出」を混同しないため。
+        [string]$SendCheck = '',
+        [bool]$RealFailure = $false,
         [string]$Note
     )
     return [PSCustomObject]@{
@@ -614,6 +728,8 @@ function New-RunRow {
         Established    = $Established
         Failed         = $Failed
         Verified       = $Verified
+        SendCheck      = $SendCheck
+        RealFailure    = $RealFailure
         Note           = $Note
     }
 }
@@ -639,7 +755,8 @@ foreach ($nic in $candidates) {
         Write-Host ''
         Write-Host "=== [Single] NIC=$($nic.Name) (ifIndex $($nic.IfIndex)) Run $r/$Runs ===" -ForegroundColor Cyan
 
-        $before = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $beforeSnap = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $before = $beforeSnap.Snapshot
         $outFile = Join-Path $OutputDir "transfer_single_if$($nic.IfIndex)_run$r.json"
         # NIC 指定: --nic-exact（完全一致・VELO-12）が使える場合は常にそれを使う。
         # 解決に失敗した場合（名前重複等 — 事前チェックで通常は除外済み）CLI は
@@ -651,13 +768,15 @@ foreach ($nic in $candidates) {
         if ($IncludeWifi) { $cliArgs += '--include-wireless' }
 
         $res = Invoke-MultiLan -CliArguments $cliArgs -StdOutFile $outFile -StdErrFile "$outFile.err"
-        $after = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $afterSnap = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $after = $afterSnap.Snapshot
 
         if ($res.ExitCode -ne 0) {
             $errPreview = ($res.StdErr -split "`n" | Select-Object -First 2) -join ' / '
             Write-Warning "multilan transfer 失敗 (exit $($res.ExitCode)): $errPreview"
             $runRows += New-RunRow -Mode 'Single' -Scope $nic.Name -Run $r -ElapsedSeconds $res.ElapsedSeconds `
                 -Connections $ConnectionsPerNic -AppMB 0 -TotalGbps 0 -Established 0 -Failed 0 -Verified $false `
+                -RealFailure $true `
                 -Note "CLI 失敗 (exit $($res.ExitCode))"
             continue
         }
@@ -669,6 +788,7 @@ foreach ($nic in $candidates) {
             Write-Warning "transfer JSON の解析に失敗: $($_.Exception.Message)"
             $runRows += New-RunRow -Mode 'Single' -Scope $nic.Name -Run $r -ElapsedSeconds $res.ElapsedSeconds `
                 -Connections $ConnectionsPerNic -AppMB 0 -TotalGbps 0 -Established 0 -Failed 0 -Verified $false `
+                -RealFailure $true `
                 -Note "JSON 解析失敗: $($_.Exception.Message)"
             continue
         }
@@ -678,26 +798,45 @@ foreach ($nic in $candidates) {
         $targetEntry = @($stats.PerNic | Where-Object { $_.InterfaceIndex -eq $nic.IfIndex }) | Select-Object -First 1
         $appBytes = if ($targetEntry) { $targetEntry.BytesSent } else { [long]0 }
 
-        # 実送出 NIC 検証（対象 NIC のカウンタ増分）
+        # 実送出 NIC 検証（対象 NIC のカウンタ増分 — PASS / FAIL / NOT_OBSERVABLE、VELO-20）。
+        # 「カウンタ取得成功なし」（環境制限 → NOT_OBSERVABLE）と「増分が閾値未満」
+        # （実失敗信号 → FAIL）を混同しない。before/after の取得元が異なる場合は
+        # 累積値の起点が異なるため増分を比較できない → NOT_OBSERVABLE。
+        $sendCheck = 'NOT_OBSERVABLE'
         $ver = $null
-        $counterDelta = 0
+        $counterDelta = $null
+        $counterSource = $null
         $verNote = ''
-        if (-not $before.ContainsKey($nic.IfIndex) -or -not $after.ContainsKey($nic.IfIndex)) {
-            $verNote = 'カウンタ取得成功なし'
+        $beforeEntry = if ($before.ContainsKey($nic.IfIndex)) { $before[$nic.IfIndex] } else { $null }
+        $afterEntry = if ($after.ContainsKey($nic.IfIndex)) { $after[$nic.IfIndex] } else { $null }
+        if ($null -eq $beforeEntry -or $null -eq $afterEntry) {
+            $missSnap = if ($null -eq $beforeEntry) { $beforeSnap } else { $afterSnap }
+            $verNote = 'カウンタ取得成功なし: ' + (Get-SnapshotMissReason -Snap $missSnap -IfIndex $nic.IfIndex)
+        }
+        elseif ($beforeEntry.Source -ne $afterEntry.Source) {
+            $verNote = "カウンタ取得元が前後スナップショットで変更 ($($beforeEntry.Source) → $($afterEntry.Source)) — 増分を比較不能"
         }
         else {
-            $counterDelta = $after[$nic.IfIndex].SentBytes - $before[$nic.IfIndex].SentBytes
-            $ver = Test-CounterVerification -AppBytes $appBytes -CounterDeltaBytes $counterDelta -MinRatio $MinSentRatio
+            $counterDelta = $afterEntry.SentBytes - $beforeEntry.SentBytes
+            $counterSource = $afterEntry.Source
+            $outcome = Get-SendVerificationOutcome -CounterDeltaBytes $counterDelta -AppBytes $appBytes -MinRatio $MinSentRatio
+            $sendCheck = $outcome.Outcome
+            $ver = $outcome.Verification
+            if ($sendCheck -ne 'PASS') { $verNote = $outcome.Reason }
         }
 
-        # 対象外 NIC の静寂確認
+        # 対象外 NIC の静寂確認（カウンタ取得不能 / 取得元変更の対象外 NIC は
+        # 静寂チェック不能としてスキップし、Note に記録する — VELO-20）
         $quietThresholdMB = Get-EffectiveQuietThresholdMB -AppBytes $appBytes -FixedMB $QuietThresholdMB -RelativePercent $QuietRelativePercent
         $otherMaxMB = 0.0
         $othersQuiet = $true
+        $quietUnchecked = @()
         foreach ($other in $candidates) {
             if ($other.IfIndex -eq $nic.IfIndex) { continue }
-            if (-not $before.ContainsKey($other.IfIndex) -or -not $after.ContainsKey($other.IfIndex)) { continue }
-            $d = $after[$other.IfIndex].SentBytes - $before[$other.IfIndex].SentBytes
+            $b = if ($before.ContainsKey($other.IfIndex)) { $before[$other.IfIndex] } else { $null }
+            $a = if ($after.ContainsKey($other.IfIndex)) { $after[$other.IfIndex] } else { $null }
+            if ($null -eq $b -or $null -eq $a -or $b.Source -ne $a.Source) { $quietUnchecked += $other.Name; continue }
+            $d = $a.SentBytes - $b.SentBytes
             $maxMB = [math]::Max([math]::Abs($d), 0) / 1MB
             if ($maxMB -gt $otherMaxMB) { $otherMaxMB = $maxMB }
             if ($maxMB -gt $quietThresholdMB) { $othersQuiet = $false }
@@ -708,8 +847,13 @@ foreach ($nic in $candidates) {
         # 接続は正常完了すると Established → Closed へ遷移するため、実行終了時の
         # 成功 run は Established=0・Closed=N・Failed=0 となり得る。
         $completedConnections = $stats.Established + $stats.Closed
-        $verified = ($null -ne $ver) -and $ver.Ok -and $othersQuiet -and ($foreign.Count -eq 0) -and
-            ($completedConnections -gt 0) -and ($stats.Failed -eq 0)
+        # 実失敗信号（RealFailure）: 混測 / 完了接続 0 / 失敗接続 / 送出検証 FAIL /
+        # 対象外 NIC の増分超過。NOT_OBSERVABLE（取得不能）は含めない（VELO-20）。
+        $realFailure = ($foreign.Count -gt 0) -or ($completedConnections -le 0) -or ($stats.Failed -gt 0) -or
+            ($sendCheck -eq 'FAIL') -or (-not $othersQuiet)
+        # Verified（厳密）: 実失敗なし かつ 対象 NIC の送出検証が PASS（取得不能は
+        # PASS ではない — だが RealFailure でもない）。
+        $verified = (-not $realFailure) -and ($sendCheck -eq 'PASS')
 
         $noteParts = @()
         if ($foreign.Count -gt 0) { $noteParts += "混測: 対象外 NIC の PerNic エントリ $($foreign.Count) 件" }
@@ -717,20 +861,26 @@ foreach ($nic in $candidates) {
         if ($stats.Failed -gt 0) { $noteParts += "失敗接続 $($stats.Failed)" }
         if ($verNote) { $noteParts += $verNote }
         if (-not $othersQuiet) { $noteParts += "対象外 NIC 増分 $([math]::Round($otherMaxMB, 2)) MB > 閾値 $([math]::Round($quietThresholdMB, 2)) MB" }
+        if ($quietUnchecked.Count -gt 0) { $noteParts += "対象外 NIC の静寂チェック不能（カウンタ取得成功なし）: $($quietUnchecked -join ', ')" }
 
-        $mark = if ($verified) { 'OK' } else { 'NG' }
+        $mark = switch ($sendCheck) {
+            'PASS'           { if ($verified) { 'OK' } else { 'NG' } }
+            'FAIL'           { 'NG' }
+            default          { 'N/O' }
+        }
         if ($ver) {
-            Write-Host ("  送出検証 [$mark] NIC カウンタ増分 {0:N1} MB / アプリ転送 {1:N1} MB (比 {2}, 閾値 {3}) / 対象外 NIC 最大 {4:N2} MB (閾値 {5:N1} MB)" -f `
-                $ver.CounterMB, $ver.AppMB, $ver.Ratio, $MinSentRatio, $otherMaxMB, $quietThresholdMB)
+            Write-Host ("  送出検証 [$mark/$sendCheck] NIC カウンタ増分 {0:N1} MB / アプリ転送 {1:N1} MB (比 {2}, 閾値 {3}, ソース {4}) / 対象外 NIC 最大 {5:N2} MB (閾値 {6:N1} MB)" -f `
+                $ver.CounterMB, $ver.AppMB, $ver.Ratio, $MinSentRatio, $counterSource, $otherMaxMB, $quietThresholdMB)
         }
         else {
-            Write-Host "  送出検証 [$mark] $($noteParts -join '; ')"
+            Write-Host "  送出検証 [$mark/$sendCheck] $($noteParts -join '; ')"
         }
         Write-Host ("  {0:N2} Gbps（アプリ転送 {1:N1} MB / 経過 {2:N1} 秒・CLI 起動+接続確立を含む）" -f $gbps, ($appBytes / 1MB), $res.ElapsedSeconds)
 
         $runRows += New-RunRow -Mode 'Single' -Scope $nic.Name -Run $r -ElapsedSeconds $res.ElapsedSeconds `
             -Connections $ConnectionsPerNic -AppMB ([math]::Round($appBytes / 1MB, 2)) -TotalGbps $gbps `
-            -Established $stats.Established -Failed $stats.Failed -Verified $verified -Note ($noteParts -join '; ')
+            -Established $stats.Established -Failed $stats.Failed -Verified $verified `
+            -SendCheck $sendCheck -RealFailure $realFailure -Note ($noteParts -join '; ')
 
         $perNicRows += [PSCustomObject]@{
             Timestamp     = (Get-Date).ToString('s')
@@ -740,9 +890,12 @@ foreach ($nic in $candidates) {
             Nic           = $nic.Name
             IfIndex       = $nic.IfIndex
             AppMB         = [math]::Round($appBytes / 1MB, 2)
-            CounterDeltaMB = [math]::Round($counterDelta / 1MB, 2)
+            # VELO-20: 取得不能時は 0 ではなく null（「未送出」と混同しない）
+            CounterDeltaMB = $(if ($null -ne $counterDelta) { [math]::Round($counterDelta / 1MB, 2) } else { $null })
             Ratio         = $(if ($ver) { $ver.Ratio } else { $null })
-            Ok            = $(if ($ver) { $ver.Ok } else { $false })
+            Ok            = $(if ($ver) { $ver.Ok } else { $null })
+            SendCheck     = $sendCheck
+            CounterSource = $counterSource
             OthersQuietMB = [math]::Round($otherMaxMB, 2)
             QuietThresholdMB = [math]::Round($quietThresholdMB, 2)
             Verified      = $verified
@@ -761,7 +914,8 @@ if ($candidates.Count -ge 2) {
         Write-Host ''
         Write-Host "=== [Aggregate] 全 $($candidates.Count) NIC 同時 Run $r/$Runs （計 $aggConnections 接続） ===" -ForegroundColor Cyan
 
-        $before = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $beforeSnap = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $before = $beforeSnap.Snapshot
         $outFile = Join-Path $OutputDir "transfer_aggregate_run$r.json"
         $cliArgs = @('transfer', '--host', $ServerIp, '--port', "$ServerPort",
             '--connections', "$aggConnections", '--bytes', "$BytesPerConnection",
@@ -769,13 +923,15 @@ if ($candidates.Count -ge 2) {
         if ($IncludeWifi) { $cliArgs += '--include-wireless' }
 
         $res = Invoke-MultiLan -CliArguments $cliArgs -StdOutFile $outFile -StdErrFile "$outFile.err"
-        $after = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $afterSnap = Get-CounterSnapshot -IfIndexes $candidateIfIndexes
+        $after = $afterSnap.Snapshot
 
         if ($res.ExitCode -ne 0) {
             $errPreview = ($res.StdErr -split "`n" | Select-Object -First 2) -join ' / '
             Write-Warning "multilan transfer 失敗 (exit $($res.ExitCode)): $errPreview"
             $runRows += New-RunRow -Mode 'Aggregate' -Scope 'ALL' -Run $r -ElapsedSeconds $res.ElapsedSeconds `
                 -Connections $aggConnections -AppMB 0 -TotalGbps 0 -Established 0 -Failed 0 -Verified $false `
+                -RealFailure $true `
                 -Note "CLI 失敗 (exit $($res.ExitCode))"
             continue
         }
@@ -787,36 +943,68 @@ if ($candidates.Count -ge 2) {
             Write-Warning "transfer JSON の解析に失敗: $($_.Exception.Message)"
             $runRows += New-RunRow -Mode 'Aggregate' -Scope 'ALL' -Run $r -ElapsedSeconds $res.ElapsedSeconds `
                 -Connections $aggConnections -AppMB 0 -TotalGbps 0 -Established 0 -Failed 0 -Verified $false `
+                -RealFailure $true `
                 -Note "JSON 解析失敗: $($_.Exception.Message)"
             continue
         }
 
+        # VELO-20: NIC ごとの送出検証を PASS / FAIL / NOT_OBSERVABLE に分類する。
+        # allVerified（厳密）= 全 NIC が PASS。anyRealFailure = 実失敗信号あり
+        # （転送 0 = 分散未成立 / 送出検証 FAIL）。NOT_OBSERVABLE は RealFailure に
+        # 含めない（「取得不能」と「未送出」の混同防止）。
         $allVerified = $true
         $allCarried = $true
+        $anyRealFailure = $false
+        $anyNotObservable = $false
+        $worstSendCheck = 'PASS'
         foreach ($nic in $candidates) {
             $entry = @($stats.PerNic | Where-Object { $_.InterfaceIndex -eq $nic.IfIndex }) | Select-Object -First 1
             $appBytes = if ($entry) { $entry.BytesSent } else { [long]0 }
 
             $delta = $null
             $ver = $null
-            if ($before.ContainsKey($nic.IfIndex) -and $after.ContainsKey($nic.IfIndex)) {
-                $delta = $after[$nic.IfIndex].SentBytes - $before[$nic.IfIndex].SentBytes
-                $ver = Test-CounterVerification -AppBytes $appBytes -CounterDeltaBytes $delta -MinRatio $MinSentRatio
+            $counterSource = $null
+            $sendCheck = 'NOT_OBSERVABLE'
+            $sendNote = ''
+            $beforeEntry = if ($before.ContainsKey($nic.IfIndex)) { $before[$nic.IfIndex] } else { $null }
+            $afterEntry = if ($after.ContainsKey($nic.IfIndex)) { $after[$nic.IfIndex] } else { $null }
+            if ($null -eq $beforeEntry -or $null -eq $afterEntry) {
+                $missSnap = if ($null -eq $beforeEntry) { $beforeSnap } else { $afterSnap }
+                $sendNote = 'カウンタ取得成功なし: ' + (Get-SnapshotMissReason -Snap $missSnap -IfIndex $nic.IfIndex)
+            }
+            elseif ($beforeEntry.Source -ne $afterEntry.Source) {
+                $sendNote = "カウンタ取得元が前後スナップショットで変更 ($($beforeEntry.Source) → $($afterEntry.Source)) — 増分を比較不能"
+            }
+            else {
+                $delta = $afterEntry.SentBytes - $beforeEntry.SentBytes
+                $counterSource = $afterEntry.Source
+                $outcome = Get-SendVerificationOutcome -CounterDeltaBytes $delta -AppBytes $appBytes -MinRatio $MinSentRatio
+                $sendCheck = $outcome.Outcome
+                $ver = $outcome.Verification
+                if ($sendCheck -ne 'PASS') { $sendNote = $outcome.Reason }
             }
 
             # 転送成立 = 完了接続（Established + Closed）> 0 かつ転送バイト > 0。
             # ConnectionsEstablished は時点値（完了後は 0）のため単体では使わない。
             $nicCompleted = $entry.ConnectionsEstablished + $entry.ConnectionsClosed
             $carried = ($null -ne $entry) -and ($nicCompleted -gt 0) -and ($appBytes -gt 0)
-            $ok = ($null -ne $ver) -and $ver.Ok
+            $ok = ($sendCheck -eq 'PASS')
             if (-not $ok) { $allVerified = $false }
             if (-not $carried) { $allCarried = $false }
+            if (-not $carried -or $sendCheck -eq 'FAIL') { $anyRealFailure = $true }
+            if ($sendCheck -eq 'NOT_OBSERVABLE') { $anyNotObservable = $true }
+            if ($sendCheck -eq 'FAIL') { $worstSendCheck = 'FAIL' }
+            elseif ($sendCheck -eq 'NOT_OBSERVABLE' -and $worstSendCheck -eq 'PASS') { $worstSendCheck = 'NOT_OBSERVABLE' }
 
-            $mark = if ($ok -and $carried) { 'OK' } else { 'NG' }
+            $mark = switch ($sendCheck) {
+                'PASS'  { if ($carried) { 'OK' } else { 'NG' } }
+                'FAIL'  { 'NG' }
+                default { 'N/O' }
+            }
             $deltaText = if ($null -ne $delta) { '{0:N1} MB' -f ($delta / 1MB) } else { 'n/a' }
-            Write-Host ("  送出検証 [$mark] {0} (ifIndex {1}): アプリ {2:N1} MB / NIC カウンタ増分 {3} {4}" -f `
+            Write-Host ("  送出検証 [$mark/$sendCheck] {0} (ifIndex {1}): アプリ {2:N1} MB / NIC カウンタ増分 {3} {4}" -f `
                 $nic.Name, $nic.IfIndex, ($appBytes / 1MB), $deltaText,
-                $(if ($ver) { "(比 $($ver.Ratio), 閾値 $MinSentRatio)" } else { '(カウンタ取得成功なし)' }))
+                $(if ($ver) { "(比 $($ver.Ratio), 閾値 $MinSentRatio, ソース $counterSource)" } else { "($sendNote)" }))
 
             $perNicRows += [PSCustomObject]@{
                 Timestamp      = (Get-Date).ToString('s')
@@ -828,28 +1016,35 @@ if ($candidates.Count -ge 2) {
                 AppMB          = [math]::Round($appBytes / 1MB, 2)
                 CounterDeltaMB = $(if ($null -ne $delta) { [math]::Round($delta / 1MB, 2) } else { $null })
                 Ratio          = $(if ($ver) { $ver.Ratio } else { $null })
-                Ok             = $ok
+                Ok             = $(if ($ver) { $ver.Ok } else { $null })
+                SendCheck      = $sendCheck
+                CounterSource  = $counterSource
                 OthersQuietMB  = $null
                 QuietThresholdMB = $null
                 Verified       = ($ok -and $carried)
-                Note           = $(if (-not $carried) { '転送 0（分散未成立の可能性）' } else { '' })
+                Note           = $(if (-not $carried) { '転送 0（分散未成立の可能性）' } else { $sendNote })
             }
         }
 
         $gbps = if ($res.ElapsedSeconds -gt 0) { [math]::Round($stats.TotalBytesSent * 8 / $res.ElapsedSeconds / 1e9, 3) } else { 0 }
         $aggCompleted = $stats.Established + $stats.Closed
+        # 実失敗信号: 分散未成立 / 送出検証 FAIL / 完了接続 0 / 失敗接続
+        $runRealFailure = $anyRealFailure -or ($aggCompleted -le 0) -or ($stats.Failed -gt 0)
+        # Verified（厳密）: 全 NIC PASS + 全 NIC 転送成立 + 完了接続あり + 失敗 0
         $verified = $allVerified -and $allCarried -and ($aggCompleted -gt 0) -and ($stats.Failed -eq 0)
         $noteText = ''
         if (-not $allCarried) { $noteText = '転送 0 の NIC あり（分散未成立）' }
         if ($aggCompleted -le 0) { $noteText += ' 完了接続 0' }
         if ($stats.Failed -gt 0) { $noteText += " 失敗接続 $($stats.Failed)" }
+        if (-not $runRealFailure -and $anyNotObservable) { $noteText += ' 送出検証が取得不能の NIC あり（NOT_OBSERVABLE — 実失敗ではない）' }
 
-        $mark = if ($verified) { 'OK' } else { 'NG' }
+        $mark = if ($verified) { 'OK' } else { if ($runRealFailure) { 'NG' } else { 'N/O' } }
         Write-Host ("  合計 [$mark] {0:N2} Gbps（アプリ転送 {1:N1} MB / 経過 {2:N1} 秒）" -f $gbps, ($stats.TotalBytesSent / 1MB), $res.ElapsedSeconds)
 
         $runRows += New-RunRow -Mode 'Aggregate' -Scope 'ALL' -Run $r -ElapsedSeconds $res.ElapsedSeconds `
             -Connections $aggConnections -AppMB ([math]::Round($stats.TotalBytesSent / 1MB, 2)) -TotalGbps $gbps `
-            -Established $stats.Established -Failed $stats.Failed -Verified $verified -Note $noteText.Trim()
+            -Established $stats.Established -Failed $stats.Failed -Verified $verified `
+            -SendCheck $worstSendCheck -RealFailure $runRealFailure -Note $noteText.Trim()
     }
 }
 
@@ -989,11 +1184,21 @@ $restoreCheck = [PSCustomObject]@{
 # ===========================================================================
 
 # --- 判定材料 ---
-# 単独: 測定済み run（BLOCKED 行 = Run 0 は除外）が 1 件以上あり、かつ全 run が検証合格
-$singleFailures = @($singleRuns | Where-Object { -not $_.Verified })
-$singleBaselineOk = ($singleRuns.Count -gt 0) -and ($singleFailures.Count -eq 0)
-# 合算: 実行済みかつ全 run が検証合格（全 NIC 転送成立を含む）
-$aggVerifiedAll = ($aggRuns.Count -gt 0) -and (@($aggRuns | Where-Object { -not $_.Verified }).Count -eq 0)
+# VELO-20: 「実失敗信号（RealFailure）」と「カウンタ取得不能（NOT_OBSERVABLE）」を
+# 分離して数える。RealFailure = 混測 / 完了接続 0 / 失敗接続 / 送出検証 FAIL /
+# 対象外 NIC 増分超過（単独）/ 分散未成立（合算）/ CLI・JSON 失敗。
+# NOT_OBSERVABLE（取得不能 = 環境制限）は RealFailure に含めない。
+# 単独: 測定済み run（BLOCKED 行 = Run 0 は除外）が 1 件以上あり、かつ実失敗信号なし
+$singleFailRuns = @($singleRuns | Where-Object { $_.RealFailure })
+$singleUnobservableRuns = @($singleRuns | Where-Object { (-not $_.RealFailure) -and ($_.SendCheck -ne 'PASS') })
+$singleBaselineOk = ($singleRuns.Count -gt 0) -and ($singleFailRuns.Count -eq 0)
+# 合算: 実行済みかつ実失敗信号なし（全 NIC 転送成立を含む）。
+# チェックの Pass は「実失敗信号がない」のみを問う（VELO-20: 取得不能は
+# 製品失敗ではない — NOT_OBSERVABLE は Detail に数として明示し、判定は
+# PARTIAL 側へ反映する）。
+$aggFailRuns = @($aggRuns | Where-Object { $_.RealFailure })
+$aggUnobservableRuns = @($aggRuns | Where-Object { (-not $_.RealFailure) -and ($_.SendCheck -ne 'PASS') })
+$aggNoRealFailure = ($aggRuns.Count -gt 0) -and ($aggFailRuns.Count -eq 0)
 # 定量（合算比・CoV）: 評価可能なものは全て閾値内
 $ratioEvaluable = ($null -ne $ratioBest)
 $ratioOk = (-not $ratioEvaluable) -or ($ratioBest -ge $MinAggregationRatio)
@@ -1011,13 +1216,13 @@ $checks += [PSCustomObject]@{
 $checks += [PSCustomObject]@{
     Item   = '単独 NIC ベースラインの送出検証（カウンタ増分 + 対象外 NIC 静寂）'
     Pass   = $singleBaselineOk
-    Detail = "測定済み run $($singleRuns.Count) 件（不合格 $($singleFailures.Count)）/ BLOCKED NIC $($blockedNics.Count) 件$(if ($blockedNics.Count -gt 0) { '（--nic 部分一致が曖昧: 既知の制限）' })"
+    Detail = "測定済み run $($singleRuns.Count) 件: PASS $($singleRuns.Count - $singleFailRuns.Count - $singleUnobservableRuns.Count) / 実失敗 $($singleFailRuns.Count) / 取得不能 $($singleUnobservableRuns.Count)（VELO-20: 取得不能は実失敗ではない）/ BLOCKED NIC $($blockedNics.Count) 件$(if ($blockedNics.Count -gt 0) { '（--nic 部分一致が曖昧: 既知の制限）' })"
 }
 if ($aggRan) {
     $checks += [PSCustomObject]@{
         Item   = '複数 NIC 同時の送出検証 + 全 NIC 転送成立（分散）'
-        Pass   = $aggVerifiedAll
-        Detail = "run $($aggRuns.Count) 件 / 全 run 検証合格: $aggVerifiedAll"
+        Pass   = $aggNoRealFailure
+        Detail = "run $($aggRuns.Count) 件: PASS $($aggRuns.Count - $aggFailRuns.Count - $aggUnobservableRuns.Count) / 実失敗 $($aggFailRuns.Count) / 取得不能 $($aggUnobservableRuns.Count)（VELO-20: 取得不能は実失敗ではない）"
     }
     if ($ratioEvaluable) {
         $checks += [PSCustomObject]@{
@@ -1056,14 +1261,16 @@ foreach ($chk in $checks) {
 
 # --- 総合判定 ---
 #   FAIL    — 実測された信号が基準を満たさない、または H3/H4 の失敗
-#             （送出検証失敗・定量条件未達・Tailscale/復元チェック失敗）
-#   PARTIAL — 測定は完了したが比較が不完全:
+#             （実失敗信号: 送出検証 FAIL・混測・完了接続 0・失敗接続・
+#             対象外 NIC 増分超過・分散未成立・定量条件未達・Tailscale/復元失敗）
+#   PARTIAL — 測定は完了したが検証が不完全（実失敗信号なし）:
 #             単独ベースラインが未測定（候補 1 本のみ / 全て BLOCKED）、
-#             候補 2 未満、または NIC 指定が曖昧（--nic-exact 名前重複 /
-#             旧 CLI の --nic 部分一致曖昧）による BLOCKED NIC あり
+#             候補 2 未満、NIC 指定が曖昧による BLOCKED NIC あり、または
+#             送出検証が取得不能（NOT_OBSERVABLE — VELO-20: カウンタ取得不能は
+#             環境制限であり「未送出」とは扱わない。成功でもない）
 #   PASS    — 上記すべて充足
-#   ※ BLOCKED は「ツール/CLI の制限で測定不能」であり製品失敗ではないため
-#     PARTIAL 扱う（報告で明示し、PARTIAL を成功扱いにしない）。
+#   ※ BLOCKED / NOT_OBSERVABLE は「ツール・OS・環境の制限で測定不能」であり
+#     製品失敗ではないため PARTIAL 扱う（報告で明示し、PARTIAL を成功扱いにしない）。
 $verdict = 'PASS'
 $verdictNotes = @()
 if (-not $restorePass) {
@@ -1078,18 +1285,19 @@ elseif ($singleRuns.Count -eq 0) {
     $verdict = 'PARTIAL'
     $verdictNotes += '単独 NIC ベースラインが未測定（候補なしまたは全て BLOCKED）'
 }
-elseif (-not $singleBaselineOk) {
+elseif ($singleFailRuns.Count -gt 0 -or ($aggRan -and $aggFailRuns.Count -gt 0)) {
     $verdict = 'FAIL'
-    $verdictNotes += '単独 NIC ベースラインの送出検証に失敗'
-}
-elseif ($aggRan -and -not $aggVerifiedAll) {
-    $verdict = 'FAIL'
-    $verdictNotes += '複数 NIC 同時の送出検証に失敗'
+    if ($singleFailRuns.Count -gt 0) { $verdictNotes += "単独 NIC ベースラインの送出検証に失敗（実失敗信号 $($singleFailRuns.Count) run）" }
+    if ($aggRan -and $aggFailRuns.Count -gt 0) { $verdictNotes += "複数 NIC 同時の送出検証に失敗（実失敗信号 $($aggFailRuns.Count) run）" }
 }
 elseif (-not $ratioOk -or -not $covOk) {
     $verdict = 'FAIL'
     if (-not $ratioOk) { $verdictNotes += "合算比 ${ratioBest} x < ${MinAggregationRatio} x" }
     if (-not $covOk) { $verdictNotes += "CoV $($aggSummary.CoV) > $MaxCoV" }
+}
+elseif ($singleUnobservableRuns.Count -gt 0 -or ($aggRan -and $aggUnobservableRuns.Count -gt 0)) {
+    $verdict = 'PARTIAL'
+    $verdictNotes += "送出検証が取得不能（NOT_OBSERVABLE — 環境制限であり未送出ではない）: 単独 $($singleUnobservableRuns.Count) run / 合算 $($aggUnobservableRuns.Count) run。カウンタ取得方法の確認には scripts/diagnose-nic-statistics.ps1 を使用"
 }
 elseif ($candidates.Count -lt 2) {
     $verdict = 'PARTIAL'
@@ -1119,6 +1327,29 @@ $jsonPath = Join-Path $OutputDir "acceptance_$stamp.json"
 $runsCsvPath = Join-Path $OutputDir "acceptance_runs_$stamp.csv"
 $perNicCsvPath = Join-Path $OutputDir "acceptance_pernic_$stamp.csv"
 
+# --- VELO-20: NIC ごとの送出検証オブザーバビリティ サマリー ---
+#   各 NIC の run 単位 PASS / FAIL / NOT_OBSERVABLE 件数と使用カウンタソースを
+#   集計する（per-NIC CSV の行から Modes 別にグループ化）。
+$sendVerification = [ordered]@{}
+foreach ($mode in @('Single', 'Aggregate')) {
+    $modeNames = @($perNicRows | Where-Object { $_.Mode -eq $mode } |
+        ForEach-Object { $_.Nic } | Sort-Object -Unique)
+    $modeMap = [ordered]@{}
+    foreach ($n in $modeNames) {
+        $nr = @($perNicRows | Where-Object { $_.Mode -eq $mode -and $_.Nic -eq $n })
+        $modeMap[$n] = [PSCustomObject]@{
+            IfIndex        = $nr[0].IfIndex
+            Runs           = $nr.Count
+            Pass           = @($nr | Where-Object { $_.SendCheck -eq 'PASS' }).Count
+            Fail           = @($nr | Where-Object { $_.SendCheck -eq 'FAIL' }).Count
+            NotObservable  = @($nr | Where-Object { $_.SendCheck -eq 'NOT_OBSERVABLE' }).Count
+            CounterSources = @($nr | ForEach-Object { $_.CounterSource } |
+                    Where-Object { -not [string]::IsNullOrEmpty($_) } | Sort-Object -Unique)
+        }
+    }
+    $sendVerification[$mode] = $modeMap
+}
+
 $report = [PSCustomObject]@{
     GeneratedAt = (Get-Date).ToString('s')
     Verdict     = $verdict
@@ -1145,6 +1376,15 @@ $report = [PSCustomObject]@{
         Description      = $script:Cli.Description
         ListJson         = $listFile
         NicSelectionMode = $script:NicSelectionMode
+    }
+    # VELO-20: カウンタ取得の計画とフォールバックソースの状態（自己文書化）
+    StatisticsSource = [PSCustomObject]@{
+        PlanAvailable        = $script:StatisticsPlan.Available
+        Selector             = $script:StatisticsPlan.Selector
+        PlanReason           = $script:StatisticsPlan.Reason
+        PerfFallbackAvailable = (($null -eq $script:PerfInstanceQueryError) -and ($script:PerfInstanceNames.Count -gt 0))
+        PerfInstanceCount    = $script:PerfInstanceNames.Count
+        PerfQueryError       = $script:PerfInstanceQueryError
     }
     Candidates  = @($candidates | ForEach-Object {
             [PSCustomObject]@{
@@ -1176,6 +1416,7 @@ $report = [PSCustomObject]@{
         }
     }
     Checks      = $checks
+    SendVerification = $sendVerification
     Tailscale   = $tsCheck
     Restore     = $restoreCheck
     Runs        = $runRows
@@ -1184,6 +1425,8 @@ $report = [PSCustomObject]@{
         '経過時間は CLI プロセス起動 + 接続確立を含むため、スループットは下限値。',
         'カウンタ増分には実行中の他トラフィック（Tailscale keepalive 等）のノイズが含まれ得る。',
         'iperf3 -s は multilan transfer と非互換（独自制御プロトコル）。受信側は生 TCP シンクであること。',
+        'SendCheck=NOT_OBSERVABLE は「カウンタ取得不能」（環境制限 — 統計インスタンスなし かつ フォールバックソースなし/不一致）であり、「転送が発生しなかった」（FAIL）とは別の判定。送出検証が取得不能の run がある場合、総合判定は PASS ではなく PARTIAL（成功扱いしない）。',
+        '統計インスタンスなしの NIC は Win32_PerfRawData_Tcpip_NetworkInterface の累積バイト（BytesSentPersec / BytesReceivedPersec — MURAKUMO 実測で Get-NetAdapterStatistics のカウンタと一致を確認）をフォールバックソースとして使用する（CounterSource 列）。前後スナップショットで取得元が変更された NIC は増分を比較不能（NOT_OBSERVABLE）として扱う。',
         $(if ($script:SupportsNicExact) {
             '単独ベースラインは transfer --nic-exact（完全一致・VELO-12）を使用。完全一致する名前が重複する NIC のみ単独ベースライン不能（BLOCKED）。'
         }
