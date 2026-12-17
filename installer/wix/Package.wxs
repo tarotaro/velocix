@@ -57,13 +57,19 @@
       Start Menu\Programs\VELOCIX\ (all users) — shortcut
     %ProgramData%\VELOCIX and %LOCALAPPDATA%\VELOCIX are NOT created or written by the MSI
     (they are future per-machine / per-user data roots — design section 4).
-  -->
-  <StandardDirectory Id="ProgramFiles6432Folder">
-    <Directory Id="INSTALLFOLDER" Name="VELOCIX" />
-  </StandardDirectory>
 
-  <StandardDirectory Id="ProgramMenuFolder">
-    <Directory Id="VelocixStartMenuFolder" Name="VELOCIX" />
-  </StandardDirectory>
+    StandardDirectory cannot be a direct child of <Wix> (WiX v5: its parents are Package,
+    Fragment or Module). Placing it in a Fragment links it in via the Directory="INSTALLFOLDER"
+    / "VelocixStartMenuFolder" references from the other fragments (Files/Service/Shortcuts).
+  -->
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="VELOCIX" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="VelocixStartMenuFolder" Name="VELOCIX" />
+    </StandardDirectory>
+  </Fragment>
 
 </Wix>
