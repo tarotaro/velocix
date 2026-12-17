@@ -186,4 +186,69 @@ public class IpcProtocolTests
         Assert.False(IpcMethods.IsKnown("restart"));
         Assert.False(IpcMethods.IsKnown(null));
     }
+
+    [Fact]
+    public void NicInfo_HealthFields_SerializeAsAdditiveWireContract()
+    {
+        // VELO-15: per-NIC health travels in the existing nics payload as additive,
+        // string-enum fields — no protocol version bump, old clients ignore unknown
+        // fields, and the reason text is diagnostics only (no secrets by contract).
+        IpcNicListResult result = new()
+        {
+            Nics = new[]
+            {
+                new IpcNicInfo
+                {
+                    Name = "ether-a",
+                    Description = "Intel 2.5G Ethernet",
+                    IsCandidate = true,
+                    HealthState = MultiLAN.Core.Health.NicHealthState.Revalidating,
+                    HealthReason = "cooldown elapsed; rejoin requires a successful probe",
+                },
+                new IpcNicInfo
+                {
+                    Name = "Tailscale",
+                    Description = "Tailscale Tunnel",
+                    IsCandidate = false,
+                    ExclusionReason = "virtual/VPN adapter",
+                },
+            },
+        };
+
+        string json = JsonSerializer.Serialize(result, IpcJson.Options);
+        Assert.Contains("\"healthState\":\"Revalidating\"", json);
+        Assert.Contains("\"healthReason\":\"cooldown elapsed; rejoin requires a successful probe\"", json);
+
+        // Untracked adapter (excluded/virtual): explicit null = "no health information".
+        string untrackedSection = json[json.IndexOf("\"Tailscale\"", StringComparison.Ordinal)..];
+        Assert.Contains("\"healthState\":null", untrackedSection);
+
+        // Round-trip: a new client reads the state; a NIC without health deserializes to null.
+        IpcNicListResult? back = JsonSerializer.Deserialize<IpcNicListResult>(json, IpcJson.Options);
+        Assert.NotNull(back);
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Revalidating, back!.Nics[0].HealthState);
+        Assert.Equal("cooldown elapsed; rejoin requires a successful probe", back.Nics[0].HealthReason);
+        Assert.Null(back.Nics[1].HealthState);
+        Assert.Equal(string.Empty, back.Nics[1].HealthReason);
+    }
+
+    [Fact]
+    public void NicInfo_HealthFields_OldServerPayloads_StillDeserialize()
+    {
+        // Backward compatibility: a payload from a pre-VELO-15 service (no health fields)
+        // deserializes cleanly — HealthState null means "no health information".
+        const string oldPayload = """
+            {"nics":[{"name":"ether-a","description":"Intel 2.5G Ethernet","isCandidate":true,
+            "exclusionReason":"","isVirtual":false,"linkSpeedBitsPerSecond":2500000000,
+            "address":"192.168.1.10","interfaceIndex":5}]}
+            """;
+
+        IpcNicListResult? result = JsonSerializer.Deserialize<IpcNicListResult>(oldPayload, IpcJson.Options);
+
+        Assert.NotNull(result);
+        IpcNicInfo nic = Assert.Single(result!.Nics);
+        Assert.Equal("ether-a", nic.Name);
+        Assert.Null(nic.HealthState);
+        Assert.Equal(string.Empty, nic.HealthReason);
+    }
 }

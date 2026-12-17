@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using MultiLAN.Core.Balancing;
+using MultiLAN.Core.Health;
 using MultiLAN.Core.Net;
 
 namespace MultiLAN.Core.Engine;
@@ -27,6 +28,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
     private readonly AdaptiveNicBalancer? _adaptive;
     private readonly INicBoundConnector _connector;
     private readonly EngineOptions _options;
+    private readonly NicHealthTracker? _health;
 
     private readonly object _planLock = new();
     private IReadOnlyList<NicBinding> _plan = Array.Empty<NicBinding>();
@@ -39,11 +41,20 @@ public sealed class ConnectionEngine : IAsyncDisposable
     private int _nextConnectionId;
     private volatile bool _disposed;
 
+    /// <param name="health">
+    /// Optional NIC health tracker (VELO-15). When set, new-connection selection skips
+    /// NICs the tracker reports as not selectable (degraded/stopped), falling back to the
+    /// full set when every NIC is excluded so connections are never starved; every connect
+    /// outcome is fed back to the tracker. Established connections are never migrated by
+    /// health state (ADR 0003/0008). Null (default) = no health management, behaviour
+    /// unchanged from before VELO-15.
+    /// </param>
     public ConnectionEngine(
         IReadOnlyList<NicBinding> bindings,
         EngineOptions? options = null,
         INicBoundConnector? connector = null,
-        IReadOnlyDictionary<string, long>? linkSpeeds = null)
+        IReadOnlyDictionary<string, long>? linkSpeeds = null,
+        NicHealthTracker? health = null)
     {
         ArgumentNullException.ThrowIfNull(bindings);
         if (bindings.Count == 0)
@@ -62,6 +73,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
             ? new AdaptiveNicBalancer(bindings, _options.Adaptive, linkSpeeds)
             : null;
         _connector = connector ?? new NicBoundConnector();
+        _health = health;
         _activeByBinding = new int[bindings.Count];
     }
 
@@ -109,6 +121,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
                     int index = IndexOf(binding);
                     if (index >= 0) Interlocked.Increment(ref _activeByBinding[index]);
                     _adaptive?.RecordConnectResult(binding, success: true, sw.Elapsed);
+                    _health?.RecordConnectSuccess(binding.NicName);
 
                     var engineConnection = new EngineConnection(connection, stats, _options, OnConnectionClosed);
                     _openConnections[engineConnection] = 0;
@@ -124,12 +137,14 @@ public sealed class ConnectionEngine : IAsyncDisposable
                     lastError = new TimeoutException($"connect timed out after {_options.ConnectTimeout}");
                     stats.LastError = lastError.Message;
                     _adaptive?.RecordConnectResult(binding, success: false, null);
+                    _health?.RecordConnectFailure(binding.NicName);
                 }
                 catch (Exception ex)
                 {
                     lastError = ex;
                     stats.LastError = $"{ex.GetType().Name}: {ex.Message}";
                     _adaptive?.RecordConnectResult(binding, success: false, null);
+                    _health?.RecordConnectFailure(binding.NicName);
                 }
             }
         }
@@ -323,8 +338,90 @@ public sealed class ConnectionEngine : IAsyncDisposable
     /// Weighted consume deterministic <see cref="ConnectionPlanner"/> slots. Retries
     /// prefer NICs not in <paramref name="tried"/>; once every NIC has been tried the
     /// selection cycles back (the attempt budget still applies).
+    ///
+    /// With a health tracker (VELO-15) the candidate set is narrowed to the NICs the
+    /// tracker reports as selectable, in priority order: selectable-and-untried first,
+    /// then selectable (already tried — retrying a selectable NIC beats using an
+    /// excluded one). When <b>every</b> NIC is excluded the unfiltered deterministic
+    /// path below runs unchanged, so connections are never starved. Established
+    /// connections are never touched by health state.
     /// </summary>
     private NicBinding SelectNicForAttempt(IReadOnlyCollection<NicBinding> tried)
+    {
+        if (_health is null)
+            return SelectUnfiltered(tried);
+
+        if (_adaptive is not null)
+        {
+            // Adaptive: express the exclusion through the balancer's tried mechanism —
+            // ineligible NICs join tried, so the balancer prefers selectable-untried
+            // NICs. If every NIC ends up excluded the balancer's own all-tried cycle
+            // runs over the full set (deterministic fallback, no starvation).
+            var effectiveTried = new List<NicBinding>(tried);
+            foreach (NicBinding b in _bindings)
+                if (!tried.Contains(b) && !_health.IsSelectable(b.NicName))
+                    effectiveTried.Add(b);
+            return _adaptive.Select(SnapshotActiveCounts(), effectiveTried);
+        }
+
+        List<NicBinding>? selectableUntried = null;
+        List<NicBinding>? selectable = null;
+        foreach (NicBinding b in _bindings)
+        {
+            if (!_health.IsSelectable(b.NicName)) continue;
+            (selectable ??= new List<NicBinding>()).Add(b);
+            if (!tried.Contains(b)) (selectableUntried ??= new List<NicBinding>()).Add(b);
+        }
+
+        if (selectableUntried is { Count: > 0 })
+            return SelectWithin(selectableUntried);
+        if (selectable is { Count: > 0 })
+            return SelectWithin(selectable); // every selectable NIC was already tried for this connection
+        return SelectUnfiltered(tried); // all NICs excluded: deterministic fallback (no starvation)
+    }
+
+    /// <summary>
+    /// Strategy selection restricted to <paramref name="candidates"/> (all already
+    /// filtered by health and, for the first pass, by tried). Deterministic; when the
+    /// candidate set is the full untried set this matches the unfiltered path exactly.
+    /// </summary>
+    private NicBinding SelectWithin(List<NicBinding> candidates)
+    {
+        if (_options.Strategy == LoadBalancingStrategy.LeastConnections)
+        {
+            int best = -1;
+            for (int i = 0; i < _bindings.Count; i++)
+            {
+                if (!candidates.Contains(_bindings[i])) continue;
+                if (best < 0 || _activeByBinding[i] < _activeByBinding[best]) best = i;
+            }
+            return best >= 0 ? _bindings[best] : candidates[0];
+        }
+
+        // RoundRobin / WeightedByLinkSpeed consume deterministic planner slots; the
+        // window logic and prefix-stability rules are the unfiltered path's.
+        lock (_planLock)
+        {
+            EnsurePlan(_planCursor + _bindings.Count * 4 + 8);
+            for (int i = _planCursor; i < _plan.Count; i++)
+            {
+                if (!candidates.Contains(_plan[i])) continue;
+                _planCursor = i + 1;
+                return _plan[i];
+            }
+        }
+
+        foreach (NicBinding b in _bindings)
+            if (candidates.Contains(b)) return b;
+        return candidates[0];
+    }
+
+    /// <summary>
+    /// The pre-VELO-15 selection, unchanged: LeastConnections by live active counts,
+    /// RoundRobin/Weighted by planner slots, retries preferring untried NICs, cycling
+    /// over everything once all were tried.
+    /// </summary>
+    private NicBinding SelectUnfiltered(IReadOnlyCollection<NicBinding> tried)
     {
         if (_adaptive is not null)
             return _adaptive.Select(SnapshotActiveCounts(), tried);

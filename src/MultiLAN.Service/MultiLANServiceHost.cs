@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.Detection;
+using MultiLAN.Core.Health;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Models;
 using MultiLAN.Service.Engine;
@@ -23,6 +24,14 @@ namespace MultiLAN.Service;
 /// firewall changes — and none are needed: Phase 4 is the host/IPC foundation; traffic
 /// steering arrives with Phase 5).
 ///
+/// NIC health (VELO-15): every successful refresh is also applied to a lifetime-spanning
+/// <see cref="NicHealthMonitor"/> (link state, inventory diffs, address changes), and the
+/// shared <see cref="MultiLAN.Core.Health.NicHealthTracker"/> is handed to the engine
+/// session, which passes it to every engine it (re)builds. Unhealthy NICs are excluded
+/// from <b>new</b> connection selection with cooldown + probe rejoin; established
+/// connections are never migrated and the IPC <c>nics</c> response reports the per-NIC
+/// state (docs/adr/0008).
+///
 /// Robustness: a failing NIC refresh keeps the previous inventory (logged); a faulted IPC
 /// accept loop is retried by <see cref="IpcServer"/> and reported via
 /// <see cref="IpcServiceState.Error"/> when the retry budget is exhausted; stop and start
@@ -33,6 +42,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
     private readonly MultiLANServiceOptions _options;
     private readonly ILogger<MultiLANServiceHost> _logger;
     private readonly NicInventoryMonitor _monitor;
+    private readonly NicHealthMonitor _healthMonitor;
     private readonly EngineSession _engineSession;
     private readonly IpcServer _ipcServer;
     private readonly Stopwatch _uptime = new();
@@ -48,6 +58,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
     /// <param name="engineFactory">Engine creation seam; null = default <see cref="MultiLAN.Core.Engine.ConnectionEngine"/> factory. Tests inject scripted engines.</param>
     /// <param name="pipeFactory">IPC pipe creation seam; null = default (ACL-restricted on Windows). Tests inject pre-created/failing pipes.</param>
     /// <param name="acceptRetryDelay">Accept-loop retry delay seam; null = <see cref="MultiLANServiceOptions.AcceptLoopRetryDelay"/>.</param>
+    /// <param name="timeProvider">Clock seam for the NIC health tracker (VELO-15); null = system time. Tests inject a manual clock to verify cooldowns deterministically.</param>
     public MultiLANServiceHost(
         MultiLANServiceOptions? options = null,
         ILoggerFactory? loggerFactory = null,
@@ -55,7 +66,8 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         AdapterFilterOptions? adapterFilterOptions = null,
         EngineSession.EngineFactory? engineFactory = null,
         Func<NamedPipeServerStream>? pipeFactory = null,
-        Func<TimeSpan>? acceptRetryDelay = null)
+        Func<TimeSpan>? acceptRetryDelay = null,
+        TimeProvider? timeProvider = null)
     {
         _options = (options ?? new MultiLANServiceOptions()).Validate();
         ILoggerFactory factories = loggerFactory ?? NullLoggerFactory.Instance;
@@ -64,8 +76,13 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         _monitor = new NicInventoryMonitor(
             adapterSource ?? new SystemNetworkAdapterSource(), adapterFilterOptions);
 
+        // One health tracker for the host's whole lifetime: it survives engine-session
+        // rebuilds (inventory changes) and is shared with every engine it creates, so
+        // health state only shapes new-connection selection (docs/adr/0008).
+        _healthMonitor = new NicHealthMonitor(_options.NicHealth, timeProvider);
+
         _engineSession = new EngineSession(_options.Engine,
-            factories.CreateLogger<EngineSession>(), engineFactory);
+            factories.CreateLogger<EngineSession>(), engineFactory, _healthMonitor.Tracker);
 
         var processor = new IpcRequestProcessor(
             BuildStatus, BuildNicList, () => _engineSession.Snapshot(),
@@ -203,6 +220,13 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         try
         {
             NicInventoryMonitor.RefreshResult result = _monitor.Refresh();
+
+            // Feed the health tracker on every successful refresh (even when the binding
+            // set is unchanged — link state and address/identifier changes are applied
+            // here). On detection failure below, no observations are applied and the
+            // previous health state is kept: nothing is fabricated from a failed read.
+            _healthMonitor.Observe(result);
+
             if (result.Changed)
             {
                 _engineSession.Rebuild(result.Bindings.Bindings, result.Bindings.LinkSpeeds);
@@ -238,12 +262,21 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
     private static string ServiceVersion =>
         typeof(MultiLANServiceHost).Assembly.GetName().Version?.ToString() ?? "0.0.0";
 
-    private IpcNicListResult BuildNicList() => new()
+    /// <summary>Builds the <c>nics</c> payload from the current inventory + health state (thread-safe).</summary>
+    public IpcNicListResult BuildNicList()
     {
-        Nics = _monitor.GetAll().Select(MapNic).ToList(),
-    };
+        var nics = new List<IpcNicInfo>(_monitor.GetAll().Count);
+        foreach (AdapterInfo info in _monitor.GetAll())
+        {
+            // Health projection (VELO-15): tracked NICs report their state and reason;
+            // untracked ones (excluded/virtual adapters) keep HealthState null.
+            bool tracked = _healthMonitor.TryGetHealth(info.Name, out NicHealthRecord record);
+            nics.Add(MapNic(info, tracked ? record : null));
+        }
+        return new IpcNicListResult { Nics = nics };
+    }
 
-    private static IpcNicInfo MapNic(AdapterInfo info) => new()
+    private static IpcNicInfo MapNic(AdapterInfo info, NicHealthRecord? health = null) => new()
     {
         Name = info.Name,
         Description = info.Description,
@@ -253,6 +286,8 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         LinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
         Address = FirstRoutableAddress(info),
         InterfaceIndex = info.Descriptor.IPv4InterfaceIndex,
+        HealthState = health?.State,
+        HealthReason = health?.Reason ?? string.Empty,
     };
 
     private static string FirstRoutableAddress(AdapterInfo info)

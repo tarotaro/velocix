@@ -64,4 +64,50 @@ internal sealed class MutableAdapterSource : INetworkAdapterSource
         });
 
     public void Remove(string name) => _adapters.RemoveAll(a => a.Name == name);
+
+    /// <summary>Flips a NIC's reported operational status (link down/up simulation for health tests).</summary>
+    public void SetOperationalStatus(string name, OperationalStatus status)
+    {
+        int i = IndexOf(name);
+        AdapterDescriptor old = _adapters[i];
+        _adapters[i] = Copy(old, operationalStatus: status);
+    }
+
+    /// <summary>Moves a NIC's IPv4 address (DHCP-change simulation for health tests).</summary>
+    public void SetAddress(string name, string ipv4)
+    {
+        int i = IndexOf(name);
+        AdapterDescriptor old = _adapters[i];
+        _adapters[i] = Copy(old, unicastAddresses: new List<IpAddressInfo> { new(IPAddress.Parse(ipv4), 24) });
+    }
+
+    private int IndexOf(string name)
+    {
+        int i = _adapters.FindIndex(a => a.Name == name);
+        if (i < 0) throw new ArgumentException($"unknown adapter '{name}'", nameof(name));
+        return i;
+    }
+
+    // AdapterDescriptor is init-only; the mutators rebuild the descriptor with one field changed.
+    private static AdapterDescriptor Copy(
+        AdapterDescriptor source,
+        OperationalStatus? operationalStatus = null,
+        IReadOnlyList<IpAddressInfo>? unicastAddresses = null)
+        => new()
+        {
+            Id = source.Id,
+            Name = source.Name,
+            Description = source.Description,
+            IPv4InterfaceIndex = source.IPv4InterfaceIndex,
+            IPv6InterfaceIndex = source.IPv6InterfaceIndex,
+            InterfaceType = source.InterfaceType,
+            OperationalStatus = operationalStatus ?? source.OperationalStatus,
+            SpeedBitsPerSecond = source.SpeedBitsPerSecond,
+            Mtu = source.Mtu,
+            MacAddress = source.MacAddress,
+            IsReceiveOnly = source.IsReceiveOnly,
+            UnicastAddresses = unicastAddresses ?? source.UnicastAddresses,
+            GatewayAddresses = source.GatewayAddresses,
+            DnsAddresses = source.DnsAddresses,
+        };
 }
