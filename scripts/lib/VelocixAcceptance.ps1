@@ -18,14 +18,24 @@
       - Test-NicExactNameAmbiguity     : multilan transfer --nic-exact の完全一致名前重複検出（VELO-12）
       - Get-EffectiveQuietThresholdMB  : 対象外 NIC 静寂閾値（固定 MB と転送量比の大きい方）
       - Test-CounterVerification       : NIC カウンタ増分 vs アプリ転送量の整合検証
+      - Get-SendVerificationOutcome    : 送出検証を PASS / FAIL / NOT_OBSERVABLE に
+                                         分類する（「取得不能」と「未送出」の混同防止・VELO-20）
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計（平均・中央値・CoV）
       - ConvertFrom-TransferStats      : multilan transfer --json の正規化パース
       - ConvertFrom-AdapterListJson    : multilan list --json の正規化パース
       - Get-NetAdapterStatisticsPlan   : Get-NetAdapterStatistics のサポートパラメーター
                                          からセレクターを計画する（純粋関数・VELO-18）
+      - Resolve-AdapterPerfCounterInstance : アダプター説明 → "Network Interface"
+                                         パフォーマンスカウンターオブジェクトのインスタンス名を
+                                         解決する（厳密一致のみ・純粋関数・VELO-20）
+      - Get-AdapterStatisticsGetterText : Invoke-AdapterStatisticsSnapshot に注入する
+                                         カウンタ取得ガッターの本文テキストを返す
+                                         （Get-NetAdapterStatistics → 生パフォーマンス
+                                         カウンタのフォールバック・VELO-20）
       - Invoke-AdapterStatisticsSnapshot : アダプター別カウンタ採取のランタイム
                                          （子ランスペース + タイムアウト。取得ロジックは
-                                         注入式 — Windows 実機なしでモック検証可能・VELO-18）
+                                         注入式 — Windows 実機なしでモック検証可能・VELO-18。
+                                         VELO-20: 取得元の Source と NoData 理由のパススルー）
 
     Invoke-AdapterStatisticsSnapshot については「純粋関数のみ」の例外としての
     位置づけ: Windows 固有情報（Get-NetAdapterStatistics 等）やネットワーク入力を
@@ -36,6 +46,10 @@
 
 .NOTES
     作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8)
+    修正: Qwen4-win (Windows/QA) / 2026-12-18 (VELO-20) —
+      USB NIC（統計インスタンスなし）のカウンタ取得フォールバック
+      （Win32_PerfRawData_Tcpip_NetworkInterface）と送出検証の
+      PASS / FAIL / NOT_OBSERVABLE 分類を追加。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
     除外パターンは verify-bandwidth.ps1 のリストを踏襲（PR #1 でレビュー済み）。
     プロジェクト側の AdapterFilter（C#）はこれより広いパターンリストを持つため、
@@ -221,6 +235,57 @@ function Test-CounterVerification {
         CounterMB  = [math]::Round($counterMB, 2)
         Ratio      = $ratio
         Ok         = $ok
+    }
+}
+
+<#
+.SYNOPSIS
+    送出検証の結果を PASS / FAIL / NOT_OBSERVABLE に分類する（VELO-20）。
+.DESCRIPTION
+    「カウンタを取得できなかった」（環境制限 — NOT_OBSERVABLE）と
+    「カウンタは取れたが増分がアプリ転送量に届かない」（実送出検証の失敗信号 —
+    FAIL）を混同しないための分類関数。VELO-10 の受入 FAIL 切り分け
+    （USB NIC に統計インスタンスなし → 検証不能）で導入。
+
+    引数:
+      CounterDeltaBytes : $null なら「カウンタ取得成功なし」（before/after
+                          スナップショットの欠如・ソース不一致など）。
+                          数値なら Test-CounterVerification に委譲する。
+      AppBytes          : アプリレベルの転送量（bytes）。
+      MinRatio          : 整合閾値（Test-CounterVerification と同じ）。
+
+    戻り値:
+      Outcome      : 'PASS' / 'FAIL' / 'NOT_OBSERVABLE'
+      Verification : Test-CounterVerification の結果（NOT_OBSERVABLE 時は $null）
+      Reason       : 人間可読な説明（PASS 時は空文字）
+
+    純粋関数（Windows 呼び出しなし・合成データで検証可能）。
+#>
+function Get-SendVerificationOutcome {
+    param(
+        [AllowNull()]$CounterDeltaBytes,
+        [long]$AppBytes = 0,
+        [double]$MinRatio = 0.9
+    )
+
+    if ($null -eq $CounterDeltaBytes) {
+        return [PSCustomObject]@{
+            Outcome      = 'NOT_OBSERVABLE'
+            Verification = $null
+            Reason       = 'NIC カウンタを取得できなかった（取得不能 — 未送出とは扱わない）'
+        }
+    }
+
+    $ver = Test-CounterVerification -AppBytes $AppBytes -CounterDeltaBytes ([long]$CounterDeltaBytes) -MinRatio $MinRatio
+    $outcome = if ($ver.Ok) { 'PASS' } else { 'FAIL' }
+    $reason = if ($ver.Ok) { '' } else {
+        '送出検証失敗: カウンタ増分 {0:N2} MB / アプリ転送 {1:N2} MB（比 {2} < 閾値 {3}）' -f `
+            $ver.CounterMB, $ver.AppMB, $ver.Ratio, $MinRatio
+    }
+    return [PSCustomObject]@{
+        Outcome      = $outcome
+        Verification = $ver
+        Reason       = $reason
     }
 }
 
@@ -492,6 +557,183 @@ function Get-NetAdapterStatisticsPlan {
 
 <#
 .SYNOPSIS
+    アダプター説明から "Network Interface" パフォーマンスカウンターオブジェクト
+    （Win32_PerfRawData_Tcpip_NetworkInterface）のインスタンス名を解決する（VELO-20）。
+.DESCRIPTION
+    "Network Interface" パフォーマンスカウンターオブジェクトのインスタンス名は
+    アダプターの InterfaceDescription に由来するが、一部文字が置換された形になる
+    （実測: MURAKUMO Windows 11 / NetAdapter 2.0.0.0 —
+    'Killer(R) ... (210NGW) #2' → 'Killer[R] ... [210NGW] _2'、
+    すなわち ( → [ / ) → ] / # → _。英数字・空白・ピリオド・ハイフンはそのまま）。
+
+    照合規則（厳密 — 推測で他のインスタンスに寄せつけない）:
+      1. 説明とインスタンス名の完全一致（大文字小文字を無視）が 1 件
+      2. 上記置換を適用した説明とインスタンス名の完全一致（大文字小文字を無視）が 1 件
+    いずれも一意に決まらない場合（一致 0 件 / 複数件）は Matched=$false のみ返し、
+    呼び出し側は「パフォーマンスカウンターソース利用不可」として扱う
+    （Get-NetAdapterStatistics のみ → だめなら NOT_OBSERVABLE）。
+
+    置換規則は実測で確認できた 3 文字のみ。これ以外の置換が個体差として存在しても、
+    不一致は NOT_OBSERVABLE に落ちるだけであり（誤ったインスタンスへのバインドは
+    起らない）、新しい規則の確認後はここに追加する。
+
+    純粋関数（Windows 呼び出しなし・合成データで検証可能）。
+#>
+function Resolve-AdapterPerfCounterInstance {
+    param(
+        [AllowNull()][string]$Description,
+        [AllowNull()][AllowEmptyCollection()][string[]]$InstanceNames
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Description)) {
+        return [PSCustomObject]@{ Matched = $false; InstanceName = $null; Reason = 'アダプター説明が空' }
+    }
+    if ($null -eq $InstanceNames -or $InstanceNames.Count -eq 0) {
+        return [PSCustomObject]@{ Matched = $false; InstanceName = $null; Reason = 'パフォーマンスカウンターインスタンス一覧が空' }
+    }
+
+    $sanitize = {
+        param($text)
+        # 実測された置換のみ: ( → [ / ) → ] / # → _（MURAKUMO Windows 11 実測）
+        return ($text -replace '\(', '[' -replace '\)', ']' -replace '#', '_')
+    }
+
+    $exact = @($InstanceNames | Where-Object {
+            [string]::Equals($_, $Description, [StringComparison]::OrdinalIgnoreCase)
+        })
+    if ($exact.Count -eq 1) {
+        return [PSCustomObject]@{ Matched = $true; InstanceName = [string]$exact[0]; Reason = '説明とインスタンス名の完全一致' }
+    }
+
+    $sanitized = & $sanitize $Description
+    $bySanitized = @($InstanceNames | Where-Object {
+            [string]::Equals($_, $sanitized, [StringComparison]::OrdinalIgnoreCase)
+        })
+    if ($bySanitized.Count -eq 1) {
+        return [PSCustomObject]@{ Matched = $true; InstanceName = [string]$bySanitized[0]; Reason = '置換規則 (( → [ / ) → ] / # → _) 適用後の完全一致' }
+    }
+
+    $total = $exact.Count + $bySanitized.Count
+    $reason = if ($total -eq 0) {
+        '一致するインスタンスなし（完全一致・置換後一致のいずれも 0 件）'
+    }
+    else {
+        '一致が複数件（完全一致 {0} 件 + 置換後一致 {1} 件）— 曖昧なため不採用' -f $exact.Count, $bySanitized.Count
+    }
+    return [PSCustomObject]@{ Matched = $false; InstanceName = $null; Reason = $reason }
+}
+
+<#
+.SYNOPSIS
+    Invoke-AdapterStatisticsSnapshot に注入するカウンタ取得ガッターの本文テキストを返す（VELO-20）。
+.DESCRIPTION
+    nic-inventory.ps1 / accept-physical-nics.ps1 / diagnose-nic-statistics.ps1 が共有する
+    ガッター。外側波括弧なしの本文テキストを返す（[scriptblock]::Create 用 —
+    Invoke-AdapterStatisticsSnapshot の注釈参照。波括弧で包むとリテラル式として
+    パースされ実行されない）。
+
+    取得順序:
+      1. Get-NetAdapterStatistics（-$selector: InterfaceIndex / Name /
+         InterfaceDescription — Get-NetAdapterStatisticsPlan の計画どおり）。
+         成功時: SentBytes / ReceivedBytes / Source='NetAdapterStatistics'。
+      2. 統計インスタンスなし（CmdletizationQuery_NotFound* / 0 件）の場合、
+         フォールバックとして Win32_PerfRawData_Tcpip_NetworkInterface の
+         BytesSentPersec / BytesReceivedPersec（累積バイト — MURAKUMO 実測で
+         Get-NetAdapterStatistics の SentBytes / ReceivedBytes と cross-check
+         一致を確認）を使用。インスタンス名は呼び出し側が
+         Resolve-AdapterPerfCounterInstance で事前解決し、アダプターオブジェクトの
+         PerfInstanceName プロパティとして注入する（ガッター内では CIM 一覧から
+         再照合しない — 呼び出し側の厳密一致規則を単一化するため）。
+         成功時: Source='PerfCounterRaw'。
+      3. どちらも取得不能: NoData（理由付き）。
+
+    予期しないエラー（NotFound 以外の FQID）は再スローする — Invoke-AdapterStatisticsSnapshot の
+    Error 記録（FQID / カテゴリ付き）に乗り、本物のエラーを飲み込まない
+    （VELO-18 の方針を継承）。
+
+    注: この関数が返すのは「テキスト」であり、Windows 呼び出しを一切実行しない
+    （lib の「純粋関数のみ」原則を維持 — 実行は呼び出し側の子ランスペース内のみ）。
+#>
+function Get-AdapterStatisticsGetterText {
+    return @'
+param($adapter, $selector)
+$ErrorActionPreference = 'Stop'
+
+# --- 1. Get-NetAdapterStatistics（VELO-18 セレクター計画）---
+$params = @{}
+switch ($selector) {
+    'InterfaceIndex'       { $params['InterfaceIndex'] = [int]$adapter.ifIndex }
+    'Name'                 { $params['Name'] = [string]$adapter.Name }
+    'InterfaceDescription' { $params['InterfaceDescription'] = [string]$adapter.InterfaceDescription }
+    default { throw "Unknown selector: $selector" }
+}
+# -ErrorAction Stop は明示する: $ErrorActionPreference='Stop' だけでは
+# 「子ランスペース内の [scriptblock]::Create 済みスクリプトブロック」の文脈で
+# 終了時昇格が効かず、NotFound エラーが黙って 0 結果になる個所がある（実測済み）。
+$nasResult = $null
+try {
+    $results = @(Get-NetAdapterStatistics @params -ErrorAction Stop)
+    if ($results.Count -eq 1) {
+        $nasResult = $results[0]
+    }
+    elseif ($results.Count -gt 1) {
+        # -InterfaceDescription は同一説明のアダプターで複数結果になり得る:
+        # アダプター名で一意絞り込みする（一意にならない場合は推測せずフォールバックへ）
+        $results = @($results | Where-Object { [string]$_.Name -eq [string]$adapter.Name })
+        if ($results.Count -eq 1) { $nasResult = $results[0] }
+    }
+}
+catch {
+    # 「統計インスタンスなし」（CmdletizationQuery_NotFound*）は一部の
+    # アダプタータイプ（USB NIC・仮想アダプター等）で正常的な状態 —
+    # フォールバックへ続行する。それ以外のエラーは再スロー（Error 記録に載せる）。
+    $fqid = [string]$_.FullyQualifiedErrorId
+    if ($fqid -notlike 'CmdletizationQuery_NotFound*') { throw }
+}
+if ($null -ne $nasResult) {
+    return [PSCustomObject]@{
+        SentBytes     = [long]$nasResult.SentBytes
+        ReceivedBytes = [long]$nasResult.ReceivedBytes
+        Source        = 'NetAdapterStatistics'
+    }
+}
+
+# --- 2. フォールバック: Win32_PerfRawData_Tcpip_NetworkInterface（VELO-20）---
+# 統計インスタンスがないアダプター（実測: USB Ethernet）でも送受信累積バイトを
+# 取得できる読み取り専用ソース。BytesSentPersec / BytesReceivedPersec は
+# 累積バイト数（MURAKUMO 実測: Get-NetAdapterStatistics の SentBytes /
+# ReceivedBytes と cross-check 一致 + 背景トラフィックに対し単調増加を確認）。
+$perfProp = $adapter.PSObject.Properties['PerfInstanceName']
+if ($null -eq $perfProp -or [string]::IsNullOrWhiteSpace([string]$perfProp.Value)) {
+    return [PSCustomObject]@{
+        NoData = $true
+        Reason = '統計インスタンスなし かつ パフォーマンスカウンターインスタンス名未解決（Resolve-AdapterPerfCounterInstance の結果なし）'
+    }
+}
+$perfAll = @(Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop)
+$perf = @($perfAll | Where-Object { [string]$_.Name -eq [string]$perfProp.Value })
+if ($perf.Count -eq 0) {
+    return [PSCustomObject]@{
+        NoData = $true
+        Reason = '統計インスタンスなし かつ インスタンス ''{0}'' が Win32_PerfRawData_Tcpip_NetworkInterface に見つからない' -f [string]$perfProp.Value
+    }
+}
+if ($perf.Count -gt 1) {
+    return [PSCustomObject]@{
+        NoData = $true
+        Reason = '統計インスタンスなし かつ インスタンス ''{0}'' が複数件（曖昧）' -f [string]$perfProp.Value
+    }
+}
+return [PSCustomObject]@{
+    SentBytes     = [long]$perf[0].BytesSentPersec
+    ReceivedBytes = [long]$perf[0].BytesReceivedPersec
+    Source        = 'PerfCounterRaw'
+}
+'@
+}
+
+<#
+.SYNOPSIS
     アダプターごとの NIC カウンタを子ランスペース + タイムアウト付きで採取する（VELO-18）。
 .DESCRIPTION
     Get-NetAdapterStatistics 系は WMI/CIM 応答スタールで無期限にハングし得る個体がある
@@ -513,8 +755,14 @@ function Get-NetAdapterStatisticsPlan {
       IfIndex / Name        : アダプター識別
       Ok                    : カウンタを取得できたか
       SentBytes / ReceivedBytes : Ok のときのみ
+      Source                : Ok 時の取得元（ガッターの戻り値の Source プロパティ。
+                              未提供なら $null。VELO-20: 'NetAdapterStatistics' /
+                              'PerfCounterRaw' 等 — 呼び出し側が Before/After の
+                              ソース不一致を検出するために使う）
       Failure               : 'Timeout' / 'Error' / 'NoData' / $null（Ok 時）
-      Detail                : 人間可読な診断（Timeout / Error / NoData 時）
+      Detail                : 人間可読な診断（Timeout / Error / NoData 時）。
+                              NoData 時: ガッターが { NoData = $true; Reason = '...' }
+                              を返した場合はその Reason、それ以外は汎用文言（VELO-20）
       ErrorId / ErrorCategory : 捕捉した FQID / カテゴリ（Error 時のみ）。
                                 FQID が 'CmdletizationQuery_NotFound*' のものは
                                 「統計インスタンスなし（このアダプタータイプでは正常な
@@ -570,6 +818,7 @@ function Invoke-AdapterStatisticsSnapshot {
             Ok            = $false
             SentBytes     = $null
             ReceivedBytes = $null
+            Source        = $null
             Failure       = $null
             Detail        = $null
             ErrorId       = $null
@@ -594,6 +843,18 @@ function Invoke-AdapterStatisticsSnapshot {
                 $record.ErrorCategory = $out.ErrorCategory
                 $record.Detail = '{0} / {1}: {2}' -f $out.ErrorId, $out.ErrorCategory, $out.Message
             }
+            elseif ($null -ne $out.Result -and
+                $out.Result.PSObject.Properties['NoData'] -and $out.Result.NoData) {
+                # ガッターが「データなし + 理由」を明示したケース（VELO-20）
+                $record.Failure = 'NoData'
+                $record.Detail = if ($out.Result.PSObject.Properties['Reason'] -and
+                        -not [string]::IsNullOrWhiteSpace([string]$out.Result.Reason)) {
+                    [string]$out.Result.Reason
+                }
+                else {
+                    'ガッターがデータなしを返しました（理由の指定なし）。'
+                }
+            }
             elseif ($null -eq $out.Result -or
                 -not $out.Result.PSObject.Properties['SentBytes'] -or
                 -not $out.Result.PSObject.Properties['ReceivedBytes']) {
@@ -604,6 +865,7 @@ function Invoke-AdapterStatisticsSnapshot {
                 $record.Ok = $true
                 $record.SentBytes = [long]$out.Result.SentBytes
                 $record.ReceivedBytes = [long]$out.Result.ReceivedBytes
+                $record.Source = if ($out.Result.PSObject.Properties['Source']) { [string]$out.Result.Source } else { $null }
             }
         }
         catch {

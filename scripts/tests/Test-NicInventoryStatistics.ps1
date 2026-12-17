@@ -3,15 +3,17 @@
     VELOCIX — nic-inventory の統計互換ロジック検証（クロスプラットフォーム・VELO-18）
 
 .DESCRIPTION
-    scripts/lib/VelocixAcceptance.ps1 の VELO-18 追加関数を検証するテストハーネス:
+    scripts/lib/VelocixAcceptance.ps1 の VELO-18 / VELO-20 追加関数を検証する
+    テストハーネス:
 
       - Get-NetAdapterStatisticsPlan    : サポートパラメーターからのセレクター計画
                                           （InterfaceIndex > Name > InterfaceDescription、
-                                          大小文字無視、非対応 / 空入力の診断）
+                                           大小文字無視、非対応 / 空入力の診断）
       - Invoke-AdapterStatisticsSnapshot : 注入式ガッター（モック）による
-                                          アダプター別カウンタ採取の
-                                          正常 / 例外 / $null / ハング（タイムアウト）
-                                          / プロパティ欠如 / 空入力 / セレクター受け渡し
+                                           アダプター別カウンタ採取の
+                                           正常 / 例外 / $null / ハング（タイムアウト）
+                                           / プロパティ欠如 / 空入力 / セレクター受け渡し
+                                           / Source パススルー / NoData + 理由（VELO-20）
 
     検証方法: Invoke-AdapterStatisticsSnapshot の取得ロジックは注入式
     （外側波括弧なしの本文テキスト）なため、Windows 実機・NetAdapter モジュールなしで
@@ -133,24 +135,31 @@ Assert-True (-not $plan.Available) 'SupportedParameters=空配列 → Available=
 # ---------------------------------------------------------------------------
 # モックガッター: アダプター名で分岐。外側波括弧なしの本文テキスト
 # （[scriptblock]::Create の契約 — 波括弧で包むとリテラル式としてパースされる）。
+# VELO-20: Source（取得元）と NoData + Reason（取得不能の理由）のパススルーも検証する。
 $mockGetter = @'
 param($adapter, $selector)
 switch ($adapter.Name) {
-    'OkNic'     { [PSCustomObject]@{ SentBytes = 100; ReceivedBytes = 200 } }
-    'BadNic'    { Get-Command VelocixTest-NoSuchCmdlet -ErrorAction Stop }
-    'NullNic'   { $null }
-    'HangNic'   { Start-Sleep -Seconds 60 }
-    'NoPropNic' { [PSCustomObject]@{ Foo = 1 } }
-    default     { $null }
+    'OkNic'          { [PSCustomObject]@{ SentBytes = 100; ReceivedBytes = 200 } }
+    'BadNic'         { Get-Command VelocixTest-NoSuchCmdlet -ErrorAction Stop }
+    'NullNic'        { $null }
+    'HangNic'        { Start-Sleep -Seconds 60 }
+    'NoPropNic'      { [PSCustomObject]@{ Foo = 1 } }
+    'SourceNic'      { [PSCustomObject]@{ SentBytes = 1; ReceivedBytes = 2; Source = 'PerfCounterRaw' } }
+    'NoDataReasonNic'{ [PSCustomObject]@{ NoData = $true; Reason = '統計インスタンスなし かつ フォールバック不可' } }
+    'NoDataBareNic'  { [PSCustomObject]@{ NoData = $true } }
+    default          { $null }
 }
 '@
 
 $adapters = @(
-    [PSCustomObject]@{ Name = 'OkNic';     ifIndex = 11 },
-    [PSCustomObject]@{ Name = 'HangNic';   ifIndex = 12 },
-    [PSCustomObject]@{ Name = 'BadNic';    ifIndex = 13 },
-    [PSCustomObject]@{ Name = 'NullNic';   ifIndex = 14 },
-    [PSCustomObject]@{ Name = 'NoPropNic'; ifIndex = 15 }
+    [PSCustomObject]@{ Name = 'OkNic';          ifIndex = 11 },
+    [PSCustomObject]@{ Name = 'HangNic';        ifIndex = 12 },
+    [PSCustomObject]@{ Name = 'BadNic';         ifIndex = 13 },
+    [PSCustomObject]@{ Name = 'NullNic';        ifIndex = 14 },
+    [PSCustomObject]@{ Name = 'NoPropNic';      ifIndex = 15 },
+    [PSCustomObject]@{ Name = 'SourceNic';      ifIndex = 16 },
+    [PSCustomObject]@{ Name = 'NoDataReasonNic'; ifIndex = 17 },
+    [PSCustomObject]@{ Name = 'NoDataBareNic';  ifIndex = 18 }
 )
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -158,22 +167,24 @@ $records = @(Invoke-AdapterStatisticsSnapshot -Adapters $adapters `
         -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 1)
 $sw.Stop()
 
-Assert-Equal 5 $records.Count '5 アダプター → 5 記録'
+Assert-Equal 8 $records.Count '8 アダプター → 8 記録'
 Assert-Equal 11 $records[0].IfIndex '記録は入力順を保持（[0] = OkNic）'
 Assert-Equal 15 $records[4].IfIndex '記録は入力順を保持（[4] = NoPropNic）'
+Assert-Equal 18 $records[7].IfIndex '記録は入力順を保持（[7] = NoDataBareNic）'
 
-# 記録スキーマ（全必須プロパティの存在）
+# 記録スキーマ（全必須プロパティの存在。VELO-20: Source 追加）
 $schemaOk = $true
-foreach ($required in @('IfIndex', 'Name', 'Ok', 'SentBytes', 'ReceivedBytes', 'Failure', 'Detail', 'ErrorId', 'ErrorCategory')) {
+foreach ($required in @('IfIndex', 'Name', 'Ok', 'SentBytes', 'ReceivedBytes', 'Source', 'Failure', 'Detail', 'ErrorId', 'ErrorCategory')) {
     if (-not $records[0].PSObject.Properties[$required]) { $schemaOk = $false }
 }
-Assert-True $schemaOk '記録スキーマ: 必須プロパティが揃っている'
+Assert-True $schemaOk '記録スキーマ: 必須プロパティが揃っている（Source 含む）'
 
 # 正常取得
 Assert-True $records[0].Ok 'OkNic → Ok'
 Assert-Equal 100 $records[0].SentBytes 'OkNic → SentBytes = 100'
 Assert-Equal 200 $records[0].ReceivedBytes 'OkNic → ReceivedBytes = 200'
 Assert-Equal $null $records[0].Failure 'OkNic → Failure = null'
+Assert-Equal $null $records[0].Source 'OkNic（Source 非対応のガッター）→ Source = $null（後方互換）'
 
 # ハング → タイムアウト（後続アダプターの処理も継続する）
 Assert-Equal 'Timeout' $records[1].Failure 'HangNic（Start-Sleep 60）→ Failure = Timeout'
@@ -191,6 +202,19 @@ Assert-Equal 'NoData' $records[3].Failure 'NullNic（$null 戻り）→ Failure 
 
 # SentBytes / ReceivedBytes 欠如 → NoData（防御的分岐）
 Assert-Equal 'NoData' $records[4].Failure 'NoPropNic（カウンタプロパティ欠如）→ Failure = NoData'
+
+# VELO-20: Source パススルー（ガッターが取得元を返した場合）
+Assert-True $records[5].Ok 'SourceNic → Ok'
+Assert-Equal 1 $records[5].SentBytes 'SourceNic → SentBytes = 1'
+Assert-Equal 'PerfCounterRaw' $records[5].Source 'SourceNic → Source = PerfCounterRaw（パススルー）'
+
+# VELO-20: NoData + 理由（取得不能の診断情報を呼び出し側へ渡す）
+Assert-Equal 'NoData' $records[6].Failure 'NoDataReasonNic → Failure = NoData'
+Assert-True ($records[6].Detail -like '*統計インスタンスなし*') "NoDataReasonNic → Detail = ガッターの Reason（実際: '$($records[6].Detail)'）"
+
+# VELO-20: NoData（理由指定なし）→ 汎用文言
+Assert-Equal 'NoData' $records[7].Failure 'NoDataBareNic（理由なし）→ Failure = NoData'
+Assert-True (-not [string]::IsNullOrWhiteSpace($records[7].Detail)) 'NoDataBareNic → Detail に汎用文言（空でない）'
 
 # セレクターがガッターへ渡される（第 2 引数）
 $selectorGetter = @'

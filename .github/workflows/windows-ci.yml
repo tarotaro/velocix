@@ -74,6 +74,19 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-NicInventoryStatistics.ps1
 
+      # VELO-20: 受入ゲートヘルパーのロジック検証（docs/BUILD_GUIDE.md セクション 9）。
+      #   scripts/lib/VelocixAcceptance.ps1 の純粋関数を合成データで検証する
+      #   （OS 中立・読み取り専用・ネットワーク/トラフィックなし）。VELO-20 で
+      #   送出検証の PASS / FAIL / NOT_OBSERVABLE 分類とパフォーマンスカウンター
+      #   インスタンス解決のテストを追加。あわせて、これまで CI 未組み込みだった
+      #   既存の Test-VelocixAcceptance.ps1 を CI に組み込む。
+      # 注意: これは「スクリプトのロジック」の検証であり、Windows 実機での
+      #       帯域計測・NIC カウンタ整合の検証ではない（実機ゲートは
+      #       docs/BUILD_GUIDE.md セクション 9 / VELO-10 の範囲）。
+      - name: Acceptance helper logic tests (scripts/tests/Test-VelocixAcceptance.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixAcceptance.ps1
+
       # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
       #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
       #   読み取り専用・ネットワーク/プロセス起動なし）。

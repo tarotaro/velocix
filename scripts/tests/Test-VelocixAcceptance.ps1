@@ -14,6 +14,9 @@
       - Test-NicExactNameAmbiguity    : multilan transfer --nic-exact 完全一致の名前重複検出（VELO-12）
       - Get-EffectiveQuietThresholdMB : 静寂閾値（固定 vs 転送量比）
       - Test-CounterVerification      : NIC カウンタ vs アプリ転送量の整合
+      - Get-SendVerificationOutcome   : 送出検証の PASS / FAIL / NOT_OBSERVABLE 分類（VELO-20）
+      - Resolve-AdapterPerfCounterInstance : パフォーマンスカウンターインスタンスの厳密解決（VELO-20）
+      - Get-AdapterStatisticsGetterText    : 共有ガッター本文の構造（VELO-20）
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計の正しさ
       - ConvertFrom-TransferStats     : multilan transfer --json パース + 異常系
       - ConvertFrom-AdapterListJson   : multilan list --json パース + 異常系
@@ -220,6 +223,107 @@ Assert-True (-not $ver.Ok) 'カウンタ増分負（リセット等）→ NG'
 
 $ver = Test-CounterVerification -AppBytes (1000MB) -CounterDeltaBytes (1000MB) -MinRatio 0.9
 Assert-True $ver.Ok 'カウンタ = アプリ（比 1.0, 閾値 0.9）→ OK'
+
+# ---------------------------------------------------------------------------
+# Get-SendVerificationOutcome（送出検証の三値分類 — VELO-20）
+#   「カウンタ取得不能」（NOT_OBSERVABLE = 環境制限）と「増分不足」
+#   （FAIL = 実失敗信号）を混同しないための分類。
+# ---------------------------------------------------------------------------
+$out = Get-SendVerificationOutcome -CounterDeltaBytes $null -AppBytes (1000MB)
+Assert-Equal 'NOT_OBSERVABLE' $out.Outcome 'カウンタ増分 $null（取得成功なし）→ NOT_OBSERVABLE'
+Assert-True ($null -eq $out.Verification) 'NOT_OBSERVABLE 時 Verification = $null'
+Assert-True (-not [string]::IsNullOrWhiteSpace($out.Reason)) 'NOT_OBSERVABLE 時 Reason が空でない（取得不能である明示）'
+
+$out = Get-SendVerificationOutcome -CounterDeltaBytes (999MB) -AppBytes (1000MB)
+Assert-Equal 'PASS' $out.Outcome 'カウンタ 999MB / アプリ 1000MB (比 0.999) → PASS'
+Assert-True ($null -ne $out.Verification -and $out.Verification.Ok) 'PASS 時 Verification.Ok = true'
+Assert-Equal '' $out.Reason 'PASS 時 Reason は空文字'
+
+$out = Get-SendVerificationOutcome -CounterDeltaBytes (500MB) -AppBytes (1000MB)
+Assert-Equal 'FAIL' $out.Outcome 'カウンタ 500MB / アプリ 1000MB (比 0.5) → FAIL（実失敗信号）'
+Assert-True ($null -ne $out.Verification -and -not $out.Verification.Ok) 'FAIL 時 Verification.Ok = false'
+Assert-True (-not [string]::IsNullOrWhiteSpace($out.Reason)) 'FAIL 時 Reason が空でない'
+
+$out = Get-SendVerificationOutcome -CounterDeltaBytes 0 -AppBytes (1000MB)
+Assert-Equal 'FAIL' $out.Outcome 'カウンタ増分 0（カウンタは取れたが未送出）→ FAIL（NOT_OBSERVABLE ではない）'
+
+$out = Get-SendVerificationOutcome -CounterDeltaBytes (-5MB) -AppBytes (1000MB)
+Assert-Equal 'FAIL' $out.Outcome 'カウンタ増分負（リセット等）→ FAIL'
+
+$out = Get-SendVerificationOutcome -CounterDeltaBytes (1000MB) -AppBytes 0
+Assert-Equal 'FAIL' $out.Outcome 'アプリ転送 0 + カウンタ増分あり → FAIL（Test-CounterVerification の判定を継承）'
+
+# 閾値の委譲（MinRatio が Test-CounterVerification へ渡る）
+$out = Get-SendVerificationOutcome -CounterDeltaBytes (950MB) -AppBytes (1000MB) -MinRatio 0.99
+Assert-Equal 'FAIL' $out.Outcome '比 0.95 < 閾値 0.99 → FAIL（MinRatio 委譲）'
+$out = Get-SendVerificationOutcome -CounterDeltaBytes (950MB) -AppBytes (1000MB) -MinRatio 0.9
+Assert-Equal 'PASS' $out.Outcome '比 0.95 >= 閾値 0.9 → PASS'
+
+# ---------------------------------------------------------------------------
+# Resolve-AdapterPerfCounterInstance（パフォーマンスカウンターインスタンス解決 — VELO-20）
+#   実測（MURAKUMO Windows 11）のインスタンス名形状を使用:
+#   説明 'Killer(R) ... (210NGW) #2' → インスタンス 'Killer[R] ... [210NGW] _2'
+# ---------------------------------------------------------------------------
+$instances = @(
+    'Killer E3100G 2.5 Gigabit Ethernet Controller',
+    'USB Ethernet',
+    'Killer[R] Wi-Fi 6E AX1675x 160MHz Wireless Network Adapter [210NGW] _2'
+)
+
+$r = Resolve-AdapterPerfCounterInstance -Description 'USB Ethernet' -InstanceNames $instances
+Assert-True $r.Matched '説明とインスタンス名完全一致 → Matched（USB Ethernet 実例）'
+Assert-Equal 'USB Ethernet' $r.InstanceName 'Matched 時 InstanceName = 一致インスタンス'
+
+$r = Resolve-AdapterPerfCounterInstance -Description 'Killer E3100G 2.5 Gigabit Ethernet Controller' -InstanceNames $instances
+Assert-True $r.Matched 'Killer E3100G 完全一致 → Matched'
+Assert-Equal 'Killer E3100G 2.5 Gigabit Ethernet Controller' $r.InstanceName 'Killer E3100G InstanceName'
+
+# 置換規則の適用（実測: ( → [ / ) → ] / # → _）
+$r = Resolve-AdapterPerfCounterInstance `
+    -Description 'Killer(R) Wi-Fi 6E AX1675x 160MHz Wireless Network Adapter (210NGW) #2' `
+    -InstanceNames $instances
+Assert-True $r.Matched '置換後一致: (R)/(210NGW)/#2 → [R]/[210NGW]/_2（Wi-Fi 実例）→ Matched'
+Assert-Equal 'Killer[R] Wi-Fi 6E AX1675x 160MHz Wireless Network Adapter [210NGW] _2' $r.InstanceName '置換後一致の InstanceName'
+
+# 大文字小文字を無視
+$r = Resolve-AdapterPerfCounterInstance -Description 'usb ethernet' -InstanceNames $instances
+Assert-True $r.Matched '大文字小文字無視: usb ethernet → USB Ethernet → Matched'
+
+# 不一致 → Matched=$false + 理由（推測で他のインスタンスに寄せつけない）
+$r = Resolve-AdapterPerfCounterInstance -Description 'Realtek USB GbE Family Controller' -InstanceNames $instances
+Assert-True (-not $r.Matched) '一致なし（Realtek 説明）→ Matched=$false'
+Assert-True ($null -eq $r.InstanceName) '不一致時 InstanceName = $null'
+Assert-True (-not [string]::IsNullOrWhiteSpace($r.Reason)) '不一致時 Reason が空でない'
+
+# 曖昧（同一インスタンス名の重複）→ 不採用
+$r = Resolve-AdapterPerfCounterInstance -Description 'USB Ethernet' -InstanceNames @('USB Ethernet', 'USB Ethernet')
+Assert-True (-not $r.Matched) 'インスタンス名重複（曖昧）→ Matched=$false（推測しない）'
+Assert-True ($r.Reason -like '*複数件*') '曖昧時 Reason に「複数件」'
+
+# 空入力
+$r = Resolve-AdapterPerfCounterInstance -Description '' -InstanceNames $instances
+Assert-True (-not $r.Matched) '説明空 → Matched=$false'
+$r = Resolve-AdapterPerfCounterInstance -Description $null -InstanceNames $instances
+Assert-True (-not $r.Matched) '説明 $null → Matched=$false'
+$r = Resolve-AdapterPerfCounterInstance -Description 'USB Ethernet' -InstanceNames @()
+Assert-True (-not $r.Matched) 'インスタンス一覧空 → Matched=$false'
+$r = Resolve-AdapterPerfCounterInstance -Description 'USB Ethernet' -InstanceNames $null
+Assert-True (-not $r.Matched) 'インスタンス一覧 $null → Matched=$false'
+
+# ---------------------------------------------------------------------------
+# Get-AdapterStatisticsGetterText（共有ガッター本文 — VELO-20・構造検証のみ）
+#   実行はしない（Windows 固有情報を含む）。本文の構造と構文のみ検証する。
+# ---------------------------------------------------------------------------
+$getterText = Get-AdapterStatisticsGetterText
+Assert-True (-not [string]::IsNullOrWhiteSpace($getterText)) 'ガッター本文が空でない'
+Assert-True ($getterText -notmatch '^\s*\{') 'ガッター本文は外側波括弧で包まない（[scriptblock]::Create 契約）'
+$parsed = $null
+$parseFailed = $false
+try { $parsed = [scriptblock]::Create($getterText) } catch { $parseFailed = $true }
+Assert-True (-not $parseFailed) 'ガッター本文は構文解析できる（[scriptblock]::Create が成功）'
+foreach ($required in @('Get-NetAdapterStatistics', 'Win32_PerfRawData_Tcpip_NetworkInterface', 'PerfInstanceName', 'NetAdapterStatistics', 'PerfCounterRaw', 'NoData', 'Reason')) {
+    Assert-True ($getterText.Contains($required)) "ガッター本文に '$required' を含む（フォールバック + Source + NoData 理由）"
+}
 
 # ---------------------------------------------------------------------------
 # 統計: Get-Median / Get-Cov / Get-StatisticsSummary
