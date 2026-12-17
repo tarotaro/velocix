@@ -104,13 +104,27 @@ function Add-Finding {
     [void]$findings.Add([pscustomobject]@{ Level = $Level; Check = $Check; Message = $Message })
 }
 
+# WindowsInstaller COM は PowerShell から直接呼ぶとパラメーター付きプロパティ
+# （Record.StringData(i)）や一部メソッドが pwsh 7 で解決できないことがあるため、
+# リフレクション（InvokeMember）で呼ぶ（5.1 / 7 の両方で確実）。
+function Invoke-ComMethod {
+    param($Object, [string]$Name, [object[]]$Arguments = @())
+    return $Object.GetType().InvokeMember(
+        $Name, [System.Reflection.BindingFlags]::InvokeMethod, $null, $Object, $Arguments)
+}
+function Get-ComProperty {
+    param($Object, [string]$Name, [object[]]$Arguments = @())
+    return $Object.GetType().InvokeMember(
+        $Name, [System.Reflection.BindingFlags]::GetProperty, $null, $Object, $Arguments)
+}
+
 # --- MSI データベースを読み取り専用で開く --------------------------------------
 $installer = $null
 $db = $null
 try {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     # msiOpenDatabaseModeReadOnly = 0
-    $db = $installer.OpenDatabase($MsiPath, 0)
+    $db = Invoke-ComMethod -Object $installer -Name 'OpenDatabase' -Arguments @($MsiPath, 0)
 }
 catch {
     Write-Host "inspect-msi: MSI を開けませんでした: $($_.Exception.Message)" -ForegroundColor Red
@@ -120,18 +134,20 @@ catch {
 function Invoke-MsiQuery {
     param([Parameter(Mandatory)]$Database, [Parameter(Mandatory)][string]$Query, [int]$Columns)
     $rows = @()
-    $view = $Database.OpenView($Query)
-    $view.Execute()
+    $view = Invoke-ComMethod -Object $Database -Name 'OpenView' -Arguments @($Query)
+    [void](Invoke-ComMethod -Object $view -Name 'Execute' -Arguments @())
     while ($true) {
-        $rec = $view.Fetch()
+        $rec = Invoke-ComMethod -Object $view -Name 'Fetch' -Arguments @()
         if ($null -eq $rec) { break }
         $row = @()
         for ($i = 1; $i -le $Columns; $i++) {
-            try { $row += [string]$rec.StringData($i) } catch { $row += $null }
+            try { $row += [string](Get-ComProperty -Object $rec -Name 'StringData' -Arguments @([int]$i)) }
+            catch { $row += '' }
         }
         $rows += , $row
     }
-    return $rows
+    # 単一行のアンラップ防止（呼び出し側は常に配列を前提）。
+    return , $rows
 }
 
 function Test-MsiTableExists {

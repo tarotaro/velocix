@@ -21,7 +21,6 @@
   -->
   <PropertyGroup>
     <OutputType>Package</OutputType>
-    <OutputName>VELOCIX-$(ProductVersion)-x64</OutputName>
     <Platform>x64</Platform>
   </PropertyGroup>
 
@@ -39,6 +38,9 @@
     <UpgradeCode>E48431DA-2EDB-4B2B-9C8E-3145AE3269A2</UpgradeCode>
     <ServiceName>MultiLAN</ServiceName>
     <ServiceDisplayName>VELOCIX Network Accelerator Service</ServiceDisplayName>
+
+    <!-- Output MSI name (ProductVersion is defined just above, so it resolves here). -->
+    <OutputName>VELOCIX-$(ProductVersion)-x64</OutputName>
 
     <!--
       Merged framework-dependent publish payload produced by scripts/publish-components.ps1.
