@@ -111,3 +111,35 @@ jobs:
       - name: Verify release manifest + package layout (scripts/verify-release-manifest.ps1)
         shell: pwsh
         run: ./scripts/verify-release-manifest.ps1 -CheckPublishOutput
+
+      # VELO-22: WiX MSI パッケージング（docs/RELEASE_AND_INSTALL.md セクション 8 ゲート G4）。
+      #   1. マージ publish — 3 コンポーネントを win-x64 framework-dependent で単一ディレクトリへ
+      #      publish し、MSI ペイロード（installer/wix/publish）を生成（*.pdb 除外）。
+      #   2. WiX 5 で MSI をビルド — WixToolset.Sdk / WixToolset.Util.wixext を NuGet から復元して
+      #      dotnet build。WiX 5 は OSMF EULA ゲート（WIX7015, v6/v7）より前の系列なので、CI は
+      #      EULA 承認なしで復元・ビルドできる。
+      #   3. 静的レイアウト検査 — ビルド済み MSI の File / ServiceInstall / ServiceControl /
+      #      Property（ProductCode/UpgradeCode/ProductVersion）テーブルを manifest と突き合わせる。
+      # 注意（成功条件の境界）: ここでビルドするのは UNSIGNED な MSI であり、CI はそれを
+      #   インストールしない・サービスを登録しない・署名しない・ネットワークを変更しない。
+      #   実機インストール/サービス登録/アップグレード/アンインストールの検証は G2、
+      #   コード署名は G1（docs/RELEASE_AND_INSTALL.md セクション 8）。CI の成功 = 「MSI の
+      #   再現可能なビルドとレイアウト/サービス登録表の静的整合」であって実機インストール成功ではない。
+      - name: Publish MSI payload (scripts/publish-components.ps1)
+        shell: pwsh
+        run: ./scripts/publish-components.ps1 -OutputDir installer/wix/publish
+
+      - name: Build WiX MSI (installer/wix, WiX Toolset v5)
+        shell: pwsh
+        run: dotnet build installer/wix/MultiLAN.Installer.wixproj -c Release -p:VelocixPayloadDir=${{ github.workspace }}\installer\wix\publish
+
+      - name: Inspect built MSI layout + service tables (scripts/inspect-msi.ps1)
+        shell: pwsh
+        run: ./scripts/inspect-msi.ps1
+
+      - name: Upload unsigned MSI artifact (for independent review)
+        uses: actions/upload-artifact@v4
+        with:
+          name: velocix-msi-unsigned
+          path: installer/wix/bin/**/*.msi
+          if-no-files-found: error

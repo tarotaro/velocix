@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VELOCIX — desktop dashboard executable + Start Menu shortcut (VELO-22, gate G4).
+
+  The GUI executable owns an advertised Start Menu shortcut, so it is authored as its own
+  component (keyed on MultiLAN.Desktop.exe) and excluded from the Files harvest in Files.wxs.
+  Using an advertised shortcut means the component key path is the executable file itself —
+  no extra registry value is needed for the shortcut-bearing component, keeping the install
+  registry-free (design section 1.3: the MSI writes no PATH / file-association / app registry
+  entries). The all-users Start Menu\VELOCIX folder is removed on uninstall (design section 5).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Fragment>
+    <ComponentGroup Id="ShortcutComponents">
+
+      <Component Id="MultiLANDesktopExecutable" Directory="INSTALLFOLDER" Bitness="always64" Guid="*">
+        <File Id="MultiLAN.Desktop.exe"
+              Source="$(var.VelocixPayloadDir)\MultiLAN.Desktop.exe"
+              KeyPath="yes" />
+
+        <!--
+          Advertised shortcut: resolves through this component's key path (the .exe), so it
+          needs no Target attribute and no registry key path. Lives in the all-users Start
+          Menu folder declared in Package.wxs.
+        -->
+        <Shortcut Id="VelocixDashboardShortcut"
+                  Directory="VelocixStartMenuFolder"
+                  Name="VELOCIX Dashboard"
+                  Description="$(var.ProductName) dashboard"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Advertise="yes" />
+
+        <!-- Remove the all-users Start Menu\VELOCIX folder on uninstall (leave nothing behind). -->
+        <RemoveFolder Id="RemoveVelocixStartMenuFolder"
+                      Directory="VelocixStartMenuFolder"
+                      On="uninstall" />
+      </Component>
+
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>

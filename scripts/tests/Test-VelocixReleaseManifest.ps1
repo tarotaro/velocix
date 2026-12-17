@@ -183,6 +183,28 @@ public static class IpcProtocol
   </PropertyGroup>
 </Project>
 '@
+    # VELO-22: 製品バージョン単一ソース + WiX MSI プロジェクト（Test-PackagingConsistency 用）。
+    Write-FixtureFile 'Directory.Build.props' @'
+<Project>
+  <PropertyGroup>
+    <VelocixProductVersion>0.1.0</VelocixProductVersion>
+    <Version>$(VelocixProductVersion)</Version>
+  </PropertyGroup>
+</Project>
+'@
+    Write-FixtureFile 'installer/wix/Fixture.Installer.wixproj' @'
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <ProductName>Fixture Product</ProductName>
+    <Manufacturer>FixtureCorp</Manufacturer>
+    <ProductVersion>0.1.0</ProductVersion>
+    <UpgradeCode>AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE</UpgradeCode>
+    <ServiceName>FixtureService</ServiceName>
+    <ServiceDisplayName>Fixture Service</ServiceDisplayName>
+  </PropertyGroup>
+</Project>
+'@
     Write-FixtureFile 'installer/release-manifest.json' $script:FixtureManifestJson
 }
 
@@ -255,6 +277,15 @@ $script:FixtureManifestJson = @'
       "MaxConcurrentConnections": 4,
       "NicRefreshInterval": "00:01:00"
     }
+  },
+  "packaging": {
+    "format": "wix-msi",
+    "wixProject": "installer/wix/Fixture.Installer.wixproj",
+    "manufacturer": "FixtureCorp",
+    "installScope": "perMachine",
+    "architecture": "x64",
+    "upgradeCode": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+    "verifiedOnRealMachine": false
   },
   "paths": {
     "installRoot": "%ProgramFiles%\\Fixture",
@@ -509,12 +540,53 @@ try {
     Assert-NoErrorFindings @(Test-ReleaseManifest -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot) '復元後: 正常系に戻る'
 
     # -----------------------------------------------------------------------
+    # VELO-22: Get-MSBuildProperty / Get-DirectoryBuildPropsVersion
+    # -----------------------------------------------------------------------
+    Write-Host '--- VELO-22: バージョン同期 + WiX MSI 同一性 ---' -ForegroundColor Cyan
+    $fixtureWixProj = Join-Path $script:FixtureRoot 'installer/wix/Fixture.Installer.wixproj'
+    Assert-Equal 'Fixture Product' (Get-MSBuildProperty -ProjectPath $fixtureWixProj -Name 'ProductName') 'MSBuildProperty: ProductName'
+    Assert-Equal 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE' (Get-MSBuildProperty -ProjectPath $fixtureWixProj -Name 'UpgradeCode') 'MSBuildProperty: UpgradeCode'
+    Assert-Equal $null (Get-MSBuildProperty -ProjectPath $fixtureWixProj -Name 'NoSuchProp') 'MSBuildProperty: 未定義プロパティ → null'
+    Assert-Equal $null (Get-MSBuildProperty -ProjectPath (Join-Path $script:FixtureRoot 'no.wixproj') -Name 'ProductName') 'MSBuildProperty: 不在ファイル → null'
+    Write-FixtureFile 'installer/wix/broken.wixproj' '<Project><PropertyGroup><ProductName>x</ProductName>'
+    Assert-Equal $null (Get-MSBuildProperty -ProjectPath (Join-Path $script:FixtureRoot 'installer/wix/broken.wixproj') -Name 'ProductName') 'MSBuildProperty: 破損 XML → null'
+    Remove-Item -LiteralPath (Join-Path $script:FixtureRoot 'installer/wix/broken.wixproj') -Force
+
+    Assert-Equal '0.1.0' (Get-DirectoryBuildPropsVersion -RepoRoot $script:FixtureRoot) 'DirectoryBuildProps: VelocixProductVersion'
+    Assert-Equal $null (Get-DirectoryBuildPropsVersion -RepoRoot (Join-Path $script:FixtureRoot 'no-such-root')) 'DirectoryBuildProps: 不在 → null'
+
+    # -----------------------------------------------------------------------
+    # VELO-22: Test-PackagingConsistency — 正常系 + 変異
+    # -----------------------------------------------------------------------
+    $pkgFindings = @(Test-PackagingConsistency -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-NoErrorFindings $pkgFindings 'Packaging 正常系: error 0'
+
+    function Invoke-PkgMutation {
+        param([scriptblock]$Mutate, [string]$ExpectedCheck, [string]$Name)
+        $m = New-FixtureManifest
+        & $Mutate $m
+        $f = @(Test-PackagingConsistency -Manifest $m -RepoRoot $script:FixtureRoot)
+        Assert-HasErrorFinding $f $ExpectedCheck $Name
+    }
+
+    Invoke-PkgMutation { param($m) $m.product.version = '9.9.9' } 'product-version-sync' '変異: product.version が Directory.Build.props と不一致'
+    Invoke-PkgMutation { param($m) $m.PSObject.Properties.Remove('packaging') } 'packaging' '変異: packaging セクション欠落'
+    Invoke-PkgMutation { param($m) $m.packaging.manufacturer = '' } 'packaging' '変異: packaging.manufacturer 空'
+    Invoke-PkgMutation { param($m) $m.packaging.verifiedOnRealMachine = $true } 'packaging' '変異: packaging 実機検証済みを偽る'
+    Invoke-PkgMutation { param($m) $m.packaging.wixProject = 'installer/wix/nope.wixproj' } 'packaging-wixproj' '変異: wixProject 不在'
+    Invoke-PkgMutation { param($m) $m.packaging.upgradeCode = '00000000-0000-0000-0000-000000000000' } 'wix-identity' '変異: UpgradeCode が wixproj と不一致'
+    Invoke-PkgMutation { param($m) $m.service.displayName = 'Wrong Display' } 'wix-identity' '変異: ServiceDisplayName が wixproj と不一致'
+    Invoke-PkgMutation { param($m) $m.product.name = 'Wrong Name' } 'wix-identity' '変異: ProductName が wixproj と不一致'
+
+    # -----------------------------------------------------------------------
     # 実リポジトリのマニフェスト against 実リポジトリ（統合スモーク）
     # -----------------------------------------------------------------------
     $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
     $realManifest = Read-ReleaseManifestJson -ManifestPath (Join-Path $repoRoot 'installer/release-manifest.json')
     $realFindings = @(Test-ReleaseManifest -Manifest $realManifest -RepoRoot $repoRoot)
     Assert-NoErrorFindings $realFindings '実リポジトリ: installer/release-manifest.json が整合（error 0）'
+    $realPkgFindings = @(Test-PackagingConsistency -Manifest $realManifest -RepoRoot $repoRoot)
+    Assert-NoErrorFindings $realPkgFindings '実リポジトリ: packaging/version 同期が整合（error 0）'
 }
 finally {
     if (Test-Path -LiteralPath $script:FixtureRoot) {

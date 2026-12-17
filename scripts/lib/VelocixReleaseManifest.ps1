@@ -320,6 +320,146 @@ function Get-RuntimeConfigFrameworks {
 }
 
 # ---------------------------------------------------------------------------
+# Get-MSBuildProperty — MSBuild プロジェクト/props から PropertyGroup の値を抽出
+# ---------------------------------------------------------------------------
+function Get-MSBuildProperty {
+    <#
+        SDK スタイル（既定の xmlns なし）の .wixproj / Directory.Build.props などから、
+        PropertyGroup 直下の指定プロパティの InnerText を返す（最初の非空値）。
+        値が別プロパティ参照（$(...)）そのものの場合でもそのまま返す（展開はしない）。
+        不在ファイル / 破損 XML / 未定義プロパティ → $null。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ProjectPath,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf)) { return $null }
+    try {
+        [xml]$xml = Get-Content -LiteralPath $ProjectPath -Raw -ErrorAction Stop
+    }
+    catch {
+        return $null
+    }
+    $nodes = $xml.SelectNodes('//PropertyGroup/*')
+    if ($null -eq $nodes) { return $null }
+    foreach ($node in $nodes) {
+        if ($node.Name -eq $Name) {
+            $val = [string]$node.InnerText
+            if (-not [string]::IsNullOrWhiteSpace($val)) { return $val.Trim() }
+        }
+    }
+    return $null
+}
+
+# ---------------------------------------------------------------------------
+# Get-DirectoryBuildPropsVersion — 製品バージョンの単一ソースを読む
+# ---------------------------------------------------------------------------
+function Get-DirectoryBuildPropsVersion {
+    <#
+        <RepoRoot>/Directory.Build.props の VelocixProductVersion（単一ソース）を返す。
+        未定義なら Version プロパティにフォールバック。不在 → $null。
+    #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+
+    $propsPath = Join-Path $RepoRoot 'Directory.Build.props'
+    $v = Get-MSBuildProperty -ProjectPath $propsPath -Name 'VelocixProductVersion'
+    if ($null -eq $v) {
+        $v = Get-MSBuildProperty -ProjectPath $propsPath -Name 'Version'
+    }
+    return $v
+}
+
+# ---------------------------------------------------------------------------
+# Test-PackagingConsistency — 製品バージョン同期 + WiX MSI 同一性の静的検証
+# ---------------------------------------------------------------------------
+function Test-PackagingConsistency {
+    <#
+        戻り値: 指摘の配列（PSCustomObject @{ Level; Check; Message }）— Test-ReleaseManifest と
+        同じ形。docs/RELEASE_AND_INSTALL.md セクション 2.6/2.7・9 の G4 実装要件を検証する:
+
+          product-version-sync : manifest.product.version == Directory.Build.props
+                                 (VelocixProductVersion) — 実アセンブリバージョンの単一ソース。
+          packaging            : manifest.packaging セクションの必須フィールド。
+          packaging-wixproj    : packaging.wixProject の実在。
+          wix-identity         : .wixproj の MSI 同一性プロパティ（ProductName / Manufacturer /
+                                 ProductVersion / UpgradeCode / ServiceName / ServiceDisplayName）が
+                                 manifest（product / packaging / service）と一致すること。
+
+        これは「静的整合」であり、実 MSI のビルド/インストール/署名ではない（ゲート G1/G2）。
+        実 MSI のテーブル検査は scripts/inspect-msi.ps1（Windows 専用）が別途行う。
+    #>
+    param(
+        [Parameter(Mandatory)]$Manifest,
+        [Parameter(Mandatory)][string]$RepoRoot
+    )
+
+    $findings = New-Object System.Collections.ArrayList
+    function Add-PFinding {
+        param([string]$Level, [string]$Check, [string]$Message)
+        [void]$findings.Add([pscustomobject]@{ Level = $Level; Check = $Check; Message = $Message })
+    }
+
+    # --- 製品バージョン同期（manifest ↔ Directory.Build.props）------------------
+    $manifestVersion = [string]$Manifest.product.version
+    $propsVersion = Get-DirectoryBuildPropsVersion -RepoRoot $RepoRoot
+    if ($null -eq $propsVersion) {
+        Add-PFinding 'error' 'product-version-sync' 'Directory.Build.props に VelocixProductVersion / Version がありません（全アセンブリのバージョン単一ソースが必要 — docs/RELEASE_AND_INSTALL.md 2.7）'
+    }
+    elseif ($propsVersion -cne $manifestVersion) {
+        Add-PFinding 'error' 'product-version-sync' "Directory.Build.props のバージョンが manifest.product.version と不一致: props='$propsVersion' / manifest='$manifestVersion'"
+    }
+
+    # --- packaging セクション ---------------------------------------------------
+    $pkg = $Manifest.packaging
+    if ($null -eq $pkg) {
+        Add-PFinding 'error' 'packaging' 'manifest.packaging がありません（WiX MSI パッケージングの SSOT を宣言する必要あり）'
+        return $findings
+    }
+    foreach ($field in @('wixProject', 'manufacturer', 'upgradeCode', 'installScope', 'architecture')) {
+        if ([string]::IsNullOrWhiteSpace([string]$pkg.$field)) {
+            Add-PFinding 'error' 'packaging' "manifest.packaging.$field は必須（空不可）"
+        }
+    }
+    # 実機検証フラグは true にできない（未検証を主張しない — service と同じ契約）。
+    if ([bool]$pkg.verifiedOnRealMachine) {
+        Add-PFinding 'error' 'packaging' 'manifest.packaging.verifiedOnRealMachine は true にできない（実機インストール検証はゲート G2）'
+    }
+
+    # --- .wixproj の実在 --------------------------------------------------------
+    $wixProjRel = [string]$pkg.wixProject
+    if ([string]::IsNullOrWhiteSpace($wixProjRel)) {
+        return $findings
+    }
+    $wixProjPath = Join-Path $RepoRoot ($wixProjRel.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+    if (-not (Test-Path -LiteralPath $wixProjPath -PathType Leaf)) {
+        Add-PFinding 'error' 'packaging-wixproj' "WiX プロジェクトが存在しません: $wixProjRel"
+        return $findings
+    }
+
+    # --- .wixproj の MSI 同一性プロパティ ↔ manifest ---------------------------
+    $pairs = @(
+        @{ Prop = 'ProductName'; Expected = [string]$Manifest.product.name; Label = 'ProductName ↔ product.name' },
+        @{ Prop = 'ProductVersion'; Expected = $manifestVersion; Label = 'ProductVersion ↔ product.version' },
+        @{ Prop = 'Manufacturer'; Expected = [string]$pkg.manufacturer; Label = 'Manufacturer ↔ packaging.manufacturer' },
+        @{ Prop = 'UpgradeCode'; Expected = [string]$pkg.upgradeCode; Label = 'UpgradeCode ↔ packaging.upgradeCode' },
+        @{ Prop = 'ServiceName'; Expected = [string]$Manifest.service.serviceName; Label = 'ServiceName ↔ service.serviceName' },
+        @{ Prop = 'ServiceDisplayName'; Expected = [string]$Manifest.service.displayName; Label = 'ServiceDisplayName ↔ service.displayName' }
+    )
+    foreach ($p in $pairs) {
+        $actual = Get-MSBuildProperty -ProjectPath $wixProjPath -Name $p.Prop
+        if ($null -eq $actual) {
+            Add-PFinding 'error' 'wix-identity' "$wixProjRel に MSBuild プロパティ <$($p.Prop)> がありません（$($p.Label)）"
+        }
+        elseif ($actual -cne $p.Expected) {
+            Add-PFinding 'error' 'wix-identity' "$($p.Label) 不一致: wixproj='$actual' / manifest='$($p.Expected)'"
+        }
+    }
+
+    return $findings
+}
+
+# ---------------------------------------------------------------------------
 # Read-ReleaseManifestJson — マニフェストの読み込み
 # ---------------------------------------------------------------------------
 function Read-ReleaseManifestJson {
