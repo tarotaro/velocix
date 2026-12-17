@@ -9,6 +9,7 @@ using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
 using MultiLAN.Core.Net.Proxy;
+using MultiLAN.Core.Net.Relay;
 using MultiLAN.Core.Output;
 
 namespace MultiLAN.Cli;
@@ -27,6 +28,7 @@ internal static class Program
                 "list" => CmdList(opts),
                 "benchmark" => await CmdBenchmark(opts).ConfigureAwait(false),
                 "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
+                "relay" => await CmdRelay(opts).ConfigureAwait(false),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
                 "-h" or "--help" or "help" => PrintUsageAnd(0),
                 _ => Fail($"Unknown command '{args[0]}'."),
@@ -315,6 +317,110 @@ internal static class Program
                ?? addresses.First();
     }
 
+    /// <summary>
+    /// Runs the Phase 2 user-mode listen-side TCP relay (VELO-13): accepts local
+    /// connections (loopback-only unless --allow-nonloopback) and forwards each one to an
+    /// upstream endpoint through the NIC-pinned connection engine. This is an explicit,
+    /// opt-in entry point; no existing command's default behaviour changes.
+    /// </summary>
+    private static async Task<int> CmdRelay(ArgMap o)
+    {
+        if (!o.Has("listen-port")) return Fail("relay requires --listen-port <N>.");
+        int listenPort = o.Int("listen-port", -1);
+        string? upstreamHost = o.Value("upstream-host");
+        if (upstreamHost is null) return Fail("relay requires --upstream-host <ip|name>.");
+        if (!o.Has("upstream-port")) return Fail("relay requires --upstream-port <N>.");
+        int upstreamPort = o.Int("upstream-port", 0);
+
+        IPAddress listenAddress;
+        try
+        {
+            listenAddress = o.Value("listen-host") is { } lh ? IPAddress.Parse(lh) : IPAddress.Loopback;
+        }
+        catch (Exception ex)
+        {
+            return Fail($"invalid --listen-host: {ex.Message}");
+        }
+
+        var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
+            new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
+        IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
+
+        var bindings = new List<NicBinding>();
+        var speeds = new Dictionary<string, long>();
+        foreach (var c in adapters.Where(a => a.IsCandidate))
+        {
+            var b = NicBinding.FromAdapterIPv4(c);
+            if (b is null) continue;
+            bindings.Add(b);
+            speeds[b.NicName] = c.Descriptor.SpeedBitsPerSecond;
+        }
+
+        (string? nicError, NicExactResolution? resolution, IReadOnlyList<NicBinding>? selected) =
+            SelectNicBindings(o, adapters, bindings);
+        if (nicError is not null) return Fail(nicError);
+        bindings = selected!.ToList();
+        if (resolution is { Outcome: NicExactOutcome.Found, Binding: { } exactBinding, Adapter: { } exactAdapter })
+            speeds[exactBinding.NicName] = exactAdapter.Descriptor.SpeedBitsPerSecond;
+
+        if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
+
+        IPAddress upstreamAddress;
+        try
+        {
+            upstreamAddress = await ResolveHostAsync(upstreamHost).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Fail($"cannot resolve upstream host '{upstreamHost}': {ex.Message}");
+        }
+
+        TcpRelayOptions relayOptions;
+        try
+        {
+            relayOptions = TcpRelayOptions.Create(
+                new IPEndPoint(listenAddress, listenPort),
+                new IPEndPoint(upstreamAddress, upstreamPort),
+                maxConcurrentConnections: o.Int("max-connections", TcpRelayOptions.DefaultMaxConcurrentConnections),
+                bufferSize: o.Int("buffer", TcpRelayOptions.DefaultBufferSize),
+                connectTimeout: TimeSpan.FromSeconds(o.Int("connect-timeout", 5)),
+                idleTimeout: o.Has("idle-timeout") ? TimeSpan.FromSeconds(o.Int("idle-timeout", 0)) : null,
+                allowNonLoopbackListen: o.Has("allow-nonloopback"));
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message);
+        }
+
+        var engineOptions = new EngineOptions
+        {
+            Strategy = ParseStrategy(o.Value("strategy")),
+            ConnectTimeout = relayOptions.ConnectTimeout,
+            MaxConnectAttempts = o.Int("attempts", 3),
+            OperationTimeout = relayOptions.IdleTimeout,
+        };
+
+        await using var engine = new ConnectionEngine(bindings, engineOptions, null, speeds);
+        await using var relay = new TcpRelayListener(relayOptions, engine);
+        relay.Start();
+
+        Console.Error.WriteLine(
+            $"Relay listening on {relay.ListenEndPoint} -> {upstreamHost}:{upstreamPort} via {bindings.Count} NIC(s) " +
+            $"[{engineOptions.Strategy}], max {relayOptions.MaxConcurrentConnections} conn(s). Press Ctrl+C to stop.");
+        if (!relayOptions.AllowNonLoopbackListen && !IPAddress.IsLoopback(relayOptions.ListenEndPoint.Address))
+            Console.Error.WriteLine("warning: non-loopback listen address in use.");
+
+        var tcs = new TaskCompletionSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };
+        await tcs.Task.ConfigureAwait(false);
+
+        TcpRelayStatistics stats = relay.Snapshot();
+        Console.Error.WriteLine(
+            $"Relay stopped. accepted={stats.AcceptedConnections} upstream-failures={stats.UpstreamConnectFailures} " +
+            $"active={stats.ActiveConnections} c->u={stats.BytesClientToUpstream} B u->c={stats.BytesUpstreamToClient} B.");
+        return 0;
+    }
+
     private static async Task<int> CmdSink(ArgMap o)
     {
         int port = o.Int("port", 5201);
@@ -428,6 +534,19 @@ Usage:
       With --proxy, each connection is tunnelled through the given HTTP CONNECT
       or SOCKS5 (no-auth) forward proxy over the pinned NIC; the default is a
       direct connection.
+
+  multilan relay --listen-port N --upstream-host <ip|name> --upstream-port N
+                 [--listen-host <ip>] [--max-connections N] [--buffer BYTES]
+                 [--connect-timeout S] [--idle-timeout S] [--attempts N]
+                 [--strategy rr|weighted|leastconn] [--nic <substr>]
+                 [--nic-exact <name|id|ifIndex>] [--include-wireless]
+                 [--allow-nonloopback]
+      Accept local TCP connections and forward each one to the upstream endpoint
+      through the Phase 2 NIC-pinned connection engine (bidirectional relay with
+      per-connection cancellation, idle timeout and bounded concurrency). The
+      listen address is loopback-only unless --allow-nonloopback is given; no
+      authentication, TLS termination, WFP or routing changes are performed.
+      Runs until Ctrl+C.
 
   multilan sink [--port N] [--bind <ip>]
       Run a local TCP sink that drains received bytes (for loopback/LAN tests).

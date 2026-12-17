@@ -1,6 +1,6 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-17 / opencode-mac（VELO-12: CLI 完全一致 NIC 指定 `--nic-exact` + 受入スクリプト統合）
+最終更新: 2026-12-17 / Claude（VELO-13: ユーザーモード TCP 中継（リッスン側）`TcpRelayListener` + CLI `relay`）
 
 ## フェーズ進捗
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算は未検証** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。TCP 中継（リッスン側）と Adaptive 分散方式は未着手 |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式は未着手 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
@@ -386,6 +386,46 @@ pin へ変更（`true` は権限境界の誤宣言として error。変異テス
   NIC カウンタ検証含む）、Windows 上の GUID（アダプター Id）照合の実データ検証。
   手順は `docs/BUILD_GUIDE.md` セクション 9。
 
+## VELO-13: ユーザーモード TCP 中継（リッスン側）
+
+Phase 5 の WFP 透過制御が前提とする「OS が誘導したトラフィックをローカルで受けてから
+上流へ再発信する」リッスン側の中継境界を、WFP・透過リダイレクト・管理者権限・Windows
+ネットワーク設定変更なしに先行整備する。発信側（VELO-5 エンジン / VELO-11 フォワード
+プロキシ）とは独立したコンポーネント。設計の根拠は `docs/adr/0006-usermode-tcp-relay-listener.md`。
+
+- `MultiLAN.Core.Net.Relay`:
+  - `TcpRelayOptions`: 構築時検証の不変設定（listen/上流エンドポイント、最大同時接続数、
+    バッファサイズ、接続/アイドルタイムアウト、backlog）。**listen は既定で loopback 限定**、
+    非 loopback アドレスは `allowNonLoopbackListen` を明示しない限り拒否（外部公開を暗黙に
+    有効化しない）。上流ポートは 1..65535、listen ポートは 0 許容（エフェメラル）。
+  - `TcpRelayListener`: listen endpoint で accept し、接続ごとに注入された `ConnectionEngine.OpenAsync`
+    で上流へ接続（NIC 固定 `bind`+`IP_UNICAST_IF`・接続単位分散・リトライ/キャンセル/タイムアウト
+    契約を再利用、エンジン側変更なし・エンジンは中継が破棄しない）。双方向ポンプは**半クローズを
+    尊重**し、片方向 EOF で相手側の送信方向のみ FIN 伝播（上流は新設 `EngineConnection.ShutdownSend()`、
+    client は `Socket.Shutdown(Send)`）して残りを排出、エラー時は共有トークンで両方向中断。
+    上流接続失敗時は受理済みインバウンドソケットを確実に破棄。同時接続数は `SemaphoreSlim` で
+    バックプレッシャ上限管理。アイドルタイムアウトで沈黙接続を終端。`TcpRelayStatistics`
+    （受理数・上流失敗数・アクティブ数・方向別バイト数のみ・ペイロード内容は非記録）。
+- CLI（`src/MultiLAN.Cli`）: 新規サブコマンド `relay --listen-port --upstream-host --upstream-port
+  [--listen-host --max-connections --buffer --connect-timeout --idle-timeout --attempts
+  --strategy --nic/--nic-exact --allow-nonloopback]`。既存コマンドの既定動作は unchanged。
+- テスト（`tests/MultiLAN.Core.Tests/TcpRelayListenerTests.cs`・合成ループバックサーバー）:
+  双方向転送、client 半クローズの上流伝播と応答排出（request-response サーバー）、上流接続失敗時の
+  インバウンドソケット破棄、アイドルタイムアウト終端、同時接続上限、dispose 時の中断、設定検証
+  （非 loopback 拒否・範囲外値）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=LatestMajor` 付き・この Mac は
+  .NET 11 ランタイムのみ）→ Core **112 件合格**（TcpRelayListener 10 件新規含む）・Cli 23・
+  Presentation 41。Service Tests の 7 件は**この環境固有の失敗**（長い `TMPDIR` パスが Unix ドメイン
+  ソケットの 104 文字上限を超過し名前付きパイプ生成が失敗。中継の変更とは無関係・既存現象）。
+- CLI 実行（macOS・ループバック）: `relay --listen-port … --upstream-host 127.0.0.1 --upstream-port …`
+  を起動し、client → 中継 → 上流 echo の往復（半クローズ FIN 伝播含む）が正しく返ることを確認。
+  既定で loopback 限定・候補 NIC 経由。**macOS のループバックであり Windows 実機の送出 NIC
+  バインド（IP_UNICAST_IF）/ WFP / 物理 NIC 帯域合算は検証していない。**
+
 ## 未検証（成功扱いにしない）— 実機受入ゲート
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
@@ -420,7 +460,8 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 - IPv6 経路は実装はあるが Phase 1 では IPv4 を主検証。IPv6 の送出確定は実機個別検証。
 - アプリ転送量ベースの測定であり NIC カウンタ/パケットキャプチャ検証は実機ゲートに委ねる。
 - 統計のレイテンシは接続レイテンシのみ。RTT（TCP_INFO）サンプリングは未実装（Windows 依存、後続フェーズ）。
-- エンジンは TCP クライアント側のみ。プロキシ（サーバー/中継役割）は未着手。
+- エンジンは TCP クライアント側のみ。発信側フォワードプロキシ（VELO-11）に加え、リッスン側
+  TCP 中継（VELO-13、`TcpRelayListener`）を追加。認証・TLS 終端・プロトコル解釈・UDP は未着手。
 - 障害検知（NIC リンク状態監視・異常 NIC の自動除外）は未実装。現状は接続失敗時のリトライのみ。
 - Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
   スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
