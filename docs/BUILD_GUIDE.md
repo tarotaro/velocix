@@ -179,6 +179,74 @@ RESULT: NO_PROJECTS (成功扱い。実機帯域検証は対象外 ...)
   セクション 9 の手順で実施すること。macOS のループバック走査は Windows 上の
   NIC バインド（`IP_UNICAST_IF`）検証ではない。
 
+### 6.3 VELO-18（nic-inventory 統計互換）の検証状況（2026-12-17、Windows 11 実機 / pwsh 7.6.11 + Windows PowerShell 5.1）
+
+背景: Windows 11 ホスト差分で `nic-inventory.ps1` が `Get-NetAdapterStatistics` の箇所で
+停止する。原因の実測（本機・NetAdapter モジュール 2.0.0.0）: 同 cmdlet には
+`ByName`（`-Name`）/ `ByInstanceID`（`-InterfaceDescription`）のパラメーターセットしか
+存在せず **`-InterfaceIndex` は存在しない**。これを渡すと `ParameterBindingException`
+（`-ErrorAction` では抑止できない終了時エラー）→ スクリプトが exit 1（修正前の再現済み）。
+加えて、個体により WMI/CIM 応答スタールで無期限ハングし得る防御としてアダプター単位の
+タイムアウトを設けた。
+
+修正内容（`scripts/nic-inventory.ps1` + `scripts/lib/VelocixAcceptance.ps1`）:
+
+- `Get-NetAdapterStatisticsPlan`（純粋関数）: `(Get-Command ...).Parameters.Keys` から
+  セレクターを計画（優先順 InterfaceIndex > Name > InterfaceDescription・大小文字無視）。
+  cmdlet 自体が無い / いずれも非対応のときはカウンタ採取をスキップしてインベントリを
+  継続する（カウンタは null + 診断表示）。
+- `Invoke-AdapterStatisticsSnapshot`: 各アダプターの取得を子ランスペース +
+  タイムアウト（既定 10 秒/アダプター）で実行。タイムアウトしたアダプターは
+  Timeout 記録として打ち切り、スクリプトは完走する（打ち切りランスペースは
+  Dispose のみで開放 — Stop は呼ばない。ハングしたガッターでも Dispose が即座に
+  戻りプロセスが正常終了することを実測済み）。取得ロジックは注入式のため
+  Windows 実機なしでモック検証可能。
+- 診断: 「統計インスタンスなし」（`CmdletizationQuery_NotFound*` — 仮想 / 一部
+  非対応アダプターでは正常的な状態）はサマリーに count としてのみ表示。
+  タイムアウト / 予期しないエラーはアダプター名付きで警告。カウンタのない候補 NIC は
+  個別に警告（カウンタ検証 — VELO-10 の送出検証 — ができないため）。
+- JSON / CSV の出力スキーマ・NIC 識別・仮想 NIC 除外判定は変更なし。
+
+実施済み（Windows 11 実機 — Killer E3100G 2.5GbE + USB Ethernet + Tailscale 構成、
+`VALIDATION_PLAN.md` セクション 2 の想定と一致）:
+
+- `nic-inventory.ps1` 完走: 修正前は exit 1（`ParameterBindingException`）→ 修正後は
+  pwsh 7.6.11 で完走。本機モジュールは `-InterfaceIndex` 非対応のため `-Name`
+  セレクターを選択（フォールバックの動作確認）。
+- 実カウンタ採取: 統計インスタンスを持つアダプター（Killer E3100G / Wi-Fi / Tailscale）は
+  SentBytes / ReceivedBytes が入る。TAP-Windows / Bluetooth / USB Ethernet はインスタンス
+  なし（`CmdletizationQuery_NotFound_Name` / ObjectNotFound — locale 非依存の識別子）→
+  診断サマリーに分類され、警告ではない。
+- タイムアウト機構: 模擬的なハング（Start-Sleep 60 秒）が TimeoutSec で打ち切られ、
+  後続アダプターの処理が継続することを計測（モックテストにも同様に収録）。
+- `scripts/tests/Test-NicInventoryStatistics.ps1`（新規・CI 追加済み）: セレクター計画 +
+  モックガッター（正常 / 例外 / $null / ハング / プロパティ欠如 / 空入力 /
+  セレクター受け渡し / 不正ガッターテキスト）の全パス。
+- `scripts/tests/Test-VelocixAcceptance.ps1`: 既存の純粋関数の回帰なし。
+- 全 `scripts/*.ps1` の静的パース OK（`build.ps1` step 1 と同じ検査）。
+
+未実施・未検証（誠実な報告）:
+
+- Windows PowerShell 5.1 でのスクリプト全体実行は未検証。リポジトリのスクリプトは
+  UTF-8（BOM なし）規約であり、5.1 は非日本語ロケールホスト（本機: 英語ロケール）で
+  BOM なし UTF-8 の日本語を ANSI として誤デコードし構文解析に失敗する
+  （**修正前のスクリプトでも同一に失敗するため既存の制限** — 本修正のスコープ外。
+  日本語ロケール環境では 5.1 も動作する見込みだが未確認）。VELO-18 の機構
+  （子ランスペース / タイムアウト / 注入式ガッター）は 5.1 上で ASCII のみの
+  テストハーネスにより別途検証済み（タイムアウト / 例外捕捉 / 実 cmdlet の
+  オートロード / 実 `-Name` 呼び出し / インスタンスなし分類の全経路 PASS）。
+- `dotnet build / test` は本機で未実行（本機の SDK は 8.0.428 のみでソリューションは
+  net10.0 ターゲット — **既存の環境制約**。本 PR は `src/` / `tests/` の .NET コードを
+  変更しておらず、CI は .NET 10（setup-dotnet）で実行される）。
+- `-InterfaceIndex` セレクターの経路はモック検証のみ（本機モジュールは当該パラメーターを
+  サポートしないため、サポート環境での実機経路は未計測）。
+- 実際の WMI ストール（ドライバー / プロバイダー起因の実ハング）は再現できていない —
+  タイムアウト経路は模擬ハングでの検証。
+- **帯域合算・受信側 sink・Tailscale 併存・停止後復元は本修正の範囲外であり、
+  成功扱いしていない**（VELO-10 の実機ゲート — セクション 9）。なお同じ
+  `-InterfaceIndex` パターンが `accept-physical-nics.ps1` / `verify-bandwidth.ps1`
+  にも存在する（本 issue の変更対象外 — VELO-10 実行時に同一の互換対応が必要）。
+
 ## 7. Phase 4: Windows サービスの実行と登録（`MultiLAN.Service`）
 
 設計は `docs/adr/0004-service-host-and-ipc.md`。ホストロジックは OS 中立で、コンソール実行と

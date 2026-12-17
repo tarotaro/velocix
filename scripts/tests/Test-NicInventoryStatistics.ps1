@@ -1,0 +1,231 @@
+<#
+.SYNOPSIS
+    VELOCIX — nic-inventory の統計互換ロジック検証（クロスプラットフォーム・VELO-18）
+
+.DESCRIPTION
+    scripts/lib/VelocixAcceptance.ps1 の VELO-18 追加関数を検証するテストハーネス:
+
+      - Get-NetAdapterStatisticsPlan    : サポートパラメーターからのセレクター計画
+                                          （InterfaceIndex > Name > InterfaceDescription、
+                                          大小文字無視、非対応 / 空入力の診断）
+      - Invoke-AdapterStatisticsSnapshot : 注入式ガッター（モック）による
+                                          アダプター別カウンタ採取の
+                                          正常 / 例外 / $null / ハング（タイムアウト）
+                                          / プロパティ欠如 / 空入力 / セレクター受け渡し
+
+    検証方法: Invoke-AdapterStatisticsSnapshot の取得ロジックは注入式
+    （外側波括弧なしの本文テキスト）なため、Windows 実機・NetAdapter モジュールなしで
+    合成データ全パスを検証できる（macOS / Linux / Windows の pwsh 7 および
+    Windows PowerShell 5.1 で実行可能）。タイムアウトパスは Start-Sleep 60 秒の
+    ガッターを TimeoutSec=1 で打ち切り、後続アダプターの処理継続も確認する。
+
+    注意（誠実な報告）:
+      このテストは「セレクター計画 / タイムアウト・失敗捕捉のロジック」を検証する
+      もので、Windows 実機での Get-NetAdapterStatistics カウンタの正確さ・
+      帯域計測・NIC フラップ・Tailscale 併存を検証するものではない
+      （実機ゲートは docs/BUILD_GUIDE.md セクション 9 / VELO-10 の範囲）。
+      期待値はすべて合成データ由来（実測値ではない）。
+
+.EXAMPLE
+    pwsh -File scripts/tests/Test-NicInventoryStatistics.ps1
+    pwsh -File scripts/tests/Test-NicInventoryStatistics.ps1 -Verbose
+
+.NOTES
+    作成: Qwen4-win (Windows/QA) / 2026-12-17 (VELO-18)
+    実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
+    終了コード: 0 = 全パス / 1 = 失敗あり。
+    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+#>
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot '../lib/VelocixAcceptance.ps1')
+
+$script:Pass = 0
+$script:Fail = 0
+
+function Assert-True {
+    param([bool]$Condition, [string]$Name)
+    if ($Condition) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Name)
+    $eq = ($null -eq $Expected -and $null -eq $Actual) -or ($null -ne $Expected -and $null -ne $Actual -and $Expected -eq $Actual)
+    if ($eq) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (期待: '$Expected' / 実際: '$Actual')" -ForegroundColor Red
+    }
+}
+
+function Assert-Throws {
+    param([scriptblock]$Block, [string]$Name)
+    try {
+        & $Block | Out-Null
+        $script:Fail++
+        Write-Host "FAIL: $Name (例外が投げられませんでした)" -ForegroundColor Red
+    }
+    catch {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+}
+
+Write-Host '=== VELO-18: nic-inventory 統計互換ロジック検証（合成データ）===' -ForegroundColor Cyan
+
+# ---------------------------------------------------------------------------
+# Get-NetAdapterStatisticsPlan（純粋関数 — セレクター計画）
+# ---------------------------------------------------------------------------
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @('InterfaceIndex', 'Name', 'InterfaceDescription')
+Assert-True $plan.Available 'InterfaceIndex サポート → Available'
+Assert-Equal 'InterfaceIndex' $plan.Selector 'InterfaceIndex が最優先（Name より優先）'
+Assert-True (-not [string]::IsNullOrWhiteSpace($plan.Reason)) 'Reason が空でない'
+
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @('Name', 'IncludeHidden', 'CimSession', 'ThrottleLimit')
+Assert-True $plan.Available 'InterfaceIndex 非対応・Name サポート → Available'
+Assert-Equal 'Name' $plan.Selector 'InterfaceIndex 非対応 → Name フォールバック'
+
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @('InterfaceDescription', 'IncludeHidden', 'CimSession')
+Assert-True $plan.Available 'InterfaceIndex / Name 非対応・InterfaceDescription サポート → Available'
+Assert-Equal 'InterfaceDescription' $plan.Selector 'InterfaceDescription フォールバック'
+
+# 実測した NetAdapter 2.0.0.0 のパラメーター集合（ByName: Name 系 / ByInstanceID:
+# InterfaceDescription 系。-InterfaceIndex は存在しない）
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @(
+    'Name', 'IncludeHidden', 'CimSession', 'ThrottleLimit', 'AsJob', 'InterfaceDescription')
+Assert-Equal 'Name' $plan.Selector 'NetAdapter 2.0.0.0 形状（実機）→ Name セレクター'
+
+# 大小文字を無視する（PowerShell のパラメーター名は大小文字を区別しない）
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @('interfaceindex')
+Assert-Equal 'InterfaceIndex' $plan.Selector '大小文字無視: interfaceindex → InterfaceIndex'
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @('NAME')
+Assert-Equal 'Name' $plan.Selector '大小文字無視: NAME → Name'
+
+# 非対応 / 空入力 → Available=$false（カウンタ取得全体をスキップすべき）
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @('CimSession', 'ThrottleLimit', 'AsJob')
+Assert-True (-not $plan.Available) 'いずれのセレクターも非対応 → Available=$false'
+Assert-Equal '' $plan.Selector 'Selector は空文字'
+Assert-True (-not [string]::IsNullOrWhiteSpace($plan.Reason)) '非対応時の Reason が空でない（診断に使用）'
+
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters $null
+Assert-True (-not $plan.Available) 'SupportedParameters=$null → Available=$false'
+Assert-True (-not [string]::IsNullOrWhiteSpace($plan.Reason)) '$null 時の Reason が空でない'
+
+$plan = Get-NetAdapterStatisticsPlan -SupportedParameters @()
+Assert-True (-not $plan.Available) 'SupportedParameters=空配列 → Available=$false'
+
+# ---------------------------------------------------------------------------
+# Invoke-AdapterStatisticsSnapshot（注入式ガッター = モック）
+# ---------------------------------------------------------------------------
+# モックガッター: アダプター名で分岐。外側波括弧なしの本文テキスト
+# （[scriptblock]::Create の契約 — 波括弧で包むとリテラル式としてパースされる）。
+$mockGetter = @'
+param($adapter, $selector)
+switch ($adapter.Name) {
+    'OkNic'     { [PSCustomObject]@{ SentBytes = 100; ReceivedBytes = 200 } }
+    'BadNic'    { Get-Command VelocixTest-NoSuchCmdlet -ErrorAction Stop }
+    'NullNic'   { $null }
+    'HangNic'   { Start-Sleep -Seconds 60 }
+    'NoPropNic' { [PSCustomObject]@{ Foo = 1 } }
+    default     { $null }
+}
+'@
+
+$adapters = @(
+    [PSCustomObject]@{ Name = 'OkNic';     ifIndex = 11 },
+    [PSCustomObject]@{ Name = 'HangNic';   ifIndex = 12 },
+    [PSCustomObject]@{ Name = 'BadNic';    ifIndex = 13 },
+    [PSCustomObject]@{ Name = 'NullNic';   ifIndex = 14 },
+    [PSCustomObject]@{ Name = 'NoPropNic'; ifIndex = 15 }
+)
+
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$records = @(Invoke-AdapterStatisticsSnapshot -Adapters $adapters `
+        -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 1)
+$sw.Stop()
+
+Assert-Equal 5 $records.Count '5 アダプター → 5 記録'
+Assert-Equal 11 $records[0].IfIndex '記録は入力順を保持（[0] = OkNic）'
+Assert-Equal 15 $records[4].IfIndex '記録は入力順を保持（[4] = NoPropNic）'
+
+# 記録スキーマ（全必須プロパティの存在）
+$schemaOk = $true
+foreach ($required in @('IfIndex', 'Name', 'Ok', 'SentBytes', 'ReceivedBytes', 'Failure', 'Detail', 'ErrorId', 'ErrorCategory')) {
+    if (-not $records[0].PSObject.Properties[$required]) { $schemaOk = $false }
+}
+Assert-True $schemaOk '記録スキーマ: 必須プロパティが揃っている'
+
+# 正常取得
+Assert-True $records[0].Ok 'OkNic → Ok'
+Assert-Equal 100 $records[0].SentBytes 'OkNic → SentBytes = 100'
+Assert-Equal 200 $records[0].ReceivedBytes 'OkNic → ReceivedBytes = 200'
+Assert-Equal $null $records[0].Failure 'OkNic → Failure = null'
+
+# ハング → タイムアウト（後続アダプターの処理も継続する）
+Assert-Equal 'Timeout' $records[1].Failure 'HangNic（Start-Sleep 60）→ Failure = Timeout'
+Assert-True (-not [string]::IsNullOrWhiteSpace($records[1].Detail)) 'Timeout 時の Detail が空でない'
+Assert-True ($sw.Elapsed.TotalSeconds -lt 15) "全体 elapsed < 15 秒（タイムアウトが機能、実際: $([math]::Round($sw.Elapsed.TotalSeconds, 1)) 秒）"
+Assert-True ($records[2].Failure -eq 'Error') 'タイムアウト後のアダプターも処理が継続（[2] = BadNic が Error）'
+
+# 例外 → Error（FQID / カテゴリ / メッセージの捕捉）
+Assert-Equal 'Error' $records[2].Failure 'BadNic（存在しないコマンド）→ Failure = Error'
+Assert-True ($records[2].ErrorId -like '*VelocixTest-NoSuchCmdlet*' -or $records[2].ErrorId -like 'CommandNotFoundException*') "ErrorId を捕捉（実際: '$($records[2].ErrorId)'）"
+Assert-True (-not [string]::IsNullOrWhiteSpace($records[2].Detail)) 'Error 時の Detail が空でない'
+
+# $null 戻り → NoData
+Assert-Equal 'NoData' $records[3].Failure 'NullNic（$null 戻り）→ Failure = NoData'
+
+# SentBytes / ReceivedBytes 欠如 → NoData（防御的分岐）
+Assert-Equal 'NoData' $records[4].Failure 'NoPropNic（カウンタプロパティ欠如）→ Failure = NoData'
+
+# セレクターがガッターへ渡される（第 2 引数）
+$selectorGetter = @'
+param($adapter, $selector)
+if ($selector -eq 'InterfaceDescription') {
+    [PSCustomObject]@{ SentBytes = 1; ReceivedBytes = 2 }
+}
+else {
+    [PSCustomObject]@{ SentBytes = 9; ReceivedBytes = 9 }
+}
+'@
+$one = @([PSCustomObject]@{ Name = 'X'; ifIndex = 21 })
+$r = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText $selectorGetter -SelectorName 'InterfaceDescription' -TimeoutSec 5)
+Assert-True $r[0].Ok 'セレクター渡し: InterfaceDescription → 分岐 1'
+Assert-Equal 1 $r[0].SentBytes 'セレクター渡し: SentBytes = 1（InterfaceDescription 分岐）'
+$r = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText $selectorGetter -SelectorName 'Name' -TimeoutSec 5)
+Assert-Equal 9 $r[0].SentBytes 'セレクター渡し: Name → SentBytes = 9（else 分岐）'
+
+# 空アダプター入力 → 空記録・例外なし
+$empty = @(Invoke-AdapterStatisticsSnapshot -Adapters @() -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 1)
+Assert-Equal 0 $empty.Count '空アダプター入力 → 記録 0 件（例外なし）'
+
+# 不正なガッターテキスト（構文エラー）→ 全記録が Error（クラッシュしない）
+$broken = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText 'this is not (valid' -SelectorName 'Name' -TimeoutSec 5)
+Assert-Equal 1 $broken.Count '不正ガッターテキスト → 記録 1 件'
+Assert-Equal 'Error' $broken[0].Failure '不正ガッターテキスト → Failure = Error（クラッシュせず捕捉）'
+
+# ---------------------------------------------------------------------------
+# 結果
+# ---------------------------------------------------------------------------
+Write-Host ''
+Write-Host "=== 結果: PASS $script:Pass / FAIL $script:Fail ===" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+Write-Host '注: このテストは合成データによるロジック検証です。Windows 実機での'
+Write-Host '    NIC カウンタの正確さ・帯域計測は docs/BUILD_GUIDE.md セクション 9'
+Write-Host '    のゲート手順（VELO-10 の範囲）が正本。'
+
+if ($script:Fail -gt 0) { exit 1 }
+exit 0
