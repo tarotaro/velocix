@@ -64,6 +64,18 @@ internal static class Program
         if (host is null) return Fail("benchmark requires --host <ip|name>.");
         int port = o.Int("port", 5201);
 
+        // Validate the strategy up front — before NIC discovery — so the contract holds on a
+        // host with no candidate NICs (e.g. headless CI): benchmark uses the static
+        // ConnectionPlanner directly, which has no runtime feedback for Adaptive (it would
+        // silently run the weighted prior and still label the report "Adaptive"). Reject it
+        // rather than emit a misleading report; Adaptive is a runtime-feedback strategy
+        // exposed on the engine-backed 'transfer'/'relay' commands.
+        LoadBalancingStrategy strategy = ParseStrategy(o.Value("strategy"));
+        if (strategy == LoadBalancingStrategy.Adaptive)
+            return Fail("benchmark does not support --strategy adaptive (it is a static planner " +
+                        "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
+                        "choose rr|weighted|leastconn here.");
+
         var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
             new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
         IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
@@ -80,16 +92,6 @@ internal static class Program
         bindings = selected!.ToList();
 
         if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
-
-        LoadBalancingStrategy strategy = ParseStrategy(o.Value("strategy"));
-        // benchmark uses the static ConnectionPlanner directly, which has no runtime feedback
-        // for Adaptive (it would silently run the weighted prior and still label the report
-        // "Adaptive"). Reject it here rather than emit a misleading report; Adaptive is a
-        // runtime-feedback strategy exposed on the engine-backed 'transfer'/'relay' commands.
-        if (strategy == LoadBalancingStrategy.Adaptive)
-            return Fail("benchmark does not support --strategy adaptive (it is a static planner " +
-                        "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
-                        "choose rr|weighted|leastconn here.");
 
         var options = new BenchmarkOptions
         {
