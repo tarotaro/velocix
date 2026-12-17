@@ -12,7 +12,7 @@
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は unavailable 状態のみ（Phase 4 未実装）、実測帯域表示なし。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
-| 6 | UDP/QUIC | 未着手 |
+| 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・提案/独立レビュー待ち）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は VELO-10 ゲートに委任 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
 | 8 | Release/MSI/マニュアル | **設計済み（VELO-9）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証。MSI 実装・署名・実機サービス登録は未着手（将来ゲート G1–G4） |
 
