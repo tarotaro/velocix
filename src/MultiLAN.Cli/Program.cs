@@ -9,6 +9,7 @@ using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
 using MultiLAN.Core.Net.Proxy;
+using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Core.Net.Relay;
 using MultiLAN.Core.Output;
 
@@ -29,6 +30,7 @@ internal static class Program
                 "benchmark" => await CmdBenchmark(opts).ConfigureAwait(false),
                 "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
                 "relay" => await CmdRelay(opts).ConfigureAwait(false),
+                "proxy" => await CmdProxy(opts).ConfigureAwait(false),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
                 "-h" or "--help" or "help" => PrintUsageAnd(0),
                 _ => Fail($"Unknown command '{args[0]}'."),
@@ -435,6 +437,153 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Runs the loopback-only local SOCKS5 / HTTP CONNECT proxy (VELO-29, ADR 0010) for browsers
+    /// and other proxy-aware apps. Accelerated destinations are opened NIC-pinned through the
+    /// engine (connection-level distribution); excluded destinations (LAN, VPN/Tailscale routes,
+    /// loopback, IPv6 without a binding, ...) go direct with normal Windows routing. Changes no
+    /// Windows setting: a client uses the proxy only when explicitly configured to.
+    /// </summary>
+    private static async Task<int> CmdProxy(ArgMap o)
+    {
+        int port = o.Int("port", LocalProxyOptions.DefaultPort);
+
+        var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
+            new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
+        IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
+
+        var bindings = new List<NicBinding>();
+        var speeds = new Dictionary<string, long>();
+        foreach (var c in adapters.Where(a => a.IsCandidate))
+        {
+            var b = NicBinding.FromAdapterIPv4(c);
+            if (b is null) continue;
+            bindings.Add(b);
+            speeds[b.NicName] = c.Descriptor.SpeedBitsPerSecond;
+        }
+
+        (string? nicError, NicExactResolution? resolution, IReadOnlyList<NicBinding>? selected) =
+            SelectNicBindings(o, adapters, bindings);
+        if (nicError is not null) return Fail(nicError);
+        bindings = selected!.ToList();
+        if (resolution is { Outcome: NicExactOutcome.Found, Binding: { } exactBinding, Adapter: { } exactAdapter })
+            speeds[exactBinding.NicName] = exactAdapter.Descriptor.SpeedBitsPerSecond;
+        if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
+
+        List<IPNetwork> excludedNetworks;
+        try
+        {
+            excludedNetworks = SplitList(o.Value("exclude")).Select(IPNetwork.Parse).ToList();
+        }
+        catch (Exception ex)
+        {
+            return Fail($"invalid --exclude CIDR: {ex.Message}");
+        }
+        List<string> excludedHosts = SplitList(o.Value("exclude-host")).ToList();
+
+        LocalProxyOptions proxyOptions;
+        try
+        {
+            proxyOptions = LocalProxyOptions.Create(
+                new IPEndPoint(IPAddress.Loopback, port),
+                maxConcurrentConnections: o.Int("max-connections", LocalProxyOptions.DefaultMaxConcurrentConnections),
+                bufferSize: o.Int("buffer", LocalProxyOptions.DefaultBufferSize),
+                idleTimeout: o.Has("idle-timeout") ? TimeSpan.FromSeconds(o.Int("idle-timeout", 0)) : TimeSpan.FromMinutes(5),
+                fallbackToDirect: !o.Has("no-fallback"));
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message);
+        }
+
+        var engineOptions = new EngineOptions
+        {
+            Strategy = ParseStrategy(o.Value("strategy")),
+            ConnectTimeout = TimeSpan.FromSeconds(o.Int("connect-timeout", 5)),
+            MaxConnectAttempts = Math.Max(1, o.Int("attempts", bindings.Count)),
+        };
+
+        StreamWriter? log = null;
+        if (o.Value("log") is { } logPath)
+        {
+            log = new StreamWriter(new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+        }
+        var logLock = new object();
+        var jsonOptions = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // readable non-ASCII NIC names
+        };
+
+        await using var engine = new ConnectionEngine(bindings, engineOptions, null, speeds);
+        await using var proxy = new LocalProxyServer(proxyOptions, engine, listen => new DestinationPolicy(new DestinationPolicyOptions
+        {
+            Bindings = bindings,
+            ProxyListenEndPoint = listen,
+            ExcludedNetworks = excludedNetworks,
+            ExcludedHostSuffixes = excludedHosts,
+            RouteInspector = new WindowsRouteInspector(),
+        }));
+        bool verbose = o.Has("verbose");
+        proxy.ConnectionCompleted += r =>
+        {
+            if (log is not null)
+                lock (logLock) log.WriteLine(System.Text.Json.JsonSerializer.Serialize(r, jsonOptions));
+            if (verbose)
+                Console.Error.WriteLine($"#{r.Id} {r.Protocol} {r.Host}:{r.Port} -> {r.Route}" +
+                    $"{(r.Nic is null ? "" : " via " + r.Nic)} ({r.Reason}) up={r.BytesUp} down={r.BytesDown}" +
+                    $"{(r.Error is null ? "" : " error=" + r.Error)}");
+        };
+
+        try
+        {
+            proxy.Start();
+        }
+        catch (SocketException ex)
+        {
+            log?.Dispose();
+            return Fail($"cannot listen on {proxyOptions.ListenEndPoint}: {ex.Message}");
+        }
+
+        Console.Error.WriteLine(
+            $"VELOCIX local proxy listening on {proxy.ListenEndPoint} (SOCKS5 + HTTP CONNECT) via {bindings.Count} NIC(s) " +
+            $"[{string.Join(", ", bindings.Select(b => $"{b.NicName} {b.LocalAddress}"))}] strategy={engineOptions.Strategy}.");
+        Console.Error.WriteLine(
+            $"Configure a client explicitly, e.g. curl -x socks5h://{proxy.ListenEndPoint} ... or " +
+            $"chrome --proxy-server=\"socks5://{proxy.ListenEndPoint}\". No Windows setting is changed. Ctrl+C to stop.");
+
+        var tcs = new TaskCompletionSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };
+
+        int interval = o.Int("stats-interval", 0);
+        if (interval > 0)
+        {
+            while (!tcs.Task.IsCompleted)
+            {
+                await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(interval))).ConfigureAwait(false);
+                Console.Error.WriteLine(FormatProxyStats(proxy.Snapshot()));
+            }
+        }
+        else
+        {
+            await tcs.Task.ConfigureAwait(false);
+        }
+
+        await proxy.DisposeAsync().ConfigureAwait(false);
+        Console.Error.WriteLine("Proxy stopped. " + FormatProxyStats(proxy.Snapshot()));
+        log?.Dispose();
+        return 0;
+    }
+
+    private static IEnumerable<string> SplitList(string? value) =>
+        (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static string FormatProxyStats(LocalProxyStatistics s) =>
+        $"accepted={s.Accepted} active={s.Active} accelerated={s.Accelerated} direct={s.Direct} " +
+        $"fallback={s.FallbackToDirect} rejected={s.Rejected} failed={s.Failed} | " +
+        string.Join(" | ", s.PerNic.Select(n => $"{n.NicName}: conns={n.Connections} active={n.Active} up={n.BytesUp} down={n.BytesDown}")) +
+        $" | direct: up={s.DirectBytesUp} down={s.DirectBytesDown}";
+
     private static async Task<int> CmdSink(ArgMap o)
     {
         int port = o.Int("port", 5201);
@@ -562,6 +711,23 @@ Usage:
       listen address is loopback-only unless --allow-nonloopback is given; no
       authentication, TLS termination, WFP or routing changes are performed.
       Runs until Ctrl+C.
+
+  multilan proxy [--port N] [--strategy rr|weighted|leastconn|adaptive]
+                 [--nic <substr>] [--nic-exact <name|id|ifIndex>] [--include-wireless]
+                 [--exclude <cidr,cidr...>] [--exclude-host <suffix,suffix...>]
+                 [--max-connections N] [--buffer BYTES] [--connect-timeout S]
+                 [--attempts N] [--idle-timeout S] [--no-fallback]
+                 [--log <path.jsonl>] [--stats-interval S] [--verbose]
+      Run the loopback-only local proxy (SOCKS5 + HTTP CONNECT/plain HTTP on one
+      port, default 18080) for browsers, curl and download tools. Each new TCP
+      connection to an Internet destination is pinned to one physical NIC and
+      distributed across NICs; LAN / loopback / CGNAT-Tailscale / link-local /
+      multicast destinations, destinations whose Windows route is not a bound
+      physical NIC (VPN, Tailscale exit node) and IPv6 (no IPv6 binding) go
+      direct via normal Windows routing. TLS is relayed opaquely (never
+      decrypted). No Windows proxy/route/DNS setting is changed; clients use the
+      proxy only when explicitly configured. --log writes one JSON line per
+      connection (host, port, route, NIC, bytes; never payload). Ctrl+C to stop.
 
   multilan sink [--port N] [--bind <ip>]
       Run a local TCP sink that drains received bytes (for loopback/LAN tests).
