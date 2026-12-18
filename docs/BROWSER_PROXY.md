@@ -2,6 +2,9 @@
 
 対象: VELO-29 / 設計: `docs/adr/0010-local-browser-proxy.md`
 
+本機能をVELOCIXの主利用経路とする。PC間の直接転送・受信・ベンチマークCLIは、内部エンジンの
+診断・開発・受入検証用として残す。
+
 ## 1. 何ができるか（と、できないこと）
 
 - `multilan proxy` は `127.0.0.1:18080`（既定）で SOCKS5 と HTTP CONNECT / 平文 HTTP を待ち受ける。
