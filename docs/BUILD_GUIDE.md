@@ -5,6 +5,7 @@
 更新: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-9 — セクション 10: リリースマニフェスト検証)
 更新: Qwen4-mac (Multica) / 2026-12-17 (VELO-16 — セクション 11: Phase 7 長時間運転・復旧・Tailscale 併存 検証計画 + 観測仕様)
 更新: Qwen4-mac (Multica) / 2026-12-18 (VELO-24 — セクション 0/2/3/6/10 を VELO-22 の WiX MSI 実装状況と未検証ゲートに同期)
+更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-38 — セクション 6.3 の `-InterfaceIndex` 互換対応を VELO-20/27 の解消済み状態に同期)
 位置づけ: VELOCIX の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
 関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計 + MSI パッケージング、セクション 10）、`scripts/publish-components.ps1` / `scripts/inspect-msi.ps1`（MSI ペイロード/静的検査、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
@@ -257,9 +258,13 @@ RESULT: OK
 - 実際の WMI ストール（ドライバー / プロバイダー起因の実ハング）は再現できていない —
   タイムアウト経路は模擬ハングでの検証。
 - **帯域合算・受信側 sink・Tailscale 併存・停止後復元は本修正の範囲外であり、
-  成功扱いしていない**（VELO-10 の実機ゲート — セクション 9）。なお同じ
-  `-InterfaceIndex` パターンが `accept-physical-nics.ps1` / `verify-bandwidth.ps1`
-  にも存在する（本 issue の変更対象外 — VELO-10 実行時に同一の互換対応が必要）。
+  成功扱いしていない**（VELO-10 の実機ゲート — セクション 9）。同じ
+  `-InterfaceIndex` パターンは `accept-physical-nics.ps1` / `verify-bandwidth.ps1`
+  にも存在していた（本 issue の変更対象外）— **VELO-20 で解消済み**: 前者の計測経路は
+  VELO-18 のセレクター計画 + アダプターごとタイムアウト + `PerfCounterRaw`
+  フォールバックに結線済み（PR #18・MURAKUMO 実機検証済み）、後者は VELO-27 で
+  同機構 + PASS/FAIL/NOT_OBSERVABLE の三値判定に結線済み（PR #23）。ただし M1 ゲート
+  （正本 iperf3 経路）自体は LAN 内 iperf3 サーバー不在のため**未実行**（成功扱いにしない）。
 
 ## 7. Phase 4: Windows サービスの実行と登録（`MultiLAN.Service`）
 
