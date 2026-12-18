@@ -16,7 +16,7 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 | プロジェクト | TFM | 役割 |
 |---|---|---|
 | `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**Adaptive バランサ / NIC 健康状態 / TCP 中継 / プロキシネゴシエーション（Phase 2 拡張）**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
-| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `sink` コマンド |
+| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `proxy` / `sink` コマンド |
 | `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・読み取り専用 status/nics/statistics）。コンソール実行でも同一ロジック（`--console`） |
 | `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
@@ -33,6 +33,13 @@ Windows 実機での検証は未実施**）: HTTP CONNECT / SOCKS5（no-auth）�
 （VELO-13、ADR 0006、CLI `relay`・既定 loopback 限定）、Adaptive 分散
 （VELO-14、ADR 0007、CLI `--strategy adaptive`・opt-in）、NIC 健康状態と安全な再参加
 （VELO-15、ADR 0008、Service 経路）。
+
+**ブラウザ・一般通信向けローカルプロキシ（VELO-29、ADR 0010、CLI `proxy`）**: `127.0.0.1:18080` で
+SOCKS5 / HTTP CONNECT を待ち受け、明示設定したアプリ（Chrome / Edge / curl 等）の新規 TCP 接続を
+物理 NIC へ接続単位で分散する。TLS 非復号、LAN / Tailscale / VPN 経路 / IPv6 は通常の Windows
+ルーティングで直接接続、Windows 設定は変更しない。Windows 11 実機で Chrome / Edge の接続が 2 NIC に
+分散されることを NIC カウンターで確認済み。**合計帯域の向上は未検証**（測定先が律速。
+`docs/BROWSER_PROXY.md`）。
 
 Phase 3 の WPF ダッシュボード（VELO-6）は Core の NIC 検出/フィルタと接続統計モデルを再利用し、
 サービス状態・物理候補 NIC 数・NIC 別リンク速度（**OS 報告値。実測スループットとは明確に区別**）・
@@ -90,6 +97,9 @@ multilan transfer --host 192.168.1.50 --port 5201 \
 
 # ユーザーモード TCP 中継（既定 loopback でリッスンし、エンジン経由で上流へ転送）
 multilan relay --listen-port 9000 --upstream-host 192.168.1.50 --upstream-port 80
+
+# ブラウザ等向けローカルプロキシ（明示設定したクライアントのみ経由。例: curl -x socks5h://127.0.0.1:18080）
+multilan proxy --port 18080 --log proxy.jsonl --stats-interval 5
 
 # Phase 4 サービスホスト（コンソールモード・管理者不要。GUI はこのパイプに接続する）
 dotnet run --project src/MultiLAN.Service -- --console

@@ -836,3 +836,17 @@ VELO-9 の設計（`docs/RELEASE_AND_INSTALL.md`）と `installer/release-manife
 G4 は引き続き in-progress（署名 G1・実機インストール/サービス登録 G2・ランタイム前提検出・
 publish パイプラインが残る）。build-test の flaky テストは VELO-23 で追跡（本変更と無関係・
 テストゲートは緩和していない）。
+
+## VELO-29: ブラウザ・一般通信向けローカルプロキシ（ユーザーモード段階・Windows 実機で分散確認）
+
+- 設計: `docs/adr/0010-local-browser-proxy.md`。利用手順と実機記録: `docs/BROWSER_PROXY.md`。
+- 実装: `src/MultiLAN.Core/Net/Proxy/Server/`（`LocalProxyServer` / `DestinationPolicy` /
+  `ProxyRequestReader` / `WindowsRouteInspector` / `LocalProxyOptions`）、CLI `multilan proxy`、
+  検証スクリプト `scripts/verify-browser-proxy.ps1`。
+- テスト: `tests/MultiLAN.Core.Tests/LocalProxyServerTests.cs`（56 件追加、Core 合計 220 件合格）。
+- Windows 11 実機（2026-12-18）: curl / Chrome / Edge の HTTPS が非復号で動作し、新規接続が 2 NIC に
+  分散（Chrome 16/16、Edge 17/18、8 並列ダウンロードで NIC 受信カウンターが約 50/50）。LAN・Tailscale・
+  IPv6 は direct。強制終了・再起動後の復帰と、システムプロキシ / 既定ルート / DNS 不変を確認。
+- **未検証（成功扱いにしない）**: 合計帯域の向上（Vultr 東京宛ては全モード約 1 Gbps で測定先律速）、
+  NIC 切断時の実機挙動、GUI/Service 統合、システムプロキシ自動設定、WFP 透過制御、UDP/QUIC、IPv6 の NIC 固定、
+  NIC の IP 変更への動的追従、エンジン接続統計の長時間メモリ増加。
