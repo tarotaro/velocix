@@ -79,6 +79,19 @@ internal static class Program
                         "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
                         "choose rr|weighted|leastconn here.");
 
+        // Validate --direction up front too — before NIC discovery — so an invalid value is a
+        // clear error with exit 2 even on a host with no candidate NICs (headless Windows CI),
+        // rather than being masked by the later "No candidate NICs" failure.
+        BenchmarkDirection direction;
+        try
+        {
+            direction = ParseDirection(o.Value("direction"));
+        }
+        catch (ArgumentException ex)
+        {
+            return Fail(ex.Message);
+        }
+
         var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
             new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
         IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
@@ -95,16 +108,6 @@ internal static class Program
         bindings = selected!.ToList();
 
         if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
-
-        BenchmarkDirection direction;
-        try
-        {
-            direction = ParseDirection(o.Value("direction"));
-        }
-        catch (ArgumentException ex)
-        {
-            return Fail(ex.Message);
-        }
 
         var options = new BenchmarkOptions
         {

@@ -124,6 +124,23 @@ public class CliExitCodeTests
     }
 
     [Fact]
+    public void Benchmark_UnknownDirection_IsValidatedBeforeNicResolution()
+    {
+        // VELO-35 review: --direction must be validated BEFORE NIC discovery / candidate
+        // resolution, so an invalid value is a clear error even on a host with no candidate
+        // NICs (headless Windows CI). Pairing it with a --nic-exact specifier that resolves
+        // to nothing makes this environment-independent: if direction were checked after NIC
+        // resolution, the NIC error would surface instead. The direction error must win.
+        (int exitCode, _, string stderr) = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--direction", "sideways", "--nic-exact", "__velo35_no_such_adapter__");
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("Unknown --direction", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("did not match any adapter", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Help_DocumentsDownloadDirectionAndSource()
     {
         // VELO-35: the download-direction acceptance path and its 'source' peer must be

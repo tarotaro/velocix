@@ -120,7 +120,10 @@ public class OutputFormatterTests
             },
         };
         string csv = OutputFormatter.BenchmarkToCsv(result);
-        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        // AppendLine emits Environment.NewLine (CRLF on Windows), so strip any trailing CR
+        // after splitting on '\n' to keep the header assertion platform-independent.
+        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.TrimEnd('\r')).ToArray();
         // Historical columns remain the leading prefix of the header (contract preserved).
         Assert.StartsWith("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds", lines[0]);
         Assert.EndsWith("BytesReceived,Direction", lines[0]);
