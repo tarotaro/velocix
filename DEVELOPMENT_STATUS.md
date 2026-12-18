@@ -1,13 +1,17 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-18 / Qwen4-mac（VELO-37: 文書同期 — VELO-10 実機受入（upload）の
+最終更新: 2026-12-19 / Qwen4-mac（VELO-42: 文書同期 — VELO-41 以前の古い状態表現
+（README.md / フェーズ表 8 行目 / VELO-22 節の G4 残項目）を実装済み範囲に更新:
+リリース publish パイプライン（`scripts/build-release.ps1`）・ランタイム前提 静的検査
+（`scripts/verify-release-prerequisites.ps1`）・CI 前提検査ステップ + publish ペイロード
+成果物（`velocix-publish-payload`）はコード/CI レベルで実装済み（VELO-41 節＋
+`docs/RELEASE_AND_INSTALL.md` §10 参照）。署名 G1・実機インストール/サービス登録 G2・
+WFP G3・B1〜B8 は未着手のまま。文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・
+署名の変更なし）
+前回: 2026-12-18 / Qwen4-mac（VELO-37: 文書同期 — VELO-10 実機受入（upload）の
 初回 FAIL（0.74x）→ VELO-19 切り分け → VELO-20 修正 → 再測定 PASS（合算比 1.967x / 2.00x・
 独立レビュー + pktmon 確認）の経緯を VELO-10 節に記録し、フェーズ表・未検証一覧・
 VELO-17/35 の古い状態表現を最新化。製品コード・ネットワーク設定の変更なし）
-前回: 2026-12-18 / Claude-mac（VELO-35: `multilan benchmark` に download 方向の受入測定を追加
-— `BenchmarkDirection`・`TcpSource`・CLI `--direction up|down` と `source` サブコマンド。upload の
-既存契約（NIC 固定/分散/キャンセル/タイムアウト/統計/JSON・CSV）は不変。実機物理 NIC の download
-帯域・カウンタ整合・Tailscale 共存は M1 実機ゲートとして未検証）
 
 ## 製品の主軸
 
@@ -29,7 +33,7 @@ VELO-17/35 の古い状態表現を最新化。製品コード・ネットワー
 | 5 | WFP TCP 透過制御 | **設計境界・決定論的ポリシー seam 実装済み（VELO-32）**: `MultiLAN.Core.Wfp` に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open IPC 契約を追加。WFP登録・ドライバー・署名・HVCI/Secure Boot・実トラフィックは未実施・未検証（`docs/adr/0012-wfp-redirect-boundary.md`） |
 | 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・独立レビュー承認済み・PR #14 マージ済み）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は未実施（VELO-10 完了後の後続課題 — M6） |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
-| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。**CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
+| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1`（バージョン入力整合 → マージ publish → 前提検査 → [Windows] MSI ビルド + 検査）、成果物の .NET ランタイム / Windows x64 前提を PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + publish ペイロード成果物（`velocix-publish-payload`）を追加（下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。**前提検査は静的検査でありターゲットマシンへのランタイムインストール済み証明ではない（G2）。CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
 
 ## Phase 1 実装済み（検証済み＝コードレベル）
 
@@ -921,9 +925,13 @@ VELO-9 の設計（`docs/RELEASE_AND_INSTALL.md`）と `installer/release-manife
 - 未署名成果物 `velocix-msi-unsigned`（≈940 KB）生成。
 
 これで「再現可能な WiX MSI ビルド定義と CI 検査が存在し、実際に成功実行された」ことが確認できた。
-G4 は引き続き in-progress（署名 G1・実機インストール/サービス登録 G2・ランタイム前提検出・
-publish パイプラインが残る）。build-test の flaky テストは VELO-23 で追跡（本変更と無関係・
-テストゲートは緩和していない）。
+G4 は引き続き in-progress。当時残っていた項目のうち、リリース publish パイプラインと
+ランタイム前提の静的検査は VELO-41 で実装済み（`scripts/build-release.ps1` +
+`scripts/verify-release-prerequisites.ps1` + CI 前提検査ステップ /
+`velocix-publish-payload` 成果物 — 下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。
+G4 の残はコード署名（G1）・実機インストール/サービス登録（G2）・インストーラー UX での
+インストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の静的検査）。
+build-test の flaky テストは VELO-23 で追跡（本変更と無関係・テストゲートは緩和していない）。
 
 ## VELO-29: ブラウザ・一般通信向けローカルプロキシ（ユーザーモード段階・Windows 実機で分散確認）
 
@@ -1027,3 +1035,53 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
   （direction 検証が NIC 探索より後・CSV ヘッダーテストの CRLF 依存）を指摘、修正コミット
   `5a7b51c` で両 blocker の修正を確認・Windows CI 成功を確認し再レビューで解消。
   PR #31 マージ済み（`8e7c3dc`）。実機 download ゲートは上記どおり未検証のまま。
+
+## VELO-41: リリース publish パイプライン + ランタイム前提 静的検査（コード + CI）
+
+実装の詳細と検証ログの正本は `docs/RELEASE_AND_INSTALL.md` §0/8/9/10、
+`docs/BUILD_GUIDE.md` セクション 10。物理 NIC 帯域合算（VELO-10）および WFP（G3）とは独立。
+**未検証の実機インストールや署名は成功扱いにしていない。**
+
+実装（コード/CI レベル）:
+
+- `scripts/build-release.ps1` — リリース成果物の再現可能な共通入口。
+  [1/4] バージョン入力整合（manifest ↔ `Directory.Build.props` ↔ `.wixproj` — 乖離なら
+  成果物生成前に失敗）→ [2/4] マージ publish（`publish-components.ps1`）→
+  [3/4] ランタイム前提 静的検査 → [4/4]（`-BuildMsi`・Windows のみ）MSI ビルド +
+  `inspect-msi.ps1`。インストール・署名はしない。
+- `scripts/verify-release-prerequisites.ps1` + `scripts/lib/VelocixReleaseManifest.ps1`
+  （`Get-PeMachineId` / `Format-PeMachineName` / `Get-RuntimeConfigFrameworkEntries` /
+  `Get-TargetRuntimeMajorVersion` / `Get-SelfContainedRuntimeMarkers` /
+  `Test-ReleasePrerequisites`）— マージ publish 成果物の runtimeconfig.json .NET 10
+  ランタイム宣言 / PE マシン AMD64（Windows x64 前提）/ framework-dependent 契約
+  （ランタイム本体非同梱）/ アセンブリバージョン = `product.version` を明示的な
+  PASS/FAIL で検査。静的（PE ヘッダーとメタデータのみを読み、ファイル本体は実行しない）・
+  任意 OS。**ターゲットマシンへのランタイムインストール済み・インストール成功の証明では
+  ない（G2）。**
+- `.github/workflows/windows-ci.yml`（`package-msi` ジョブ）— MSI ビルドより前の前提検査
+  ステップ（fail fast）+ publish ペイロード成果物保存（`velocix-publish-payload`）を追加。
+  未署名 MSI 成果物（`velocix-msi-unsigned`）の保存は VELO-22 から維持。
+- `installer/release-manifest.json` — `packaging.builtByCi` と `futureGates` G4 の説明を
+  更新（publish パイプラインは実装済み。残は署名付きインストーラー G1・実機検証 G2・
+  インストーラー UX のインストール時ランタイム存在検出）。
+- 前提検査ロジックの単体テスト +42（合成 PE フィクスチャ + 前提変異 10 種 —
+  `scripts/tests/Test-VelocixReleaseManifest.ps1`、合計 166 項目）。
+
+### 検証ログ（2026-12-19・VELO-42 文書同期時の再確認・macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **166 項目すべて合格**。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0 — 回帰なし）。
+- `scripts/build-release.ps1` フェーズ 1–3 の PASS と失敗経路（publish 出力不在 →
+  exit 2 / runtimeconfig 変異 → FAIL（[NG] 行に check 名と実値）/ `-BuildMsi` を macOS で
+  指定 → exit 2）は VELO-41 実施時の実測（`docs/RELEASE_AND_INSTALL.md` §10）。
+- **これらは「再現可能な成果物生成 + 静的検査」の合格であり、Windows 実機でのインストール
+  成功・署名ではない。** VELO-41 の前提検査ステップと `velocix-publish-payload` 成果物の
+  CI（Windows runner）実行結果は該当 PR の CI run を正本とする。
+
+### 未実施（成功扱いにしない）
+
+- 実 MSI のビルド + `inspect-msi.ps1` のテーブル検査は **Windows 専用**（Windows CI runner
+  が正本 — macOS では「MSI ビルド成功」と報告しない）。
+- インストーラー UX でのインストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の
+  静的検査であり、インストール時の実ランタイム存在検出ではない — G4 の残）。
+- コード署名（G1）、実機インストール/サービス登録・開始/停止/復旧（G2）、WFP（G3）。

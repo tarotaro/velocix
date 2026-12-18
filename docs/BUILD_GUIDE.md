@@ -461,13 +461,16 @@ pwsh -File scripts/tests/Test-VelocixAcceptance.ps1   # 純粋関数 92 項目�
 あり、実機での帯域計測や Windows 固有情報の取得は検証しない。それらは 9.1–9.3 の
 実機手順が正本。
 
-## 10. リリースマニフェスト検証 & MSI パッケージング（VELO-9 / VELO-22）
+## 10. リリースマニフェスト検証 & MSI パッケージング（VELO-9 / VELO-22 / VELO-41）
 
 設計の正本は `docs/RELEASE_AND_INSTALL.md`。機械可読 SSOT は
 `installer/release-manifest.json`（配布対象ファイル一覧・設定の初期値・インストール/
 アンインストール範囲・安全フラグ・将来ゲート G1–G4）。VELO-22 がゲート G4 を一部
 （WiX v5 MSI 定義 `installer/wix/` + マージ publish + ビルド済み MSI の静的検査 +
-バージョン同期）として実装した（セクション 10.2/10.3）。
+バージョン同期）として実装した（セクション 10.2/10.3）。VELO-41 がリリース publish
+パイプライン（再現可能な共通入口 `scripts/build-release.ps1` + ランタイム前提 静的検査
+`scripts/verify-release-prerequisites.ps1` + CI 前提検査ステップ / ペイロード成果物保存）を
+実装した（セクション 10.1/10.2）。
 
 ### 10.1 実行方法（読み取り専用・任意 OS）
 
