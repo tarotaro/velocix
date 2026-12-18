@@ -41,6 +41,12 @@ CI が無人で復元・ビルドできるよう **v5（OSMF 以前）に固定*
 
 MSI のビルドは **Windows でのみ**可能（WiX の MSI 生成は Windows 専用）。リポジトリ ルートで:
 
+**共通入口（VELO-41・推奨）:** `pwsh -File scripts/build-release.ps1 -BuildMsi` —
+バージョン入力整合 → マージ publish → リリース前提 静的検査
+（`scripts/verify-release-prerequisites.ps1`）→ MSI ビルド + `inspect-msi.ps1` を
+1 本の入口から実行する（Windows 専用）。publish 成果物 + 前提検査のみ
+（macOS/Linux 也可）は `-BuildMsi` なしで実行する。以下の個別スクリプトもそのまま可用。
+
 ```powershell
 # 1) MSI ペイロード（マージ publish）を生成（macOS/Linux でも実行可）
 pwsh -File scripts/publish-components.ps1 -OutputDir installer/wix/publish

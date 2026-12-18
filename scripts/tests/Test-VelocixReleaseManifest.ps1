@@ -20,6 +20,16 @@
       - Test-ReleaseManifest        : 合成フィクスチャ リポジトリに対する
                                       正常系 + 各チェックの異常系（35 変異）
                                       + 実リポジトリ マニフェストの統合スモーク
+      VELO-41 追加:
+      - Get-PeMachineId /
+        Format-PeMachineName        : PE/COFF Machine ヘッダー読取り（合成 PE フィクスチャ・
+                                      正常 3 + 不在/切取/非 PE）
+      - Get-RuntimeConfigFrameworkEntries /
+        Get-TargetRuntimeMajorVersion /
+        Get-SelfContainedRuntimeMarkers: runtimeconfig の name+version エントリ /
+                                      target メジャー抽出 / ランタイム同梱検出
+      - Test-ReleasePrerequisites   : publish 成果物のリリース前提検査
+                                      （正常系 + 変異 10 種 — 合成 publish 出力）
 
     注意（誠実な報告）:
        このテストは「検証ロジック」を検証するもので、実 MSI のビルド・
@@ -586,6 +596,186 @@ try {
     Invoke-PkgMutation { param($m) $m.product.name = 'Wrong Name' } 'wix-identity' '変異: ProductName が wixproj と不一致'
     Invoke-PkgMutation { param($m) $m.packaging.architecture = 'x86' } 'wix-identity' '変異: architecture が wixproj <Platform> と不一致'
     Invoke-PkgMutation { param($m) $m.packaging.installScope = 'perUser' } 'wix-identity' '変異: installScope が Package Scope と不一致'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Get-PeMachineId / Format-PeMachineName（合成 PE フィクスチャ）
+    # -----------------------------------------------------------------------
+    Write-Host '--- VELO-41: PE ヘッダー読取り + リリース前提検査 ---' -ForegroundColor Cyan
+
+    function New-SyntheticPeFile {
+        # 最小の PE/COFF ヘッダーを持つ合成ファイル（MZ + e_lfanew=0x80 + PE 署名 + Machine）。
+        # 実アセンブリではない（メタデータなし）— PE マシン読取りの検査にのみ使う。
+        param([string]$Path, [int]$MachineId)
+        $bytes = New-Object byte[] 256
+        $bytes[0] = 0x4D; $bytes[1] = 0x5A                                              # 'MZ'
+        [System.BitConverter]::GetBytes([uint32]0x80).CopyTo($bytes, 0x3C)              # e_lfanew
+        $bytes[0x80] = 0x50; $bytes[0x81] = 0x45; $bytes[0x82] = 0; $bytes[0x83] = 0    # 'PE\0\0'
+        [System.BitConverter]::GetBytes([uint16]$MachineId).CopyTo($bytes, 0x84)        # Machine
+        $dir = Split-Path -Parent $Path
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllBytes($Path, $bytes)
+    }
+
+    $peDir = Join-Path $script:FixtureRoot 'pe'
+    New-SyntheticPeFile (Join-Path $peDir 'amd64.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $peDir 'i386.dll') 0x014C
+    New-SyntheticPeFile (Join-Path $peDir 'arm64.dll') 0xAA64
+    Assert-Equal 0x8664 (Get-PeMachineId -FilePath (Join-Path $peDir 'amd64.exe')) 'PeMachine: AMD64 (0x8664)'
+    Assert-Equal 0x014C (Get-PeMachineId -FilePath (Join-Path $peDir 'i386.dll')) 'PeMachine: I386 (0x014C)'
+    Assert-Equal 0xAA64 (Get-PeMachineId -FilePath (Join-Path $peDir 'arm64.dll')) 'PeMachine: ARM64 (0xAA64)'
+    Assert-Equal $null (Get-PeMachineId -FilePath (Join-Path $peDir 'no-such.exe')) 'PeMachine: 不在 → null'
+    # e_lfanew がファイル終端を超える（切り捨てファイル）
+    $truncPath = Join-Path $peDir 'trunc.exe'
+    $truncBytes = New-Object byte[] 100
+    $truncBytes[0] = 0x4D; $truncBytes[1] = 0x5A
+    [System.BitConverter]::GetBytes([uint32]0x80).CopyTo($truncBytes, 0x3C)
+    [System.IO.File]::WriteAllBytes($truncPath, $truncBytes)
+    Assert-Equal $null (Get-PeMachineId -FilePath $truncPath) 'PeMachine: e_lfanew 範囲外 → null'
+    # 非 PE ファイル
+    $textPath = Join-Path $peDir 'text.dll'
+    Set-Content -LiteralPath $textPath -Value 'not a PE file at all' -NoNewline
+    Assert-Equal $null (Get-PeMachineId -FilePath $textPath) 'PeMachine: 非 PE → null'
+    Assert-Equal 'AMD64 (x64)' (Format-PeMachineName 0x8664) 'PeMachineName: AMD64'
+    Assert-Equal 'I386 (x86 / AnyCPU)' (Format-PeMachineName 0x014C) 'PeMachineName: I386'
+    Assert-Equal 'ARM64' (Format-PeMachineName 0xAA64) 'PeMachineName: ARM64'
+    Assert-Equal '読取り不可' (Format-PeMachineName $null) 'PeMachineName: null → 読取り不可'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Get-RuntimeConfigFrameworkEntries / Get-TargetRuntimeMajorVersion
+    # -----------------------------------------------------------------------
+    $rcEntriesPath = Join-Path $pubDir 'entries.runtimeconfig.json'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+    $ents = @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath)
+    Assert-Equal 1 $ents.Count 'RcEntries: framework（単一）1 件'
+    Assert-Equal 'Microsoft.NETCore.App' $ents[0].Name 'RcEntries: Name（framework-dependent 形状）'
+    Assert-Equal '10.0.0' $ents[0].Version 'RcEntries: Version'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{"runtimeOptions":{"frameworks":[{"name":"Microsoft.WindowsDesktop.App","version":"10.0.1"},{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}' -NoNewline
+    $ents = @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath)
+    Assert-Equal 2 $ents.Count 'RcEntries: frameworks（配列）2 件'
+    Assert-Equal 'Microsoft.WindowsDesktop.App' $ents[0].Name 'RcEntries: 配列 [0].Name'
+    Assert-Equal '10.0.0' $ents[1].Version 'RcEntries: 配列 [1].Version'
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath (Join-Path $pubDir 'no.json')).Count 'RcEntries: 不在 → 空'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{broken' -NoNewline
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath).Count 'RcEntries: 破損 JSON → 空'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{"foo":1}' -NoNewline
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath).Count 'RcEntries: runtimeOptions 不在 → 空'
+
+    Assert-Equal 10 (Get-TargetRuntimeMajorVersion -TargetRuntime '.NET 10') 'TargetMajor: .NET 10 → 10'
+    Assert-Equal 10 (Get-TargetRuntimeMajorVersion -TargetRuntime '.NET 10.0') 'TargetMajor: .NET 10.0 → 10'
+    Assert-Equal 8 (Get-TargetRuntimeMajorVersion -TargetRuntime '.NET 8') 'TargetMajor: .NET 8 → 8'
+    Assert-Equal $null (Get-TargetRuntimeMajorVersion -TargetRuntime '') 'TargetMajor: 空 → null'
+    Assert-Equal $null (Get-TargetRuntimeMajorVersion -TargetRuntime 'CoreCLR') 'TargetMajor: 数字なし → null'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Get-SelfContainedRuntimeMarkers
+    # -----------------------------------------------------------------------
+    Set-Content -LiteralPath (Join-Path $pubDir 'coreclr.dll') -Value 'x' -NoNewline
+    $marks = @(Get-SelfContainedRuntimeMarkers -OutputDir $pubDir)
+    Assert-Equal 1 $marks.Count 'SelfContainedMarkers: coreclr.dll 検出'
+    Assert-Equal 'coreclr.dll' $marks[0] 'SelfContainedMarkers: 検出名'
+    Remove-Item -LiteralPath (Join-Path $pubDir 'coreclr.dll') -Force
+    Assert-Equal 0 @(Get-SelfContainedRuntimeMarkers -OutputDir $pubDir).Count 'SelfContainedMarkers: クリーンディレクトリ → 0'
+    Assert-Equal 0 @(Get-SelfContainedRuntimeMarkers -OutputDir (Join-Path $script:FixtureRoot 'no-dir')).Count 'SelfContainedMarkers: 不在ディレクトリ → 0'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Test-ReleasePrerequisites — 正常系 + 変異（合成 publish 出力）
+    # -----------------------------------------------------------------------
+    $mergePub = Join-Path $script:FixtureRoot 'mergepub'
+    New-Item -ItemType Directory -Path $mergePub -Force | Out-Null
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Desktop.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Desktop.dll') 0x8664
+    Set-Content -LiteralPath (Join-Path $mergePub 'Fixture.Desktop.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0-windows","framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' -NoNewline
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Service.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Service.dll') 0x8664
+    Set-Content -LiteralPath (Join-Path $mergePub 'Fixture.Service.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+    Set-Content -LiteralPath (Join-Path $mergePub 'appsettings.json') -Value '{}' -NoNewline
+    New-SyntheticPeFile (Join-Path $mergePub 'fixturecli.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $mergePub 'fixturecli.dll') 0x8664
+    Set-Content -LiteralPath (Join-Path $mergePub 'fixturecli.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+
+    # 正常系: error 0（合成 PE は実アセンブリメタデータを持たないため
+    # prereq:assembly-version は warning のみになることを許容する）。
+    $preFindings = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+    Assert-NoErrorFindings $preFindings 'Prereq 正常系: error 0（合成 PE → アセンブリバージョンは warning 許容）'
+
+    # entryPoint 欠落
+    $desktopExe = Join-Path $mergePub 'Fixture.Desktop.exe'
+    Remove-Item -LiteralPath $desktopExe -Force
+    try {
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:entrypoint:Fixture.Desktop' 'Prereq 変異: entryPoint 欠落'
+    }
+    finally {
+        New-SyntheticPeFile $desktopExe 0x8664
+    }
+
+    # runtimeconfig のバージョンメジャー不一致（9.0.0 vs target .NET 10）
+    $rcDesktop = Join-Path $mergePub 'Fixture.Desktop.runtimeconfig.json'
+    $origRcDesktop = Get-Content -LiteralPath $rcDesktop -Raw
+    try {
+        Set-Content -LiteralPath $rcDesktop -Value '{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.WindowsDesktop.App","version":"9.0.0"}}}' -NoNewline
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:runtime:Fixture.Desktop' 'Prereq 変異: ランタイムバージョンのメジャー不一致'
+    }
+    finally { Set-Content -LiteralPath $rcDesktop -Value $origRcDesktop -NoNewline }
+
+    # 宣言ランタイム名の不一致（Desktop が必要とするのは WindowsDesktop.App）
+    try {
+        Set-Content -LiteralPath $rcDesktop -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:runtime:Fixture.Desktop' 'Prereq 変異: ランタイム名不一致（WindowsDesktop.App 必須）'
+    }
+    finally { Set-Content -LiteralPath $rcDesktop -Value $origRcDesktop -NoNewline }
+
+    # runtimeconfig 破損
+    try {
+        Set-Content -LiteralPath $rcDesktop -Value '{broken' -NoNewline
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:runtimeconfig:Fixture.Desktop' 'Prereq 変異: runtimeconfig 破損'
+    }
+    finally { Set-Content -LiteralPath $rcDesktop -Value $origRcDesktop -NoNewline }
+
+    # entryPoint が ARM64（win-x64 前提に反する）
+    try {
+        New-SyntheticPeFile $desktopExe 0xAA64
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:x64:Fixture.Desktop' 'Prereq 変異: entryPoint ARM64'
+    }
+    finally { New-SyntheticPeFile $desktopExe 0x8664 }
+
+    # 自己完結ランタイムの混入（framework-dependent 宣言と矛盾）
+    Set-Content -LiteralPath (Join-Path $mergePub 'coreclr.dll') -Value 'x' -NoNewline
+    try {
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:framework-dependent' 'Prereq 変異: 自己完結ランタイム混入'
+    }
+    finally { Remove-Item -LiteralPath (Join-Path $mergePub 'coreclr.dll') -Force }
+
+    # manifest 側 target が .NET 9（成果物の 10.0 宣言と不一致 → 検出）
+    $m9 = New-FixtureManifest
+    $m9.target.runtime = '.NET 9'
+    $f = @(Test-ReleasePrerequisites -Manifest $m9 -OutputDir $mergePub)
+    Assert-HasErrorFinding $f 'prereq:runtime:Fixture.Service' 'Prereq 変異: manifest target .NET 9 vs 成果物 10.0'
+
+    # deployment = self-contained → warning（マーカー検査スキップ・error にしない）
+    $msc = New-FixtureManifest
+    $msc.target.deployment = 'self-contained'
+    $f = @(Test-ReleasePrerequisites -Manifest $msc -OutputDir $mergePub)
+    Assert-True (@($f | Where-Object { $_.Level -eq 'warning' -and $_.Check -eq 'prereq:deployment' }).Count -gt 0) 'Prereq 変異: deployment self-contained → warning'
+    Assert-NoErrorFindings $f 'Prereq 変異: deployment self-contained → error なし（マーカー検査スキップ）'
+
+    # 意図しない他アーキテクチャのライブラリ混入（ARM64 dll）
+    $strayDll = Join-Path $mergePub 'Stray.Lib.dll'
+    New-SyntheticPeFile $strayDll 0xAA64
+    try {
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:architecture' 'Prereq 変異: ARM64 ライブラリ混入'
+    }
+    finally { Remove-Item -LiteralPath $strayDll -Force }
+
+    # 出力ディレクトリ不在 → error（検査対象なし）
+    $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir (Join-Path $script:FixtureRoot 'no-pub'))
+    Assert-HasErrorFinding $f 'prereq:output' 'Prereq 変異: 出力ディレクトリ不在'
 
     # -----------------------------------------------------------------------
     # 実リポジトリのマニフェスト against 実リポジトリ（統合スモーク）
