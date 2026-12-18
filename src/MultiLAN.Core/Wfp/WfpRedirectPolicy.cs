@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+
 namespace MultiLAN.Core.Wfp;
 
 public enum WfpAddressFamily { IPv4, IPv6 }
@@ -18,6 +21,7 @@ public enum WfpBypassReason
     LanDestination,
     VpnOrTailscale,
     IPv6Disabled,
+    RedirectAddressFamilyMismatch,
 }
 
 /// <summary>Metadata captured at ALE_AUTH_CONNECT/ALE_BIND time by the future callout.</summary>
@@ -72,6 +76,7 @@ public sealed class WfpRedirectPolicy
     {
         ArgumentNullException.ThrowIfNull(options);
         if (string.IsNullOrWhiteSpace(options.RedirectAddress)) throw new ArgumentException("Redirect address is required.", nameof(options));
+        if (!IPAddress.TryParse(options.RedirectAddress, out _)) throw new ArgumentException("Redirect address must be a valid IP address.", nameof(options));
         if (options.RedirectPort is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "Redirect port must be 1024..65535.");
         if (options.TargetProcessPaths is null) throw new ArgumentException("Target process paths are required.", nameof(options));
         _options = options;
@@ -92,6 +97,18 @@ public sealed class WfpRedirectPolicy
         reason ??= flow.IsLanDestination ? WfpBypassReason.LanDestination : null;
         reason ??= flow.IsVpnOrTailscale ? WfpBypassReason.VpnOrTailscale : null;
         reason ??= flow.AddressFamily == WfpAddressFamily.IPv6 && !_options.EnableIpv6 ? WfpBypassReason.IPv6Disabled : null;
+        reason ??= IsRedirectAddressFamilyMismatch(flow.AddressFamily) ? WfpBypassReason.RedirectAddressFamilyMismatch : null;
         return reason is { } bypass ? original with { BypassReason = bypass } : original with { Action = WfpRedirectAction.Redirect, RedirectAddress = _options.RedirectAddress, RedirectPort = _options.RedirectPort };
+    }
+
+    private bool IsRedirectAddressFamilyMismatch(WfpAddressFamily flowFamily)
+    {
+        var redirectFamily = IPAddress.Parse(_options.RedirectAddress).AddressFamily;
+        return (flowFamily, redirectFamily) switch
+        {
+            (WfpAddressFamily.IPv4, AddressFamily.InterNetwork) => false,
+            (WfpAddressFamily.IPv6, AddressFamily.InterNetworkV6) => false,
+            _ => true,
+        };
     }
 }
