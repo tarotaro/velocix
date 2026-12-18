@@ -254,16 +254,36 @@ public class EngineTests : IDisposable
         // NIC-A hangs until the caller cancels; NIC-B establishes immediately. When the
         // batch is cancelled, the connection established before the cancellation must be
         // closed by the engine instead of being leaked (review follow-up).
+        //
+        // Cancellation is triggered by a signal — once NIC-B's real connect has
+        // established — not by a wall-clock timer (VELO-39): on a heavily loaded CI
+        // runner the calling thread can stall long enough for a fixed-delay CTS to fire
+        // before OpenManyAsync even creates its worker tasks. Task.Run only checks the
+        // token when the task is created, so both tasks would be born cancelled, no
+        // connect would ever be attempted or recorded, and the cleanup contract would go
+        // untested (the observed CI failure: TotalConnections 0 instead of 2). The
+        // signal-based trigger removes that race; every contract assertion is unchanged.
+        using var established = new SemaphoreSlim(0, 1);
         var connector = new ScriptedConnector
         {
             Script = (binding, _, ct) => binding.NicName == "NIC-A" ? ScriptedConnector.HangAsync(ct) : null,
+            OnRealConnectEstablished = _ => established.Release(),
         };
         await using var engine = new ConnectionEngine(new[] { A, B },
             new EngineOptions { Strategy = LoadBalancingStrategy.RoundRobin }, connector);
 
-        using var cts = new CancellationTokenSource(300);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            async () => { await engine.OpenManyAsync(2, _remote, cts.Token); });
+        using var cts = new CancellationTokenSource();
+        // OpenManyAsync creates both worker tasks (with a live token) before its first
+        // await, so by the time this returns neither task can be born cancelled.
+        Task<IReadOnlyList<EngineConnection>> batch = engine.OpenManyAsync(2, _remote, cts.Token);
+
+        // Wait generously for the NIC-B connect (loopback: milliseconds). A timeout means
+        // the environment is broken, not that the contract failed; cancel either way so
+        // the batch unwinds cleanly.
+        bool establishedInTime = await established.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => batch);
+        Assert.True(establishedInTime, "NIC-B did not establish within 30s — cannot test mid-batch cancellation.");
 
         EngineStatistics stats = engine.Snapshot();
         Assert.Equal(2, stats.TotalConnections);
@@ -271,6 +291,34 @@ public class EngineTests : IDisposable
         Assert.Equal(1, stats.Closed);      // cleanup closed it gracefully
         Assert.Equal(1, stats.Cancelled);   // the hung attempt was cancelled by the caller
         Assert.Equal(0, stats.Pending);
+    }
+
+    [Fact]
+    public async Task OpenMany_PreCancelledToken_AttemptsNothingAndRecordsNoConnections()
+    {
+        // VELO-39 regression pin: when the caller's token is already cancelled at batch
+        // start, every worker task is born cancelled (Task.Run checks the token only when
+        // the task is created) — no connect is attempted and no connection is recorded.
+        // This is the exact state the timer-driven cancellation test used to land in on
+        // loaded CI runners (TotalConnections 0 instead of 2). The contract for this path
+        // is: throw OperationCanceledException, touch nothing, leak nothing.
+        var connector = new ScriptedConnector();
+        await using var engine = new ConnectionEngine(new[] { A, B },
+            new EngineOptions { Strategy = LoadBalancingStrategy.RoundRobin }, connector);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => { await engine.OpenManyAsync(2, _remote, cts.Token); });
+
+        Assert.Empty(connector.Calls); // no connect was ever attempted
+        EngineStatistics stats = engine.Snapshot();
+        Assert.Equal(0, stats.TotalConnections);
+        Assert.Equal(0, stats.Pending);
+        Assert.Equal(0, stats.Established);
+        Assert.Equal(0, stats.Closed);
+        Assert.Equal(0, stats.Cancelled);
     }
 
     [Fact]
@@ -345,6 +393,14 @@ internal sealed class ScriptedConnector : INicBoundConnector
     /// </summary>
     public Func<NicBinding, int, CancellationToken, Task<NicBoundConnection>?>? Script { get; set; }
 
+    /// <summary>
+    /// Invoked (on the connecting thread) after a non-scripted connect — the real
+    /// loopback fallback — succeeds, with the binding it connected on. Lets tests
+    /// synchronise on a genuinely established connection instead of racing a
+    /// wall-clock cancellation window (VELO-39).
+    /// </summary>
+    public Action<NicBinding>? OnRealConnectEstablished { get; set; }
+
     public async Task<NicBoundConnection> ConnectAsync(
         NicBinding binding, IPEndPoint remote, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -356,7 +412,10 @@ internal sealed class ScriptedConnector : INicBoundConnector
             Task<NicBoundConnection>? scripted = Script(binding, attempt, cancellationToken);
             if (scripted is not null) return await scripted.ConfigureAwait(false);
         }
-        return await _fallback.ConnectAsync(binding, remote, timeout, cancellationToken).ConfigureAwait(false);
+        NicBoundConnection established =
+            await _fallback.ConnectAsync(binding, remote, timeout, cancellationToken).ConfigureAwait(false);
+        OnRealConnectEstablished?.Invoke(binding);
+        return established;
     }
 
     public IReadOnlyList<(string NicName, int Attempt)> Calls
