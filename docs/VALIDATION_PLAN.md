@@ -29,7 +29,7 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 - ルーター: TP-Link Archer BE900 相当（同一ルーター接続）。
 - **測定先: LAN 内 10GbE サーバー（必須・許可済み）。** 第三者 Speedtest 等への自動大量通信は行わない（Ookla は公式アプリ/ブラウザで実機テスト）。
 - Tailscale: Up。TAP-Windows / Wi-Fi: Disconnected（現状）。
-- iperf3 サーバー: LAN 内サーバーで `iperf3 -s`（Single/Aggregate/MultiConn の送信側）＋ MultiConn 用には `verify-bandwidth.ps1 -Sink` を並行起動。
+- iperf3 サーバー: LAN 内サーバーで **NIC 数ぶん** `iperf3 -s -p 5201` / `iperf3 -s -p 5202`（…）を起動（Single は `-ServerPort`、Aggregate は NIC i が `-ServerPort + i` に接続する。標準 iperf3 サーバーは同時に 1 テストしか受け付けず、同一ポート共有では 2 本目が失敗する — VELO-27 で実機確認）＋ MultiConn 用には `verify-bandwidth.ps1 -Sink` を別ポートで並行起動。`multilan sink` は iperf3 と非互換（iperf3 クライアントは応答待ちになる。スクリプトは `DurationSec + 60` 秒で打ち切る）。
 
 ## 3. 測定方法
 
@@ -105,8 +105,9 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 
 ```powershell
 # 0. 事前準備（LAN 内サーバー側・別マシン）:
-#    iperf3 サーバー:  iperf3 -s
-#    MultiConn 用シンク: .\verify-bandwidth.ps1 -Sink -ListenPort 5201
+#    iperf3 サーバー（NIC 数ぶん・Aggregate は NIC ごとに別ポート）:
+#        iperf3 -s -p 5201   と   iperf3 -s -p 5202
+#    MultiConn 用シンク（iperf3 と別ポート）: .\verify-bandwidth.ps1 -Sink -ListenPort 5301
 
 # 1. NIC と候補の確認（トラフィックなし・安全・初回は必須）
 .\verify-bandwidth.ps1 -ServerIp <10GbEserver> -ListOnly
