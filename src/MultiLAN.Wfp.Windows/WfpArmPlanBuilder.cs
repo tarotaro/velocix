@@ -47,7 +47,12 @@ public static class WfpArmPlanBuilder
             return WfpArmPlanResult.Fail(
                 $"contract-version-mismatch:service={WfpDriverContract.Version},caller={context.ContractVersion}");
 
-        WfpRedirectOptions options = context.RedirectOptions;
+        // `required` only guards the object initializer, not runtime input (deserialization, IPC), so a
+        // missing options object must be rejected with a machine-readable reason like any other malformed
+        // request — never a NullReferenceException.
+        WfpRedirectOptions? options = context.RedirectOptions;
+        if (options is null)
+            return WfpArmPlanResult.Fail("redirect-options-missing");
 
         if (string.IsNullOrWhiteSpace(options.RedirectAddress) ||
             !IPAddress.TryParse(options.RedirectAddress, out IPAddress? redirectIp))

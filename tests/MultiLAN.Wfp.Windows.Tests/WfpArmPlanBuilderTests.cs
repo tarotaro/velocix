@@ -90,6 +90,21 @@ public sealed class WfpArmPlanBuilderTests
         Assert.Null(result.Plan);
     }
 
+    [Fact]
+    public void Build_rejects_missing_redirect_options()
+    {
+        // `required` does not protect runtime input (deserialization/IPC can still deliver null): a
+        // missing options object must be rejected with a machine-readable reason, never a
+        // NullReferenceException, so the static-check API contract holds on its own.
+        var context = new WfpEngineStartContext { RedirectOptions = null! };
+
+        WfpArmPlanResult result = WfpArmPlanBuilder.Build(context);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("redirect-options-missing", result.FailureReason);
+        Assert.Null(result.Plan);
+    }
+
     [Theory]
     [InlineData("not-an-ip")]
     [InlineData("")]

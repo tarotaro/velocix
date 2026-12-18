@@ -41,6 +41,21 @@ public sealed class WindowsWfpRedirectEngineTests
     }
 
     [Fact]
+    public void Start_fails_open_on_missing_redirect_options_without_probing()
+    {
+        // Runtime input (deserialization/IPC) can bypass `required`: Start must reject the request with a
+        // machine-readable reason and never throw, leaving the session fail-open.
+        var engine = new WindowsWfpRedirectEngine(FakeWfpEnvironment.Installable);
+
+        WfpEngineStartResult result = engine.Start(new WfpEngineStartContext { RedirectOptions = null! });
+
+        Assert.False(result.Armed);
+        Assert.Equal("redirect-options-missing", result.FailureReason);
+        Assert.Null(engine.LastPlan);
+        Assert.Null(engine.LastInstallability);
+    }
+
+    [Fact]
     public void Start_fails_open_when_callout_not_installed_but_records_the_valid_plan()
     {
         var env = new FakeWfpEnvironment { IsWindows = true, IsElevated = true, IsCalloutRegistered = false };

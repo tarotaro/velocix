@@ -74,9 +74,10 @@ is *installability and static contract checking only* — not a working callout.
   `WfpEngineStartContext` into a validated plan: provider/sublayer specs, the single active-family callout,
   and one filter per configured target process (`FWPM_CONDITION_ALE_APP_ID` equal to the image path). It
   rejects every malformed or contradictory request with a short machine-readable reason instead of arming:
-  contract-version mismatch, invalid redirect address, out-of-range port, no/blank/over-length target
-  paths, and an IPv6 redirect endpoint without IPv6 explicitly enabled. Only the redirect endpoint's own
-  address family is armed — an IPv4 redirect arms only V4 and IPv6 flows bypass (default IPv6 bypass),
+  contract-version mismatch, missing redirect options, invalid redirect address, out-of-range port,
+  no/blank/over-length target paths, and an IPv6 redirect endpoint without IPv6 explicitly enabled. Only
+  the redirect endpoint's own address family is armed — an IPv4 redirect arms only V4 and IPv6 flows
+  bypass (default IPv6 bypass),
   exactly matching `WfpRedirectPolicy`. The fine-grained loopback/proxy/DNS/DHCP/ARP/ND/LAN/VPN·Tailscale
   exclusions remain the callout's classify-time responsibility (the policy), not separate filters. It is
   pure and platform-neutral, unit-tested on macOS/Linux and Windows CI.
