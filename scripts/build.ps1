@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    VELOCIX — ローカルと CI の共通ビルド/テスト入口 (Phase 1 スキャフォールド / VELO-4)
+    VELOCIX — ローカルと CI の共通ビルド/テスト入口 (VELO-4 で導入)
 
 .DESCRIPTION
     GitHub Actions CI (.github/workflows/windows-ci.yml) とローカル環境で
@@ -8,8 +8,9 @@
 
       1. PowerShell 構文チェック: scripts/*.ps1 の静的パース (実行しない)。
       2. プロジェクト検出: .sln / .slnx を優先、無ければ .csproj / .fsproj にフォールバック。
-         固定パスは仮定しない (リポジトリは現時点でビルド対象プロジェクトを持たず、
-         Phase 1 ソリューションは VELO-2 で導入されるため)。
+         固定パスは仮定しない (壊れた固定パスを作らない検出方式の設計をそのまま維持 —
+         VELO-4 の指示)。リポジトリには現在 MultiLAN.sln (ソース 5 + テスト 4 =
+         9 プロジェクト・.NET 10) があり、自動検出されてビルド/テスト対象になる。
       3. dotnet CLI による restore / build / test (-SkipTests 省略時)。
 
     検出と実行のルール:
@@ -252,8 +253,8 @@ else {
     }
 
     Write-Host '.sln / .slnx / .csproj / .fsproj / .vcxproj いずれも検出されませんでした — ビルド対象なし (no-op)。'
-    Write-Host 'リポジトリは現時点でビルド対象プロジェクトを持ちません (Phase 1 ソリューションは VELO-2 で導入予定)。'
-    Write-Host 'ソリューションがマージされると、本スクリプトと CI は自動的にビルド/テストを開始します。'
+    Write-Host '注: リポジトリには現在 MultiLAN.sln (ソース 5 + テスト 4 プロジェクト) があります — 未検出の場合は実行ルート / リポジトリの状態を確認してください。'
+    Write-Host '検出は動的方式 (固定パスなし) なので、ソリューションが追加されれば本スクリプトと CI は自動的にビルド/テストを開始します。'
     Write-Host ''
     Write-Host 'RESULT: NO_PROJECTS (成功扱い。実機帯域検証は対象外 — docs/BUILD_GUIDE.md セクション 3)'
     exit 0

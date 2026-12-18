@@ -1,21 +1,27 @@
 # VELOCIX Windows CI (VELO-4)
 #
 # 役割と境界（詳細は docs/BUILD_GUIDE.md）:
-#   - windows-latest runner で .NET プロジェクトの restore / build / test を
-#     scripts/build.ps1 経由で実行する（ローカルと CI の共通入口）。
-#     PowerShell 構文チェック（scripts/*.ps1 の静的パース）も build.ps1 内で実行。
+#   - リポジトリにはビルド対象のソリューションが存在する: MultiLAN.sln
+#     （ソース 5 + テスト 4 = 9 プロジェクト・.NET 10、VELO-2 で導入・マージ済み）。
+#   - build-test ジョブ: windows-latest runner で .NET プロジェクトの
+#     restore / build / test を scripts/build.ps1 経由で実行する（ローカルと CI の
+#     共通入口）。PowerShell 構文チェック（scripts/*.ps1 の静的パース）も build.ps1
+#     内で実行。build.ps1 は壊れた固定パスを作らない検出方式の設計をそのまま維持
+#     しており（VELO-4 の指示）、現在は MultiLAN.sln を自動検出してビルド/テストする。
 #   - VELO-9: リリースマニフェストの検証（installer/release-manifest.json ↔
 #     リポジトリ実物・publish 成果物）も実行する。読み取り専用の静的検査であり、
-#     実 MSI のビルド/インストール・サービス登録・署名は成功条件に含めない
-#     （docs/RELEASE_AND_INSTALL.md セクション 8 の将来ゲート G1–G4）。
+#     実 MSI のインストール・サービス登録・署名は成功条件に含めない
+#     （実機検証はゲート G2、署名は G1 — docs/RELEASE_AND_INSTALL.md セクション 8）。
+#   - VELO-22: package-msi ジョブ（build-test と独立）がマージ publish → WiX v5 の
+#     MSI ビルド（installer/wix/）→ ビルド済み MSI の静的検査（レイアウト/サービス
+#     登録表 vs manifest）を行う。CI がビルドする MSI は未署名で、インストールも
+#     サービス登録も署名もしない。
 #   - 成功条件に含めないもの:
 #       * 実機帯域検証（scripts/verify-bandwidth.ps1 — 物理 NIC・LAN 内許可済み
 #         iperf3 サーバー・M1 ゲートの 10GbE サーバー構成が必要。手動実行）。
 #       * ドライバー導入、ネットワーク設定変更、管理者権限を要する操作。
-#   - リポジトリは現時点でビルド対象プロジェクトを持たない（Phase 1 ソリューションは
-#     VELO-2 で導入予定）。build.ps1 は検出方式で動作し、プロジェクト無しの
-#     no-op（成功）になる。ソリューションがマージされると自動的に
-#     ビルド/テスト対象になる（壊れた固定パスを作らないため）。
+#       * 実 MSI のインストール / サービス登録 / コード署名（ゲート G1/G2 —
+#         CI はビルドと静的検査のみ）。
 
 name: Windows CI
 
@@ -41,7 +47,8 @@ jobs:
         uses: actions/checkout@v7
 
       # SDK 方針（docs/BUILD_GUIDE.md セクション 4）:
-      #   - Phase 1 の対象ランタイムは未確定（VELO-2 のプロジェクト導入で確定）。
+      #   - プロジェクトの対象ランタイムは .NET 10（MultiLAN.sln — ソース 5 + テスト 4、
+      #     ADR 0001。TFM は net10.0、MultiLAN.Desktop のみ net10.0-windows）。
       #     ここでは .NET 10（現行 LTS、docs/VALIDATION_PLAN.md セクション 5 参照）を
       #     インストールする。
       #   - dotnet CLI が実際に使う SDK は global.json（導入された場合）が決定する。
