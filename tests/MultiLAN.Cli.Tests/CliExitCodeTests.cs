@@ -112,6 +112,30 @@ public class CliExitCodeTests
     }
 
     [Fact]
+    public void Benchmark_UnknownDirection_Exits2WithDistinctError()
+    {
+        // VELO-35: an invalid --direction is rejected up front (before any traffic), so
+        // no sink/source/host is required.
+        (int exitCode, _, string stderr) = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1", "--direction", "sideways");
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("Unknown --direction", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Help_DocumentsDownloadDirectionAndSource()
+    {
+        // VELO-35: the download-direction acceptance path and its 'source' peer must be
+        // discoverable from --help (acceptance scripts scan help output for capabilities).
+        (int exitCode, string stdout, string _) = RunCli("--help");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("--direction up|down", stdout, StringComparison.Ordinal);
+        Assert.Contains("multilan source", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Transfer_LegacyNicNoMatch_StillExits2()
     {
         // Regression: the legacy --nic path keeps its existing behaviour — a substring

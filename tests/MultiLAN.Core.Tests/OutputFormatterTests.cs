@@ -69,6 +69,67 @@ public class OutputFormatterTests
         Assert.Contains("pktmon", doc.RootElement.GetProperty("MeasurementBasis").GetString());
     }
 
+    [Fact]
+    public void BenchmarkJson_Download_ReportsDirectionAndReceivedBytes()
+    {
+        var result = new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            DurationSeconds = 10,
+            Host = "192.168.1.50",
+            Port = 5201,
+            Strategy = "RoundRobin",
+            Direction = BenchmarkDirection.Download,
+            PerNic = new[]
+            {
+                new NicBenchmarkResult { NicName = "A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                    ConnectionsEstablished = 2, BytesReceived = 4_000_000, Direction = BenchmarkDirection.Download, Seconds = 10 },
+            },
+        };
+        string json = OutputFormatter.BenchmarkToJson(result);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("Download", doc.RootElement.GetProperty("Direction").GetString());
+        var totals = doc.RootElement.GetProperty("Totals");
+        Assert.Equal(4_000_000, totals.GetProperty("TotalBytesReceived").GetInt64());
+        Assert.Equal(4_000_000, totals.GetProperty("TotalTransferredBytes").GetInt64());
+        Assert.Equal(0, totals.GetProperty("TotalBytesSent").GetInt64());
+        Assert.Contains("read", doc.RootElement.GetProperty("MeasurementBasis").GetString());
+
+        var nic = doc.RootElement.GetProperty("PerNic")[0];
+        Assert.Equal(4_000_000, nic.GetProperty("BytesReceived").GetInt64());
+        Assert.Equal("Download", nic.GetProperty("Direction").GetString());
+        // MbitsPerSecond is measured from the download bytes in download direction.
+        Assert.True(nic.GetProperty("MbitsPerSecond").GetDouble() > 0);
+    }
+
+    [Fact]
+    public void BenchmarkCsv_HasBackwardCompatibleHeaderPlusDownloadColumns()
+    {
+        var result = new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            DurationSeconds = 10,
+            Host = "192.168.1.50",
+            Port = 5201,
+            Strategy = "RoundRobin",
+            Direction = BenchmarkDirection.Download,
+            PerNic = new[]
+            {
+                new NicBenchmarkResult { NicName = "A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                    ConnectionsEstablished = 2, BytesReceived = 4_000_000, Direction = BenchmarkDirection.Download, Seconds = 10 },
+            },
+        };
+        string csv = OutputFormatter.BenchmarkToCsv(result);
+        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        // Historical columns remain the leading prefix of the header (contract preserved).
+        Assert.StartsWith("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds", lines[0]);
+        Assert.EndsWith("BytesReceived,Direction", lines[0]);
+        Assert.Contains("4000000", lines[1]);
+        Assert.Contains("Download", lines[1]);
+        Assert.Contains("TOTAL", lines[2]);
+        Assert.Contains("Download", lines[2]);
+    }
+
     private static EngineStatistics SampleEngineStatistics() => new()
     {
         GeneratedAtUtc = DateTimeOffset.UtcNow,

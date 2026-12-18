@@ -32,6 +32,7 @@ internal static class Program
                 "relay" => await CmdRelay(opts).ConfigureAwait(false),
                 "proxy" => await CmdProxy(opts).ConfigureAwait(false),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
+                "source" => await CmdSource(opts).ConfigureAwait(false),
                 "-h" or "--help" or "help" => PrintUsageAnd(0),
                 _ => Fail($"Unknown command '{args[0]}'."),
             };
@@ -95,6 +96,16 @@ internal static class Program
 
         if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
 
+        BenchmarkDirection direction;
+        try
+        {
+            direction = ParseDirection(o.Value("direction"));
+        }
+        catch (ArgumentException ex)
+        {
+            return Fail(ex.Message);
+        }
+
         var options = new BenchmarkOptions
         {
             Host = host,
@@ -103,10 +114,12 @@ internal static class Program
             DurationSeconds = o.Int("duration", 10),
             Strategy = strategy,
             BufferSizeBytes = o.Int("buffer", 64 * 1024),
+            Direction = direction,
         };
 
-        Console.Error.WriteLine($"Benchmarking {bindings.Count} NIC(s) -> {host}:{port}, " +
-                                $"{options.ConnectionCount} conns, {options.DurationSeconds}s, {options.Strategy}...");
+        string peer = direction == BenchmarkDirection.Download ? "source" : "sink";
+        Console.Error.WriteLine($"Benchmarking {bindings.Count} NIC(s) {(direction == BenchmarkDirection.Download ? "<-" : "->")} {host}:{port} ({peer}), " +
+                                $"{options.ConnectionCount} conns, {options.DurationSeconds}s, {options.Strategy}, {direction}...");
 
         var result = await new MultiNicBenchmark().RunAsync(bindings, options).ConfigureAwait(false);
 
@@ -599,6 +612,29 @@ internal static class Program
         return 0;
     }
 
+    private static async Task<int> CmdSource(ArgMap o)
+    {
+        int port = o.Int("port", 5201);
+        var address = o.Value("bind") is { } b ? IPAddress.Parse(b) : IPAddress.Any;
+        int chunk = o.Int("buffer", 64 * 1024);
+        if (chunk <= 0) return Fail("--buffer must be > 0.");
+        await using var source = new TcpSource(address, port, chunk);
+        source.Start();
+        Console.Error.WriteLine($"TCP source streaming on {address}:{source.Port} (download peer for 'benchmark --direction down'). Press Ctrl+C to stop.");
+        var tcs = new TaskCompletionSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };
+        await tcs.Task.ConfigureAwait(false);
+        Console.Error.WriteLine($"Sent {source.BytesSent} bytes total.");
+        return 0;
+    }
+
+    private static BenchmarkDirection ParseDirection(string? s) => s?.ToLowerInvariant() switch
+    {
+        null or "up" or "upload" or "send" or "tx" => BenchmarkDirection.Upload,
+        "down" or "download" or "recv" or "receive" or "rx" => BenchmarkDirection.Download,
+        _ => throw new ArgumentException($"Unknown --direction '{s}' (use up|down)."),
+    };
+
     private static LoadBalancingStrategy ParseStrategy(string? s) => s?.ToLowerInvariant() switch
     {
         null or "roundrobin" or "rr" => LoadBalancingStrategy.RoundRobin,
@@ -624,18 +660,19 @@ internal static class Program
 
     private static void PrintBenchmarkTable(BenchmarkResult r)
     {
-        Console.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  duration={r.DurationSeconds:F2}s");
+        Console.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
         Console.WriteLine($"Basis: {r.MeasurementBasis}");
-        Console.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {"MB",10} {"Mbps",10}");
+        string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
+        Console.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
         foreach (var n in r.PerNic)
         {
             Console.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
-                              $"{n.BytesSent / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}");
+                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}");
             foreach (var e in n.Errors.Take(2)) Console.WriteLine($"    ! {e}");
         }
         Console.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
-                          $"{r.TotalBytesSent / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
+                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
     }
 
     private static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors)
@@ -678,12 +715,17 @@ Usage:
       List detected adapters. Default shows only physical candidates.
 
   multilan benchmark --host <ip|name> [--port N] [--connections N] [--duration S]
+                     [--direction up|down]
                      [--strategy rr|weighted|leastconn] [--nic <substr>]
                      [--nic-exact <name|id|ifIndex>]
                      [--buffer BYTES] [--include-wireless] [--json|--csv]
       Open N TCP connections distributed across candidate NICs and measure
-      per-NIC application-level throughput. Requires a reachable TCP sink
-      (see 'sink' below, or an iperf3 server).
+      per-NIC application-level throughput. --direction up (default) streams to
+      the remote and counts bytes sent (requires a draining TCP sink: 'sink'
+      below, or an iperf3 server). --direction down reads bytes streamed by the
+      remote and counts bytes received (requires a 'source' peer below, or an
+      iperf3 reverse-mode server, iperf3 -R). Use --duration or a large enough
+      transfer so connect/ramp overhead does not dominate the reported rate.
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]
@@ -734,7 +776,12 @@ Usage:
       connection (host, port, route, NIC, bytes; never payload). Ctrl+C to stop.
 
   multilan sink [--port N] [--bind <ip>]
-      Run a local TCP sink that drains received bytes (for loopback/LAN tests).
+      Run a local TCP sink that drains received bytes (upload-direction peer for
+      'benchmark'/'transfer' loopback/LAN tests).
+
+  multilan source [--port N] [--bind <ip>] [--buffer BYTES]
+      Run a local TCP source that streams bytes to each client until it
+      disconnects (download-direction peer for 'benchmark --direction down').
 
 Notes:
   * NIC selection (transfer / benchmark):
