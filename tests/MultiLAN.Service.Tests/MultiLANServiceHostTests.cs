@@ -163,7 +163,7 @@ public class MultiLANServiceHostTests
         await host.StartAsync();
 
         await using var client = CreateClient(pipeName);
-        await client.ConnectAsync();
+        await ConnectUntilInventoryLoadedAsync(client);
         int before = client.ServiceNicList!.Count;
 
         source.FailNextGetAdapters = true;
@@ -175,6 +175,29 @@ public class MultiLANServiceHostTests
         Assert.Equal(before, client.ServiceNicList!.Count);
 
         await host.StopAsync();
+    }
+
+    /// <summary>
+    /// Connects the client, retrying while the service-side NIC inventory has not loaded.
+    /// ConnectAsync never throws for service-side problems — it maps them onto availability
+    /// snapshots — so a transient pipe timeout under CI load would otherwise leave
+    /// ServiceNicList null and crash the caller with an NRE that masks the real cause
+    /// (main CI run 50338952343, VELO-39). Retrying is what the GUI's polling loop does to
+    /// ride out a momentarily unreachable service; if the inventory never loads, the test
+    /// fails with the snapshot's detail instead of an NRE.
+    /// </summary>
+    private static async Task ConnectUntilInventoryLoadedAsync(IpcServiceConnection client)
+    {
+        const int maxAttempts = 3;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            await client.ConnectAsync();
+            if (client.ServiceNicList is not null) return;
+            if (attempt < maxAttempts) await Task.Delay(TimeSpan.FromMilliseconds(250));
+        }
+        Assert.True(client.ServiceNicList is not null,
+            $"Service never loaded its NIC inventory after {maxAttempts} connect attempts " +
+            $"(availability: {client.Current.Availability}, detail: {client.Current.Detail}).");
     }
 
     [Fact]
