@@ -64,10 +64,14 @@ Windows 実機でのみ検証可能で**未検証**（手順は `docs/BUILD_GUID
   `build-test` ジョブが `MultiLAN.sln` を自動検出して restore / build / test を実行する。加えて受入/観測/
   リリースマニフェストスクリプトのロジックテスト（`scripts/tests/`・合成データ）と
   リリースマニフェストの静的検証（publish 構成検査を含む）を実行する。
-  `package-msi` ジョブ（VELO-22）はマージ publish → WiX v5 で MSI ビルド → ビルド済み MSI の
-  静的検査（`scripts/inspect-msi.ps1`・レイアウト/サービス登録表 vs manifest）→ 未署名 MSI 成果物の
-  アップロードまでを行う。**CI がビルドする MSI は未署名でインストールしない**（実機インストール/
-  サービス登録検証はゲート G2）。
+  `package-msi` ジョブ（VELO-22 / VELO-41）はマージ publish → リリース前提の静的検査
+  （`scripts/verify-release-prerequisites.ps1`・.NET 10 ランタイム宣言 / Windows x64 /
+  framework-dependent を PASS/FAIL で検査）→ WiX v5 で MSI ビルド → ビルド済み MSI の
+  静的検査（`scripts/inspect-msi.ps1`・レイアウト/サービス登録表 vs manifest）→ 未署名 MSI 成果物 +
+  publish ペイロード（`velocix-publish-payload`）のアップロードまでを行う。
+  **CI がビルドする MSI は未署名でインストールしない**（実機インストール/
+  サービス登録検証はゲート G2）。前提検査は成果物の「前提宣言」の静的検査であり、
+  ターゲットマシンへのランタイムインストール済み・インストール成功の証明ではない。
 - 実機帯域検証（`scripts/verify-bandwidth.ps1`）は CI の成功条件に含めない（Windows 11 実機 +
   LAN 内許可済み iperf3 サーバーが必要）。検証方針は `docs/VALIDATION_PLAN.md`。
 
@@ -191,15 +195,20 @@ GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間�
   セクション 11、`scripts/observe-longrun.ps1`）。Windows 実機ゲート B1〜B8
   （長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は
   **すべて未実施**。
-- リリース/インストーラー: 設計（VELO-9）+ **MSI パッケージングをコード + CI レベルで実装
-  （VELO-22・ゲート G4 の一部）**。WiX v5 MSI 定義（`installer/wix/` —
-  `ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、
-  マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的検査
+- リリース/インストーラー: 設計（VELO-9）+ **MSI パッケージング + リリース publish パイプラインを
+  コード + CI レベルで実装（VELO-22 / VELO-41・ゲート G4 の一部）**。WiX v5 MSI 定義
+  （`installer/wix/` — `ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、
+  Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的検査
   （`scripts/inspect-msi.ps1`・CI `package-msi` ジョブ）、バージョン同期検証
-  （`Directory.Build.props` ↔ manifest ↔ `.wixproj`）。設計/配布 SSOT は
+  （`Directory.Build.props` ↔ manifest ↔ `.wixproj`）。VELO-41 で再現可能な共通入口
+  `scripts/build-release.ps1`（バージョン入力整合 → マージ publish → 前提検査 →
+  [Windows] MSI ビルド + 検査）、成果物の .NET ランタイム / Windows x64 前提を PASS/FAIL で
+  検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ +
+  publish ペイロード成果物（`velocix-publish-payload`）を追加。設計/配布 SSOT は
   `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json`。
-  **CI がビルドする MSI は未署名で、CI はインストールしない — 実機インストール成功ではない。**
-  未着手: コード署名（G1）、実機インストール/サービス登録検証（G2）、インストーラー UX での
-  ランタイム前提検出、リリース publish パイプライン（G4 の残）。
+  **CI がビルドする MSI は未署名で、CI はインストールしない — 実機インストール成功ではない。
+  前提検査は静的検査であり、実機のランタイムインストール済み証明ではない。**
+  未着手（G4 の残）: コード署名（G1）、実機インストール/サービス登録検証（G2）、
+  インストーラー UX でのインストール時ランタイム存在検出。
 - WFP ドライバー・透過プロキシ（トラフィック誘導）は未着手
   （ユーザーモードでの帯域合算実証を優先する方針のため）。
