@@ -66,13 +66,20 @@ public sealed class WfpRedirectCoordinator
     }
 
     /// <summary>
-    /// Applies the driver's response for a handled flow. The redirect only stands when the response
-    /// <b>correlates to the request this flow issued</b> (its <see cref="WfpRedirectResponse.FlowId"/>
-    /// equals the id handed to the driver for <paramref name="key"/>) and is an accepted, non-fail-open,
-    /// version-matched redirect. Anything else — an unknown flow, a mismatched flow id, a rejected or
-    /// fail-open response, or a wrong contract version — drops the retained record and returns
-    /// <c>false</c> so the proxy falls back to ordinary Windows routing. Returns <c>true</c> only when
-    /// the redirect remains in effect.
+    /// Applies the driver's response for a handled flow. Returns <c>true</c> only when the redirect
+    /// remains in effect — i.e. the response <b>correlates to the request this flow issued</b> (its
+    /// <see cref="WfpRedirectResponse.FlowId"/> equals the id handed to the driver for
+    /// <paramref name="key"/>) and is accepted, non-fail-open, and version-matched.
+    /// <para>
+    /// Otherwise it returns <c>false</c>, but the retained record is handled by correlation:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>A response whose flow id MATCHES this flow but is rejected, fail-open, or version-mismatched
+    /// drops the retained record, so the proxy falls back to ordinary Windows routing.</item>
+    /// <item>A response for an unknown flow, or whose flow id does NOT match, is ignored: the retained
+    /// record is <b>kept</b> so a stale or wrong response for one flow can never cancel another flow's
+    /// live redirect. Such a record is still cleaned up through its own lifecycle (resolve or TTL).</item>
+    /// </list>
     /// </summary>
     public bool ApplyDriverResponse(WfpFlowKey key, WfpRedirectResponse response)
     {

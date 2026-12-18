@@ -207,6 +207,33 @@ public sealed class WfpRedirectSessionTests
     }
 
     [Fact]
+    public void StartIsRejectedFromStopFailedUntilStopSucceeds()
+    {
+        var engine = new FakeEngine { StopThrows = true };
+        var session = new WfpRedirectSession(engine);
+        session.Start(Context);
+
+        Assert.Throws<WfpRedirectStopException>(() => session.Stop());
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+
+        // Re-arming while filters may still be installed is rejected outright (no engine.Start call)…
+        int startsBefore = engine.StartCount;
+        Assert.Throws<InvalidOperationException>(() => session.Start(Context));
+        Assert.Equal(startsBefore, engine.StartCount);
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+        Assert.False(session.IsActive);
+
+        // …and only becomes possible again after Stop() succeeds back to Stopped (re-synchronised).
+        engine.StopThrows = false;
+        session.Stop();
+        Assert.Equal(WfpRedirectSessionState.Stopped, session.State);
+
+        WfpEngineStartResult result = session.Start(Context);
+        Assert.True(result.Armed);
+        Assert.True(session.IsActive);
+    }
+
+    [Fact]
     public void DisposeNeverThrowsButRecordsFailedTeardown()
     {
         var engine = new FakeEngine { StopThrows = true };

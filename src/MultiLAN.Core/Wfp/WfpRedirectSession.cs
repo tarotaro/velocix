@@ -83,11 +83,17 @@ public sealed class WfpRedirectSession : IDisposable
     public bool IsFailOpen => State is WfpRedirectSessionState.Stopped or WfpRedirectSessionState.Faulted;
 
     /// <summary>
-    /// Arms the redirect. Idempotent while already active. On an engine failure the session tears the
-    /// engine down: it ends in <see cref="WfpRedirectSessionState.Faulted"/> (fail open) when teardown
-    /// succeeds, or <see cref="WfpRedirectSessionState.StopFailed"/> when teardown also fails (filters may
-    /// remain). The returned result carries the reason. Never throws for an expected "cannot arm"
-    /// condition.
+    /// Arms the redirect. Idempotent while already active, and retriable from
+    /// <see cref="WfpRedirectSessionState.Stopped"/> or <see cref="WfpRedirectSessionState.Faulted"/>
+    /// (both prove no filters are installed). It is <b>rejected</b> from
+    /// <see cref="WfpRedirectSessionState.StopFailed"/> with <see cref="InvalidOperationException"/>:
+    /// a prior teardown did not complete, so filters may still be installed and re-arming over them
+    /// could stack filters or act on inconsistent engine state. Call <see cref="Stop"/> until it returns
+    /// (back to <see cref="WfpRedirectSessionState.Stopped"/>) to re-synchronise before starting again.
+    /// On an engine failure the session tears the engine down: it ends in
+    /// <see cref="WfpRedirectSessionState.Faulted"/> (fail open) when teardown succeeds, or
+    /// <see cref="WfpRedirectSessionState.StopFailed"/> when teardown also fails (filters may remain). The
+    /// returned result carries the reason. Never throws for an expected "cannot arm" condition.
     /// </summary>
     public WfpEngineStartResult Start(WfpEngineStartContext context)
     {
@@ -96,6 +102,10 @@ public sealed class WfpRedirectSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (State == WfpRedirectSessionState.Active) return WfpEngineStartResult.Success();
+            if (State == WfpRedirectSessionState.StopFailed)
+                throw new InvalidOperationException(
+                    "Cannot re-arm the WFP redirect from StopFailed: a prior teardown did not complete and " +
+                    "filters may still be installed. Call Stop() until it returns (Stopped) before starting again.");
 
             WfpEngineStartResult result;
             try

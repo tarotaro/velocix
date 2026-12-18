@@ -43,7 +43,9 @@ callout, without registering filters or touching real traffic. All of it is pure
   that teardown also succeeds. If teardown itself throws, the session reports `StopFailed` (filters may
   remain, `IsFailOpen` false) rather than falsely claiming ordinary routing: `Stop` throws
   `WfpRedirectStopException` so the caller must retry or escalate, and `Dispose` stays non-throwing but
-  records `StopFailed` and `LastError`.
+  records `StopFailed` and `LastError`. `Start` is retriable from `Stopped`/`Faulted` but is rejected
+  from `StopFailed` with `InvalidOperationException` (re-arming over possibly-live filters is unsafe);
+  the caller must `Stop` back to `Stopped` to re-synchronise first.
 
 The fail-open driver contract (`WfpDriverContract`) now also carries the contract version on the
 response. The coordinator honours a redirect only when the response **correlates to the request this
