@@ -1,6 +1,6 @@
 # ADR 0004: Phase 4 Windows Service ホストとローカル IPC
 
-- 状態: 採択
+- 状態: 採択（§4 の読み取り専用・§8 の INTERACTIVE 権限・§11 の `AccelerationActive` は ADR 0011 / VELO-31 で更新）
 - 日付: 2026-12-17
 - 対応 issue: VELO-7
 

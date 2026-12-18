@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Ipc;
+using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Presentation.Formatting;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Mvvm;
@@ -27,18 +29,33 @@ public class DashboardViewModel : ObservableObject, IDisposable
     private readonly Action<Action> _dispatch;
     private readonly PropertyChangedEventHandler _locHandler;
 
+    private readonly IProxyControlConnection? _proxyControl;
+    private readonly Func<string, string, bool>? _confirm;
+
     private ServiceSnapshot _snapshot;
     private int _candidateNicCount;
+    private bool _isProxyBusy;
+    private string _proxyMessage = string.Empty;
 
     /// <param name="dispatch">
     /// Marshals snapshot-driven updates onto the UI thread. Defaults to running inline (the
     /// right behaviour for tests); the WPF shell passes <c>Dispatcher.Invoke</c>.
     /// </param>
+    /// <param name="proxyControl">
+    /// Proxy enable/disable channel (VELO-31); null = use <paramref name="service"/> when it
+    /// implements <see cref="IProxyControlConnection"/>, otherwise the toggle stays disabled.
+    /// </param>
+    /// <param name="confirm">
+    /// Asks the user to confirm enabling the proxy: (title, message) → true when the user
+    /// agreed. Null = no way to ask, so enabling is refused (consent is never assumed).
+    /// </param>
     public DashboardViewModel(
         INicInventory inventory,
         IServiceConnection service,
         ILocalizer localizer,
-        Action<Action>? dispatch = null)
+        Action<Action>? dispatch = null,
+        IProxyControlConnection? proxyControl = null,
+        Func<string, string, bool>? confirm = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
@@ -47,6 +64,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
         Nics = new ObservableCollection<NicRowViewModel>();
         RefreshCommand = new RelayCommand(Refresh);
+        _proxyControl = proxyControl ?? service as IProxyControlConnection;
+        _confirm = confirm;
+        ToggleProxyCommand = new RelayCommand(() => _ = ToggleProxyAsync(), () => CanToggleProxy);
 
         _snapshot = _service.Current;
         _service.SnapshotChanged += OnServiceSnapshotChanged;
@@ -61,6 +81,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
     public ObservableCollection<NicRowViewModel> Nics { get; }
 
     public RelayCommand RefreshCommand { get; }
+
+    /// <summary>Enables (after confirmation) or disables the service-hosted local proxy.</summary>
+    public RelayCommand ToggleProxyCommand { get; }
 
     // ---- Service / acceleration state -------------------------------------------------
 
@@ -113,6 +136,115 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     public string MeasuredDisclaimer => _loc.Get("Disclaimer.Measured");
 
+    // ---- Local proxy (VELO-31) ----------------------------------------------------------
+
+    /// <summary>Loopback port the GUI asks the service to listen on.</summary>
+    public int ProxyPort => _snapshot.Proxy is { Port: > 0 } p ? p.Port : LocalProxyOptions.DefaultPort;
+
+    /// <summary>True when the connected service supports proxy control and a command can be sent now.</summary>
+    public bool CanToggleProxy =>
+        _proxyControl is not null
+        && !_isProxyBusy
+        && _snapshot.Availability == Services.ServiceAvailability.Connected
+        && _snapshot.ProxyControlSupported;
+
+    public bool IsProxyBusy
+    {
+        get => _isProxyBusy;
+        private set
+        {
+            if (SetProperty(ref _isProxyBusy, value))
+                RaiseProxyChanged();
+        }
+    }
+
+    public bool IsProxyEnabled => _snapshot.Proxy?.Enabled ?? false;
+
+    public bool IsProxyRunning => _snapshot.Proxy?.State == IpcProxyState.Running;
+
+    public string ProxyStateText => _loc.Get(
+        _snapshot.Availability != Services.ServiceAvailability.Connected ? "State.Unknown"
+        : !_snapshot.ProxyControlSupported ? "Proxy.Unsupported"
+        : _snapshot.Proxy?.State switch
+        {
+            IpcProxyState.Running => "Proxy.State.Running",
+            IpcProxyState.WaitingForNics => "Proxy.State.WaitingForNics",
+            IpcProxyState.Faulted => "Proxy.State.Faulted",
+            _ => "Proxy.State.Disabled",
+        });
+
+    public string ProxyToggleText => _loc.Get(IsProxyEnabled ? "Proxy.Disable" : "Proxy.Enable");
+
+    /// <summary>Listen endpoint while running (e.g. 127.0.0.1:18080), otherwise "—".</summary>
+    public string ProxyEndpointText => _snapshot.Proxy?.ListenEndPoint ?? "—";
+
+    /// <summary>Service-side reason for the proxy state (waiting/faulted/last failure).</summary>
+    public string ProxyDetailText => _snapshot.Proxy?.Detail ?? string.Empty;
+
+    /// <summary>Connection counters of the running proxy (counts, not a throughput claim).</summary>
+    public string ProxyCountersText => _snapshot.Proxy is { } p && p.Enabled
+        ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.Counters"),
+            p.Accepted, p.Active, p.Accelerated, p.Direct, p.FallbackToDirect, p.Failed)
+        : string.Empty;
+
+    /// <summary>How to use the proxy; stresses that no Windows setting is changed.</summary>
+    public string ProxyUsageHint => string.Format(System.Globalization.CultureInfo.InvariantCulture,
+        _loc.Get("Proxy.UsageHint"), ProxyPort);
+
+    /// <summary>Result of the last proxy command (error reason, or empty).</summary>
+    public string ProxyMessage
+    {
+        get => _proxyMessage;
+        private set => SetProperty(ref _proxyMessage, value);
+    }
+
+    /// <summary>
+    /// Toggles the proxy. Enabling first asks the user via the confirm callback (explaining
+    /// that only explicitly configured apps are affected and no Windows setting changes);
+    /// declining, or having no way to ask, sends nothing. Never throws.
+    /// </summary>
+    public async Task ToggleProxyAsync()
+    {
+        if (!CanToggleProxy || _proxyControl is null) return;
+
+        bool enable = !IsProxyEnabled;
+        if (enable)
+        {
+            if (_confirm is null)
+            {
+                ProxyMessage = _loc.Get("Proxy.ConfirmUnavailable");
+                return;
+            }
+            string message = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                _loc.Get("Proxy.ConfirmMessage"), ProxyPort);
+            if (!_confirm(_loc.Get("Proxy.ConfirmTitle"), message))
+            {
+                ProxyMessage = _loc.Get("Proxy.Declined");
+                return;
+            }
+        }
+
+        IsProxyBusy = true;
+        ProxyMessage = string.Empty;
+        try
+        {
+            ProxyCommandResult result = enable
+                ? await _proxyControl.StartProxyAsync(ProxyPort)
+                : await _proxyControl.StopProxyAsync();
+            ProxyMessage = result.Success
+                ? string.Empty
+                : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), result.Error);
+        }
+        catch (Exception ex)
+        {
+            ProxyMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), ex.Message);
+        }
+        finally
+        {
+            IsProxyBusy = false;
+        }
+    }
+
     // ---- Behaviour --------------------------------------------------------------------
 
     /// <summary>Reloads the NIC inventory and re-applies the current service snapshot.</summary>
@@ -160,6 +292,22 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ConnectionCount));
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
+        RaiseProxyChanged();
+    }
+
+    private void RaiseProxyChanged()
+    {
+        OnPropertyChanged(nameof(ProxyPort));
+        OnPropertyChanged(nameof(CanToggleProxy));
+        OnPropertyChanged(nameof(IsProxyEnabled));
+        OnPropertyChanged(nameof(IsProxyRunning));
+        OnPropertyChanged(nameof(ProxyStateText));
+        OnPropertyChanged(nameof(ProxyToggleText));
+        OnPropertyChanged(nameof(ProxyEndpointText));
+        OnPropertyChanged(nameof(ProxyDetailText));
+        OnPropertyChanged(nameof(ProxyCountersText));
+        OnPropertyChanged(nameof(ProxyUsageHint));
+        ToggleProxyCommand.RaiseCanExecuteChanged();
     }
 
     private void RaiseLocalizedTextChanged()
@@ -170,6 +318,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
         OnPropertyChanged(nameof(MeasuredDisclaimer));
+        RaiseProxyChanged();
     }
 
     public void Dispose()

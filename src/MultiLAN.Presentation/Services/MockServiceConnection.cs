@@ -1,4 +1,5 @@
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Ipc;
 
 namespace MultiLAN.Presentation.Services;
 
@@ -8,7 +9,7 @@ namespace MultiLAN.Presentation.Services;
 /// for manual demos, and by unit tests. The sample data is clearly synthetic and is never
 /// presented as a measured bandwidth result.
 /// </summary>
-public sealed class MockServiceConnection : IServiceConnection
+public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection
 {
     private ServiceSnapshot _current;
 
@@ -26,6 +27,38 @@ public sealed class MockServiceConnection : IServiceConnection
         SnapshotChanged?.Invoke(this, _current);
     }
 
+    /// <summary>In-memory proxy toggle for the designer/demos: flips the snapshot's proxy state; nothing listens.</summary>
+    public Task<ProxyCommandResult> StartProxyAsync(int port, CancellationToken cancellationToken = default)
+    {
+        var status = new IpcProxyStatusResult
+        {
+            State = IpcProxyState.Running,
+            Enabled = true,
+            Port = port,
+            ListenEndPoint = $"127.0.0.1:{port}",
+            Detail = "Sample data (mock service) — nothing is listening.",
+        };
+        Push(WithProxy(status));
+        return Task.FromResult(ProxyCommandResult.Ok(status));
+    }
+
+    public Task<ProxyCommandResult> StopProxyAsync(CancellationToken cancellationToken = default)
+    {
+        var status = new IpcProxyStatusResult { State = IpcProxyState.Disabled, Port = _current.Proxy?.Port ?? 0 };
+        Push(WithProxy(status));
+        return Task.FromResult(ProxyCommandResult.Ok(status));
+    }
+
+    private ServiceSnapshot WithProxy(IpcProxyStatusResult proxy) => new()
+    {
+        Availability = _current.Availability,
+        IsAccelerationActive = proxy.State == IpcProxyState.Running,
+        Detail = _current.Detail,
+        Statistics = _current.Statistics,
+        Proxy = proxy,
+        ProxyControlSupported = true,
+    };
+
     /// <summary>A connected snapshot with synthetic per-NIC and total transfer statistics.</summary>
     public static ServiceSnapshot SampleConnected() => new()
     {
@@ -33,6 +66,18 @@ public sealed class MockServiceConnection : IServiceConnection
         IsAccelerationActive = true,
         Detail = "Sample data (mock service)",
         Statistics = SampleStatistics(),
+        Proxy = new IpcProxyStatusResult
+        {
+            State = IpcProxyState.Running,
+            Enabled = true,
+            Port = 18080,
+            ListenEndPoint = "127.0.0.1:18080",
+            Accepted = 10,
+            Active = 8,
+            Accelerated = 9,
+            Direct = 1,
+        },
+        ProxyControlSupported = true,
     };
 
     /// <summary>Synthetic <see cref="EngineStatistics"/> for two NICs; sample only, not measured.</summary>

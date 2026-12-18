@@ -17,7 +17,7 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 |---|---|---|
 | `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**Adaptive バランサ / NIC 健康状態 / TCP 中継 / プロキシネゴシエーション（Phase 2 拡張）**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
 | `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `proxy` / `sink` コマンド |
-| `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・読み取り専用 status/nics/statistics）。コンソール実行でも同一ロジック（`--console`） |
+| `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・status/nics/statistics + 同意必須の proxy.start/stop、VELO-31）+ 常駐ローカルプロキシ。コンソール実行でも同一ロジック（`--console`） |
 | `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
 | `tests/MultiLAN.Core.Tests` | `net10.0` | xUnit ユニット + ループバック結合テスト |
@@ -50,8 +50,10 @@ Phase 4 のサービスホスト + ローカル IPC（VELO-7、ADR 0004）は、
 （SCM）で同一ロジックの `MultiLAN.Service` と、名前パイプ上の読み取り専用 IPC
 （`status` / `nics` / `statistics`）を提供する。GUI は `IpcServiceConnection` 経由で
 サービスに実接続し、**サービス未接続・権限不足・不正リクエストをそれぞれ明示的な状態として
-表示する**（クラッシュも嘘データも出ない）。トラフィック誘導は Phase 5 のため
-`AccelerationActive` は常に false（活性を偽らない）。SCM 登録・実パイプ ACL・イベントログは
+表示する**（クラッシュも嘘データも出ない）。VELO-31（ADR 0011）で GUI から確認ダイアログ付きで
+サービス常駐のローカルプロキシ（loopback 専用・Windows 設定は不変）を有効化/停止できるようになり、
+`AccelerationActive` はプロキシ待受中のみ true（明示設定したアプリだけが分散対象。帯域向上の実証ではない —
+`docs/BROWSER_PROXY.md` §6）。SCM 登録・実パイプ ACL・イベントログは
 Windows 実機でのみ検証可能で**未検証**（手順は `docs/BUILD_GUIDE.md` セクション 7）。
 
 ## Build & Test

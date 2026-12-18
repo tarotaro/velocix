@@ -238,7 +238,8 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
    除外設定の要求・セキュリティ機能の無効化は行わない。
 2. いかなる配布物にも**ドライバーを含まない**（G3 は将来・Phase 5・M1 ゲート後・署名要件付き）。
 3. インバウンドポートなし（IPC = ACL 付きローカルパイプのみ: SYSTEM/Administrators FullControl +
-   INTERACTIVE ReadWrite、それ以外は拒否 — ADR 0004 §8）。
+   INTERACTIVE ReadWrite + Synchronize、それ以外は拒否 — ADR 0004 §8 / ADR 0011 §6）。ユーザーが GUI で
+   有効化したときのみローカルプロキシが loopback（既定 127.0.0.1:18080）で待受する（外部公開なし — ADR 0011）。
 4. インストールは管理者権限を要する（`safety.installRequiresElevation = true` を CI で強制 —
    権限境界の偽装 = 検証失敗）。コンソールモードは管理者不要
    （`safety.consoleModeRequiresElevation = false` に pin — `true` は検証失敗）。

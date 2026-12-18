@@ -26,7 +26,7 @@ namespace MultiLAN.Presentation.Services.Ipc;
 /// which is what makes the background polling loop safe. Statistics come from the service's
 /// real <see cref="EngineStatistics"/> — the GUI never computes or invents transfer numbers.
 /// </summary>
-public sealed class IpcServiceConnection : IServiceConnection, IAsyncDisposable
+public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, IAsyncDisposable
 {
     private readonly IpcServiceConnectionOptions _options;
     private readonly IIpcTransport _transport;
@@ -79,15 +79,10 @@ public sealed class IpcServiceConnection : IServiceConnection, IAsyncDisposable
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
             IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
+            (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
 
             _serviceNicList = nics.Nics;
-            Push(new ServiceSnapshot
-            {
-                Availability = ServiceAvailability.Connected,
-                IsAccelerationActive = status.AccelerationActive,
-                Detail = status.Detail,
-                Statistics = statistics,
-            });
+            Push(Connected(status, statistics, proxy, proxySupported));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -117,14 +112,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IAsyncDisposable
                 _serviceNicList = nics.Nics;
             }
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
+            (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
 
-            Push(new ServiceSnapshot
-            {
-                Availability = ServiceAvailability.Connected,
-                IsAccelerationActive = status.AccelerationActive,
-                Detail = status.Detail,
-                Statistics = statistics,
-            });
+            Push(Connected(status, statistics, proxy, proxySupported));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -209,15 +199,91 @@ public sealed class IpcServiceConnection : IServiceConnection, IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
+    // ---- proxy control (VELO-31) ----------------------------------------------------------
+
+    /// <summary>
+    /// Asks the service to enable the loopback proxy. Sends <c>userConsent: true</c>, so call
+    /// this only after the user explicitly confirmed. Never throws for service-side problems;
+    /// on success a fresh snapshot is pushed.
+    /// </summary>
+    public Task<ProxyCommandResult> StartProxyAsync(int port, CancellationToken cancellationToken = default)
+        => ProxyCommandAsync(IpcMethods.ProxyStart, new IpcProxyStartParams { Port = port, UserConsent = true }, cancellationToken);
+
+    /// <summary>Asks the service to disable the proxy (idempotent). Same contract as <see cref="StartProxyAsync"/>.</summary>
+    public Task<ProxyCommandResult> StopProxyAsync(CancellationToken cancellationToken = default)
+        => ProxyCommandAsync(IpcMethods.ProxyStop, null, cancellationToken);
+
+    private async Task<ProxyCommandResult> ProxyCommandAsync(string method, object? parameters, CancellationToken cancellationToken)
+    {
+        if (_disposed) return ProxyCommandResult.Fail("The service connection is closed.");
+
+        ProxyCommandResult result;
+        try
+        {
+            IpcProxyStatusResult status = await RequestAsync<IpcProxyStatusResult>(method, cancellationToken, parameters).ConfigureAwait(false);
+            result = ProxyCommandResult.Ok(status);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (IpcServiceException ex)
+        {
+            result = ProxyCommandResult.Fail(ex.Code == IpcErrorCode.UnknownMethod
+                ? "This service version does not support proxy control."
+                : $"{ex.Code}: {ex.Message}", ex.Code);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            result = ProxyCommandResult.Fail("Access denied: insufficient permissions for the service pipe.");
+        }
+        catch (Exception ex)
+        {
+            result = ProxyCommandResult.Fail($"Service unreachable: {ex.Message}");
+        }
+
+        // Reflect the new state (or the failure) in the dashboard right away.
+        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>
+    /// Fetches proxy.status; an older service (UnknownMethod) yields (null, false) instead of
+    /// failing the whole refresh. Any other failure propagates like the other reads.
+    /// </summary>
+    private async Task<(IpcProxyStatusResult?, bool)> TryGetProxyStatusAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await RequestAsync<IpcProxyStatusResult>(IpcMethods.ProxyStatus, cancellationToken).ConfigureAwait(false), true);
+        }
+        catch (IpcServiceException ex) when (ex.Code == IpcErrorCode.UnknownMethod)
+        {
+            return (null, false);
+        }
+    }
+
+    private static ServiceSnapshot Connected(
+        IpcStatusResult status, EngineStatistics statistics, IpcProxyStatusResult? proxy, bool proxySupported) => new()
+    {
+        Availability = ServiceAvailability.Connected,
+        IsAccelerationActive = status.AccelerationActive,
+        Detail = status.Detail,
+        Statistics = statistics,
+        Proxy = proxy,
+        ProxyControlSupported = proxySupported,
+    };
+
     // ---- request helpers ------------------------------------------------------------------
 
-    private async Task<T> RequestAsync<T>(string method, CancellationToken cancellationToken)
+    private async Task<T> RequestAsync<T>(string method, CancellationToken cancellationToken, object? parameters = null)
     {
         IpcRequest request = new()
         {
             Id = Interlocked.Increment(ref _requestId),
             Method = method,
             Protocol = IpcProtocol.Version,
+            Params = parameters is null ? null : JsonSerializer.SerializeToElement(parameters, parameters.GetType(), IpcJson.Options),
         };
 
         IpcResponse response = await _transport.RequestAsync(request, cancellationToken).ConfigureAwait(false);

@@ -38,7 +38,11 @@ public partial class App : Application
             inventory,
             service,
             LocalizationProvider.Current,
-            action => dispatcher.Invoke(action));
+            action => dispatcher.Invoke(action),
+            proxyControl: service,
+            // VELO-31: enabling the service-hosted proxy always requires explicit consent.
+            confirm: (title, message) => MessageBox.Show(
+                message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
 
         var window = new MainWindow { DataContext = viewModel };
         window.Show();

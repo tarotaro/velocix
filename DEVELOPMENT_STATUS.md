@@ -13,7 +13,7 @@
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算ゲートは未達** |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算ゲートは未達。送出 NIC 実測は初回実機実行で 1 NIC（Killer）のカウンタ検証 PASS を観測、2本目（USB）は統計欠落で検証不能（下記 VELO-10 セクション） |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
-| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
+| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
 | 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・提案/独立レビュー待ち）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は VELO-10 ゲートに委任 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
@@ -870,3 +870,29 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 - **BLOCKED（Windows 実機・2.5Gbps 超受信側・物理 NIC 抜去が必要）**: ①物理 NIC 抜去/再接続中の通信継続、
   ②2.5Gbps 超の合算スループット実証。手順・成果物形式（`artifacts/velo30/*.json`）は `docs/BROWSER_PROXY.md`
   §5.4 に定義。未実施を成功扱いしない。
+
+## VELO-31: GUI / Windows Service からのプロキシ有効化（IPC 書き込み経路・UI・停止時復旧）
+
+設計は ADR 0011、利用手順と実機記録は `docs/BROWSER_PROXY.md` §6。
+
+- IPC v1 への追加的拡張: `proxy.status` / `proxy.start`（`userConsent: true` 必須、ポート 1024..65535）/
+  `proxy.stop`、`IpcRequest.Params`、エラー `ConsentRequired` / `InvalidParams` / `OperationFailed`。
+  旧サービスは `UnknownMethod` → GUI はトグル無効化（後方互換）。書き込みは監査ログ（ペイロード非記録）。
+- Service: `ProxyController` がセッションエンジン上で `LocalProxyServer` をホスト（プロキシ通信がエンジン統計＝
+  ダッシュボードの NIC 別/合計表示に統合）。有効化は永続化しない。エンジン再構築時は同一ポートで再待受、
+  候補 NIC ゼロで `WaitingForNics`（ポート閉）、再待受失敗で `Faulted`、いずれも NIC 再検出ごとに自動再試行。
+  停止・サービス停止でポート即解放。
+- GUI: ローカルプロキシカード（状態・待受・カウンター・利用ヒント）、有効化は確認ダイアログ必須（既定「いいえ」）、
+  停止は確認なし、失敗は文言表示（例外にしない）。日英対応。
+- **不具合修正（既存・VELO-7 由来）**: パイプ ACL が INTERACTIVE に ReadData|WriteData しか与えず、非昇格 GUI
+  ユーザーが常に `Access denied` だった。`ReadWrite | Synchronize` に修正（`CreateNewInstance` は不付与）。
+  Windows 専用回帰テスト `PipeAclTests`（修正前に失敗を再現・修正後に合格）。
+- 不変条件維持: システムプロキシ・既定ルート・DNS・アダプター設定は変更しない（`systemProxyModified` 常に false、
+  実機で WinINET/WinHTTP 不変を確認）。待受は loopback 専用。IPv6 は `AccelerateIPv6`=false のまま Direct。
+- テスト: 全 359 件合格（Core 228 / Service 53 / Presentation 54 / Cli 24、Windows 11・.NET SDK 10.0.405）。
+  追加: プロトコル 3、書き込み検証 14、サービス結合（実パイプ・実 SOCKS5 トラフィック・再構築・ポート解放・
+  ポート占有）4、ACL 回帰 1、IPC クライアント 5、ビューモデル 8。
+- Windows 11 実機（2026-12-18・非昇格）: 実サービス + 実 GUI（UI Automation 操作）で有効化→待受→2 NIC 分散
+  （8 並列で 4/4、各約 80 MB）→停止→ポート解放を確認（`docs/BROWSER_PROXY.md` §6.3）。
+- **未検証（成功扱いにしない）**: SCM 登録（LocalSystem）での実行、物理 NIC 抜去中の自動再待受（合成 NIC の
+  結合テストのみ）、2.5Gbps 超の合算スループット（VELO-30 §5.4 BLOCKED のまま）、GUI からのポート変更（未実装）。

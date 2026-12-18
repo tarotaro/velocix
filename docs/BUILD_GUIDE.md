@@ -297,8 +297,8 @@ sc.exe start MultiLAN
 ```
 
 - サービス名は `MultiLAN`（`MultiLANServiceOptions.DefaultServiceName`）。
-- パイプ ACL（SYSTEM + Administrators FullControl / INTERACTIVE ReadWrite）は
-  サービス側でパイプ生成時に設定する。非対話・非管理者ユーザーは接続拒否される
+- パイプ ACL（SYSTEM + Administrators FullControl / INTERACTIVE ReadWrite + Synchronize — VELO-31 で
+  ReadData|WriteData のみだった不具合を修正、ADR 0011 §6）は サービス側でパイプ生成時に設定する。非対話・非管理者ユーザーは接続拒否される
   （GUI 側は「権限不足」として明示表示 — エラー契約は ADR 0004）。
 - GUI（`MultiLAN.Desktop`）はパイプ `MultiLAN.Ipc.v1` へ 5 秒ごとにポーリング接続する。
   サービス停止中は unavailable 表示で通常動作。
@@ -321,7 +321,8 @@ sc.exe start MultiLAN
   `docs/BUILD_GUIDE.md` セクション 11.5 を更新する（ログエビデンス集計の同期）。
 - IPC プロトコル（`IpcProtocol` / メソッド / フィールド）を変えたら
   `scripts/observe-longrun.ps1` の IPC クライアントとセクション 11.5 のサンプルスキーマを
-  更新する（プロトコルバージョン 1 の読み取り専用メソッドのみを使用する前提）。
+  更新する（観測ハーネスはプロトコルバージョン 1 の読み取り専用メソッドのみを使用する。VELO-31 の
+  `proxy.start` / `proxy.stop` 書き込みメソッドは使わない — ADR 0011）。
 
 ## 9. 物理 NIC 実機受入ゲート手順（VELO-8）
 

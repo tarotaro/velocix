@@ -134,6 +134,8 @@ VELO-29 のレビューで残った実装・受入ギャップを、コードで
 UI 設計・ユーザー承認フローを伴う**後続の独立作業**とし、本 PR の対象外とする（スコープ肥大と未検証実装を避ける）。
 既定ルート・DNS・システムプロキシの無断変更は行わない方針を維持。
 
+> **VELO-31 で実装済み**（§6、ADR 0011）。上記の監査は VELO-30 時点の記録として残す。
+
 ### 5.4 Windows 実機依存の受入項目（BLOCKED — 手順・成果物形式を整備）
 
 本作業環境は macOS / .NET のみで、Windows 実機・2.5Gbps 超の受信側・物理 NIC 抜去が無い。以下は
@@ -164,3 +166,52 @@ UI 設計・ユーザー承認フローを伴う**後続の独立作業**とし�
 （VPN/exit node）なら Direct（`RouteCheck_AcceleratesOnlyViaBoundNics`）、LAN/loopback 除外、HTTPS は不透明中継で
 非復号（`HttpConnect_TunnelsOpaqueBytes...`）、プロキシ停止でリッスンポートが解放されクライアントは proxy を失うだけ
 （`Dispose_ReleasesListenPort...`）。Windows 設定の前後一致は実機スクリプト（§3）で確認。
+
+## 6. GUI / Windows Service からの有効化（VELO-31、ADR 0011）
+
+### 6.1 使い方
+
+1. `MultiLAN.Service` を起動（SCM 登録済みサービス、または開発時 `MultiLAN.Service.exe --console`）。
+2. GUI（`MultiLAN.Desktop`）の「ローカルプロキシ（ブラウザ向け）」カードで **プロキシを有効化** を押す。
+3. 確認ダイアログ（待受 `127.0.0.1:18080`・明示設定したアプリのみ対象・Windows 設定は不変・LAN/VPN/Tailscale は
+   直接・停止時の影響）で **はい** を選んだときだけ、サービスが loopback で待受を開始する（既定ボタンは「いいえ」）。
+4. ブラウザ等に SOCKS5 / HTTP プロキシ `127.0.0.1:18080` を**明示的に**設定する（§2 と同じ。システムプロキシは
+   VELOCIX が変更しない）。
+5. **プロキシを停止** でポートを即解放（確認なし）。サービス停止でも解放される。有効化は永続化されず、
+   サービス再起動後は常に停止状態から始まる。
+
+カードには状態（停止中 / 待受中 / 候補 NIC 待ち / 再開失敗）、待受アドレス、接続カウンター（受付・実行中・NIC 分散・
+直接・直接フォールバック・失敗 — 件数であり速度ではない）を表示する。プロキシ経由の NIC 別送受信バイトは既存の
+NIC 表・合計転送統計（エンジン統計）にそのまま反映される。
+
+NIC 変化時: 候補 NIC 集合が変わるとエンジン再構築に合わせて同一ポートで自動再待受（確立済み接続は切れ、
+クライアントは再接続）。候補 NIC がゼロの間はポートを閉じて「候補 NIC 待ち」、戻れば自動再開。
+
+### 6.2 IPC（プロトコル v1 への追加・後方互換）
+
+| メソッド | 種別 | params | 備考 |
+|---|---|---|---|
+| `proxy.status` | 読み取り | なし | 状態・待受・カウンター・NIC 別カウンター。`systemProxyModified` は常に false |
+| `proxy.start` | 書き込み | `{ "port"?: 1024..65535, "userConsent": true }` | 同意なし→`ConsentRequired`、範囲外→`InvalidParams`、待受失敗→`OperationFailed`（何も有効化されない） |
+| `proxy.stop` | 書き込み | なし | 冪等 |
+
+旧サービスは `UnknownMethod` を返し、GUI はトグルを無効化して「このサービスはプロキシ制御に未対応」と表示する。
+
+### 6.3 実機検証記録（2026-12-18、Windows 11、Killer E3100G 2.5GbE + USB Ethernet、非昇格ユーザー）
+
+実サービス（`--console`・実パイプ ACL）+ 実 GUI（UI Automation で操作）で確認した事項:
+
+- パイプ ACL 不具合を発見・修正: 修正前は非昇格 GUI ユーザーが `Access denied`（INTERACTIVE に
+  ReadData|WriteData のみ）。修正後（ReadWrite|Synchronize）に接続成功。回帰テスト `PipeAclTests`。
+- `proxy.start` 同意なし→`ConsentRequired`、ポート 80→`InvalidParams`、同意あり→`127.0.0.1:18080` のみで
+  LISTEN（netstat）。
+- curl（`socks5h://` / HTTP CONNECT）で HTTPS 200。LAN 宛て（192.168.1.1）は `direct`。8 並列 × 20 MB の
+  ダウンロードで新規接続が 2 NIC に 4/4 分散、NIC 別受信は各約 80 MB（プロキシの NIC 別カウンター）。エンジン統計
+  （IPC `statistics`）に同じバイトが反映。
+- GUI: 有効化→確認ダイアログ→はい→「待受中 / 127.0.0.1:18080 / 高速化の有効状態: 有効」、停止→「停止中」。
+  サービス側監査ログに `proxy.start -> ok` / `proxy.stop -> ok`。
+- 停止後: LISTEN なし、プロキシ経由 curl は接続失敗（exit 7）。停止直後の同一ポート再有効化も成功。
+- 有効中・停止後とも WinINET `ProxyEnable=0`、WinHTTP「直接アクセス」で不変。
+
+**未検証（成功扱いにしない）**: SCM 登録サービス（LocalSystem）での実行、物理 NIC 抜去中の自動再待受
+（ロジックは合成 NIC で結合テスト済み）、2.5Gbps 超の合算スループット（§5.4 BLOCKED のまま）。
