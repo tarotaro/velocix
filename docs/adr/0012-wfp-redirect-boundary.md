@@ -123,7 +123,9 @@ statically validated arm plan and the installability probe; it still arms nothin
 1. Implement `WindowsWfpRedirectEngine`'s arm step against FWPM user-mode APIs: take the validated
    `WfpArmPlan` and create its provider/sublayer/ALE connect-redirect callout/filters inside a single WFP
    transaction on a dynamic session (filters auto-remove on service exit), aborting on any failure so no
-   partial filter set remains (gate **G3**).
+   partial filter set remains (gate **G3**). `FWPM_CONDITION_ALE_APP_ID` is a native app-ID blob, so the
+   plan's image-path strings must be converted with `FwpmGetAppIdFromFileName` (or equivalent) and their
+   lifetime managed — an acceptance criterion of the arm implementation.
 2. Correlate the proxy's accepted connection back to `WfpFlowKey` from real redirect state, and dial the
    resolved original destination through the existing `DestinationPolicy`/engine path.
 3. Prove signed callout **installation and registration** (`IWfpEnvironment.IsCalloutRegistered` becomes
