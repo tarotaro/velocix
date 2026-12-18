@@ -1,9 +1,12 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-18 / Claude-mac（VELO-22: WiX MSI パッケージング（ゲート G4）をコードと CI の
+最終更新: 2026-12-18 / Claude-mac（VELO-35: `multilan benchmark` に download 方向の受入測定を追加
+— `BenchmarkDirection`・`TcpSource`・CLI `--direction up|down` と `source` サブコマンド。upload の
+既存契約（NIC 固定/分散/キャンセル/タイムアウト/統計/JSON・CSV）は不変。実機物理 NIC の download
+帯域・カウンタ整合・Tailscale 共存は M1 実機ゲートとして未検証）
+前回: 2026-12-18 / Claude-mac（VELO-22: WiX MSI パッケージング（ゲート G4）をコードと CI の
 検査可能な形で実装 — `installer/wix/`・`scripts/publish-components.ps1`・`scripts/inspect-msi.ps1`・
 `Directory.Build.props`。署名 G1・実機サービス登録 G2・WFP G3 は引き続き未実装・未検証）
-前回: 2026-12-18 / Qwen4-mac（VELO-21: README・本ドキュメントを現行ソースと同期）
 
 ## 製品の主軸
 
@@ -904,3 +907,43 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
   （8 並列で 4/4、各約 80 MB）→停止→ポート解放を確認（`docs/BROWSER_PROXY.md` §6.3）。
 - **未検証（成功扱いにしない）**: SCM 登録（LocalSystem）での実行、物理 NIC 抜去中の自動再待受（合成 NIC の
   結合テストのみ）、2.5Gbps 超の合算スループット（VELO-30 §5.4 BLOCKED のまま）、GUI からのポート変更（未実装）。
+
+## VELO-35: download 方向の受入測定（コード + テスト・双方向ユーザーモード測定）
+
+受入測定を upload 方向だけでなく download 方向にも拡張し、実機ゲート前に再現可能な双方向評価を可能にした。
+既存のユーザーモード測定エンジン（`MultiNicBenchmark`）・CLI・`sink` 実装を再利用し、受信側の生 TCP 送出
+ピアを追加する形で実装。既存契約は不変。
+
+- Core: `BenchmarkDirection {Upload, Download}` を追加。`BenchmarkOptions.Direction`（既定 Upload）、
+  `NicBenchmarkResult.BytesReceived` / `Direction` / `TransferredBytes`、`BenchmarkResult.TotalBytesReceived` /
+  `TotalTransferredBytes` / `Direction` を追加。`MbitsPerSecond` は測定方向のバイト（upload=送信、
+  download=受信）から算出。`MeasurementBasis` は方向に応じて「bytes written / read」を表記（いずれも
+  NIC カウンタ／pktmon 裏付けは Windows 実機で保留のまま）。
+- Core: `TcpSource`（`TcpSink` の download 版）を追加。接続を受理しクライアントが切断するまでバイトを
+  ストリームし、送出バイトを集計する。
+- Engine: download 方向は接続確立後にソケットから読み取り受信バイトを集計（接続ごとに独立の読み取り
+  バッファ）。NIC 固定・複数 NIC 分散・duration デッドライン（接続確立も含めて打ち切り）・呼び出し側
+  キャンセルの伝播・per-NIC 統計集計は upload と共通で不変。
+- CLI: `benchmark --direction up|down`（既定 up）と `source [--port N] [--bind <ip>] [--buffer BYTES]`
+  サブコマンドを追加。JSON は per-NIC に `BytesReceived` / `Direction`・総計に `TotalBytesReceived` /
+  `TotalTransferredBytes`・トップレベル `Direction` を追加（既存 `BytesSent` / `TotalBytesSent` は不変）。
+  CSV は末尾に `BytesReceived,Direction` 列を追加（先頭列順は不変）。無効な `--direction` は実行前に
+  exit 2。
+- 再現可能な測定手順は `docs/VALIDATION_PLAN.md` §3.1（クロスプラットフォーム CLI 双方向測定）に記載。
+  起動オーバーヘッドを帯域判定に含めないため十分な duration／転送量を要求。
+
+### 検証ログ（この環境 = macOS / .NET 11 SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.sln -c Debug`: 成功（0 警告 / 0 エラー）。
+- ユニット／ループバック結合テスト: Core 258 / Cli 26 / Presentation 54 合格。追加: download ループバック
+  （`Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback`）、`TcpSource` ストリーム、
+  OutputFormatter の download JSON/CSV（後方互換ヘッダー確認）、CLI の `--direction` 不正値 exit 2 と
+  `--help` の download/source 記載。
+- Service.Tests は macOS の Unix ドメインソケットのパス長制限（長い一時ディレクトリ）で 14 件が環境要因で
+  失敗。本変更は Service プロジェクトに触れておらず、名前付きパイプが実在する Windows CI では対象外。
+- CLI スモーク（loopback）: `source` + `benchmark --direction down --json` で per-NIC `BytesReceived` 集計を
+  確認。`sink` + `benchmark --csv`（upload）で先頭列不変＋末尾新列を確認。
+- **未検証（成功扱いにしない）**: Windows 物理 NIC での download 実効帯域・合算速度・送受信 NIC カウンタ
+  整合・Tailscale 共存は M1 実機ゲートとして未実施。アプリレベル受信バイトは NIC カウンタ裏付けなしに
+  成功扱いしない。実機操作・ネットワーク設定変更・ドライバー導入は本作業の対象外。
+- 独立レビュー: 実装者とは別エージェントによるレビュー待ち。

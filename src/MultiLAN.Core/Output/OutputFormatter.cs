@@ -67,10 +67,13 @@ public static class OutputFormatter
             result.Host,
             result.Port,
             result.Strategy,
+            Direction = result.Direction.ToString(),
             result.MeasurementBasis,
             Totals = new
             {
                 result.TotalBytesSent,
+                result.TotalBytesReceived,
+                result.TotalTransferredBytes,
                 result.TotalMbitsPerSecond,
                 result.TotalConnectionsEstablished,
             },
@@ -83,6 +86,9 @@ public static class OutputFormatter
                 n.ConnectionsEstablished,
                 n.UnicastInterfaceApplied,
                 n.BytesSent,
+                n.BytesReceived,
+                n.TransferredBytes,
+                Direction = n.Direction.ToString(),
                 n.MbitsPerSecond,
                 n.Errors,
             }),
@@ -93,7 +99,9 @@ public static class OutputFormatter
     public static string BenchmarkToCsv(BenchmarkResult result)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds");
+        // BytesReceived and Direction are appended after the historical columns so existing
+        // consumers that read the leading columns by position are unaffected.
+        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -104,14 +112,18 @@ public static class OutputFormatter
                 n.UnicastInterfaceApplied ? "true" : "false",
                 n.BytesSent.ToString(CultureInfo.InvariantCulture),
                 n.MbitsPerSecond.ToString("F3", CultureInfo.InvariantCulture),
-                n.Seconds.ToString("F3", CultureInfo.InvariantCulture)));
+                n.Seconds.ToString("F3", CultureInfo.InvariantCulture),
+                n.BytesReceived.ToString(CultureInfo.InvariantCulture),
+                Csv(n.Direction.ToString())));
         }
         sb.AppendLine(string.Join(",",
             Csv("TOTAL"), Csv(""), "", "",
             result.TotalConnectionsEstablished.ToString(CultureInfo.InvariantCulture),
             "", result.TotalBytesSent.ToString(CultureInfo.InvariantCulture),
             result.TotalMbitsPerSecond.ToString("F3", CultureInfo.InvariantCulture),
-            result.DurationSeconds.ToString("F3", CultureInfo.InvariantCulture)));
+            result.DurationSeconds.ToString("F3", CultureInfo.InvariantCulture),
+            result.TotalBytesReceived.ToString(CultureInfo.InvariantCulture),
+            Csv(result.Direction.ToString())));
         return sb.ToString();
     }
 

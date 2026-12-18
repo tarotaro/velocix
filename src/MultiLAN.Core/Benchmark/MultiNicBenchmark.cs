@@ -8,14 +8,20 @@ using MultiLAN.Core.Net;
 namespace MultiLAN.Core.Benchmark;
 
 /// <summary>
-/// Opens a set of TCP connections distributed across the given NIC bindings and streams
-/// data to the target for a fixed duration, recording per-NIC application-level transfer.
-/// This is the Phase 1 "single NIC vs. multiple NICs" comparison harness.
+/// Opens a set of TCP connections distributed across the given NIC bindings and transfers
+/// data to or from the target for a fixed duration, recording per-NIC application-level
+/// transfer. This is the Phase 1 "single NIC vs. multiple NICs" comparison harness.
+///
+/// Direction (<see cref="BenchmarkOptions.Direction"/>): <c>Upload</c> streams a payload to
+/// the remote and counts bytes written (requires a draining <c>sink</c>/iperf3 server);
+/// <c>Download</c> reads bytes streamed by the remote and counts bytes received (requires a
+/// <c>source</c> peer or an iperf3 reverse-mode server). Both share the same NIC-pinning,
+/// multi-NIC distribution, cancellation and deadline semantics.
 ///
 /// Semantics: <see cref="BenchmarkOptions.DurationSeconds"/> bounds the whole run —
-/// connect establishment as well as sending — so the reported duration cannot be exceeded
-/// by a hanging connect. Reaching the deadline is a normal partial result; cancellation of
-/// the caller's token instead propagates as <see cref="OperationCanceledException"/>.
+/// connect establishment as well as the transfer — so the reported duration cannot be
+/// exceeded by a hanging connect. Reaching the deadline is a normal partial result;
+/// cancellation of the caller's token instead propagates as <see cref="OperationCanceledException"/>.
 /// </summary>
 public sealed class MultiNicBenchmark
 {
@@ -39,6 +45,7 @@ public sealed class MultiNicBenchmark
         var remote = new IPEndPoint(remoteAddr, options.Port);
 
         var sentByNic = new ConcurrentDictionary<string, long>();
+        var receivedByNic = new ConcurrentDictionary<string, long>();
         var establishedByNic = new ConcurrentDictionary<string, int>();
         var unicastByNic = new ConcurrentDictionary<string, bool>();
         var errorsByNic = new ConcurrentDictionary<string, ConcurrentQueue<string>>();
@@ -47,8 +54,12 @@ public sealed class MultiNicBenchmark
         runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
         var deadlineToken = runCts.Token;
 
-        var payload = new byte[options.BufferSizeBytes];
-        Random.Shared.NextBytes(payload);
+        // Upload uses a single shared, read-only payload across all connections; download
+        // allocates a per-connection read buffer inside each task instead.
+        var payload = options.Direction == BenchmarkDirection.Upload
+            ? new byte[options.BufferSizeBytes]
+            : Array.Empty<byte>();
+        if (payload.Length > 0) Random.Shared.NextBytes(payload);
 
         var sw = Stopwatch.StartNew();
         var tasks = plan.Select(binding => Task.Run(async () =>
@@ -65,22 +76,48 @@ public sealed class MultiNicBenchmark
                 establishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
                 unicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
 
-                long sent = 0;
-                try
+                if (options.Direction == BenchmarkDirection.Download)
                 {
-                    while (!deadlineToken.IsCancellationRequested)
+                    // Download: read bytes streamed by the remote 'source' and count them.
+                    // Each connection needs its own read buffer (unlike the shared, read-only
+                    // upload payload) because the reads run concurrently.
+                    var recvBuffer = new byte[options.BufferSizeBytes];
+                    long received = 0;
+                    try
                     {
-                        int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
-                        if (n <= 0) break;
-                        sent += n;
+                        while (!deadlineToken.IsCancellationRequested)
+                        {
+                            int n = await conn.Socket.ReceiveAsync(recvBuffer, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                            if (n <= 0) break; // peer closed the stream
+                            received += n;
+                        }
+                    }
+                    finally
+                    {
+                        // The duration deadline usually cancels an in-flight receive; record the
+                        // bytes transferred so far instead of losing the whole accounting.
+                        receivedByNic.AddOrUpdate(binding.NicName, received, (_, v) => v + received);
                     }
                 }
-                finally
+                else
                 {
-                    // The duration deadline usually cancels an in-flight send; record the
-                    // bytes transferred so far instead of losing the whole accounting
-                    // (fix: otherwise a deadline-hit send discarded the connection's stats).
-                    sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                    long sent = 0;
+                    try
+                    {
+                        while (!deadlineToken.IsCancellationRequested)
+                        {
+                            int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                            if (n <= 0) break;
+                            sent += n;
+                        }
+                    }
+                    finally
+                    {
+                        // The duration deadline usually cancels an in-flight send; record the
+                        // bytes transferred so far instead of losing the whole accounting
+                        // (fix: otherwise a deadline-hit send discarded the connection's stats).
+                        sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -114,6 +151,8 @@ public sealed class MultiNicBenchmark
                 ConnectionsEstablished = establishedByNic.TryGetValue(n.NicName, out int c) ? c : 0,
                 UnicastInterfaceApplied = unicastByNic.TryGetValue(n.NicName, out bool u) && u,
                 BytesSent = sentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
+                BytesReceived = receivedByNic.TryGetValue(n.NicName, out long r) ? r : 0,
+                Direction = options.Direction,
                 Seconds = elapsed,
                 Errors = errs,
             };
@@ -126,6 +165,7 @@ public sealed class MultiNicBenchmark
             Host = options.Host,
             Port = options.Port,
             Strategy = options.Strategy.ToString(),
+            Direction = options.Direction,
             PerNic = perNic,
         };
     }

@@ -112,6 +112,47 @@ public class CliExitCodeTests
     }
 
     [Fact]
+    public void Benchmark_UnknownDirection_Exits2WithDistinctError()
+    {
+        // VELO-35: an invalid --direction is rejected up front (before any traffic), so
+        // no sink/source/host is required.
+        (int exitCode, _, string stderr) = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1", "--direction", "sideways");
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("Unknown --direction", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Benchmark_UnknownDirection_IsValidatedBeforeNicResolution()
+    {
+        // VELO-35 review: --direction must be validated BEFORE NIC discovery / candidate
+        // resolution, so an invalid value is a clear error even on a host with no candidate
+        // NICs (headless Windows CI). Pairing it with a --nic-exact specifier that resolves
+        // to nothing makes this environment-independent: if direction were checked after NIC
+        // resolution, the NIC error would surface instead. The direction error must win.
+        (int exitCode, _, string stderr) = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--direction", "sideways", "--nic-exact", "__velo35_no_such_adapter__");
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("Unknown --direction", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("did not match any adapter", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Help_DocumentsDownloadDirectionAndSource()
+    {
+        // VELO-35: the download-direction acceptance path and its 'source' peer must be
+        // discoverable from --help (acceptance scripts scan help output for capabilities).
+        (int exitCode, string stdout, string _) = RunCli("--help");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("--direction up|down", stdout, StringComparison.Ordinal);
+        Assert.Contains("multilan source", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Transfer_LegacyNicNoMatch_StillExits2()
     {
         // Regression: the legacy --nic path keeps its existing behaviour — a substring

@@ -39,6 +39,29 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 - iperf3（`-B` バインド、`-P` 並列ストリーム、`-R` 逆方向、`-J` JSON、`-O 3` ウォームアップ除外）。
 - 任意: pktmon / Wireshark でパケットレベル確認（H1 の裏付け、特に `IP_UNICAST_IF` 適用確認）。
 
+#### クロスプラットフォーム CLI（`multilan`）による双方向測定（VELO-35）
+
+`verify-bandwidth.ps1`（Windows 専用）とは独立に、`multilan` CLI 自体が upload・download 双方向の
+ユーザーモード測定を提供する。macOS/Linux/Windows で同一の決定論的ユニット／ループバック結合テストが
+走り、実機ゲート前の回帰検証に使える。
+
+- **upload（既定）**: `multilan benchmark --host <ip> --port <N> --direction up`。クライアントが
+  ペイロードを送出し送信バイトを集計する。受信側は `multilan sink`（または iperf3 サーバー）。
+- **download**: `multilan benchmark --host <ip> --port <N> --direction down`。クライアントが
+  リモートから送出されたバイトを読み取り受信バイトを集計する。送出側は `multilan source`
+  （または iperf3 逆方向 `iperf3 -s` に対する `-R`）。
+- NIC 固定（`--nic` / `--nic-exact`）、複数 NIC 分散（`--strategy`）、`--duration` によるキャンセル／
+  タイムアウト、per-NIC 統計、JSON/CSV 出力は両方向で共通。download 方向の JSON は per-NIC に
+  `BytesReceived` / `Direction` と総計 `TotalBytesReceived` / `TotalTransferredBytes` を追加する
+  （既存の `BytesSent` / `TotalBytesSent` フィールドと CSV の先頭列順は不変）。`MbitsPerSecond` は
+  測定方向のバイト（upload=送信、download=受信）から算出される。
+
+**再現可能な測定手順（起動オーバーヘッドを帯域判定に含めない）**: 短時間測定では接続確立とランプ
+アップが実効レートを押し下げるため、`--duration` を十分長く（実機では 30 秒、ループバック回帰では
+1〜2 秒）取るか、十分な転送量が流れるまで測定を継続する。`benchmark` の duration デッドラインは接続
+確立も含めて全体を打ち切るため、ハングした接続が測定窓を超えて走り続けることはなく、デッドライン到達は
+正常な部分結果として扱われる（呼び出し側キャンセルのみ `OperationCanceledException` として伝播）。
+
 ### 3.2 テストマトリクス
 
 | ケース | 内容 | 接続数 | 時間 | 反復 |
@@ -98,6 +121,11 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 - `verify-bandwidth.ps1` Rev 2 の実行自体（本環境は macOS のため未実行・未デバッグ）。MultiConn の C# 埋め込みコードのコンパイル・実行含む。
 - 仮説 H1–H4 のすべてと実効スループットの実測値（目標値・ゲート閾値はいずれも目標であり、実測ではない）。
 - `IP_UNICAST_IF` 実機適用時の挙動（ pktmon での送出 NIC 確認）。
+- **`multilan benchmark --direction down` の実機 download 帯域（VELO-35）**: 本作業で追加したのは
+  macOS 上の決定論的ユニット／ループバック結合テストで検証したユーザーモード測定ロジックのみ。
+  Windows 物理 NIC での download 方向の実効帯域・合算速度・送受信 NIC カウンタ整合・Tailscale 共存は
+  未実施であり、別ゲート（M1 実機）として未検証のまま扱う。アプリレベルの受信バイトは NIC カウンタ／
+  pktmon による裏付けなしに成功扱いしない。
 
 → **M1 ゲートは Windows 11 x64 実機での T1/T1d/T2/T2d/T2b/T5/T7 実行とセクション 3.3 の定量ゲート充足を必須とする。** スクリプトは Windows 11 で初回実行時にデバッグする前提（既知の調整点: アダプター除外パターン、iperf3 パス、`-Sink` のファイアウォール例外）。
 

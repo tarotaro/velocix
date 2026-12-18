@@ -77,6 +77,67 @@ public class LoopbackBenchmarkTests
     }
 
     [Fact]
+    public async Task TcpSource_StreamsBytes_ToNicBoundConnector()
+    {
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        source.Start();
+
+        var binding = new NicBinding("loopback", IPAddress.Loopback, 0);
+        var connector = new NicBoundConnector(applyUnicastInterface: false);
+        var remote = new IPEndPoint(IPAddress.Loopback, source.Port);
+
+        using NicBoundConnection conn = await connector.ConnectAsync(binding, remote, TimeSpan.FromSeconds(5));
+        Assert.True(conn.Socket.Connected);
+
+        var buffer = new byte[65536];
+        long received = 0;
+        for (int i = 0; i < 16; i++)
+        {
+            int n = await conn.Socket.ReceiveAsync(buffer, System.Net.Sockets.SocketFlags.None);
+            if (n <= 0) break;
+            received += n;
+        }
+
+        Assert.True(received > 0, "expected the source to stream some bytes");
+    }
+
+    [Fact]
+    public async Task Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback()
+    {
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        source.Start();
+
+        var nics = new[] { new NicBinding("loopback", IPAddress.Loopback, 0) };
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = source.Port,
+            ConnectionCount = 4,
+            DurationSeconds = 1,
+            Strategy = LoadBalancingStrategy.RoundRobin,
+            Direction = BenchmarkDirection.Download,
+        };
+
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
+        BenchmarkResult result = await benchmark.RunAsync(nics, options);
+
+        Assert.Single(result.PerNic);
+        var nic = result.PerNic[0];
+
+        // Same timing-independent invariants as the upload path (VELO-23): the whole plan is
+        // reported, at least one connection is established and its RECEIVE transfer is measured.
+        Assert.Equal(BenchmarkDirection.Download, result.Direction);
+        Assert.Equal(options.ConnectionCount, nic.ConnectionsPlanned);
+        Assert.InRange(nic.ConnectionsEstablished, 1, options.ConnectionCount);
+        Assert.True(nic.BytesReceived > 0, "expected some bytes to be received over loopback");
+        Assert.Equal(0, nic.BytesSent);
+        Assert.Equal(nic.BytesReceived, nic.TransferredBytes);
+        Assert.True(result.TotalBytesReceived > 0);
+        Assert.True(result.TotalMbitsPerSecond > 0);
+        Assert.Contains("read", result.MeasurementBasis);
+    }
+
+    [Fact]
     public async Task Benchmark_CallerCancellation_PropagatesOperationCanceledException()
     {
         await using var sink = new TcpSink(IPAddress.Loopback, 0);

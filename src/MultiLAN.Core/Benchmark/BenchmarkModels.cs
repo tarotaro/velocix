@@ -2,6 +2,21 @@ using MultiLAN.Core.Balancing;
 
 namespace MultiLAN.Core.Benchmark;
 
+/// <summary>
+/// Traffic direction a benchmark run measures. <see cref="Upload"/> is the historical
+/// default (client sends to a <c>sink</c>); <see cref="Download"/> reads from a
+/// <c>source</c> peer (or an iperf3 reverse-mode server) so acceptance can be evaluated
+/// in both directions over the same NIC-pinned, multi-NIC distribution harness.
+/// </summary>
+public enum BenchmarkDirection
+{
+    /// <summary>Client streams bytes to the remote and counts bytes written.</summary>
+    Upload,
+
+    /// <summary>Client reads bytes streamed by the remote and counts bytes received.</summary>
+    Download,
+}
+
 public sealed class BenchmarkOptions
 {
     public required string Host { get; init; }
@@ -11,6 +26,13 @@ public sealed class BenchmarkOptions
     public LoadBalancingStrategy Strategy { get; init; } = LoadBalancingStrategy.RoundRobin;
     public int BufferSizeBytes { get; init; } = 64 * 1024;
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Direction to measure. Defaults to <see cref="BenchmarkDirection.Upload"/> so the
+    /// existing contract is unchanged; <see cref="BenchmarkDirection.Download"/> measures
+    /// the receive path.
+    /// </summary>
+    public BenchmarkDirection Direction { get; init; } = BenchmarkDirection.Upload;
 }
 
 /// <summary>Per-NIC application-level transfer measured during a run.</summary>
@@ -22,9 +44,22 @@ public sealed class NicBenchmarkResult
     public int ConnectionsPlanned { get; init; }
     public int ConnectionsEstablished { get; init; }
     public bool UnicastInterfaceApplied { get; init; }
+
+    /// <summary>Application-level bytes written by this NIC (upload direction).</summary>
     public long BytesSent { get; init; }
+
+    /// <summary>Application-level bytes read by this NIC (download direction).</summary>
+    public long BytesReceived { get; init; }
+
+    /// <summary>Direction this result was measured in.</summary>
+    public BenchmarkDirection Direction { get; init; } = BenchmarkDirection.Upload;
+
     public double Seconds { get; init; }
-    public double MbitsPerSecond => Seconds > 0 ? BytesSent * 8.0 / 1_000_000.0 / Seconds : 0;
+
+    /// <summary>Bytes transferred in the measured direction (sent for upload, received for download).</summary>
+    public long TransferredBytes => Direction == BenchmarkDirection.Download ? BytesReceived : BytesSent;
+
+    public double MbitsPerSecond => Seconds > 0 ? TransferredBytes * 8.0 / 1_000_000.0 / Seconds : 0;
     public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
 }
 
@@ -36,9 +71,17 @@ public sealed class BenchmarkResult
     public required int Port { get; init; }
     public required string Strategy { get; init; }
 
+    /// <summary>Direction this run measured. Defaults to upload for backward compatibility.</summary>
+    public BenchmarkDirection Direction { get; init; } = BenchmarkDirection.Upload;
+
     public required IReadOnlyList<NicBenchmarkResult> PerNic { get; init; }
 
     public long TotalBytesSent => PerNic.Sum(n => n.BytesSent);
+    public long TotalBytesReceived => PerNic.Sum(n => n.BytesReceived);
+
+    /// <summary>Total bytes transferred in the measured direction.</summary>
+    public long TotalTransferredBytes => PerNic.Sum(n => n.TransferredBytes);
+
     public double TotalMbitsPerSecond => PerNic.Sum(n => n.MbitsPerSecond);
     public int TotalConnectionsEstablished => PerNic.Sum(n => n.ConnectionsEstablished);
 
@@ -46,5 +89,7 @@ public sealed class BenchmarkResult
     /// Application-level throughput only. NOT verified against NIC counters or packet capture,
     /// which require a Windows host with real NICs. See docs for the real-machine acceptance gate.
     /// </summary>
-    public string MeasurementBasis => "application-level bytes written; NIC-counter/pktmon verification pending (Windows)";
+    public string MeasurementBasis => Direction == BenchmarkDirection.Download
+        ? "application-level bytes read; NIC-counter/pktmon verification pending (Windows)"
+        : "application-level bytes written; NIC-counter/pktmon verification pending (Windows)";
 }
