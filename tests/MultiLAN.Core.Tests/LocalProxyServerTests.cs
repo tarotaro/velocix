@@ -384,6 +384,87 @@ public class LocalProxyServerTests
         Assert.Equal("excluded-host:corp.example", rec.Reason);
     }
 
+    // VELO-30: an IPv6 destination is never NIC-pinned; it is relayed direct (normal Windows
+    // routing) and still works end to end. Built-in exclusions are off here so the direct route
+    // is attributed to the IPv6 policy gate, not to the ::1 loopback exclusion.
+    [Fact]
+    public async Task Socks5_IPv6Destination_GoesDirect_AndStillRelaysBytes()
+    {
+        if (!Socket.OSSupportsIPv6) return; // environment without IPv6 loopback
+
+        await using var echo = new LoopbackEchoServer(IPAddress.IPv6Loopback);
+        var bindings = new[] { Nic("nicA") };
+        await using var engine = new ConnectionEngine(bindings);
+        await using var proxy = StartProxy(engine, bindings, builtIns: false);
+        var done = new TaskCompletionSource<ProxyConnectionRecord>();
+        proxy.ConnectionCompleted += r => done.TrySetResult(r);
+
+        using (Socket s = await Socks5ConnectAsync(proxy.ListenEndPoint, "::1", echo.Port))
+        {
+            Assert.Equal(0x00, (await ReadExactlyAsync(s, 10))[1]);
+            await AssertEchoAsync(s);
+        }
+
+        ProxyConnectionRecord rec = await NextRecordAsync(done);
+        Assert.Equal("direct", rec.Route);
+        Assert.Null(rec.Nic);
+        Assert.Equal("ipv6-not-accelerated", rec.Reason);
+        Assert.Equal(0, engine.Snapshot().TotalConnections); // never asked the engine
+    }
+
+    // VELO-30 (NIC IP change / reconnect): when one bound NIC's local address is no longer
+    // assignable (its IP changed, or it was unplugged and the old binding is stale), the engine's
+    // cross-NIC connect retry opens the new connection on a healthy NIC instead of breaking it.
+    // The connection is accelerated via the surviving NIC, not dropped.
+    [Fact]
+    public async Task StaleNicBinding_NewConnectionFailsOverToHealthyNic_NotBroken()
+    {
+        await using var echo = new LoopbackEchoServer();
+        var bindings = new[]
+        {
+            new NicBinding("stale", IPAddress.Parse("192.0.2.1"), 1), // TEST-NET-1: bind fails (IP gone)
+            new NicBinding("healthy", IPAddress.Loopback, 2),
+        };
+        // Attempts >= NIC count so a first attempt landing on the stale NIC still retries the other.
+        await using var engine = new ConnectionEngine(bindings, new EngineOptions { MaxConnectAttempts = 2 });
+        await using var proxy = StartProxy(engine, bindings, builtIns: false);
+        var done = new TaskCompletionSource<ProxyConnectionRecord>();
+        proxy.ConnectionCompleted += r => done.TrySetResult(r);
+
+        using (Socket s = await Socks5ConnectAsync(proxy.ListenEndPoint, "127.0.0.1", echo.Port))
+        {
+            Assert.Equal(0x00, (await ReadExactlyAsync(s, 10))[1]);
+            await AssertEchoAsync(s);
+        }
+
+        ProxyConnectionRecord rec = await NextRecordAsync(done);
+        Assert.Equal("accelerated", rec.Route);
+        Assert.Equal("healthy", rec.Nic); // never the stale binding
+    }
+
+    // VELO-30 (stop recovery): disposing the proxy releases the listen port and leaves no residual
+    // listener. Clients that were pointed at it simply get connection-refused; nothing else changed.
+    [Fact]
+    public async Task Dispose_ReleasesListenPort_SoClientsSimplyLoseTheProxy()
+    {
+        var bindings = new[] { Nic("nicA") };
+        await using var engine = new ConnectionEngine(bindings);
+        var proxy = StartProxy(engine, bindings);
+        IPEndPoint endpoint = proxy.ListenEndPoint;
+
+        // Sanity: the port accepts while running.
+        using (Socket live = await ConnectAsync(endpoint)) { }
+
+        await proxy.DisposeAsync();
+
+        using var s = new Socket(endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        await Assert.ThrowsAnyAsync<SocketException>(async () =>
+        {
+            using var cts = new CancellationTokenSource(Timeout);
+            await s.ConnectAsync(endpoint, cts.Token);
+        });
+    }
+
     [Fact]
     public void Options_RejectNonLoopbackListen()
     {
@@ -439,9 +520,49 @@ public class DestinationPolicyTests
     }
 
     [Fact]
-    public void PublicIPv6_WithoutIPv6Binding_GoesDirect()
+    public void PublicIPv6_GoesDirect_WithExplicitReason()
     {
         ProxyRouteResult r = Policy().Evaluate(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 443));
+        Assert.Equal(ProxyRouteDecision.Direct, r.Decision);
+        Assert.Equal("ipv6-not-accelerated", r.Reason);
+    }
+
+    // VELO-30: the IPv6 fail-safe must not depend on the binding set only being IPv4. Even when an
+    // IPv6 binding exists and Windows' best route points at it, an IPv6 destination still goes direct
+    // while AccelerateIPv6 is off — IPv6 is never NIC-pinned in this phase (ADR 0010).
+    [Fact]
+    public void PublicIPv6_WithIPv6Binding_StillGoesDirect_WhenIPv6AccelerationDisabled()
+    {
+        var policy = new DestinationPolicy(new DestinationPolicyOptions
+        {
+            Bindings = new[]
+            {
+                new NicBinding("A", IPAddress.Parse("192.168.0.18"), 11),
+                new NicBinding("A6", IPAddress.Parse("2001:db8::18"), 11),
+            },
+            ProxyListenEndPoint = new IPEndPoint(IPAddress.Loopback, 18080),
+            RouteInspector = new FixedRoute(11), // route IS via the bound NIC
+            AccelerateIPv6 = false,
+        });
+
+        ProxyRouteResult r = policy.Evaluate(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 443));
+        Assert.Equal(ProxyRouteDecision.Direct, r.Decision);
+        Assert.Equal("ipv6-not-accelerated", r.Reason);
+    }
+
+    // The gate is an explicit policy decision, not a hard block: with IPv6 acceleration enabled but no
+    // IPv6 binding, the decision reverts to the binding-family fallback (still direct, different reason).
+    [Fact]
+    public void PublicIPv6_WithAccelerationEnabledButNoBinding_FallsBackToNoBinding()
+    {
+        var policy = new DestinationPolicy(new DestinationPolicyOptions
+        {
+            Bindings = new[] { new NicBinding("A", IPAddress.Parse("192.168.0.18"), 11) },
+            ProxyListenEndPoint = new IPEndPoint(IPAddress.Loopback, 18080),
+            AccelerateIPv6 = true,
+        });
+
+        ProxyRouteResult r = policy.Evaluate(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 443));
         Assert.Equal(ProxyRouteDecision.Direct, r.Decision);
         Assert.Equal("no-binding-for-ipv6", r.Reason);
     }

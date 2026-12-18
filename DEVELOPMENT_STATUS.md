@@ -850,3 +850,23 @@ publish パイプラインが残る）。build-test の flaky テストは VELO-
 - **未検証（成功扱いにしない）**: 合計帯域の向上（Vultr 東京宛ては全モード約 1 Gbps で測定先律速）、
   NIC 切断時の実機挙動、GUI/Service 統合、システムプロキシ自動設定、WFP 透過制御、UDP/QUIC、IPv6 の NIC 固定、
   NIC の IP 変更への動的追従、エンジン接続統計の長時間メモリ増加。
+
+## VELO-30: ブラウザプロキシ フェーズ2 ハードニングと受入ギャップの分離（コード + テスト）
+
+VELO-29 レビューで残ったギャップを、コードで解消できる項目と Windows 実機依存項目に分離。詳細は
+`docs/BROWSER_PROXY.md` §5、設計は ADR 0010（VELO-30 追記）。
+
+- IPv6 安全フォールバックを**明示化**: `DestinationPolicyOptions.AccelerateIPv6`（既定 false）で、IPv6 宛先は
+  バインド有無・ルート判定に関わらず Direct（理由 `ipv6-not-accelerated`）。IPv6 バインド混入時の誤固定を防ぐ
+  多層防御。IPv6 の NIC 固定実測は後続。
+- NIC の IP 変更・再接続の**フェイルセーフを確定**: バインド失効 NIC でも新規接続はエンジンの NIC 横断リトライで
+  健全 NIC へフェイルオーバー、全滅時は `fallback-direct`、確立済み接続は不動。新 IP の動的取り込みは再起動要（境界）。
+- GUI/Service 統合は**監査**: 現状プロキシは CLI 専用、Service はプロキシ通信を駆動せず、IPC は読み取り専用。
+  システムプロキシ/既定ルート/DNS/アダプターを変更する API を呼ぶ箇所は無い（不変条件は維持）。常駐導線の実装は
+  IPC 書き込み追加と UI・ユーザー承認フローを要する後続独立作業として本 PR 対象外。
+- テスト: `LocalProxyServerTests` / `DestinationPolicyTests` に 5 件追加（IPv6 ゲート×3、NIC フェイルオーバー、
+  停止時ポート解放）。Core 合計 225 件合格（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため
+  `DOTNET_ROLL_FORWARD=Major`）。
+- **BLOCKED（Windows 実機・2.5Gbps 超受信側・物理 NIC 抜去が必要）**: ①物理 NIC 抜去/再接続中の通信継続、
+  ②2.5Gbps 超の合算スループット実証。手順・成果物形式（`artifacts/velo30/*.json`）は `docs/BROWSER_PROXY.md`
+  §5.4 に定義。未実施を成功扱いしない。
