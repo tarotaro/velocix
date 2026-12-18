@@ -35,6 +35,37 @@
         </StackPanel>
       </Border>
 
+      <!-- Local proxy (VELO-31): opt-in, loopback-only, consent-gated; changes no Windows setting -->
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel>
+          <TextBlock Text="{loc:Loc Proxy.Title}" Style="{StaticResource SectionHeaderText}" />
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Style="{StaticResource BodyText}">
+                <Run Text="{loc:Loc Proxy.State}" />
+                <Run Text=": " />
+                <Run Text="{Binding ProxyStateText, Mode=OneWay}" />
+              </TextBlock>
+              <TextBlock Style="{StaticResource BodyText}" Margin="0,4,0,0">
+                <Run Text="{loc:Loc Proxy.Endpoint}" />
+                <Run Text=": " />
+                <Run Text="{Binding ProxyEndpointText, Mode=OneWay}" />
+              </TextBlock>
+              <TextBlock Text="{Binding ProxyCountersText}" Style="{StaticResource SubtleText}" Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" VerticalAlignment="Center" Padding="16,6" MinWidth="140"
+                    Command="{Binding ToggleProxyCommand}" Content="{Binding ProxyToggleText}" />
+          </Grid>
+          <TextBlock Text="{Binding ProxyDetailText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+          <TextBlock Text="{Binding ProxyMessage}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          <TextBlock Text="{Binding ProxyUsageHint}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+        </StackPanel>
+      </Border>
+
       <!-- Metric tiles -->
       <UniformGrid Rows="1" Margin="0,4,0,0">
         <Border Style="{StaticResource CardStyle}">

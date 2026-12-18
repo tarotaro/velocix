@@ -33,6 +33,7 @@ public sealed class EngineSession : IAsyncDisposable
     private readonly object _lock = new();
 
     private ConnectionEngine? _engine;
+    private IReadOnlyList<NicBinding> _bindings = Array.Empty<NicBinding>();
     private string? _detail;
     private int _createdCount;
 
@@ -67,6 +68,19 @@ public sealed class EngineSession : IAsyncDisposable
         get { lock (_lock) return _createdCount; }
     }
 
+    /// <summary>
+    /// The current engine and the bindings it was built from (VELO-31: the service-hosted
+    /// local proxy opens its accelerated connections through this engine, so proxy traffic
+    /// shows up in the same per-NIC statistics as everything else). Null engine = none.
+    /// The engine is owned by the session: callers must not dispose it, and must stop using
+    /// it before the next <see cref="Rebuild"/> (the host serialises this via
+    /// <c>ProxyController.RunEngineRebuildAsync</c>).
+    /// </summary>
+    public (ConnectionEngine? Engine, IReadOnlyList<NicBinding> Bindings) Current
+    {
+        get { lock (_lock) return (_engine, _bindings); }
+    }
+
     /// <summary>Human-readable reason why no engine exists (null when one does).</summary>
     public string? Detail
     {
@@ -98,6 +112,7 @@ public sealed class EngineSession : IAsyncDisposable
             try
             {
                 _engine = _factory(bindings, linkSpeeds, _options);
+                _bindings = bindings.ToList();
                 _detail = null;
                 _createdCount++;
                 _logger.LogInformation("Engine session created with {BindingCount} NIC binding(s)", bindings.Count);
@@ -133,6 +148,7 @@ public sealed class EngineSession : IAsyncDisposable
         if (_engine is null) return;
         ConnectionEngine engine = _engine;
         _engine = null;
+        _bindings = Array.Empty<NicBinding>();
         // ConnectionEngine.DisposeAsync completes synchronously (it closes recorded
         // sockets inline), so awaiting it here never blocks; the call is still made
         // through the async API to stay correct if that ever changes.

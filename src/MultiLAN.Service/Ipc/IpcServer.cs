@@ -335,7 +335,7 @@ public sealed class IpcServer : IAsyncDisposable
 
                 if (request is null) return; // clean EOF: the client closed after its last request
 
-                IpcResponse response = _processor.Process(request);
+                IpcResponse response = await _processor.ProcessAsync(request, linked.Token);
                 byte[] body = JsonSerializer.SerializeToUtf8Bytes(response, IpcJson.Options);
                 if (body.Length > _options.MaxResponseBytes)
                 {
@@ -409,9 +409,15 @@ public sealed class IpcServer : IAsyncDisposable
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             PipeAccessRights.FullControl, AccessControlType.Allow));
+        // INTERACTIVE needs ReadWrite | Synchronize, not just ReadData | WriteData:
+        // NamedPipeClientStream(InOut) opens with GENERIC_READ | GENERIC_WRITE, which maps to
+        // FILE_GENERIC_READ/WRITE (attributes, READ_CONTROL and SYNCHRONIZE included). With only
+        // the data bits every non-elevated GUI user was denied (found on a real Windows 11
+        // machine in VELO-31). CreateNewInstance is deliberately NOT granted, so interactive
+        // users still cannot create (squat) server instances of this pipe.
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier("S-1-5-4"), // NT AUTHORITY\INTERACTIVE (the GUI user)
-            PipeAccessRights.ReadData | PipeAccessRights.WriteData, AccessControlType.Allow));
+            PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
 
         return NamedPipeServerStreamAcl.Create(
             pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte,

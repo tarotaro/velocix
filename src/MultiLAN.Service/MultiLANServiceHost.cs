@@ -9,6 +9,7 @@ using MultiLAN.Core.Models;
 using MultiLAN.Service.Engine;
 using MultiLAN.Service.Ipc;
 using MultiLAN.Service.Nics;
+using MultiLAN.Service.Proxy;
 
 namespace MultiLAN.Service;
 
@@ -32,6 +33,12 @@ namespace MultiLAN.Service;
 /// connections are never migrated and the IPC <c>nics</c> response reports the per-NIC
 /// state (docs/adr/0008).
 ///
+/// Local proxy (VELO-31, docs/adr/0011): a <see cref="ProxyController"/> hosts the loopback-only
+/// browser proxy on the engine session's engine. It is disabled after every start and is
+/// enabled/disabled only through the consent-gated IPC write methods; engine rebuilds restart
+/// it on the same port, and stop releases the port. The host still changes no Windows setting
+/// (the system proxy is never touched — clients opt in by explicit configuration).
+///
 /// Robustness: a failing NIC refresh keeps the previous inventory (logged); a faulted IPC
 /// accept loop is retried by <see cref="IpcServer"/> and reported via
 /// <see cref="IpcServiceState.Error"/> when the retry budget is exhausted; stop and start
@@ -44,6 +51,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
     private readonly NicInventoryMonitor _monitor;
     private readonly NicHealthMonitor _healthMonitor;
     private readonly EngineSession _engineSession;
+    private readonly ProxyController _proxy;
     private readonly IpcServer _ipcServer;
     private readonly Stopwatch _uptime = new();
 
@@ -59,6 +67,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
     /// <param name="pipeFactory">IPC pipe creation seam; null = default (ACL-restricted on Windows). Tests inject pre-created/failing pipes.</param>
     /// <param name="acceptRetryDelay">Accept-loop retry delay seam; null = <see cref="MultiLANServiceOptions.AcceptLoopRetryDelay"/>.</param>
     /// <param name="timeProvider">Clock seam for the NIC health tracker (VELO-15); null = system time. Tests inject a manual clock to verify cooldowns deterministically.</param>
+    /// <param name="proxyPolicyFactory">Local proxy destination-policy seam (VELO-31); null = production policy (built-in exclusions + Windows route check). Loopback tests disable the built-in exclusions.</param>
     public MultiLANServiceHost(
         MultiLANServiceOptions? options = null,
         ILoggerFactory? loggerFactory = null,
@@ -67,7 +76,8 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         EngineSession.EngineFactory? engineFactory = null,
         Func<NamedPipeServerStream>? pipeFactory = null,
         Func<TimeSpan>? acceptRetryDelay = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        ProxyController.PolicyFactory? proxyPolicyFactory = null)
     {
         _options = (options ?? new MultiLANServiceOptions()).Validate();
         ILoggerFactory factories = loggerFactory ?? NullLoggerFactory.Instance;
@@ -84,9 +94,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         _engineSession = new EngineSession(_options.Engine,
             factories.CreateLogger<EngineSession>(), engineFactory, _healthMonitor.Tracker);
 
+        _proxy = new ProxyController(_engineSession, factories.CreateLogger<ProxyController>(), proxyPolicyFactory);
+
         var processor = new IpcRequestProcessor(
             BuildStatus, BuildNicList, () => _engineSession.Snapshot(),
-            factories.CreateLogger<IpcRequestProcessor>());
+            factories.CreateLogger<IpcRequestProcessor>(), _proxy);
         _ipcServer = new IpcServer(_options, processor,
             factories.CreateLogger<IpcServer>(), pipeFactory, acceptRetryDelay);
         _ipcServer.FatalError += OnIpcFatalError;
@@ -97,6 +109,9 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
 
     /// <summary>Raised on every state transition.</summary>
     public event EventHandler<IpcServiceState>? StateChanged;
+
+    /// <summary>The service-hosted local proxy (VELO-31). Disabled until enabled over IPC.</summary>
+    public ProxyController Proxy => _proxy;
 
     /// <summary>The IPC pipe name in use (diagnostics/tests).</summary>
     public string PipeName => _options.PipeName;
@@ -147,25 +162,35 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         _ => GC.SuppressFinalize(this), TaskScheduler.Default));
 
     /// <summary>Builds the <c>status</c> payload from the current state (thread-safe).</summary>
-    public IpcStatusResult BuildStatus() => new()
+    public IpcStatusResult BuildStatus()
     {
-        State = _state,
-        Version = ServiceVersion,
-        UptimeSeconds = _uptime.IsRunning ? (long)_uptime.Elapsed.TotalSeconds : 0,
-        // Phase 4 is the host/IPC foundation: the engine session exists but steers no
-        // traffic yet (Phase 5), so acceleration is never reported active.
-        AccelerationActive = false,
-        CandidateNicCount = _monitor.GetCandidates().Count,
-        Detail = _engineSession.Detail,
-    };
+        // VELO-31: traffic distribution is active only while the local proxy listens — and
+        // then only for clients explicitly configured to use it. Without the proxy the engine
+        // session steers no traffic, so acceleration is not reported (ADR 0004 §11 / ADR 0011).
+        IpcProxyStatusResult proxy = _proxy.GetStatus();
+        bool active = proxy.State == IpcProxyState.Running;
+        return new IpcStatusResult
+        {
+            State = _state,
+            Version = ServiceVersion,
+            UptimeSeconds = _uptime.IsRunning ? (long)_uptime.Elapsed.TotalSeconds : 0,
+            AccelerationActive = active,
+            CandidateNicCount = _monitor.GetCandidates().Count,
+            Detail = active
+                ? $"Local proxy listening on {proxy.ListenEndPoint}: only clients explicitly configured to use it are distributed across NICs (no Windows setting changed)."
+                : _engineSession.Detail,
+        };
+    }
 
     private async Task StopCoreAsync(CancellationToken cancellationToken, IpcServiceState? fromState = null)
     {
         _logger.LogInformation("MultiLAN service host stopping from state {State}", fromState ?? _state);
 
-        // Order matters: stop accepting first, then the refresh loop, then the engine.
+        // Order matters: stop accepting first, then the refresh loop, then the proxy (releases
+        // its port and stops using the engine), then the engine.
         await _ipcServer.StopAsync(cancellationToken);
         StopRefreshLoop();
+        await _proxy.StopAsync(CancellationToken.None);
         await _engineSession.DisposeAsync();
 
         _logger.LogInformation("MultiLAN service host stopped (no Windows network configuration was changed)");
@@ -229,10 +254,20 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
 
             if (result.Changed)
             {
-                _engineSession.Rebuild(result.Bindings.Bindings, result.Bindings.LinkSpeeds);
+                // The proxy stops using the old engine before it is disposed and resumes on
+                // the same port with the new one (VELO-31). Refresh runs on the start path or
+                // the refresh-loop thread (no synchronization context), so blocking is safe.
+                _proxy.RunEngineRebuildAsync(
+                    () => _engineSession.Rebuild(result.Bindings.Bindings, result.Bindings.LinkSpeeds))
+                    .GetAwaiter().GetResult();
                 _logger.LogInformation(
                     "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), engine rebuilt",
                     trigger, result.Candidates.Count);
+            }
+            else
+            {
+                // Enabled-but-not-listening (WaitingForNics / Faulted) is retried every refresh.
+                _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
             }
         }
         catch (Exception ex)

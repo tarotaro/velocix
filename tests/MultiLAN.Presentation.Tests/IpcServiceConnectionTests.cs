@@ -66,12 +66,27 @@ public class IpcServiceConnectionTests
         /// </summary>
         public Func<IpcRequest, IpcResponse>? Responder { get; set; }
 
+        /// <summary>
+        /// Responder for the VELO-31 proxy.* methods. Proxy requests are kept out of
+        /// <see cref="Requests"/>/the scripted queue (recorded in <see cref="ProxyRequests"/>)
+        /// so the Phase 4 read-path scripts stay exact. Default: answer UnknownMethod, i.e.
+        /// behave like a pre-VELO-31 service.
+        /// </summary>
+        public Func<IpcRequest, IpcResponse>? ProxyResponder { get; set; }
+        public List<IpcRequest> ProxyRequests { get; } = new();
+
         public FakeTransport Enqueue(Func<IpcResponse> step) { _script.Enqueue(step); return this; }
         public FakeTransport EnqueueOk(object result) => Enqueue(() => OkResult(Requests.Count + 1, result));
         public FakeTransport EnqueueThrow(Exception ex) => Enqueue(() => throw ex);
 
         public Task<IpcResponse> RequestAsync(IpcRequest request, CancellationToken cancellationToken = default)
         {
+            if (request.Method is { } m && m.StartsWith("proxy.", StringComparison.Ordinal))
+            {
+                ProxyRequests.Add(request);
+                return Task.FromResult(ProxyResponder?.Invoke(request)
+                    ?? IpcResponse.Failure(request.Id, IpcErrorCode.UnknownMethod, $"Unknown method '{m}'."));
+            }
             Requests.Add(request);
             if (Responder is { } responder)
                 return Task.FromResult(responder(request));
@@ -301,5 +316,115 @@ public class IpcServiceConnectionTests
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => connection.ConnectAsync());
         await connection.StopPollingAsync(); // idempotent, must not throw
+    }
+
+    // ---- VELO-31 proxy control ----------------------------------------------------------------
+
+    private static IpcProxyStatusResult ProxyStatus(IpcProxyState state, int port = 18080) => new()
+    {
+        State = state,
+        Enabled = state != IpcProxyState.Disabled,
+        Port = port,
+        ListenEndPoint = state == IpcProxyState.Running ? $"127.0.0.1:{port}" : null,
+    };
+
+    private static FakeTransport ServingTransport(Func<IpcRequest, IpcResponse> proxy)
+        => new()
+        {
+            Responder = r => r.Method switch
+            {
+                "status" => OkResult(r.Id, RunningStatus()),
+                "nics" => OkResult(r.Id, NicList()),
+                _ => OkResult(r.Id, SampleStats()),
+            },
+            ProxyResponder = proxy,
+        };
+
+    [Fact]
+    public async Task Connect_OlderServiceWithoutProxyMethods_StaysConnected_ProxyUnsupported()
+    {
+        var transport = new FakeTransport()
+            .EnqueueOk(RunningStatus())
+            .EnqueueOk(NicList())
+            .EnqueueOk(SampleStats());
+        await using var connection = new IpcServiceConnection(transport: transport);
+
+        await connection.ConnectAsync();
+
+        Assert.Equal(ServiceAvailability.Connected, connection.Current.Availability);
+        Assert.False(connection.Current.ProxyControlSupported);
+        Assert.Null(connection.Current.Proxy);
+        Assert.Equal("proxy.status", Assert.Single(transport.ProxyRequests).Method);
+    }
+
+    [Fact]
+    public async Task Connect_NewService_ExposesProxyStatus()
+    {
+        var transport = ServingTransport(r => OkResult(r.Id, ProxyStatus(IpcProxyState.Running)));
+        await using var connection = new IpcServiceConnection(transport: transport);
+
+        await connection.ConnectAsync();
+
+        Assert.True(connection.Current.ProxyControlSupported);
+        Assert.Equal(IpcProxyState.Running, connection.Current.Proxy!.State);
+        Assert.Equal("127.0.0.1:18080", connection.Current.Proxy.ListenEndPoint);
+    }
+
+    [Fact]
+    public async Task StartProxy_SendsConsentAndPort_ThenRefreshes()
+    {
+        IpcProxyState state = IpcProxyState.Disabled;
+        var transport = ServingTransport(r =>
+        {
+            if (r.Method == "proxy.start") state = IpcProxyState.Running;
+            return OkResult(r.Id, ProxyStatus(state, 19090));
+        });
+        await using var connection = new IpcServiceConnection(transport: transport);
+        await connection.ConnectAsync();
+
+        ProxyCommandResult result = await connection.StartProxyAsync(19090);
+
+        Assert.True(result.Success);
+        Assert.Equal(IpcProxyState.Running, result.Status!.State);
+        IpcRequest start = Assert.Single(transport.ProxyRequests, r => r.Method == "proxy.start");
+        IpcProxyStartParams sent = start.Params!.Value.Deserialize<IpcProxyStartParams>(IpcJson.Options)!;
+        Assert.True(sent.UserConsent);
+        Assert.Equal(19090, sent.Port);
+        // The dashboard snapshot was refreshed with the new proxy state.
+        Assert.Equal(IpcProxyState.Running, connection.Current.Proxy!.State);
+    }
+
+    [Fact]
+    public async Task StartProxy_ServiceError_IsReturnedNotThrown()
+    {
+        var transport = ServingTransport(r => r.Method == "proxy.start"
+            ? IpcResponse.Failure(r.Id, IpcErrorCode.OperationFailed, "cannot listen on loopback port 18080: in use")
+            : OkResult(r.Id, ProxyStatus(IpcProxyState.Disabled)));
+        await using var connection = new IpcServiceConnection(transport: transport);
+        await connection.ConnectAsync();
+
+        ProxyCommandResult result = await connection.StartProxyAsync(18080);
+
+        Assert.False(result.Success);
+        Assert.Equal(IpcErrorCode.OperationFailed, result.ErrorCode);
+        Assert.Contains("in use", result.Error);
+        Assert.Equal(ServiceAvailability.Connected, connection.Current.Availability);
+    }
+
+    [Fact]
+    public async Task StopProxy_Unreachable_IsReturnedNotThrown()
+    {
+        var transport = new FakeTransport
+        {
+            Responder = _ => throw new TimeoutException("pipe connect timed out"),
+            ProxyResponder = _ => throw new TimeoutException("pipe connect timed out"),
+        };
+        await using var connection = new IpcServiceConnection(transport: transport);
+
+        ProxyCommandResult result = await connection.StopProxyAsync();
+
+        Assert.False(result.Success);
+        Assert.Contains("unreachable", result.Error);
+        Assert.Equal(ServiceAvailability.Unavailable, connection.Current.Availability);
     }
 }

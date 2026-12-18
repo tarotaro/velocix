@@ -188,6 +188,58 @@ public class IpcProtocolTests
     }
 
     [Fact]
+    public void ProxyMethods_AreKnown_AndOnlyStartStopAreWrites()
+    {
+        // VELO-31: additive extension of protocol v1 (docs/adr/0011).
+        Assert.True(IpcMethods.IsKnown("proxy.status"));
+        Assert.True(IpcMethods.IsKnown("proxy.start"));
+        Assert.True(IpcMethods.IsKnown("proxy.stop"));
+        Assert.False(IpcMethods.IsKnown("Proxy.Start"));
+        Assert.False(IpcMethods.IsWrite("proxy.status"));
+        Assert.True(IpcMethods.IsWrite("proxy.start"));
+        Assert.True(IpcMethods.IsWrite("proxy.stop"));
+        Assert.False(IpcMethods.IsWrite("status"));
+        Assert.Equal(1, IpcProtocol.Version); // no version bump: old clients are unaffected
+    }
+
+    [Fact]
+    public void Request_Params_AreOptional_AndRoundTrip()
+    {
+        // A Phase 4 client frame (no params) still deserializes.
+        IpcRequest legacy = JsonSerializer.Deserialize<IpcRequest>(
+            "{\"id\":1,\"method\":\"status\",\"protocol\":1}", IpcJson.Options)!;
+        Assert.Null(legacy.Params);
+
+        var request = new IpcRequest
+        {
+            Id = 2,
+            Method = IpcMethods.ProxyStart,
+            Protocol = IpcProtocol.Version,
+            Params = JsonSerializer.SerializeToElement(new IpcProxyStartParams { Port = 18080, UserConsent = true }, IpcJson.Options),
+        };
+        string json = JsonSerializer.Serialize(request, IpcJson.Options);
+        Assert.Contains("\"userConsent\":true", json);
+        IpcRequest round = JsonSerializer.Deserialize<IpcRequest>(json, IpcJson.Options)!;
+        IpcProxyStartParams p = round.Params!.Value.Deserialize<IpcProxyStartParams>(IpcJson.Options)!;
+        Assert.Equal(18080, p.Port);
+        Assert.True(p.UserConsent);
+    }
+
+    [Fact]
+    public void ProxyStatus_SerializesStateAsString()
+    {
+        string json = JsonSerializer.Serialize(new IpcProxyStatusResult
+        {
+            State = IpcProxyState.WaitingForNics,
+            Enabled = true,
+            Port = 18080,
+        }, IpcJson.Options);
+
+        Assert.Contains("\"state\":\"WaitingForNics\"", json);
+        Assert.Contains("\"systemProxyModified\":false", json);
+    }
+
+    [Fact]
     public void NicInfo_HealthFields_SerializeAsAdditiveWireContract()
     {
         // VELO-15: per-NIC health travels in the existing nics payload as additive,

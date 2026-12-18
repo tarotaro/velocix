@@ -11,8 +11,9 @@ namespace MultiLAN.Core.Ipc;
 /// <c>NamedPipeServerStream</c>/<c>NamedPipeClientStream</c> over Unix domain sockets on
 /// Unix — the very same API also works for cross-process development and loopback testing
 /// on macOS/Linux. Every message is one length-prefixed (4-byte, little-endian) UTF-8 JSON
-/// frame in each direction. The protocol is read-only in Phase 4: status, NIC inventory and
-/// connection statistics. No credentials and no TLS material are ever carried or stored.
+/// frame in each direction. Phase 4 defined the read-only methods (status, NIC inventory,
+/// connection statistics); VELO-31 added consent-gated proxy enable/disable (docs/adr/0011).
+/// No credentials and no TLS material are ever carried or stored.
 /// </summary>
 public static class IpcProtocol
 {
@@ -42,7 +43,12 @@ public static class IpcProtocol
     public const int DefaultMaxResponseBytes = 1024 * 1024;
 }
 
-/// <summary>The read-only RPC methods of the Phase 4 IPC contract (exact, case-sensitive names).</summary>
+/// <summary>
+/// The RPC methods of the IPC contract (exact, case-sensitive names): the Phase 4 read-only
+/// methods plus the VELO-31 proxy-control methods (docs/adr/0011). The proxy methods are an
+/// additive extension of protocol version 1 — an older service answers them with
+/// <see cref="IpcErrorCode.UnknownMethod"/>, which the GUI maps to "proxy control not supported".
+/// </summary>
 public static class IpcMethods
 {
     /// <summary>Service lifecycle state, version, uptime, acceleration flag.</summary>
@@ -54,13 +60,33 @@ public static class IpcMethods
     /// <summary>Aggregated <see cref="MultiLAN.Core.Engine.EngineStatistics"/> snapshot.</summary>
     public const string Statistics = "statistics";
 
+    /// <summary>Read: state and counters of the service-hosted local proxy (VELO-31).</summary>
+    public const string ProxyStatus = "proxy.status";
+
+    /// <summary>
+    /// Write: enable the loopback-only local proxy. Requires <see cref="IpcProxyStartParams.UserConsent"/>.
+    /// Changes no Windows setting (system proxy / routes / DNS / adapters).
+    /// </summary>
+    public const string ProxyStart = "proxy.start";
+
+    /// <summary>Write: disable the local proxy and release its port (idempotent).</summary>
+    public const string ProxyStop = "proxy.stop";
+
     private static readonly HashSet<string> KnownNames = new(StringComparer.Ordinal)
     {
-        Status, Nics, Statistics,
+        Status, Nics, Statistics, ProxyStatus, ProxyStart, ProxyStop,
+    };
+
+    private static readonly HashSet<string> WriteNames = new(StringComparer.Ordinal)
+    {
+        ProxyStart, ProxyStop,
     };
 
     /// <summary>True when <paramref name="method"/> is a known method name (ordinal match).</summary>
     public static bool IsKnown(string? method) => method is not null && KnownNames.Contains(method);
+
+    /// <summary>True when <paramref name="method"/> changes service state (audit-logged by the server).</summary>
+    public static bool IsWrite(string? method) => method is not null && WriteNames.Contains(method);
 }
 
 /// <summary>Shared JSON settings for every IPC payload (camelCase, case-insensitive reads, string enums).</summary>
