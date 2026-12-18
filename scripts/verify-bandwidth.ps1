@@ -25,7 +25,9 @@
                   IPv4 のみ対応 (N5 / リスク R5: IPv6 は Phase 1 後半で個別検証)。
                   スループット値は補助。合格判定は NIC ごとの送出検証 (カウンタ) が主。
 
-    送出検証 (F1): 各測定の前後で Get-NetAdapterStatistics のカウンタ増分を採取し、
+    送出検証 (F1): 各測定の前後で NIC カウンタ増分を採取し (VELO-27: accept-physical-nics.ps1
+      と同じ VELO-18/20 機構。統計インスタンスのない USB NIC は PerfCounterRaw にフォールバック。
+      取得不能は NOT_OBSERVABLE とし、FAIL にも成功にも読み替えない。総合判定は PARTIAL)、
       対象 NIC の増分 >= MinSentRatio x アプリ転送量 (既定 0.9) を必須とする。
       Single モードでは対象外 NIC の増分が有効閾値（N3: max(QuietThresholdMB,
       対象転送量 x QuietRelativePercent%)、既定 1 MB / 0.5%）以下であることをも必須とする。
@@ -53,7 +55,10 @@
     必要環境:
       - Windows 11 x64 (NetAdapter モジュールが必要。通常は管理者権限不要)。
       - iperf3 が PATH 上にあること、または -Iperf3Path で指定すること。
-      - LAN 内で許可された iperf3 サーバー (デフォルトポート 5201)。例: iperf3 -s
+      - LAN 内で許可された iperf3 サーバー。NIC 数ぶんのポートで起動する (VELO-27)。
+        例 (2 NIC): iperf3 -s -p 5201 と iperf3 -s -p 5202
+        Single は -ServerPort、Aggregate は NIC i が -ServerPort + i に接続する
+        (標準 iperf3 サーバーは同時 1 テストのみ。同一ポート共有では 2 本目が失敗)。
       - MultiConn 用: -Sink モードを LAN 内サーバー側で実行 (tcp-sink 代替不要、本スクリプト単体)。
 
 .EXAMPLE
@@ -139,6 +144,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# VELO-27: accept-physical-nics.ps1 と同じ NIC カウンタ採取機構（VELO-18 / VELO-20）と
+# 三値送出判定を共有する。Get-NetAdapterStatistics に統計インスタンスがない NIC
+# （実測: USB Ethernet）は PerfCounterRaw にフォールバックし、取得不能は
+# NOT_OBSERVABLE として扱う（旧版は増分 0 として FAIL / 黙ってスキップしていた）。
+. (Join-Path $PSScriptRoot 'lib/VelocixAcceptance.ps1')
 
 # ---------------------------------------------------------------------------
 # 除外パターン: 仮想 / VPN / 疑似アダプター（指示書の既定除外リスト・補助判定）
@@ -231,14 +242,84 @@ function Get-PhysicalCandidateAdapters {
     return $candidates
 }
 
-function Get-AdapterCounters {
-    param([int]$IfIndex)
-    $s = Get-NetAdapterStatistics -InterfaceIndex $IfIndex -ErrorAction SilentlyContinue
-    if (-not $s) { return $null }
-    return [PSCustomObject]@{
-        ReceivedBytes = [long]$s.ReceivedBytes
-        SentBytes     = [long]$s.SentBytes
+# VELO-27: NIC カウンタ採取（VELO-18 セレクター計画 + アダプターごとタイムアウト +
+# VELO-20 PerfCounterRaw フォールバック）。採取機構は accept-physical-nics.ps1 と同一。
+$script:StatisticsTimeoutSec = 10
+$script:StatisticsPlan = $null
+$script:StatisticsGetterText = $null
+$script:PerfInstanceNames = @()
+$script:PerfInstanceQueryError = $null
+$script:CounterDiagnostics = @()
+
+function Initialize-CounterCollection {
+    $statsCommand = Get-Command Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+    $script:StatisticsPlan = Get-NetAdapterStatisticsPlan `
+        -SupportedParameters $(if ($statsCommand) { @($statsCommand.Parameters.Keys) } else { $null })
+    $script:StatisticsGetterText = Get-AdapterStatisticsGetterText
+    try {
+        $script:PerfInstanceNames = @(Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop |
+            ForEach-Object { [string]$_.Name })
     }
+    catch {
+        $script:PerfInstanceQueryError = $_.Exception.Message
+        $script:PerfInstanceNames = @()
+    }
+}
+
+# 候補 NIC のカウンタ スナップショット: @{ ifIndex = @{ SentBytes; ReceivedBytes; Source } }
+# 取得できなかった NIC はキー自体を持たない（→ NOT_OBSERVABLE）。診断は
+# $script:CounterDiagnostics に蓄積し、結果 JSON に永続化する。
+function Get-CounterSnapshotMap {
+    param([int[]]$IfIndexes, [string]$Label = '')
+    $map = @{}
+    if ($null -eq $script:StatisticsPlan) { Initialize-CounterCollection }
+    if (-not $script:StatisticsPlan.Available) {
+        $script:CounterDiagnostics += [PSCustomObject]@{ Label = $Label; IfIndex = $null; Name = $null; Ok = $false; Source = $null; Failure = 'PlanUnavailable'; Detail = $script:StatisticsPlan.Reason }
+        return $map
+    }
+    $adapters = @(Get-NetAdapter | Where-Object { $IfIndexes -contains [int]$_.ifIndex } | ForEach-Object {
+            $resolve = Resolve-AdapterPerfCounterInstance `
+                -Description ([string]$_.InterfaceDescription) `
+                -InstanceNames $script:PerfInstanceNames
+            [PSCustomObject]@{
+                ifIndex              = [int]$_.ifIndex
+                Name                 = [string]$_.Name
+                InterfaceDescription = [string]$_.InterfaceDescription
+                PerfInstanceName     = $(if ($resolve.Matched) { $resolve.InstanceName } else { $null })
+            }
+        })
+    $records = @(Invoke-AdapterStatisticsSnapshot `
+            -Adapters $adapters `
+            -StatisticsGetterText $script:StatisticsGetterText `
+            -SelectorName $script:StatisticsPlan.Selector `
+            -TimeoutSec $script:StatisticsTimeoutSec)
+    foreach ($r in $records) {
+        if ($r.Ok) {
+            $map[[int]$r.IfIndex] = @{
+                SentBytes     = [long]$r.SentBytes
+                ReceivedBytes = [long]$r.ReceivedBytes
+                Source        = [string]$r.Source
+            }
+        }
+        else {
+            $script:CounterDiagnostics += [PSCustomObject]@{ Label = $Label; IfIndex = $r.IfIndex; Name = $r.Name; Ok = $false; Source = $r.Source; Failure = $r.Failure; Detail = $r.Detail }
+        }
+    }
+    return $map
+}
+
+# iperf3 クライアントの終了待ち（VELO-27: 無期限待機の防止）。
+# iperf3 プロトコルを話さない待ち受け（例: multilan sink）に接続すると iperf3 は
+# 応答待ちのまま終了しないため、DurationSec + 余裕で打ち切り、失敗として扱う。
+function Wait-Iperf3Process {
+    param($Process, [int]$TimeoutSec)
+    if ($Process.WaitForExit($TimeoutSec * 1000)) {
+        $Process.WaitForExit()   # 非同期リダイレクトのフラッシュ待ち
+        return $true
+    }
+    try { $Process.Kill() } catch { }
+    try { $Process.WaitForExit(5000) | Out-Null } catch { }
+    return $false
 }
 
 function Get-TailscaleState {
@@ -287,9 +368,13 @@ function Start-Iperf3Process {
         '-J'
     )
     if ($Reverse) { $argList += '-R' }   # F6: download 方向
-    return Start-Process -FilePath $Exe -PassThru -WindowStyle Hidden `
+    $p = Start-Process -FilePath $Exe -PassThru -WindowStyle Hidden `
         -ArgumentList $argList `
         -RedirectStandardOutput $OutFile -RedirectStandardError "$OutFile.err"
+    # VELO-27: プロセスハンドルを即座にキャッシュする。Start-Process -PassThru の
+    # Process は、ハンドル未取得のまま終了すると ExitCode が $null になり得る。
+    $null = $p.Handle
+    return $p
 }
 
 function Read-Iperf3Json {
@@ -301,13 +386,24 @@ function Read-Iperf3Json {
         Write-Warning "iperf3 JSON の読み取りに失敗: $OutFile ($_)"
         return $null
     }
+    # VELO-27: iperf3 -J の集計は end.sum_sent / end.sum_received にある
+    # （旧版はトップレベルを参照しており、常に 0 Gbps / 0 bytes を返していた）。
+    if ($json.PSObject.Properties['error'] -and $json.error) {
+        Write-Warning "iperf3 がエラーを報告: $OutFile ($($json.error))"
+        return $null
+    }
+    $end = $json.end
+    if ($null -eq $end -or $null -eq $end.sum_sent -or $null -eq $end.sum_received) {
+        Write-Warning "iperf3 JSON に end.sum_sent / end.sum_received がありません: $OutFile"
+        return $null
+    }
     return [PSCustomObject]@{
-        SentBytes   = [long]$json.sum_sent.bytes
-        RecvBytes   = [long]$json.sum_received.bytes
-        SentGbps    = [math]::Round($json.sum_sent.bits_per_second / 1e9, 3)
-        RecvGbps    = [math]::Round($json.sum_received.bits_per_second / 1e9, 3)
-        Retransmits = [long]$json.sum_sent.retransmits
-        LostPercent = $json.sum_received.lost_percent
+        SentBytes   = [long]$end.sum_sent.bytes
+        RecvBytes   = [long]$end.sum_received.bytes
+        SentGbps    = [math]::Round($end.sum_sent.bits_per_second / 1e9, 3)
+        RecvGbps    = [math]::Round($end.sum_received.bits_per_second / 1e9, 3)
+        Retransmits = [long]$end.sum_sent.retransmits
+        LostPercent = $end.sum_received.lost_percent
     }
 }
 
@@ -529,6 +625,8 @@ if ($needsIperf3) {
         throw "iperf3 サーバーに接続できません: ${ServerIp}:${ServerPort} 。サーバー起動 (iperf3 -s) とファイアウォールを確認してください。"
     }
 }
+# Aggregate は NIC ごとに別ポート（ServerPort + i）。到達性は候補 NIC 確定後に確認する。
+$iperf3TimeoutSec = $DurationSec + 60
 
 if ($Mode -eq 'MultiConn' -and $Reverse) {
     Write-Warning 'MultiConn モードは upload のみ対応です。-Reverse は無視されます。'
@@ -543,7 +641,8 @@ $allAdapters |
     Out-String -Width 240 | Write-Host
 
 $candidates = @($allAdapters | Where-Object { $_.Candidate -and $_.IPv4 })
-Write-Host "Tailscale 状態: $(Get-TailscaleState)"
+$tailscaleBefore = Get-TailscaleState
+Write-Host "Tailscale 状態: $tailscaleBefore"
 Write-Host "候補 NIC 数: $($candidates.Count)"
 
 # F5: 候補に物理 NIC が含まれるかの警告（初回 -ListOnly 確認の補助）
@@ -570,6 +669,26 @@ if ($Mode -eq 'MultiConn') { $runModes += 'MultiConn' }
 
 $results = @()
 $direction = if ($Reverse) { 'Download (-R)' } else { 'Upload' }
+$counterDirection = if ($Reverse) { 'Download' } else { 'Upload' }
+$candidateIfIndexes = @($candidates | ForEach-Object { [int]$_.ifIndex })
+
+# VELO-27: 標準 iperf3 サーバーは同時に 1 テストのみ。Aggregate は NIC ごとに
+# ServerPort + i を使う（サーバー側で NIC 数ぶん iperf3 -s -p <port> を起動）。
+$aggregatePorts = @(Get-Iperf3AggregatePorts -BasePort $ServerPort -Count $candidates.Count)
+if ($runModes -contains 'Aggregate') {
+    $unreachable = @($aggregatePorts | Where-Object { -not (Test-ServerReachable -Ip $ServerIp -Port $_) })
+    if ($unreachable.Count -gt 0) {
+        throw ("Aggregate 用 iperf3 サーバーポートに接続できません: ${ServerIp}:" + ($unreachable -join ',') +
+            " 。サーバー側で NIC 数ぶん起動してください（例: " +
+            (($aggregatePorts | ForEach-Object { "iperf3 -s -p $_" }) -join ' / ') + "）。")
+    }
+}
+
+Initialize-CounterCollection
+Write-Host ("NIC カウンタ採取: セレクター={0}, PerfCounter インスタンス {1} 件{2}" -f `
+    $(if ($script:StatisticsPlan.Available) { $script:StatisticsPlan.Selector } else { "利用不可 ($($script:StatisticsPlan.Reason))" }),
+    $script:PerfInstanceNames.Count,
+    $(if ($script:PerfInstanceQueryError) { " (照会エラー: $($script:PerfInstanceQueryError))" } else { '' }))
 
 # ---------------------------------------------------------------------------
 # Single モード: NIC ごとに逐次で単独テスト（他 NIC は使われない）
@@ -581,13 +700,15 @@ if ($runModes -contains 'Single') {
             Write-Host ""
             Write-Host "=== [Single/$direction] NIC=$($c.Name) Run $r/$Runs ===" -ForegroundColor Cyan
 
-            $beforeAll = @{}
-            foreach ($x in $candidates) { $beforeAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
+            $beforeAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "Single $($c.Name) run$r before"
 
             $outFile = Join-Path $OutputDir "iperf3_single_if$($c.ifIndex)_run$r.json"
             $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $ServerPort `
                 -BindIp $c.IPv4 -Streams $ParallelStreams -Duration $DurationSec -OutFile $outFile -Reverse:$Reverse
-            $proc.WaitForExit()
+            if (-not (Wait-Iperf3Process -Process $proc -TimeoutSec $iperf3TimeoutSec)) {
+                Write-Warning "iperf3 タイムアウト (NIC=$($c.Name), ${iperf3TimeoutSec} 秒) — 打ち切り。宛先が iperf3 サーバーか確認してください。"
+                continue
+            }
             if ($proc.ExitCode -ne 0) {
                 $err = if (Test-Path "$outFile.err") { Get-Content "$outFile.err" -Raw } else { '' }
                 Write-Warning "iperf3 失敗 (NIC=$($c.Name), exit=$($proc.ExitCode)): $err"
@@ -596,39 +717,33 @@ if ($runModes -contains 'Single') {
             $m = Read-Iperf3Json -OutFile $outFile
             if (-not $m) { continue }
 
-            $afterAll = @{}
-            foreach ($x in $candidates) { $afterAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
+            $afterAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "Single $($c.Name) run$r after"
 
             # F1: 対象 NIC の検証。upload は SentDelta/SentBytes、download は RecvDelta/RecvBytes
-            if ($Reverse) {
-                $appBytes = $m.RecvBytes
-                $nicDelta = ($afterAll[$c.ifIndex].ReceivedBytes - $beforeAll[$c.ifIndex].ReceivedBytes)
-            }
-            else {
-                $appBytes = $m.SentBytes
-                $nicDelta = ($afterAll[$c.ifIndex].SentBytes - $beforeAll[$c.ifIndex].SentBytes)
-            }
-            $ratio = if ($appBytes -gt 0) { [math]::Round(($nicDelta / 1MB) / ($appBytes / 1MB), 3) } else { 0 }
-            $ratioOk = ($ratio -ge $MinSentRatio)
+            # VELO-27: 三値判定（カウンタ取得不能は NOT_OBSERVABLE。増分 0 の FAIL にしない）
+            $appBytes = if ($Reverse) { [long]$m.RecvBytes } else { [long]$m.SentBytes }
+            $co = Get-DirectionalCounterOutcome -Before $beforeAll[[int]$c.ifIndex] -After $afterAll[[int]$c.ifIndex] `
+                -Direction $counterDirection -AppBytes $appBytes -MinRatio $MinSentRatio
 
             # F1: 対象外 NIC の静寂確認（ノイズ閾値以下であること）
             # N3: 固定 MB 閾値はマルチ Gbps 下の Tailscale keepalive / テレメトリ /
             #     ARP ノイズで誤 NG を招き得るため、対象転送量の相対値
             #     （既定 0.5%）と QuietThresholdMB の大きい方を有効閾値とする。
-            #     （漏洩は対象転送量に比例して規模が大きくなるため検出感は保たれる）
-            $effectiveQuietMB = [math]::Max($QuietThresholdMB, ($appBytes / 1MB) * ($QuietRelativePercent / 100))
+            # VELO-27: 対象外 NIC のカウンタが取得不能なら静寂は未確認（NOT_OBSERVABLE）。
+            $effectiveQuietMB = Get-EffectiveQuietThresholdMB -AppBytes $appBytes -FixedMB $QuietThresholdMB -RelativePercent $QuietRelativePercent
             $otherMaxMB = 0.0
-            $othersQuiet = $true
+            $quietUnchecked = @()
+            $quietViolated = @()
             foreach ($x in $candidates) {
                 if ($x.ifIndex -eq $c.ifIndex) { continue }
-                $d = Get-StatsDelta -Before $beforeAll[$x.ifIndex] -After $afterAll[$x.ifIndex]
-                if (-not $d) { continue }
-                $maxMB = [math]::Max([math]::Abs($d.SentDelta), [math]::Abs($d.ReceivedDelta)) / 1MB
+                $b = $beforeAll[[int]$x.ifIndex]; $a = $afterAll[[int]$x.ifIndex]
+                if ($null -eq $b -or $null -eq $a -or $b.Source -ne $a.Source) { $quietUnchecked += $x.Name; continue }
+                $maxMB = [math]::Max([math]::Abs($a.SentBytes - $b.SentBytes), [math]::Abs($a.ReceivedBytes - $b.ReceivedBytes)) / 1MB
                 if ($maxMB -gt $otherMaxMB) { $otherMaxMB = $maxMB }
-                if ($maxMB -gt $effectiveQuietMB) { $othersQuiet = $false }
+                if ($maxMB -gt $effectiveQuietMB) { $quietViolated += $x.Name }
             }
-
-            $verified = ($ratioOk -and $othersQuiet)
+            $quietCheck = if ($quietViolated.Count -gt 0) { 'FAIL' } elseif ($quietUnchecked.Count -gt 0) { 'NOT_OBSERVABLE' } else { 'PASS' }
+            $verified = ($co.Outcome -eq 'PASS') -and ($quietCheck -eq 'PASS')
 
             if ($Reverse) {
                 Write-Host ("  受信 {0} Gbps / 送信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.RecvGbps, $m.SentGbps, $m.Retransmits, $m.LostPercent)
@@ -636,8 +751,11 @@ if ($runModes -contains 'Single') {
             else {
                 Write-Host ("  送信 {0} Gbps / 受信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.SentGbps, $m.RecvGbps, $m.Retransmits, $m.LostPercent)
             }
-            $mark = if ($verified) { 'OK' } else { 'NG' }
-            Write-Host ("  送出検証 [$mark] NIC カウンタ増分 {0:N1} MB / アプリ転送 {1:N1} MB (比 {2}, 閾値 {3}) / 対象外 NIC 最大増分 {4:N2} MB (有効閾値 {5:N1} MB)" -f ($nicDelta / 1MB), ($appBytes / 1MB), $ratio, $MinSentRatio, $otherMaxMB, $effectiveQuietMB)
+            Write-Host ("  {0}検証 [{1}] アプリ転送 {2:N1} MB, ソース {3} {4} / 対象外 NIC 静寂 [{5}] 最大増分 {6:N2} MB (有効閾値 {7:N1} MB){8}" -f `
+                $(if ($Reverse) { '受信' } else { '送出' }), $co.Outcome, ($appBytes / 1MB), $co.CounterSource,
+                $(if ($co.Verification) { "(カウンタ $($co.Verification.CounterMB) MB, 比 $($co.Verification.Ratio), 閾値 $MinSentRatio)" } else { "($($co.Reason))" }),
+                $quietCheck, $otherMaxMB, $effectiveQuietMB,
+                $(if ($quietUnchecked.Count -gt 0) { " 未確認: $($quietUnchecked -join ', ')" } else { '' }))
 
             $results += [PSCustomObject]@{
                 Timestamp   = (Get-Date).ToString('s')
@@ -648,17 +766,26 @@ if ($runModes -contains 'Single') {
                 IPv4        = $c.IPv4
                 Run         = $r
                 ServerIp    = $ServerIp
+                ServerPort  = $ServerPort
                 Streams     = $ParallelStreams
                 DurationSec = $DurationSec
                 SentGbps    = $m.SentGbps
                 RecvGbps    = $m.RecvGbps
                 AppMB       = [math]::Round($appBytes / 1MB, 2)
-                NicDeltaMB  = [math]::Round($nicDelta / 1MB, 2)
-                SentRatio   = $ratio
+                NicDeltaMB  = $(if ($co.Verification) { $co.Verification.CounterMB } else { $null })
+                NicSentDeltaBytes     = $co.SentDeltaBytes
+                NicReceivedDeltaBytes = $co.ReceivedDeltaBytes
+                CounterSource = $co.CounterSource
+                SentRatio   = $(if ($co.Verification) { $co.Verification.Ratio } else { $null })
+                SendCheck   = $co.Outcome
+                SendCheckReason = $co.Reason
                 Retransmits = $m.Retransmits
                 LostPercent = $m.LostPercent
                 OthersQuietMB = [math]::Round($otherMaxMB, 2)
                 QuietThresholdEffectiveMB = [math]::Round($effectiveQuietMB, 2)
+                QuietCheck  = $quietCheck
+                QuietUnchecked = $quietUnchecked
+                Complete    = $true
                 Verified    = $verified
             }
         }
@@ -668,84 +795,105 @@ if ($runModes -contains 'Single') {
 # ---------------------------------------------------------------------------
 # Aggregate モード: 全 NIC に iperf3 を同時起動し、合計を測定
 # F1: 全 NIC の送出検証 (各 NIC のカウンタ増分 >= MinSentRatio x 当該アプリ転送量)
+# VELO-27: NIC i は ServerPort + i へ接続（標準 iperf3 サーバーは同時 1 テストのため）。
+#          1 NIC でも iperf3 が失敗した run は Complete=$false（合計が過小になるため）。
 # ---------------------------------------------------------------------------
 if ($runModes -contains 'Aggregate') {
     for ($r = 1; $r -le $Runs; $r++) {
         Write-Host ""
-        Write-Host "=== [Aggregate/$direction] Run $r/$Runs （全 $($candidates.Count) NIC 同時） ===" -ForegroundColor Cyan
+        Write-Host "=== [Aggregate/$direction] Run $r/$Runs （全 $($candidates.Count) NIC 同時、ポート $($aggregatePorts -join ',')） ===" -ForegroundColor Cyan
 
-        $beforeAll = @{}
-        foreach ($x in $candidates) { $beforeAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
+        $beforeAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "Aggregate run$r before"
 
         # 全 NIC の iperf3 を先に起動し、その後でまとめて待機する（同時実行）。
         $procs = @()
-        foreach ($c in $candidates) {
+        for ($i = 0; $i -lt $candidates.Count; $i++) {
+            $c = $candidates[$i]
+            $port = $aggregatePorts[$i]
             $outFile = Join-Path $OutputDir "iperf3_aggregate_if$($c.ifIndex)_run$r.json"
-            $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $ServerPort `
+            $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $port `
                 -BindIp $c.IPv4 -Streams $ParallelStreams -Duration $DurationSec -OutFile $outFile -Reverse:$Reverse
             $procs += [PSCustomObject]@{
                 Nic     = $c
+                Port    = $port
                 OutFile = $outFile
                 Process = $proc
             }
         }
-        foreach ($p in $procs) { $p.Process.WaitForExit() }
+        $timedOut = @()
+        foreach ($p in $procs) {
+            if (-not (Wait-Iperf3Process -Process $p.Process -TimeoutSec $iperf3TimeoutSec)) { $timedOut += $p.Nic.Name }
+        }
 
-        $afterAll = @{}
-        foreach ($x in $candidates) { $afterAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
+        $afterAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "Aggregate run$r after"
 
         $perNic = @()
+        $failedNics = @()
         $totalAppBytes = [long]0
         $totalGbps = 0.0
         foreach ($p in $procs) {
+            if ($timedOut -contains $p.Nic.Name) {
+                Write-Warning "iperf3 タイムアウト (NIC=$($p.Nic.Name), port=$($p.Port), ${iperf3TimeoutSec} 秒) — 打ち切り。"
+                $failedNics += $p.Nic.Name
+                continue
+            }
             if ($p.Process.ExitCode -ne 0) {
                 $err = if (Test-Path "$($p.OutFile).err") { Get-Content "$($p.OutFile).err" -Raw } else { '' }
-                Write-Warning "iperf3 失敗 (NIC=$($p.Nic.Name), exit=$($p.Process.ExitCode)): $err"
+                Write-Warning "iperf3 失敗 (NIC=$($p.Nic.Name), port=$($p.Port), exit=$($p.Process.ExitCode)): $err"
+                $failedNics += $p.Nic.Name
                 continue
             }
             $m = Read-Iperf3Json -OutFile $p.OutFile
-            if (-not $m) { continue }
-            if ($Reverse) { $appBytes = $m.RecvBytes; $appGbps = $m.RecvGbps }
-            else { $appBytes = $m.SentBytes; $appGbps = $m.SentGbps }
+            if (-not $m) { $failedNics += $p.Nic.Name; continue }
+            if ($Reverse) { $appBytes = [long]$m.RecvBytes; $appGbps = $m.RecvGbps }
+            else { $appBytes = [long]$m.SentBytes; $appGbps = $m.SentGbps }
             $totalAppBytes += $appBytes
             $totalGbps += $appGbps
             $perNic += [PSCustomObject]@{
                 Nic         = $p.Nic.Name
                 ifIndex     = $p.Nic.ifIndex
                 IPv4        = $p.Nic.IPv4
+                ServerPort  = $p.Port
                 SentGbps    = $m.SentGbps
                 RecvGbps    = $m.RecvGbps
+                AppGbps     = $appGbps
+                AppBytes    = $appBytes
                 AppMB       = [math]::Round($appBytes / 1MB, 2)
                 Retransmits = $m.Retransmits
                 LostPercent = $m.LostPercent
             }
         }
+        $complete = ($failedNics.Count -eq 0) -and ($perNic.Count -eq $candidates.Count)
 
-        # F1: 送出 NIC の検証（各 NIC のカウンタ増分と当該アプリ転送量の整合）
+        # F1: 送出 NIC の検証（各 NIC のカウンタ増分と当該アプリ転送量の整合・三値）
         $verification = @()
         foreach ($pn in $perNic) {
-            $d = Get-StatsDelta -Before $beforeAll[$pn.ifIndex] -After $afterAll[$pn.ifIndex]
-            if (-not $d) { continue }
-            if ($Reverse) { $nicDelta = $d.ReceivedDelta } else { $nicDelta = $d.SentDelta }
-            $appMB = $pn.AppMB
-            $ratio = if ($appMB -gt 0) { [math]::Round(($nicDelta / 1MB) / $appMB, 3) } else { 0 }
+            $co = Get-DirectionalCounterOutcome -Before $beforeAll[[int]$pn.ifIndex] -After $afterAll[[int]$pn.ifIndex] `
+                -Direction $counterDirection -AppBytes $pn.AppBytes -MinRatio $MinSentRatio
             $verification += [PSCustomObject]@{
-                Nic           = $pn.Nic
-                Ok            = ($ratio -ge $MinSentRatio)
-                SentRatio     = $ratio
-                CounterDeltaMB = [math]::Round($nicDelta / 1MB, 2)
-                AppMB         = $appMB
+                Nic                = $pn.Nic
+                ifIndex            = $pn.ifIndex
+                SendCheck          = $co.Outcome
+                Ok                 = ($co.Outcome -eq 'PASS')
+                SentRatio          = $(if ($co.Verification) { $co.Verification.Ratio } else { $null })
+                CounterDeltaMB     = $(if ($co.Verification) { $co.Verification.CounterMB } else { $null })
+                CounterSource      = $co.CounterSource
+                SentDeltaBytes     = $co.SentDeltaBytes
+                ReceivedDeltaBytes = $co.ReceivedDeltaBytes
+                AppMB              = $pn.AppMB
+                Reason             = $co.Reason
             }
         }
-        $allVerified = ($verification.Count -gt 0) -and (@($verification | Where-Object { -not $_.Ok }).Count -eq 0)
+        $allVerified = $complete -and ($verification.Count -gt 0) -and (@($verification | Where-Object { -not $_.Ok }).Count -eq 0)
 
-        Write-Host ("  合計 {0:N2} Gbps (アプリ転送 {1:N1} MB)" -f $totalGbps, ($totalAppBytes / 1MB))
+        Write-Host ("  合計 {0:N3} Gbps (アプリ転送 {1:N1} MB){2}" -f $totalGbps, ($totalAppBytes / 1MB),
+            $(if (-not $complete) { " ※ 未完了 NIC: $($failedNics -join ', ') — この run は不完全" } else { '' }))
         foreach ($pn in $perNic) {
-            Write-Host ("  - {0} ({1}): 送信 {2} Gbps, 受信 {3} Gbps, 再送 {4}, ロス {5}%" -f $pn.Nic, $pn.IPv4, $pn.SentGbps, $pn.RecvGbps, $pn.Retransmits, $pn.LostPercent)
+            Write-Host ("  - {0} ({1} → :{2}): 送信 {3} Gbps, 受信 {4} Gbps, 再送 {5}, ロス {6}%" -f $pn.Nic, $pn.IPv4, $pn.ServerPort, $pn.SentGbps, $pn.RecvGbps, $pn.Retransmits, $pn.LostPercent)
         }
         foreach ($v in $verification) {
-            $mark = if ($v.Ok) { 'OK' } else { 'NG' }
-            Write-Host ("  送出検証 [$mark] {0}: NIC カウンタ {1} MB / アプリ転送 {2} MB (比 {3}, 閾値 {4})" -f $v.Nic, $v.CounterDeltaMB, $v.AppMB, $v.SentRatio, $MinSentRatio)
+            Write-Host ("  {0}検証 [{1}] {2}: アプリ転送 {3} MB, ソース {4} {5}" -f $(if ($Reverse) { '受信' } else { '送出' }), $v.SendCheck, $v.Nic, $v.AppMB, $v.CounterSource,
+                $(if ($null -ne $v.SentRatio) { "(カウンタ $($v.CounterDeltaMB) MB, 比 $($v.SentRatio), 閾値 $MinSentRatio)" } else { "($($v.Reason))" }))
         }
 
         $results += [PSCustomObject]@{
@@ -757,6 +905,7 @@ if ($runModes -contains 'Aggregate') {
             IPv4        = $null
             Run         = $r
             ServerIp    = $ServerIp
+            ServerPort  = ($aggregatePorts -join ',')
             Streams     = $ParallelStreams
             DurationSec = $DurationSec
             SentGbps    = $null
@@ -767,6 +916,8 @@ if ($runModes -contains 'Aggregate') {
             LostPercent = $null
             PerNic      = $perNic
             CounterCheck = $verification
+            FailedNics  = $failedNics
+            Complete    = $complete
             Verified    = $allVerified
         }
     }
@@ -791,14 +942,12 @@ if ($runModes -contains 'MultiConn') {
         Write-Host ""
         Write-Host "=== [MultiConn] Run $r/$Runs （単一宛先 ${ServerIp}:${ServerPort} へ $($candidates.Count) NIC x $ConnectionsPerNic 接続） ===" -ForegroundColor Cyan
 
-        $beforeAll = @{}
-        foreach ($x in $candidates) { $beforeAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
+        $beforeAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "MultiConn run$r before"
 
           # B1: 各ソケットは Connect 送出前に IP_UNICAST_IF（htonl(ifIndex)）を適用する
         $mcResults = [Velocix.Verify.MultiConn]::Run($ServerIp, $ServerPort, $bindIps, $bindIfIndexes, $ConnectionsPerNic, $DurationSec, 10000)
 
-        $afterAll = @{}
-        foreach ($x in $candidates) { $afterAll[$x.ifIndex] = Get-AdapterCounters -IfIndex $x.ifIndex }
+        $afterAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "MultiConn run$r after"
 
         $errors = @($mcResults | Where-Object { $_.Error })
         if ($errors.Count -gt 0) {
@@ -811,22 +960,24 @@ if ($runModes -contains 'MultiConn') {
             $set = @($mcResults | Where-Object { $_.BindIp -eq $c.IPv4 -and -not $_.Error })
             $bytes = [long]($set | ForEach-Object { $_.BytesWritten } | Measure-Object -Sum).Sum
             $totalBytes += $bytes
-            $d = Get-StatsDelta -Before $beforeAll[$c.ifIndex] -After $afterAll[$c.ifIndex]
-            $nicDelta = if ($d) { $d.SentDelta } else { 0 }
-            $ratio = if ($bytes -gt 0) { [math]::Round(($nicDelta / 1MB) / ($bytes / 1MB), 3) } else { 0 }
-            $ok = ($ratio -ge $MinSentRatio)
+            $co = Get-DirectionalCounterOutcome -Before $beforeAll[[int]$c.ifIndex] -After $afterAll[[int]$c.ifIndex] `
+                -Direction 'Upload' -AppBytes $bytes -MinRatio $MinSentRatio
+            $ok = ($co.Outcome -eq 'PASS')
             $perNic += [PSCustomObject]@{
                 Nic          = $c.Name
                 ifIndex      = $c.ifIndex
                 IPv4         = $c.IPv4
                 Connections  = $set.Count
                 AppMB        = [math]::Round($bytes / 1MB, 2)
-                CounterSentMB = [math]::Round($nicDelta / 1MB, 2)
-                SentRatio    = $ratio
+                CounterSentMB = $(if ($null -ne $co.SentDeltaBytes) { [math]::Round($co.SentDeltaBytes / 1MB, 2) } else { $null })
+                SentRatio    = $(if ($co.Verification) { $co.Verification.Ratio } else { $null })
+                CounterSource = $co.CounterSource
+                SendCheck    = $co.Outcome
+                SendCheckReason = $co.Reason
                 Ok           = $ok
             }
-            $mark = if ($ok) { 'OK' } else { 'NG' }
-            Write-Host ("  送出検証 [$mark] {0}: NIC カウンタ {1:N1} MB / アプリ送信 {2:N1} MB (比 {3}, 閾値 {4}, 接続 {5})" -f $c.Name, ($nicDelta / 1MB), ($bytes / 1MB), $ratio, $MinSentRatio, $set.Count)
+            Write-Host ("  送出検証 [{0}] {1}: アプリ送信 {2:N1} MB, 接続 {3}, ソース {4} {5}" -f $co.Outcome, $c.Name, ($bytes / 1MB), $set.Count, $co.CounterSource,
+                $(if ($co.Verification) { "(カウンタ $($co.Verification.CounterMB) MB, 比 $($co.Verification.Ratio), 閾値 $MinSentRatio)" } else { "($($co.Reason))" }))
         }
 
         # 分散の成立: 全 NIC で転送量が 0 より大きいこと
@@ -913,6 +1064,20 @@ $gateResult = [PSCustomObject]@{
     Checks              = @()
     Verdict             = 'NOT_EVALUATED'
     Prerequisites       = @('LAN 内 10GbE サーバー構成', 'リンク合算の実証 ≠ インターネット速度倍増の実証')
+    # VELO-27: 以下は評価時に代入する。PSCustomObject は未定義プロパティへの代入で
+    # 例外になるため（旧版は Windows 実行時に "BestNic が見つかりません" で停止）、事前定義する。
+    BestNic                = $null
+    BestSingleMeanGbps     = $null
+    SumSingleMeanGbps      = $null
+    AllSingleMeanGbps      = $null
+    AggregateMeanGbps      = $null
+    AggregateMedianGbps    = $null
+    AggregationRatioVsBest = $null
+    AggregationEfficiency  = $null
+    AggregateCoV           = $null
+    PerNicSingleMeanGbps   = $null
+    SendCheckCounts        = $null
+    RunsComplete           = $null
 }
 
 if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
@@ -940,33 +1105,38 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     $ratioBest = [math]::Round($aggMean / [math]::Max($bestSingleMean, 0.001), 3)
     $efficiency = [math]::Round($aggMean / [math]::Max($sumSingleMean, 0.001), 3)
 
+    # VELO-27: 送出検証は三値（PASS / FAIL / NOT_OBSERVABLE）。NOT_OBSERVABLE は
+    # 成功にも未送出 FAIL にも読み替えず、総合判定を PARTIAL 側へ倒す。
+    $sendOutcomes = @()
+    foreach ($row in $singleSet) { $sendOutcomes += [string]$row.SendCheck; if ($row.QuietCheck -eq 'FAIL') { $sendOutcomes += 'FAIL' } elseif ($row.QuietCheck -eq 'NOT_OBSERVABLE') { $sendOutcomes += 'NOT_OBSERVABLE' } }
+    foreach ($row in $aggSet) { foreach ($v in @($row.CounterCheck)) { $sendOutcomes += [string]$v.SendCheck } }
+    $countOf = { param($o) @($sendOutcomes | Where-Object { $_ -eq $o }).Count }
+    $expectedSingleRows = $candidates.Count * $Runs
+    $runsComplete = ($singleSet.Count -eq $expectedSingleRows) -and ($aggSet.Count -eq $Runs) -and
+        (@($aggSet | Where-Object { -not $_.Complete }).Count -eq 0)
+    $sendDetail = "PASS $(& $countOf 'PASS') / FAIL $(& $countOf 'FAIL') / NOT_OBSERVABLE $(& $countOf 'NOT_OBSERVABLE')"
+
     $checks = @(
-        [PSCustomObject]@{ Item = "Aggregate 平均 >= ${MinAggregationRatio}x 最速単独 NIC 平均 (N1)"; Pass = ($ratioBest -ge $MinAggregationRatio); Detail = "$ratioBest x (最速 NIC '$($bestNic.Key)' $bestSingleMean Gbps / Aggregate $aggMean Gbps)" }
-        [PSCustomObject]@{ Item = "反復の CoV <= $MaxCoV"; Pass = ($aggCov -le $MaxCoV); Detail = "CoV $([math]::Round($aggCov,4)) ($($aggSet.Count) 回)" }
-        [PSCustomObject]@{ Item = '全 Aggregate 送出検証合格 (F1)'; Pass = (@($aggSet | Where-Object { $_.Verified }).Count -eq $aggSet.Count); Detail = '' }
-        [PSCustomObject]@{ Item = '全 Single 送出検証合格 + 対象外 NIC 静寂 (F1)'; Pass = (@($singleSet | Where-Object { $_.Verified }).Count -eq $singleSet.Count); Detail = '' }
+        [PSCustomObject]@{ Item = "Aggregate 平均 >= ${MinAggregationRatio}x 最速単独 NIC 平均 (N1)"; Pass = ($ratioBest -ge $MinAggregationRatio); Result = $(if ($ratioBest -ge $MinAggregationRatio) { 'PASS' } else { 'FAIL' }); Detail = "$ratioBest x (最速 NIC '$($bestNic.Key)' $bestSingleMean Gbps / Aggregate $aggMean Gbps)" }
+        [PSCustomObject]@{ Item = "反復の CoV <= $MaxCoV"; Pass = ($aggCov -le $MaxCoV); Result = $(if ($aggCov -le $MaxCoV) { 'PASS' } else { 'FAIL' }); Detail = "CoV $([math]::Round($aggCov,4)) ($($aggSet.Count) 回)" }
+        [PSCustomObject]@{ Item = '全 run 完了（iperf3 失敗・タイムアウトなし、Aggregate は全 NIC 完了）'; Pass = $runsComplete; Result = $(if ($runsComplete) { 'PASS' } else { 'FAIL' }); Detail = "Single $($singleSet.Count)/$expectedSingleRows, Aggregate $($aggSet.Count)/$Runs" }
+        [PSCustomObject]@{ Item = '全送出検証 + Single 対象外 NIC 静寂 (F1, 三値)'; Pass = ((& $countOf 'FAIL') -eq 0 -and (& $countOf 'NOT_OBSERVABLE') -eq 0 -and $sendOutcomes.Count -gt 0); Result = $(if ((& $countOf 'FAIL') -gt 0) { 'FAIL' } elseif ((& $countOf 'NOT_OBSERVABLE') -gt 0 -or $sendOutcomes.Count -eq 0) { 'NOT_OBSERVABLE' } else { 'PASS' }); Detail = $sendDetail }
     )
     foreach ($chk in $checks) {
-        $mark = if ($chk.Pass) { 'PASS' } else { 'FAIL' }
         # N2: 書式修正（旧版は [$mark] と {0} が重複し Detail が出力されていなかった）
-        Write-Host ("  [{0}] {1} — {2}" -f $mark, $chk.Item, $chk.Detail)
+        Write-Host ("  [{0}] {1} — {2}" -f $chk.Result, $chk.Item, $chk.Detail)
     }
-    $allPass = (@($checks | Where-Object { -not $_.Pass }).Count -eq 0)
+    $verdict = Get-M1GateVerdict -RatioOk ($ratioBest -ge $MinAggregationRatio) -CovOk ($aggCov -le $MaxCoV) `
+        -AllRunsComplete $runsComplete -SendOutcomes $sendOutcomes -CandidateCount $candidates.Count
 
     Write-Host ("  [情報] 合算効率 = Aggregate 平均 / Σ各 NIC 単独平均 = {0:N2} / {1:N2} = {2} (N1 併記)" -f $aggMean, $sumSingleMean, $efficiency)
     Write-Host ("  [情報] NIC 別単独平均: " + (($nicAverages.GetEnumerator() | Sort-Object -Property Value -Descending | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ') + " Gbps")
 
-    if ($candidates.Count -eq 2 -and $allPass) {
-        $verdict = 'PASS'
-        Write-Host '=> 2 NIC 構成の帯域合算実証: 成功 (M1 ゲート定量条件充足)' -ForegroundColor Green
-    }
-    elseif ($candidates.Count -ne 2) {
-        $verdict = if ($allPass) { 'PASS_WITH_NOTE' } else { 'FAIL' }
-        Write-Host "=> 候補 NIC が $($candidates.Count) 枚です。${MinAggregationRatio}x 閾値は 2 NIC 構成の基準であり、$($candidates.Count) NIC 構成では ideal ratio ~$($candidates.Count) を目安に上記チェック結果を評価してください。" -ForegroundColor Yellow
-    }
-    else {
-        $verdict = 'FAIL'
-        Write-Host '=> 帯域合算実証: 未達。VALIDATION_PLAN.md セクション 4 の切り分けを実施してください。' -ForegroundColor Red
+    switch ($verdict) {
+        'PASS' { Write-Host "=> 2 NIC 構成の帯域合算実証 ($direction): 成功 (M1 ゲート定量条件充足)" -ForegroundColor Green }
+        'PASS_WITH_NOTE' { Write-Host "=> 候補 NIC が $($candidates.Count) 枚です。${MinAggregationRatio}x 閾値は 2 NIC 構成の基準であり、$($candidates.Count) NIC 構成では ideal ratio ~$($candidates.Count) を目安に上記チェック結果を評価してください。" -ForegroundColor Yellow }
+        'PARTIAL' { Write-Host '=> 数値条件は満たしたが、送出検証に NOT_OBSERVABLE（カウンタ取得不能）がある: PARTIAL（成功扱いしない）。' -ForegroundColor Yellow }
+        default { Write-Host '=> 帯域合算実証: 未達。VALIDATION_PLAN.md セクション 4 の切り分けを実施してください。' -ForegroundColor Red }
     }
 
     # N2: ゲート根拠の永続化
@@ -981,6 +1151,9 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     $gateResult.AggregationEfficiency = $efficiency
     $gateResult.AggregateCoV = [math]::Round($aggCov, 4)
     $gateResult.PerNicSingleMeanGbps = $nicAverages
+    $gateResult.AggregateMedianGbps = [math]::Round((Get-Median @($aggSet | ForEach-Object { [double]$_.TotalGbps })), 3)
+    $gateResult.SendCheckCounts = [PSCustomObject]@{ PASS = (& $countOf 'PASS'); FAIL = (& $countOf 'FAIL'); NOT_OBSERVABLE = (& $countOf 'NOT_OBSERVABLE') }
+    $gateResult.RunsComplete = $runsComplete
 }
 elseif ($results.Count -gt 0) {
     Write-Host '  Single と Aggregate の両方が揃っていないため、合算比は評価できません。-Mode Both で実行してください。' -ForegroundColor Yellow
@@ -998,6 +1171,8 @@ $report = [PSCustomObject]@{
         Direction            = $direction
         ServerIp             = $ServerIp
         ServerPort           = $ServerPort
+        AggregateServerPorts = $aggregatePorts
+        Iperf3TimeoutSec     = $iperf3TimeoutSec
         ParallelStreams      = $ParallelStreams
         DurationSec          = $DurationSec
         Runs                 = $Runs
@@ -1011,15 +1186,41 @@ $report = [PSCustomObject]@{
         IncludeWifi          = [bool]$IncludeWifi
     }
     Candidates = @($candidates | Select-Object Name, ifIndex, IPv4, LinkSpeedMbps, Gateway)
+    StatisticsSource = [PSCustomObject]@{
+        Selector               = $(if ($script:StatisticsPlan) { $script:StatisticsPlan.Selector } else { $null })
+        PlanAvailable          = $(if ($script:StatisticsPlan) { [bool]$script:StatisticsPlan.Available } else { $false })
+        PerfInstanceCount      = $script:PerfInstanceNames.Count
+        PerfInstanceQueryError = $script:PerfInstanceQueryError
+        Failures               = $script:CounterDiagnostics
+    }
+    TailscaleBefore = $tailscaleBefore
+    TailscaleAfter  = (Get-TailscaleState)
     Gate       = $gateResult
     Results    = $results
 }
 $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
 $results |
-    Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, TotalGbps, AppMB, SentRatio, Verified |
+    Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, RecvGbps, TotalGbps, AppMB, SentRatio, CounterSource, SendCheck, QuietCheck, Complete, Verified |
     Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+
+# VELO-27: NIC ごとの送受信カウンタ増分・取得元・三値判定（Single は対象 NIC、Aggregate は全 NIC）
+$perNicCsvPath = Join-Path $OutputDir "velocix-verify_pernic_$stamp.csv"
+$perNicRowsOut = @()
+foreach ($row in $results) {
+    if ($row.Mode -eq 'Single') {
+        $perNicRowsOut += [PSCustomObject]@{ Mode = 'Single'; Direction = $row.Direction; Run = $row.Run; Nic = $row.Nic; ifIndex = $row.ifIndex; ServerPort = $row.ServerPort; AppMB = $row.AppMB; Gbps = $(if ($row.Direction -like 'Download*') { $row.RecvGbps } else { $row.SentGbps }); CounterSource = $row.CounterSource; BytesSentDelta = $row.NicSentDeltaBytes; BytesReceivedDelta = $row.NicReceivedDeltaBytes; Ratio = $row.SentRatio; SendCheck = $row.SendCheck; Reason = $row.SendCheckReason }
+    }
+    elseif ($row.Mode -eq 'Aggregate') {
+        foreach ($v in @($row.CounterCheck)) {
+            $pn = @($row.PerNic | Where-Object { $_.Nic -eq $v.Nic }) | Select-Object -First 1
+            $perNicRowsOut += [PSCustomObject]@{ Mode = 'Aggregate'; Direction = $row.Direction; Run = $row.Run; Nic = $v.Nic; ifIndex = $v.ifIndex; ServerPort = $(if ($pn) { $pn.ServerPort } else { $null }); AppMB = $v.AppMB; Gbps = $(if ($pn) { $pn.AppGbps } else { $null }); CounterSource = $v.CounterSource; BytesSentDelta = $v.SentDeltaBytes; BytesReceivedDelta = $v.ReceivedDeltaBytes; Ratio = $v.SentRatio; SendCheck = $v.SendCheck; Reason = $v.Reason }
+        }
+    }
+}
+$perNicRowsOut | Export-Csv -Path $perNicCsvPath -NoTypeInformation -Encoding UTF8
 
 Write-Host ''
 Write-Host "JSON: $jsonPath"
 Write-Host "CSV : $csvPath"
+Write-Host "CSV (NIC 別): $perNicCsvPath"
 Write-Host '完了。結果は NIC カウンタ検証 (Verified) と定量ゲート判定を併せて評価してください。'

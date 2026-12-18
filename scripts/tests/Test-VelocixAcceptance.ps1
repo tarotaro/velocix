@@ -15,6 +15,9 @@
       - Get-EffectiveQuietThresholdMB : 静寂閾値（固定 vs 転送量比）
       - Test-CounterVerification      : NIC カウンタ vs アプリ転送量の整合
       - Get-SendVerificationOutcome   : 送出検証の PASS / FAIL / NOT_OBSERVABLE 分類（VELO-20）
+      - Get-DirectionalCounterOutcome : iperf3 正本用の方向別三値判定（VELO-27）
+      - Get-Iperf3AggregatePorts      : Aggregate の NIC 別 iperf3 ポート割り当て（VELO-27）
+      - Get-M1GateVerdict             : M1 総合判定 PASS/PASS_WITH_NOTE/PARTIAL/FAIL（VELO-27）
       - Resolve-AdapterPerfCounterInstance : パフォーマンスカウンターインスタンスの厳密解決（VELO-20）
       - Get-AdapterStatisticsGetterText    : 共有ガッター本文の構造（VELO-20）
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計の正しさ
@@ -465,6 +468,72 @@ Assert-Equal $null $rows[2].IPv4 'list [2] 169.254.* は無効 → null'
 Assert-Throws { ConvertFrom-AdapterListJson -Json '' } 'list 空 JSON → 例外'
 Assert-Throws { ConvertFrom-AdapterListJson -Json '[{"IsCandidate": true}]' } 'list Name 欠如 → 例外'
 Assert-Throws { ConvertFrom-AdapterListJson -Json '[{"Name": "x"}]' } 'list IsCandidate 欠如 → 例外'
+
+# ---------------------------------------------------------------------------
+# Get-DirectionalCounterOutcome（iperf3 正本用・方向別三値判定 — VELO-27）
+# ---------------------------------------------------------------------------
+$b = @{ SentBytes = [long]1000; ReceivedBytes = [long]5000; Source = 'NetAdapterStatistics' }
+$a = @{ SentBytes = [long](1000 + 1000MB); ReceivedBytes = [long](5000 + 10MB); Source = 'NetAdapterStatistics' }
+$o = Get-DirectionalCounterOutcome -Before $b -After $a -Direction Upload -AppBytes (1000MB)
+Assert-Equal 'PASS' $o.Outcome 'Upload: 送信増分 1000MB / アプリ 1000MB → PASS'
+Assert-Equal 'NetAdapterStatistics' $o.CounterSource 'Upload: CounterSource を記録'
+Assert-Equal ([long]1000MB) $o.SentDeltaBytes 'Upload: SentDeltaBytes を記録'
+Assert-Equal ([long]10MB) $o.ReceivedDeltaBytes 'Upload: ReceivedDeltaBytes も記録'
+
+$o = Get-DirectionalCounterOutcome -Before $b -After $a -Direction Download -AppBytes (1000MB)
+Assert-Equal 'FAIL' $o.Outcome 'Download: 受信増分 10MB / アプリ 1000MB → FAIL（送信増分では判定しない）'
+Assert-True (-not [string]::IsNullOrWhiteSpace($o.Reason)) 'Download FAIL: Reason あり'
+
+$a2 = @{ SentBytes = [long]2000; ReceivedBytes = [long](5000 + 980MB); Source = 'NetAdapterStatistics' }
+$o = Get-DirectionalCounterOutcome -Before $b -After $a2 -Direction Download -AppBytes (1000MB)
+Assert-Equal 'PASS' $o.Outcome 'Download: 受信増分 980MB / アプリ 1000MB (比 0.98) → PASS'
+
+$o = Get-DirectionalCounterOutcome -Before $null -After $a -Direction Upload -AppBytes (1000MB)
+Assert-Equal 'NOT_OBSERVABLE' $o.Outcome '測定前スナップショットなし → NOT_OBSERVABLE（FAIL にしない）'
+Assert-True ($null -eq $o.SentDeltaBytes) 'NOT_OBSERVABLE: 増分は $null（0 と偽らない）'
+Assert-True ($null -eq $o.CounterSource) 'NOT_OBSERVABLE: CounterSource は $null'
+
+$o = Get-DirectionalCounterOutcome -Before $b -After $null -Direction Download -AppBytes (1000MB)
+Assert-Equal 'NOT_OBSERVABLE' $o.Outcome '測定後スナップショットなし → NOT_OBSERVABLE'
+
+$a3 = @{ SentBytes = [long](1000 + 1000MB); ReceivedBytes = [long]5000; Source = 'PerfCounterRaw' }
+$o = Get-DirectionalCounterOutcome -Before $b -After $a3 -Direction Upload -AppBytes (1000MB)
+Assert-Equal 'NOT_OBSERVABLE' $o.Outcome '前後で取得元が変化 → NOT_OBSERVABLE（比較不能）'
+Assert-True ($o.Reason -like '*NetAdapterStatistics*PerfCounterRaw*') '取得元変化: Reason に前後ソースを明記'
+
+$bp = @{ SentBytes = [long]0; ReceivedBytes = [long]0; Source = 'PerfCounterRaw' }
+$ap = @{ SentBytes = [long]1037MB; ReceivedBytes = [long]1MB; Source = 'PerfCounterRaw' }
+$o = Get-DirectionalCounterOutcome -Before $bp -After $ap -Direction Upload -AppBytes (1000MB)
+Assert-Equal 'PASS' $o.Outcome 'PerfCounterRaw フォールバック同士 → 比較可能・PASS'
+Assert-Equal 'PerfCounterRaw' $o.CounterSource 'PerfCounterRaw: CounterSource を記録'
+
+$o = Get-DirectionalCounterOutcome -Before $b -After $a -Direction Upload -AppBytes 0
+Assert-Equal 'FAIL' $o.Outcome 'アプリ転送 0 → FAIL（観測可能だが転送なし）'
+
+# ---------------------------------------------------------------------------
+# Get-Iperf3AggregatePorts（Aggregate の NIC 別ポート — VELO-27）
+# ---------------------------------------------------------------------------
+$ports = @(Get-Iperf3AggregatePorts -BasePort 5201 -Count 2)
+Assert-Equal 2 $ports.Count 'ポート 2 件'
+Assert-Equal 5201 $ports[0] 'NIC0 → 5201'
+Assert-Equal 5202 $ports[1] 'NIC1 → 5202（同一ポート共有しない）'
+$ports = @(Get-Iperf3AggregatePorts -BasePort 6000 -Count 3)
+Assert-Equal '6000,6001,6002' ($ports -join ',') '3 NIC → 連番'
+$ports = @(Get-Iperf3AggregatePorts -BasePort 5201 -Count 1)
+Assert-Equal 1 $ports.Count '1 NIC → 1 件'
+Assert-Throws { Get-Iperf3AggregatePorts -BasePort 65535 -Count 2 } 'ポート範囲超過 → 例外'
+
+# ---------------------------------------------------------------------------
+# Get-M1GateVerdict（M1 総合判定・三値反映 — VELO-27）
+# ---------------------------------------------------------------------------
+Assert-Equal 'PASS' (Get-M1GateVerdict -RatioOk $true -CovOk $true -SendOutcomes @('PASS', 'PASS') -CandidateCount 2) '全条件充足 2 NIC → PASS'
+Assert-Equal 'PASS_WITH_NOTE' (Get-M1GateVerdict -RatioOk $true -CovOk $true -SendOutcomes @('PASS') -CandidateCount 3) '全条件充足 3 NIC → PASS_WITH_NOTE'
+Assert-Equal 'PARTIAL' (Get-M1GateVerdict -RatioOk $true -CovOk $true -SendOutcomes @('PASS', 'NOT_OBSERVABLE') -CandidateCount 2) 'NOT_OBSERVABLE 混在 → PARTIAL（成功扱いしない）'
+Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $true -CovOk $true -SendOutcomes @('NOT_OBSERVABLE', 'FAIL') -CandidateCount 2) 'FAIL があれば NOT_OBSERVABLE より FAIL 優先'
+Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $false -CovOk $true -SendOutcomes @('PASS') -CandidateCount 2) '合算比未達 → FAIL'
+Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $true -CovOk $false -SendOutcomes @('PASS') -CandidateCount 2) 'CoV 超過 → FAIL'
+Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $true -CovOk $true -AllRunsComplete $false -SendOutcomes @('PASS') -CandidateCount 2) '未完了 run あり → FAIL'
+Assert-Equal 'PARTIAL' (Get-M1GateVerdict -RatioOk $true -CovOk $true -SendOutcomes @() -CandidateCount 2) '送出検証材料なし → PARTIAL'
 
 # ---------------------------------------------------------------------------
 # 結果

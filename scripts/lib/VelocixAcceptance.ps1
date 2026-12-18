@@ -28,6 +28,9 @@
       - Resolve-AdapterPerfCounterInstance : アダプター説明 → "Network Interface"
                                          パフォーマンスカウンターオブジェクトのインスタンス名を
                                          解決する（厳密一致のみ・純粋関数・VELO-20）
+      - Get-DirectionalCounterOutcome  : 前後スナップショットから方向別検証を三値判定（VELO-27）
+      - Get-Iperf3AggregatePorts       : Aggregate の NIC 別 iperf3 ポート割り当て（VELO-27）
+      - Get-M1GateVerdict              : M1 ゲート総合判定（PASS/PASS_WITH_NOTE/PARTIAL/FAIL・VELO-27）
       - Get-AdapterStatisticsGetterText : Invoke-AdapterStatisticsSnapshot に注入する
                                          カウンタ取得ガッターの本文テキストを返す
                                          （Get-NetAdapterStatistics → 生パフォーマンス
@@ -881,4 +884,123 @@ function Invoke-AdapterStatisticsSnapshot {
         $records += $record
     }
     return $records
+}
+
+<#
+.SYNOPSIS
+    前後カウンタスナップショットから、方向別の送出/受信検証を三値で判定する（VELO-27）。
+.DESCRIPTION
+    verify-bandwidth.ps1（iperf3 正本）用。Before / After は
+    @{ SentBytes; ReceivedBytes; Source } 形式（Get-CounterSnapshot の要素）または $null。
+
+    - どちらかが $null                → NOT_OBSERVABLE（取得不能。未送出 FAIL と混同しない）
+    - 前後で Source が異なる          → NOT_OBSERVABLE（取得元が違うカウンタの差分は比較不能）
+    - それ以外                        → Get-SendVerificationOutcome に委譲（PASS / FAIL）
+
+    Direction が 'Download' のとき受信バイト（ReceivedBytes）の増分、それ以外は
+    送信バイト（SentBytes）の増分を検証対象とする。
+    両方向の増分は常に（取得できれば）記録する。
+
+    純粋関数（Windows 呼び出しなし）。
+#>
+function Get-DirectionalCounterOutcome {
+    param(
+        [AllowNull()]$Before,
+        [AllowNull()]$After,
+        [ValidateSet('Upload', 'Download')][string]$Direction = 'Upload',
+        [long]$AppBytes = 0,
+        [double]$MinRatio = 0.9
+    )
+
+    $result = [PSCustomObject]@{
+        Outcome            = 'NOT_OBSERVABLE'
+        CounterSource      = $null
+        SentDeltaBytes     = $null
+        ReceivedDeltaBytes = $null
+        Verification       = $null
+        Reason             = ''
+    }
+
+    if ($null -eq $Before -or $null -eq $After) {
+        $missing = @()
+        if ($null -eq $Before) { $missing += '測定前' }
+        if ($null -eq $After) { $missing += '測定後' }
+        $result.Reason = "NIC カウンタを取得できなかった（$($missing -join '・') スナップショットなし — 未送出とは扱わない）"
+        return $result
+    }
+
+    $beforeSource = [string]$Before.Source
+    $afterSource = [string]$After.Source
+    if ($beforeSource -ne $afterSource) {
+        $result.Reason = "カウンタ取得元が前後スナップショットで変更 ($beforeSource → $afterSource) — 増分を比較不能"
+        return $result
+    }
+
+    $sentDelta = [long]$After.SentBytes - [long]$Before.SentBytes
+    $recvDelta = [long]$After.ReceivedBytes - [long]$Before.ReceivedBytes
+    $result.CounterSource = $afterSource
+    $result.SentDeltaBytes = $sentDelta
+    $result.ReceivedDeltaBytes = $recvDelta
+
+    $target = if ($Direction -eq 'Download') { $recvDelta } else { $sentDelta }
+    $out = Get-SendVerificationOutcome -CounterDeltaBytes $target -AppBytes $AppBytes -MinRatio $MinRatio
+    $result.Outcome = $out.Outcome
+    $result.Verification = $out.Verification
+    $result.Reason = $out.Reason
+    return $result
+}
+
+<#
+.SYNOPSIS
+    Aggregate モードで NIC ごとに使う iperf3 サーバーポートを割り当てる（VELO-27）。
+.DESCRIPTION
+    標準の iperf3 サーバー（iperf3 -s）は 1 プロセスで同時に 1 テストしか受け付けない
+    （2 本目は "the server is busy running a test"）。全 NIC を同一ポートへ同時に
+    向けると片方が失敗し、Aggregate 合計が過小になる。NIC i（0 起点）には
+    BasePort + i を割り当て、サーバー側では NIC 数ぶん iperf3 -s -p <port> を起動する。
+
+    純粋関数。
+#>
+function Get-Iperf3AggregatePorts {
+    param(
+        [ValidateRange(1, 65535)][int]$BasePort = 5201,
+        [ValidateRange(1, 64)][int]$Count = 2
+    )
+    if ($BasePort + $Count - 1 -gt 65535) {
+        throw "ポート範囲が 65535 を超えます: $BasePort + $Count"
+    }
+    return @(0..($Count - 1) | ForEach-Object { $BasePort + $_ })
+}
+
+<#
+.SYNOPSIS
+    M1 帯域合算ゲートの総合判定（PASS / PASS_WITH_NOTE / PARTIAL / FAIL）を決める（VELO-27）。
+.DESCRIPTION
+    verify-bandwidth.ps1 用。送出検証の三値（VELO-20）をゲートに反映する:
+      - 数値チェック（RatioOk / CovOk / AllRunsComplete）のどれかが偽、
+        または送出検証に FAIL が 1 つでもある              → FAIL
+      - 実失敗はないが NOT_OBSERVABLE が 1 つでもある       → PARTIAL（成功扱いしない）
+      - すべて満たし候補 NIC が 2 枚                       → PASS
+      - すべて満たし候補 NIC が 2 枚以外                   → PASS_WITH_NOTE
+        （1.8x は 2 NIC 基準。3 NIC 以上は ideal ratio ~N で別途評価）
+      - SendOutcomes が空                                   → PARTIAL（検証材料なし）
+
+    純粋関数。
+#>
+function Get-M1GateVerdict {
+    param(
+        [bool]$RatioOk,
+        [bool]$CovOk,
+        [bool]$AllRunsComplete = $true,
+        [AllowEmptyCollection()][string[]]$SendOutcomes = @(),
+        [int]$CandidateCount = 2
+    )
+    $outcomes = @($SendOutcomes)
+    $failCount = @($outcomes | Where-Object { $_ -eq 'FAIL' }).Count
+    $unobservableCount = @($outcomes | Where-Object { $_ -eq 'NOT_OBSERVABLE' }).Count
+
+    if (-not $RatioOk -or -not $CovOk -or -not $AllRunsComplete -or $failCount -gt 0) { return 'FAIL' }
+    if ($outcomes.Count -eq 0 -or $unobservableCount -gt 0) { return 'PARTIAL' }
+    if ($CandidateCount -eq 2) { return 'PASS' }
+    return 'PASS_WITH_NOTE'
 }
