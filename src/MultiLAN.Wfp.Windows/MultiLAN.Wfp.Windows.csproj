@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Isolation boundary for Windows-only WFP code (VELO-40, docs/adr/0012).
+
+    All real Windows Filtering Platform integration — FwpmEngineOpen / provider / sublayer /
+    ALE connect-redirect callout / filters, and the fail-open driver IPC — lives here and NOWHERE
+    in MultiLAN.Core, so the cross-platform core and its unit tests never take a Windows dependency.
+
+    The TFM is net10.0-windows (WFP P/Invoke is Windows-only). Like MultiLAN.Desktop, it still BUILDS
+    on non-Windows CI via EnableWindowsTargeting (reference assemblies only). It runs only on Windows,
+    guarded by [SupportedOSPlatform("windows")] and OperatingSystem.IsWindows().
+
+    This project contains NO filter registration yet: it is the scaffold's clearly-marked gate. Arming
+    real WFP filters, driver installation, signing, HVCI/Secure Boot work and real-traffic redirection
+    are manual, administrator-approved Windows gates and are not performed by this change.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>MultiLAN.Wfp.Windows</AssemblyName>
+    <RootNamespace>MultiLAN.Wfp.Windows</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
+  </ItemGroup>
+
+</Project>

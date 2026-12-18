@@ -25,6 +25,7 @@ public sealed record WfpRedirectRequest
 
 public sealed record WfpRedirectResponse
 {
+    public int ContractVersion { get; init; } = WfpDriverContract.Version;
     public required Guid FlowId { get; init; }
     public bool Accepted { get; init; }
     public bool FailOpen { get; init; } = true;
