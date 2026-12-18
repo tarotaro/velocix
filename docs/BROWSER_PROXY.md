@@ -88,3 +88,79 @@ Start-Process $cli "proxy --port 18081 --nic-exact <単一NICのifIndex> --log p
 
 結果は `artifacts/velo29/verify-browser-proxy.json`（各回の NIC 別カウンター増分と、Windows 設定の
 前後比較を含む）。
+
+## 5. VELO-30 フェーズ2 ハードニングと受入ギャップの扱い
+
+VELO-29 のレビューで残った実装・受入ギャップを、コードで解消できる項目と Windows 実機依存項目に
+分離して整理する。コード項目にはテストを追加済み（`LocalProxyServerTests` / `DestinationPolicyTests`）。
+
+### 5.1 IPv6 宛先の NIC 固定方針（コードで確定・テスト済み）
+
+- 方針: **この段階では IPv6 宛先を NIC 固定しない。** 常に通常の Windows ルーティングで Direct 接続する
+  （フェイルセーフ）。これは「バインド生成が IPv4 のみ」という副作用ではなく、`DestinationPolicy` の
+  明示的なゲート（`DestinationPolicyOptions.AccelerateIPv6`、既定 `false`）として確定した。IPv6 バインドが
+  万一バインド集合へ混入しても、IPv6 を誤って固定しない多層防御になっている（判定理由 `ipv6-not-accelerated`）。
+- テスト: 公開 IPv6 は IPv6 バインドがあっても（かつ Windows 経路がそのバインド NIC を指しても）Direct、
+  SOCKS5/ATYP=4 の IPv6 宛先が Direct で正しく中継されること、フラグ有効化時はバインド有無のフォールバック
+  （`no-binding-for-ipv6`）へ戻ることを確認。
+- 実機での IPv6 egress-NIC 固定（`IP_UNICAST_IF` の IPv6 版）の実測は、IPv6 を持つ 2 本の物理 NIC と
+  十分な受信側が要るため後続フェーズ。本段階では未実装であることを明示する（安全側 Direct で確定）。
+
+### 5.2 NIC の IP 変更・再接続時の挙動（コードで確定・テスト済み）
+
+- 確立済み接続は NIC を移動しない（従来どおり）。NIC 障害やプロキシ停止でも、確立済みソケットは独立に扱う。
+- 新規接続: バインド済みローカルアドレスが使えなくなった NIC（IP 変更・抜去でバインド不能）に当たっても、
+  エンジンの NIC 横断リトライ（`MaxConnectAttempts >= NIC 数`）で**健全な NIC に自動フェイルオーバー**し、
+  接続は壊れない。全 NIC 失敗時は `fallback-direct`（`--no-fallback` で無効化）。テストで確認済み。
+- 既知の境界（honest boundary）: バインドは**起動時にスナップショット**する。NIC の **新しい IP を動的に
+  取り込む**には現状プロキシの再起動が必要（Service の NIC インベントリとの動的統合は後続。ADR 0010 対象外）。
+  この間も安全側（健全 NIC へフェイルオーバー、または Direct）に倒れるため通信は壊れない。
+
+### 5.3 GUI / Windows Service 統合の監査結果
+
+現状（監査）:
+
+- `multilan proxy` は **CLI 専用**のオプトイン起動であり、GUI・Service からの有効化/停止導線は未実装。
+- Service の `EngineSession` はエンジンを生成するがプロキシ通信は駆動しない（Phase 4 の設計どおり）。
+- IPC は **読み取り専用**（`status` / `nics` / `statistics`）で、プロキシ有効化・状態・停止の書き込みメソッドは
+  プロトコルに存在しない（`docs/adr/0004` のとおり書き込みは未導入）。
+
+重要不変条件は**現状でも維持**されている（監査で確認）: プロキシは loopback 専用で、システムプロキシ
+（WinINET/WinHTTP）・既定ルート・DNS・アダプター設定を**一切変更しない**。コード上もこれらを変更する API
+（`netsh` / `route` / レジストリ `ProxyServer` / DNS 設定 API）を呼ぶ箇所は無い。したがって「GUI/Service 統合が
+未実装」であることは安全性の後退ではなく、常駐導線という機能ギャップである。
+
+判定: GUI/Service からのプロキシ制御・NIC 別速度表示・停止時復旧の統合は、IPC 書き込みメソッド追加と
+UI 設計・ユーザー承認フローを伴う**後続の独立作業**とし、本 PR の対象外とする（スコープ肥大と未検証実装を避ける）。
+既定ルート・DNS・システムプロキシの無断変更は行わない方針を維持。
+
+### 5.4 Windows 実機依存の受入項目（BLOCKED — 手順・成果物形式を整備）
+
+本作業環境は macOS / .NET のみで、Windows 実機・2.5Gbps 超の受信側・物理 NIC 抜去が無い。以下は
+**BLOCKED（未実施）**。実施時の手順と成果物形式を定める。
+
+1. 物理 NIC 抜去・再接続中の通信継続
+   - 手順: 2 NIC で `multilan proxy --log proxy.jsonl --stats-interval 2` を起動 → `verify-browser-proxy.ps1`
+     で 8 並列ダウンロードを継続中に、片方の NIC の LAN ケーブルを**物理的に抜く**（アダプター無効化=設定変更は
+     しない）→ ~10 秒後に再接続。
+   - 期待: 既存接続は壊れても、新規接続が健全 NIC（または Direct フォールバック）に追従し、ダウンロードは継続。
+     抜去中の判定が `accelerated(健全NIC)` / `fallback-direct` に寄ること、再接続後に 2 NIC 分散へ戻ること。
+   - 成果物（再計算可能な JSON）: `artifacts/velo30/nic-detach.json` に、各フェーズ（抜去前 / 抜去中 / 再接続後）の
+     開始・終了時刻、`proxy.jsonl` 由来の route 別件数・NIC 別接続数、`Win32_PerfRawData_Tcpip_NetworkInterface`
+     の NIC 別受信バイト増分、ダウンロード成否・所要時間を記録。PASS/FAIL を根拠付きで判定。
+
+2. 2.5Gbps 超の合算スループット（高速化の実証）
+   - VELO-29 時点で「分散は NIC カウンターで確認済み、合計帯域向上は未検証」。2.5GbE 1 本の実効上限を超えて
+     配信できる**利用許可のある測定先**（LAN 内 10GbE サーバー、または上限の高い自前サーバー）が必須。
+   - 手順: §4 の再現手順で direct / proxy-1nic / proxy(2NIC) を各 3 回。NIC カウンターは USB NIC で値を返す
+     `Win32_PerfRawData_Tcpip_NetworkInterface` を使用。
+   - 成果物: `artifacts/velo30/verify-browser-proxy.json`（各回の NIC 別カウンター増分、合算比、Windows 設定の
+     前後比較）。合算 ≳ 単一 NIC 上限を超えれば PASS、律速が相手/経路側なら FAIL(環境要因) として根拠を明記。
+   - 現状判定: **BLOCKED**（適切な測定先が未確保）。未実施を成功扱いしない。
+
+### 5.5 回帰（Tailscale/VPN・LAN 除外・HTTPS 非復号・停止後復帰）
+
+ループバック統合テストで維持を確認済み: CGNAT/Tailscale・ULA・`*.ts.net` は Direct、Windows 経路が物理 NIC 以外
+（VPN/exit node）なら Direct（`RouteCheck_AcceleratesOnlyViaBoundNics`）、LAN/loopback 除外、HTTPS は不透明中継で
+非復号（`HttpConnect_TunnelsOpaqueBytes...`）、プロキシ停止でリッスンポートが解放されクライアントは proxy を失うだけ
+（`Dispose_ReleasesListenPort...`）。Windows 設定の前後一致は実機スクリプト（§3）で確認。

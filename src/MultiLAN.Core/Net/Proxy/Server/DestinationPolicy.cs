@@ -68,6 +68,18 @@ public sealed class DestinationPolicyOptions
     /// Null = route check disabled (non-Windows tests only).
     /// </summary>
     public IRouteInspector? RouteInspector { get; init; }
+
+    /// <summary>
+    /// Whether IPv6 destinations may be NIC-pinned (accelerated). Default <c>false</c>:
+    /// VELOCIX pins only IPv4 in this phase (VELO-29/30, ADR 0010), so every IPv6 destination
+    /// goes direct via normal Windows routing — a deliberate, fail-safe fallback, not an
+    /// accident of the binding builder only producing IPv4 bindings. The gate is applied
+    /// independently of the bound address families, so an IPv6 binding accidentally entering
+    /// the set can never cause IPv6 traffic to be pinned. Real IPv6 egress-NIC pinning is a
+    /// future phase gated on Windows 11 hardware verification; flip this to <c>true</c> only
+    /// once that path exists and is validated.
+    /// </summary>
+    public bool AccelerateIPv6 { get; init; }
 }
 
 /// <summary>
@@ -161,6 +173,12 @@ public sealed class DestinationPolicy
         foreach (IPNetwork net in _options.ExcludedNetworks)
             if (net.Contains(address))
                 return ProxyRouteResult.Direct($"excluded-network:{net}");
+
+        // IPv6 is never NIC-pinned in this phase (ADR 0010). This explicit gate is applied
+        // before the binding-family check so the fallback holds even if an IPv6 binding
+        // somehow entered the set — defence in depth, not a side effect of IPv4-only bindings.
+        if (address.AddressFamily == AddressFamily.InterNetworkV6 && !_options.AccelerateIPv6)
+            return ProxyRouteResult.Direct("ipv6-not-accelerated");
 
         if (!_boundFamilies.Contains(address.AddressFamily))
             return ProxyRouteResult.Direct($"no-binding-for-{(address.AddressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ipv4")}");

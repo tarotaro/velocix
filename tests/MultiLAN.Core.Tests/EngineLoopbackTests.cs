@@ -190,9 +190,11 @@ internal sealed class LoopbackEchoServer : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
 
-    public LoopbackEchoServer()
+    public LoopbackEchoServer() : this(IPAddress.Loopback) { }
+
+    public LoopbackEchoServer(IPAddress bindAddress)
     {
-        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener = new TcpListener(bindAddress, 0);
         _listener.Start();
         _ = Task.Run(AcceptLoopAsync);
     }
