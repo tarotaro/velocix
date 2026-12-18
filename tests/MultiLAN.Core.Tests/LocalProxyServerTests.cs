@@ -520,6 +520,25 @@ public class DestinationPolicyTests
     }
 
     [Fact]
+    public void PrivateIPv4_CanBeAcceleratedOnlyForExplicitTesting()
+    {
+        var policy = new DestinationPolicy(new DestinationPolicyOptions
+        {
+            Bindings = new[]
+            {
+                new NicBinding("A", IPAddress.Parse("192.168.0.18"), 11),
+                new NicBinding("B", IPAddress.Parse("192.168.0.107"), 12),
+            },
+            ProxyListenEndPoint = new IPEndPoint(IPAddress.Loopback, 18080),
+            RouteInspector = new FixedRoute(11),
+            AllowPrivateNetworksForTesting = true,
+        });
+
+        Assert.Equal(ProxyRouteDecision.Accelerate,
+            policy.Evaluate(new IPEndPoint(IPAddress.Parse("192.168.0.53"), 8080)).Decision);
+    }
+
+    [Fact]
     public void PublicIPv6_GoesDirect_WithExplicitReason()
     {
         ProxyRouteResult r = Policy().Evaluate(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 443));

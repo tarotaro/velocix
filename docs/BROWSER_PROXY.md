@@ -2,6 +2,9 @@
 
 対象: VELO-29 / 設計: `docs/adr/0010-local-browser-proxy.md`
 
+本機能をVELOCIXの主利用経路とする。PC間の直接転送・受信・ベンチマークCLIは、内部エンジンの
+診断・開発・受入検証用として残す。
+
 ## 1. 何ができるか（と、できないこと）
 
 - `multilan proxy` は `127.0.0.1:18080`（既定）で SOCKS5 と HTTP CONNECT / 平文 HTTP を待ち受ける。
@@ -33,6 +36,10 @@ curl.exe -x socks5h://127.0.0.1:18080 https://example.com/
 主なオプション: `--strategy rr|weighted|leastconn|adaptive`（既定 rr）、`--nic-exact <ifIndex>`、
 `--exclude 203.0.113.0/24,...`、`--exclude-host corp.example,...`、`--no-fallback`（全 NIC 失敗時に
 直接接続へ戻さない）、`--idle-timeout S`（既定 300 秒）、`--verbose`。
+
+LAN内の大容量WebサーバーでNIC合算を測定する場合だけ、`--allow-lan-for-testing` を追加できる。
+これはテスト専用で、通常利用では指定しない。指定時もWindowsのルート・DNS・システムプロキシは変更せず、
+対象サーバーへの接続だけを候補NICへ固定する。VPN/Tailscale等の除外とプロキシ自身のループ防止は維持する。
 
 停止・異常終了時: Windows 設定を変えていないので復元作業は不要。プロキシを設定したクライアントだけが
 接続できなくなる（curl は即時 `connection refused`）。クライアントのプロキシ指定を外せば通常通信に戻る。

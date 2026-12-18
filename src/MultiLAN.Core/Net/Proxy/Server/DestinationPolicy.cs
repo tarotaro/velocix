@@ -55,6 +55,12 @@ public sealed class DestinationPolicyOptions
     /// </summary>
     public bool UseBuiltInExclusions { get; init; } = true;
 
+    /// <summary>
+    /// Test-only escape hatch for a controlled LAN throughput measurement. Production callers
+    /// leave this false so private-network traffic stays on normal Windows routing.
+    /// </summary>
+    public bool AllowPrivateNetworksForTesting { get; init; }
+
     /// <summary>Additional user-supplied destination networks that always go direct.</summary>
     public IReadOnlyList<IPNetwork> ExcludedNetworks { get; init; } = Array.Empty<IPNetwork>();
 
@@ -89,16 +95,20 @@ public sealed class DestinationPolicyOptions
 /// </summary>
 public sealed class DestinationPolicy
 {
+    private static readonly IPNetwork[] BuiltInPrivateNetworks =
+    {
+        IPNetwork.Parse("10.0.0.0/8"),
+        IPNetwork.Parse("172.16.0.0/12"),
+        IPNetwork.Parse("192.168.0.0/16"),
+    };
+
     private static readonly IPNetwork[] BuiltInNetworks =
     {
         IPNetwork.Parse("0.0.0.0/8"),
-        IPNetwork.Parse("10.0.0.0/8"),
         IPNetwork.Parse("100.64.0.0/10"),   // CGNAT; Tailscale node addresses
         IPNetwork.Parse("127.0.0.0/8"),
         IPNetwork.Parse("169.254.0.0/16"),
-        IPNetwork.Parse("172.16.0.0/12"),
         IPNetwork.Parse("192.0.0.0/24"),
-        IPNetwork.Parse("192.168.0.0/16"),
         IPNetwork.Parse("198.18.0.0/15"),   // benchmarking
         IPNetwork.Parse("224.0.0.0/4"),     // multicast
         IPNetwork.Parse("240.0.0.0/4"),     // reserved + 255.255.255.255 broadcast
@@ -165,6 +175,8 @@ public sealed class DestinationPolicy
         {
             if (address.Equals(IPAddress.Broadcast) || IPAddress.IsLoopback(address))
                 return ProxyRouteResult.Direct("excluded-network:loopback-broadcast");
+            if (!_options.AllowPrivateNetworksForTesting && BuiltInPrivateNetworks.Any(net => net.Contains(address)))
+                return ProxyRouteResult.Direct("excluded-network:private");
             foreach (IPNetwork net in BuiltInNetworks)
                 if (net.Contains(address))
                     return ProxyRouteResult.Direct($"excluded-network:{net}");

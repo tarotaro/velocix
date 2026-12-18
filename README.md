@@ -1,22 +1,23 @@
 # velocix
 
 VELOCIX Network Accelerator — Beyond the Single Link.
-Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続単位で通信を複数の物理 NIC に
-分散してアプリケーションレベルの合計スループットを向上させるネットワーク高速化アプリケーション。
+Windows 11 上でブラウザなどの一般的なインターネット通信を、明示的なローカルプロキシ経由で
+複数の物理 LAN アダプターへ接続単位で分散するネットワーク高速化アプリケーション。
+CLI の直接転送・受信・ベンチマーク機能は、エンジンとNIC分散を検証する開発者向け診断機能として提供する。
 
 ![Windows CI](https://github.com/tarotaro/velocix/actions/workflows/windows-ci.yml/badge.svg)
 
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
-## 現在の到達点（Phase 1 + Phase 2/3/4 部分実装 + Phase 8 MSI パッケージング・コード + CI レベル — 実機受入ゲートは未達）
+## 現在の到達点（ブラウザ・一般通信向けプロキシを主機能として実装、帯域向上は宛先依存で継続検証）
 
 `MultiLAN.sln` に 9 プロジェクト（ソース 5 + テスト 4・**.NET 10**、ADR 0001）:
 
 | プロジェクト | TFM | 役割 |
 |---|---|---|
 | `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**Adaptive バランサ / NIC 健康状態 / TCP 中継 / プロキシネゴシエーション（Phase 2 拡張）**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
-| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `proxy` / `sink` コマンド |
+| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | 主に診断・開発用。`proxy` がブラウザ／一般通信向け入口、その他はNIC分散エンジンの検証用 |
 | `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・status/nics/statistics + 同意必須の proxy.start/stop、VELO-31）+ 常駐ローカルプロキシ。コンソール実行でも同一ロジック（`--console`） |
 | `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
@@ -34,7 +35,7 @@ Windows 実機での検証は未実施**）: HTTP CONNECT / SOCKS5（no-auth）�
 （VELO-14、ADR 0007、CLI `--strategy adaptive`・opt-in）、NIC 健康状態と安全な再参加
 （VELO-15、ADR 0008、Service 経路）。
 
-**ブラウザ・一般通信向けローカルプロキシ（VELO-29、ADR 0010、CLI `proxy`）**: `127.0.0.1:18080` で
+**主機能 — ブラウザ・一般通信向けローカルプロキシ（VELO-29、ADR 0010、CLI `proxy`）**: `127.0.0.1:18080` で
 SOCKS5 / HTTP CONNECT を待ち受け、明示設定したアプリ（Chrome / Edge / curl 等）の新規 TCP 接続を
 物理 NIC へ接続単位で分散する。TLS 非復号、LAN / Tailscale / VPN 経路 / IPv6 は通常の Windows
 ルーティングで直接接続、Windows 設定は変更しない。Windows 11 実機で Chrome / Edge の接続が 2 NIC に
@@ -77,7 +78,20 @@ dotnet build MultiLAN.sln -c Release
 dotnet test  MultiLAN.sln -c Release
 ```
 
-## 使い方
+## 主機能の使い方（ブラウザ・一般通信）
+
+ブラウザのプロキシ設定または起動オプションで、`127.0.0.1:18080` を明示的に指定する。
+プロキシを使わないWindows通信は変更せず、停止時も通常通信へ戻る。詳細は
+`docs/BROWSER_PROXY.md` を参照。
+
+```bash
+multilan proxy --port 18080 --log proxy.jsonl --stats-interval 5
+```
+
+## 開発者向け診断CLI
+
+以下のCLIは、PC間のテスト通信を製品の主利用方法として提供するものではない。NIC検出・接続分散・
+送受信カウンター・プロキシ経路を検証するための診断／受入テスト用として維持する。
 
 ```bash
 # 物理候補 NIC を一覧（仮想/VPN/無線は既定で除外）
