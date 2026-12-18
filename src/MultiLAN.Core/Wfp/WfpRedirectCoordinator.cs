@@ -50,11 +50,12 @@ public sealed class WfpRedirectCoordinator
             return new WfpFlowHandling { Decision = decision };
 
         WfpFlowKey key = WfpFlowKey.From(flow);
-        _table.Register(key, new WfpOriginalDestination { Address = decision.OriginalAddress, Port = decision.OriginalPort });
+        Guid flowId = Guid.NewGuid();
+        _table.Register(key, flowId, new WfpOriginalDestination { Address = decision.OriginalAddress, Port = decision.OriginalPort });
 
         var request = new WfpRedirectRequest
         {
-            FlowId = Guid.NewGuid(),
+            FlowId = flowId,
             OriginalAddress = decision.OriginalAddress,
             OriginalPort = decision.OriginalPort,
             RedirectAddress = decision.RedirectAddress!,
@@ -65,21 +66,34 @@ public sealed class WfpRedirectCoordinator
     }
 
     /// <summary>
-    /// Applies the driver's response for a handled flow. The redirect only stands when the response is
-    /// an accepted, version-matched redirect; anything else (rejected, fail-open, wrong contract
-    /// version) drops the retained record so the proxy falls back to ordinary Windows routing.
-    /// Returns true when the redirect remains in effect.
+    /// Applies the driver's response for a handled flow. The redirect only stands when the response
+    /// <b>correlates to the request this flow issued</b> (its <see cref="WfpRedirectResponse.FlowId"/>
+    /// equals the id handed to the driver for <paramref name="key"/>) and is an accepted, non-fail-open,
+    /// version-matched redirect. Anything else — an unknown flow, a mismatched flow id, a rejected or
+    /// fail-open response, or a wrong contract version — drops the retained record and returns
+    /// <c>false</c> so the proxy falls back to ordinary Windows routing. Returns <c>true</c> only when
+    /// the redirect remains in effect.
     /// </summary>
     public bool ApplyDriverResponse(WfpFlowKey key, WfpRedirectResponse response)
     {
         ArgumentNullException.ThrowIfNull(response);
-        bool honoured = response.Accepted
+
+        // Correlate first: a response that does not match the id we issued for this flow (stale,
+        // spoofed, or for an unknown/expired flow) must never affect routing.
+        Guid? issued = _table.GetFlowId(key);
+        bool honoured = issued is { } expected
+            && response.FlowId == expected
+            && response.Accepted
             && !response.FailOpen
             && response.ContractVersion == WfpDriverContract.Version;
 
         if (!honoured)
         {
-            _table.Remove(key);
+            // Only drop the record when the response actually claimed THIS flow's id. A mismatched or
+            // unknown id is ignored outright, so a wrong response for one flow cannot cancel another's
+            // live redirect; the targeted flow is still consumed/expired through its own lifecycle.
+            if (issued is { } current && response.FlowId == current)
+                _table.Remove(key);
             return false;
         }
 

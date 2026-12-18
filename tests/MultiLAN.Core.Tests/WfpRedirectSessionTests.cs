@@ -21,6 +21,9 @@ public sealed class WfpRedirectSessionTests
         public int StartCount { get; private set; }
         public int StopCount { get; private set; }
 
+        /// <summary>When true, each <see cref="Stop"/> throws (simulating a failed teardown).</summary>
+        public bool StopThrows { get; set; }
+
         public FakeEngine(Func<WfpEngineStartContext, WfpEngineStartResult>? onStart = null) =>
             _onStart = onStart ?? (_ => WfpEngineStartResult.Success());
 
@@ -30,7 +33,11 @@ public sealed class WfpRedirectSessionTests
             return _onStart(context);
         }
 
-        public void Stop() => StopCount++;
+        public void Stop()
+        {
+            StopCount++;
+            if (StopThrows) throw new InvalidOperationException("stop-failed");
+        }
     }
 
     [Fact]
@@ -39,6 +46,7 @@ public sealed class WfpRedirectSessionTests
         using var session = new WfpRedirectSession(new FakeEngine());
         Assert.Equal(WfpRedirectSessionState.Stopped, session.State);
         Assert.False(session.IsActive);
+        Assert.True(session.IsFailOpen);
     }
 
     [Fact]
@@ -51,6 +59,7 @@ public sealed class WfpRedirectSessionTests
 
         Assert.True(result.Armed);
         Assert.True(session.IsActive);
+        Assert.False(session.IsFailOpen); // active = filters installed, NOT fail open
         Assert.Equal(1, engine.StartCount);
     }
 
@@ -79,6 +88,7 @@ public sealed class WfpRedirectSessionTests
         Assert.Equal("cannot-arm", result.FailureReason);
         Assert.Equal(WfpRedirectSessionState.Faulted, session.State);
         Assert.False(session.IsActive);
+        Assert.True(session.IsFailOpen);   // torn down cleanly, so no filters remain
         Assert.Equal(1, engine.StopCount); // torn down so no partial filters remain (fail open)
     }
 
@@ -93,7 +103,24 @@ public sealed class WfpRedirectSessionTests
         Assert.False(result.Armed);
         Assert.Contains("engine-threw", result.FailureReason);
         Assert.Equal(WfpRedirectSessionState.Faulted, session.State);
+        Assert.True(session.IsFailOpen);
         Assert.Equal(1, engine.StopCount);
+    }
+
+    [Fact]
+    public void FailedStartWhoseTeardownAlsoFailsIsNotReportedFailOpen()
+    {
+        // The arm fails AND the cleanup teardown throws: filters may remain, so the session must NOT
+        // claim fail open. It reports StopFailed and surfaces both reasons.
+        var engine = new FakeEngine(_ => WfpEngineStartResult.Failure("cannot-arm")) { StopThrows = true };
+        using var session = new WfpRedirectSession(engine);
+
+        WfpEngineStartResult result = session.Start(Context);
+
+        Assert.False(result.Armed);
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+        Assert.False(session.IsFailOpen);
+        Assert.Contains("teardown-failed", session.LastError);
     }
 
     [Fact]
@@ -107,6 +134,7 @@ public sealed class WfpRedirectSessionTests
 
         Assert.Equal(WfpRedirectSessionState.Stopped, session.State);
         Assert.False(session.IsActive);
+        Assert.True(session.IsFailOpen);
         Assert.Equal(1, engine.StopCount);
     }
 
@@ -145,16 +173,66 @@ public sealed class WfpRedirectSessionTests
     }
 
     [Fact]
-    public void ThrowingStopDoesNotPropagateFromSessionStop()
+    public void FailedStopThrowsSetsStopFailedAndIsNotFailOpen()
     {
-        var engine = new ThrowingStopEngine();
+        var engine = new FakeEngine { StopThrows = true };
         var session = new WfpRedirectSession(engine);
-
         session.Start(Context);
-        session.Stop();   // must not throw
-        session.Dispose(); // must not throw
+
+        // Teardown failed → filters may remain → NOT fail open, and the caller is told via exception.
+        WfpRedirectStopException ex = Assert.Throws<WfpRedirectStopException>(() => session.Stop());
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+        Assert.False(session.IsFailOpen);
+        Assert.False(session.IsActive);
+        Assert.Contains("teardown-failed", session.LastError);
+    }
+
+    [Fact]
+    public void FailedStopCanBeRetriedToStopped()
+    {
+        var engine = new FakeEngine { StopThrows = true };
+        var session = new WfpRedirectSession(engine);
+        session.Start(Context);
+
+        Assert.Throws<WfpRedirectStopException>(() => session.Stop());
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+
+        // The teardown problem clears; a retry must succeed and restore the fail-open stopped state.
+        engine.StopThrows = false;
+        session.Stop();
 
         Assert.Equal(WfpRedirectSessionState.Stopped, session.State);
+        Assert.True(session.IsFailOpen);
+    }
+
+    [Fact]
+    public void DisposeNeverThrowsButRecordsFailedTeardown()
+    {
+        var engine = new FakeEngine { StopThrows = true };
+        var session = new WfpRedirectSession(engine);
+        session.Start(Context);
+
+        session.Dispose(); // IDisposable must not throw…
+
+        // …but a failed teardown stays observable rather than being reported as stopped.
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+        Assert.False(session.IsFailOpen);
+        Assert.Contains("teardown-failed", session.LastError);
+    }
+
+    [Fact]
+    public void DisposeWithCleanTeardownIsStoppedAndFailOpen()
+    {
+        var engine = new FakeEngine();
+        var session = new WfpRedirectSession(engine);
+        session.Start(Context);
+
+        session.Dispose();
+
+        Assert.Equal(WfpRedirectSessionState.Stopped, session.State);
+        Assert.True(session.IsFailOpen);
+        Assert.Equal(1, engine.StopCount);
     }
 
     [Fact]
@@ -171,11 +249,5 @@ public sealed class WfpRedirectSessionTests
         Assert.Throws<ArgumentNullException>(() => new WfpRedirectSession(null!));
         using var session = new WfpRedirectSession(new FakeEngine());
         Assert.Throws<ArgumentNullException>(() => session.Start(null!));
-    }
-
-    private sealed class ThrowingStopEngine : IWfpRedirectEngine
-    {
-        public WfpEngineStartResult Start(WfpEngineStartContext context) => WfpEngineStartResult.Success();
-        public void Stop() => throw new InvalidOperationException("stop-failed");
     }
 }

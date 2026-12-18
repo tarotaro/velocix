@@ -114,6 +114,44 @@ public sealed class WfpRedirectCoordinatorTests
     }
 
     [Fact]
+    public void MismatchedFlowIdIsIgnoredAndDoesNotCancelTheRedirect()
+    {
+        WfpRedirectCoordinator coordinator = NewCoordinator(out _);
+        WfpFlowHandling handling = coordinator.Handle(Flow());
+
+        // A response carrying a different flow id (stale / for another flow) must not be honoured…
+        var wrong = new WfpRedirectResponse { FlowId = Guid.NewGuid(), Accepted = true, FailOpen = false };
+        Assert.False(coordinator.ApplyDriverResponse(handling.RetainedKey!.Value, wrong));
+
+        // …and must not drop this flow's live record: the correct response still works afterwards.
+        var correct = new WfpRedirectResponse { FlowId = handling.DriverRequest!.FlowId, Accepted = true, FailOpen = false };
+        Assert.True(coordinator.ApplyDriverResponse(handling.RetainedKey!.Value, correct));
+        Assert.NotNull(coordinator.ResolveOriginalDestination(handling.RetainedKey!.Value));
+    }
+
+    [Fact]
+    public void ResponseForUnknownFlowIsNotHonoured()
+    {
+        WfpRedirectCoordinator coordinator = NewCoordinator(out _);
+
+        WfpFlowKey unknown = WfpFlowKey.From(Flow());
+        var response = new WfpRedirectResponse { FlowId = Guid.NewGuid(), Accepted = true, FailOpen = false };
+
+        Assert.False(coordinator.ApplyDriverResponse(unknown, response));
+    }
+
+    [Fact]
+    public void EachRedirectIssuesADistinctFlowId()
+    {
+        WfpRedirectCoordinator coordinator = NewCoordinator(out _);
+        WfpFlowHandling a = coordinator.Handle(Flow());
+        WfpFlowHandling b = coordinator.Handle(Flow() with { LocalPort = 50001 });
+
+        Assert.NotEqual(Guid.Empty, a.DriverRequest!.FlowId);
+        Assert.NotEqual(a.DriverRequest!.FlowId, b.DriverRequest!.FlowId);
+    }
+
+    [Fact]
     public void IPv6FlowBypassesByDefaultAndRetainsNothing()
     {
         WfpRedirectCoordinator coordinator = NewCoordinator(out WfpFlowRedirectTable table);

@@ -28,21 +28,29 @@ callout, without registering filters or touching real traffic. All of it is pure
 
 - `WfpRedirectCoordinator` — the single service-side entry point. It classifies a flow with
   `WfpRedirectPolicy`, retains the original destination when redirecting, builds the versioned
-  `WfpRedirectRequest`, applies the driver's `WfpRedirectResponse`, and answers the proxy's
-  original-destination lookup. Every non-redirect path retains nothing.
+  `WfpRedirectRequest` with a unique per-flow `FlowId`, applies the driver's `WfpRedirectResponse`,
+  and answers the proxy's original-destination lookup. Every non-redirect path retains nothing.
 - `WfpFlowRedirectTable` + `WfpFlowKey` — bounded, TTL-expiring, thread-safe retention of each
-  redirected flow's original destination, keyed by the original 5-tuple. This is the service-side
-  half of the retention requirement: the proxy consumes the original destination here rather than
-  receiving a substituted endpoint. Unknown, expired, or evicted keys resolve to `null` (fail open).
+  redirected flow's original destination and issued `FlowId`, keyed by the original 5-tuple. This is
+  the service-side half of the retention requirement: the proxy consumes the original destination here
+  rather than receiving a substituted endpoint. Unknown, expired, or evicted keys resolve to `null`
+  (fail open).
 - `IWfpRedirectEngine` + `WfpRedirectSession` — the lifecycle seam. The engine abstracts the
   Windows-only arm/disarm (provider/sublayer/ALE connect-redirect callout/filters). The session is a
-  Stopped/Active/Faulted state machine that guarantees any state other than `Active` means ordinary
-  Windows networking: a failed or throwing arm always tears the engine down, so no partial filter set
-  survives, and `Stop`/`Dispose` never propagate engine exceptions.
+  Stopped/Active/Faulted/StopFailed state machine. The fail-open guarantee is state-specific, not
+  "anything that is not `Active`": `IsFailOpen` is true only for `Stopped` and `Faulted`, where no
+  filters are installed. A failed or throwing arm tears the engine down and reaches `Faulted` only when
+  that teardown also succeeds. If teardown itself throws, the session reports `StopFailed` (filters may
+  remain, `IsFailOpen` false) rather than falsely claiming ordinary routing: `Stop` throws
+  `WfpRedirectStopException` so the caller must retry or escalate, and `Dispose` stays non-throwing but
+  records `StopFailed` and `LastError`.
 
 The fail-open driver contract (`WfpDriverContract`) now also carries the contract version on the
-response, so the coordinator honours a redirect only for an accepted, non-fail-open, version-matched
-response; anything else drops the retained record.
+response. The coordinator honours a redirect only when the response **correlates to the request this
+flow issued** (its `FlowId` matches the id handed to the driver for that flow) and is accepted,
+non-fail-open, and version-matched. An unknown flow, a mismatched `FlowId`, a rejected/fail-open
+response, or a wrong contract version is not honoured; a mismatched or unknown id is ignored outright
+so a wrong response for one flow can never cancel another flow's live redirect.
 
 All Windows-only WFP code is isolated in the `MultiLAN.Wfp.Windows` project (TFM `net10.0-windows`,
 `EnableWindowsTargeting` so it builds on non-Windows CI like `MultiLAN.Desktop`). `MultiLAN.Core` and
@@ -62,9 +70,11 @@ are not performed by this change.
 ## Verification plan
 
 Deterministic tests cover target selection, original-destination retention (table lifecycle: register,
-single-consume resolve, TTL expiry, capacity eviction, key normalization, concurrency), redirect-session
-lifecycle and fail-open fault handling, driver-response/contract-version gating, loop prevention,
-exclusions, IPv6 policy, and fail-open defaults without registering WFP. A later Windows-only gate must
+single-consume resolve, flow-id peek, TTL expiry, capacity eviction, key normalization, concurrency),
+redirect-session lifecycle and fail-open fault handling (including `StopFailed` when teardown throws,
+retry to `Stopped`, and `Dispose` recording an unconfirmed teardown), driver-response flow-id
+correlation and contract-version gating, loop prevention, exclusions, IPv6 policy, and fail-open
+defaults without registering WFP. A later Windows-only gate must
 separately prove signed installation, filter lifetime/rollback, ALE redirect state (the real arm sequence
 sketched in `WindowsWfpRedirectEngine`), proxy loop prevention, and traffic behavior with the existing
 service proxy. Until those gates pass, WFP transparent control remains unimplemented.

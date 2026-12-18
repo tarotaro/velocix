@@ -54,15 +54,31 @@ public sealed class WfpFlowRedirectTable
 
     public int Count => _entries.Count;
 
-    /// <summary>Records (or refreshes) the original destination for a redirected flow.</summary>
-    public void Register(WfpFlowKey key, WfpOriginalDestination destination)
+    /// <summary>
+    /// Records (or refreshes) the original destination for a redirected flow, together with the
+    /// <paramref name="flowId"/> issued to the driver for this flow. The flow id lets the service
+    /// correlate the driver's later response to the request it answered (see
+    /// <see cref="GetFlowId"/>): a response carrying a different id must not be allowed to affect
+    /// this record.
+    /// </summary>
+    public void Register(WfpFlowKey key, Guid flowId, WfpOriginalDestination destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
         DateTimeOffset now = _time.GetUtcNow();
-        _entries[key] = new Entry(destination, now);
+        _entries[key] = new Entry(flowId, destination, now);
 
         if (_entries.Count > _options.Capacity)
             EvictDownToCapacity(now);
+    }
+
+    /// <summary>
+    /// The driver flow id retained for a flow, or <c>null</c> when nothing live is retained (unknown,
+    /// expired, or evicted → fail open). Peeks without consuming the record.
+    /// </summary>
+    public Guid? GetFlowId(WfpFlowKey key)
+    {
+        if (!_entries.TryGetValue(key, out Entry? entry)) return null;
+        return IsExpired(entry, _time.GetUtcNow()) ? null : entry.FlowId;
     }
 
     /// <summary>
@@ -124,5 +140,5 @@ public sealed class WfpFlowRedirectTable
         }
     }
 
-    private sealed record Entry(WfpOriginalDestination Destination, DateTimeOffset RegisteredAt);
+    private sealed record Entry(Guid FlowId, WfpOriginalDestination Destination, DateTimeOffset RegisteredAt);
 }

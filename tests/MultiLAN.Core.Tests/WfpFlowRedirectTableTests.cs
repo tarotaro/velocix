@@ -22,7 +22,7 @@ public sealed class WfpFlowRedirectTableTests
     public void RegisteredDestinationResolvesOnce()
     {
         var table = new WfpFlowRedirectTable();
-        table.Register(Key(), Dest());
+        table.Register(Key(), Guid.NewGuid(), Dest());
 
         WfpOriginalDestination? first = table.Resolve(Key());
         Assert.NotNull(first);
@@ -41,6 +41,33 @@ public sealed class WfpFlowRedirectTableTests
     }
 
     [Fact]
+    public void GetFlowIdReturnsIssuedIdAndPeeksWithoutConsuming()
+    {
+        var table = new WfpFlowRedirectTable();
+        var flowId = Guid.NewGuid();
+        table.Register(Key(), flowId, Dest());
+
+        Assert.Equal(flowId, table.GetFlowId(Key()));
+        // Peek must not consume: the destination is still resolvable afterwards.
+        Assert.Equal(flowId, table.GetFlowId(Key()));
+        Assert.NotNull(table.Resolve(Key()));
+
+        Assert.Null(table.GetFlowId(Key()));          // consumed by Resolve
+        Assert.Null(table.GetFlowId(Key(localPort: 9))); // unknown flow
+    }
+
+    [Fact]
+    public void GetFlowIdFailsOpenWhenExpired()
+    {
+        var time = new ManualTimeProvider();
+        var table = new WfpFlowRedirectTable(new WfpFlowRedirectTableOptions { Ttl = TimeSpan.FromSeconds(30) }, time);
+        table.Register(Key(), Guid.NewGuid(), Dest());
+
+        time.Advance(TimeSpan.FromSeconds(30));
+        Assert.Null(table.GetFlowId(Key()));
+    }
+
+    [Fact]
     public void FlowKeyNormalizesEquivalentAddresses()
     {
         var table = new WfpFlowRedirectTable();
@@ -52,7 +79,7 @@ public sealed class WfpFlowRedirectTableTests
         // WfpFlowKey.From canonicalizes both to the same IPAddress, so they are the same key.
         Assert.Equal(expanded, compressed);
 
-        table.Register(expanded, Dest());
+        table.Register(expanded, Guid.NewGuid(), Dest());
         Assert.NotNull(table.Resolve(compressed));
     }
 
@@ -73,7 +100,7 @@ public sealed class WfpFlowRedirectTableTests
     {
         var time = new ManualTimeProvider();
         var table = new WfpFlowRedirectTable(new WfpFlowRedirectTableOptions { Ttl = TimeSpan.FromSeconds(30) }, time);
-        table.Register(Key(), Dest());
+        table.Register(Key(), Guid.NewGuid(), Dest());
 
         time.Advance(TimeSpan.FromSeconds(30));
         Assert.Null(table.Resolve(Key()));
@@ -84,7 +111,7 @@ public sealed class WfpFlowRedirectTableTests
     {
         var time = new ManualTimeProvider();
         var table = new WfpFlowRedirectTable(new WfpFlowRedirectTableOptions { Ttl = TimeSpan.FromSeconds(30) }, time);
-        table.Register(Key(), Dest());
+        table.Register(Key(), Guid.NewGuid(), Dest());
 
         time.Advance(TimeSpan.FromSeconds(29));
         Assert.NotNull(table.Resolve(Key()));
@@ -94,7 +121,7 @@ public sealed class WfpFlowRedirectTableTests
     public void RemoveDropsRecordWithoutConsuming()
     {
         var table = new WfpFlowRedirectTable();
-        table.Register(Key(), Dest());
+        table.Register(Key(), Guid.NewGuid(), Dest());
 
         Assert.True(table.Remove(Key()));
         Assert.Null(table.Resolve(Key()));
@@ -109,7 +136,7 @@ public sealed class WfpFlowRedirectTableTests
 
         for (int i = 0; i < 10; i++)
         {
-            table.Register(Key(localPort: 50000 + i), Dest(port: 1000 + i));
+            table.Register(Key(localPort: 50000 + i), Guid.NewGuid(), Dest(port: 1000 + i));
             time.Advance(TimeSpan.FromMilliseconds(1));
         }
 
@@ -125,9 +152,9 @@ public sealed class WfpFlowRedirectTableTests
     {
         var time = new ManualTimeProvider();
         var table = new WfpFlowRedirectTable(new WfpFlowRedirectTableOptions { Ttl = TimeSpan.FromSeconds(30) }, time);
-        table.Register(Key(localPort: 1), Dest());
+        table.Register(Key(localPort: 1), Guid.NewGuid(), Dest());
         time.Advance(TimeSpan.FromSeconds(31));
-        table.Register(Key(localPort: 2), Dest());
+        table.Register(Key(localPort: 2), Guid.NewGuid(), Dest());
 
         int purged = table.PurgeExpired();
         Assert.Equal(1, purged);
@@ -155,7 +182,7 @@ public sealed class WfpFlowRedirectTableTests
                 for (int i = 0; i < 500; i++)
                 {
                     WfpFlowKey key = Key(localPort: baseline + i);
-                    table.Register(key, Dest(port: baseline + i));
+                    table.Register(key, Guid.NewGuid(), Dest(port: baseline + i));
                     table.Resolve(key);
                 }
             }));
