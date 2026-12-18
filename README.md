@@ -9,7 +9,7 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 > 単一 TCP 接続の分割は行わない。回線・ルーター・通信先の性能を超えることはできず、
 > リンク速度の単純加算は保証値ではない。
 
-## 現在の到達点（Phase 1 + Phase 2/3/4 部分実装・コードレベル — 実機受入ゲートは未達）
+## 現在の到達点（Phase 1 + Phase 2/3/4 部分実装 + Phase 8 MSI パッケージング・コード + CI レベル — 実機受入ゲートは未達）
 
 `MultiLAN.sln` に 9 プロジェクト（ソース 5 + テスト 4・**.NET 10**、ADR 0001）:
 
@@ -51,9 +51,13 @@ Windows 実機でのみ検証可能で**未検証**（手順は `docs/BUILD_GUID
 
 - 共通入口（ローカルと CI）: `scripts/build.ps1` — 詳細は `docs/BUILD_GUIDE.md`。
 - CI: GitHub Actions「Windows CI」（`.github/workflows/windows-ci.yml`、windows-latest runner、.NET 10 SDK）。
-  `MultiLAN.sln` を自動検出して restore / build / test を実行する。加えて受入/観測/
+  `build-test` ジョブが `MultiLAN.sln` を自動検出して restore / build / test を実行する。加えて受入/観測/
   リリースマニフェストスクリプトのロジックテスト（`scripts/tests/`・合成データ）と
   リリースマニフェストの静的検証（publish 構成検査を含む）を実行する。
+  `package-msi` ジョブ（VELO-22）はマージ publish → WiX v5 で MSI ビルド → ビルド済み MSI の
+  静的検査（`scripts/inspect-msi.ps1`・レイアウト/サービス登録表 vs manifest）→ 未署名 MSI 成果物の
+  アップロードまでを行う。**CI がビルドする MSI は未署名でインストールしない**（実機インストール/
+  サービス登録検証はゲート G2）。
 - 実機帯域検証（`scripts/verify-bandwidth.ps1`）は CI の成功条件に含めない（Windows 11 実機 +
   LAN 内許可済み iperf3 サーバーが必要）。検証方針は `docs/VALIDATION_PLAN.md`。
 
@@ -135,9 +139,15 @@ VELO-10 は blocked のまま。詳細は `DEVELOPMENT_STATUS.md` の VELO-10 �
   セクション 11、`scripts/observe-longrun.ps1`）。Windows 実機ゲート B1〜B8
   （長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は
   **すべて未実施**。
-- リリース/インストーラーは**設計のみ**（VELO-9）: `docs/RELEASE_AND_INSTALL.md` +
-  `installer/release-manifest.json`（配布 SSOT）+ `scripts/verify-release-manifest.ps1`
-  （CI の静的・publish 構成検査）。MSI 実装・署名・実機サービス登録は将来ゲート
-  （G1–G4）で未着手。
+- リリース/インストーラー: 設計（VELO-9）+ **MSI パッケージングをコード + CI レベルで実装
+  （VELO-22・ゲート G4 の一部）**。WiX v5 MSI 定義（`installer/wix/` —
+  `ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、
+  マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的検査
+  （`scripts/inspect-msi.ps1`・CI `package-msi` ジョブ）、バージョン同期検証
+  （`Directory.Build.props` ↔ manifest ↔ `.wixproj`）。設計/配布 SSOT は
+  `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json`。
+  **CI がビルドする MSI は未署名で、CI はインストールしない — 実機インストール成功ではない。**
+  未着手: コード署名（G1）、実機インストール/サービス登録検証（G2）、インストーラー UX での
+  ランタイム前提検出、リリース publish パイプライン（G4 の残）。
 - WFP ドライバー・透過プロキシ（トラフィック誘導）は未着手
   （ユーザーモードでの帯域合算実証を優先する方針のため）。
