@@ -125,16 +125,26 @@ dotnet run --project src/MultiLAN.Service -- --console
 `adaptive`（ランタイム観測による分散 — `transfer`/`relay` 限定の opt-in。静的プランナーの
 `benchmark` は `adaptive` を拒否する）。
 
-## 重要: 測定の位置づけ（実機受入ゲートは未達）
+## 重要: 測定の位置づけ（upload 方向は実機受入 PASS・download 他ゲートは残存）
 
 `benchmark` が報告するスループットは **アプリケーションが書き込んだバイト数ベース** であり、
-以下は **実機受入ゲートとして未クローズ**。成功扱いにしない:
+upload 方向（Windows → 受信側）の実機受入は NIC カウンタ + pktmon の二系統の証拠で
+確認済み（2026-12-18・VELO-10/26 — 下記 VELO-10 節と `DEVELOPMENT_STATUS.md` 参照）。各項目の状態:
 
-1. Windows 11 x64 実機での NIC 検出・候補フィルタの正しさ
-2. `bind` + `IP_UNICAST_IF` による **送出 NIC の実測確認**（`Get-NetAdapterStatistics` カウンタ増分 / pktmon）
-3. 2 本以上の物理 NIC での、単独 NIC を再現可能に上回る **合計スループット**
-4. 外部 TCP 受信側を用いた両 NIC の実送受信
-5. Tailscale 併存時の非干渉と、停止後のネットワーク設定の正常復元
+1. Windows 11 x64 実機での NIC 検出・候補フィルタの正しさ — **PASS**（物理候補 2 本・
+   製品候補と診断候補が一致）
+2. `bind` + `IP_UNICAST_IF` による **送出 NIC の実測確認** — **PASS**（2 系統の NIC カウンタ
+   増分 ≈ アプリ転送量 + pktmon による独立確認）
+3. 2 本以上の物理 NIC での、単独 NIC を再現可能に上回る **合計スループット** — **PASS（upload）**
+   （合算比 1.967x ≥ 1.8x・5 run、CoV 0.0372。1 GB/接続再測定は 2.00x・約 4.70 Gbps）
+4. 外部 TCP 受信側を用いた両 NIC の実送受信 — **PASS（upload）**（受信側は生 TCP シンク
+   `multilan sink`・iperf3 ではない）
+5. Tailscale 併存時の非干渉と、停止後のネットワーク設定の正常復元 — **PASS**（Tailscale 併存 +
+   停止後の TCP 再接続・既定ルート不変。Tailscale 自体の停止/起動サイクルと DNS プローブは含まない）
+
+**未達（上記 PASS と混同しないこと）**: download 方向の実機検証、正本 `verify-bandwidth.ps1`
+（iperf3）経路（LAN 内 iperf3 サーバー不在）、GUI/Service 実機ゲート（G2）、コード署名（G1）、
+WFP（G3）、長時間運転ゲート B1〜B8。
 
 実機受入ゲートの手順は `docs/adr/0002-usermode-connection-distribution.md`、
 `docs/VALIDATION_PLAN.md`、`scripts/verify-bandwidth.ps1` を参照。
@@ -144,23 +154,39 @@ dotnet run --project src/MultiLAN.Service -- --console
 （CLI `list`/`transfer` + NIC カウンタ検証による単独/複数 NIC 比較・JSON/CSV 永続化）。
 手順は `docs/BUILD_GUIDE.md` セクション 9。
 
-**初回実機受入実行は実施済み（2026-12-18・VELO-10）**: Windows 11 x64 実機
-（Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale）で
-`accept-physical-nics.ps1 -Runs 3 -CheckTailscale` → 総合判定 **FAIL**
-（合算比 0.74x・しきい値 1.8x 未達。Tailscale 併存と停止後復元は PASS。
-2本目（USB）NIC は OS 統計オブジェクト欠落で送出検証不能）。独立レビュー（VELO-19）は
-この FAIL が **測定方法（経過時間に CLI 起動オーバーヘッドが支配的）と判定ロジック
-（「統計取得不能」と「未送出」の混同）に起因** し、製品側の帯域合算失敗を立証しない
-と結論づけた。帯域合算ゲートは未決のまま — 原因切り分けと再測定が進行中（VELO-20）、
-VELO-10 は blocked のまま。詳細は `DEVELOPMENT_STATUS.md` の VELO-10 セクション参照。
-**成功扱いにしない。**
+**実機受入の経緯（2026-12-18・VELO-10/19/20/26・upload 方向）**:
+
+1. **初回実行 — FAIL**: Windows 11 x64 実機（MURAKUMO: Killer E3100G 2.5GbE + USB 2.5GbE +
+   Tailscale）で `accept-physical-nics.ps1 -Runs 3 -CheckTailscale` → 合算比 0.74x
+   （しきい値 1.8x 未達）。Tailscale 併存と停止後復元は PASS。2本目（USB）NIC は
+   OS 統計オブジェクト欠落で送出検証不能。
+2. **独立レビュー（VELO-19）**: この FAIL は **測定方法と判定ロジックの欠陥に起因**
+   （短時間転送での起動オーバーヘッド支配、「統計取得不能」と「未送出」の混同）し、
+   製品側の帯域合算失敗を立証しない。blocking 項目 B1〜B3 のまま。
+3. **修正（VELO-20）**: USB NIC 統計のフォールバック（`PerfCounterRaw`）と送出検証の三値化
+   （PASS/FAIL/NOT_OBSERVABLE）。原因切り分けで **受信側 Mac が Wi-Fi 経由・経路上限
+   約 1.1 Gbps** が合算低下の主要因であることを特定。
+4. **再測定 — PASS**: 受信側を 10GbE 有線 + VELOCIX sink に変更し
+   `accept-physical-nics.ps1 -Runs 5 -CheckTailscale` → 総合判定 **PASS**（合算比 **1.967x** ≥ 1.8x・
+   最速単独 NIC 平均 1.042 Gbps / Aggregate 平均 2.05 Gbps、CoV 0.0372、送出検証
+   単独 10/10 + 合算 5/5、USB は `PerfCounterRaw` で確認。成果物
+   `velo10_acceptance_PASS_20261218.zip`）。15 秒 × 3 測定では合算 約 4.75 Gbps
+   （単独比 約 2.00x）。1 GB/接続の再測定（VELO-26）は **2.00x / 4.696 Gbps・CoV 0.0004・
+   送出検証 15/15 PASS**（`velo26_acceptance_PASS_20261218.zip`）。
+5. **独立レビュー + pktmon 確認**: 品質管理レビューが生 JSON/CSV（要約値ではなく）を
+   突き合わせ、改ざん・集計ミスなしを確認。別管理者セッションで pktmon により
+   2 本の物理 NIC からの実送出を独立確認（`PktMon-VELO10.pcapng`）。
+
+上記 PASS は **upload 方向・CLI 受入ゲート経路限定**。正本 iperf3 経路、download 方向、
+GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間運転（B1〜B8）は
+**未達 — 混同しないこと**。詳細は `DEVELOPMENT_STATUS.md` の VELO-10 セクション参照。
 
 ## 設計と開発状況
 
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`
 - フェーズごとの実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
-- Phase 6（UDP/QUIC）は**実現可否・設計のみ**（VELO-17、ADR 0009・提案/独立レビュー待ち）。
-  実装コードはない。
+- Phase 6（UDP/QUIC）は**実現可否・設計のみ**（VELO-17、ADR 0009・独立レビュー承認済み・
+  PR #14 マージ済み）。実装コードはなく、実機検証も未実施。
 - Phase 7 は**検証計画 + 読み取り専用観測ハーネス**（VELO-16、`docs/BUILD_GUIDE.md`
   セクション 11、`scripts/observe-longrun.ps1`）。Windows 実機ゲート B1〜B8
   （長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は
