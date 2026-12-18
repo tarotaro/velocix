@@ -95,7 +95,7 @@
       "accept-*.ps1",
       "test artifacts and acceptance scripts (scripts/, tests/) — outside the product boundary"
     ],
-    "builtByCi": "static only: Windows CI publishes the merged framework-dependent payload, builds the MSI with WiX 5, and inspects its File/ServiceInstall/ServiceControl/Property tables (scripts/inspect-msi.ps1). CI never installs the MSI, registers the service, signs anything or changes the network.",
+    "builtByCi": "static only: Windows CI publishes the merged framework-dependent payload, statically verifies its runtime/x64 prerequisite declarations (scripts/verify-release-prerequisites.ps1 — PASS/FAIL), builds the MSI with WiX 5, inspects its File/ServiceInstall/ServiceControl/Property tables (scripts/inspect-msi.ps1), and saves both the payload (velocix-publish-payload) and the unsigned MSI (velocix-msi-unsigned) as artifacts. The reproducible local entry is scripts/build-release.ps1 (VELO-41). CI never installs the MSI, registers the service, signs anything or changes the network.",
     "verifiedOnRealMachine": false
   },
   "ipc": {
@@ -173,7 +173,7 @@
     {
       "id": "G4",
       "name": "msi-packaging",
-      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, major-upgrade/rollback) and layout verification: IMPLEMENTED in VELO-22 (installer/wix + scripts/inspect-msi.ps1 + Windows CI build/inspect) consuming this manifest as the distribution SSOT. STILL PENDING under this gate: the signed public installer (needs G1 code-signing + certificate), real-machine install / service registration / upgrade / uninstall verification (G2), a .NET 10 runtime-presence check in the installer UX, and the release publish pipeline. The MSI built by CI is UNSIGNED and is never installed by CI.",
+      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, major-upgrade/rollback) and layout verification: IMPLEMENTED in VELO-22 (installer/wix + scripts/inspect-msi.ps1 + Windows CI build/inspect) consuming this manifest as the distribution SSOT. Release publish pipeline: IMPLEMENTED in VELO-41 (scripts/build-release.ps1 reproducible entry from the same version input + scripts/verify-release-prerequisites.ps1 static runtime/x64/framework-dependent prerequisite PASS/FAIL check + CI payload artifact). STILL PENDING under this gate: the signed public installer (needs G1 code-signing + certificate), real-machine install / service registration / upgrade / uninstall verification (G2), and a .NET 10 runtime-presence check in the installer UX at install time (the VELO-41 check is a generation/inspection-time static check of the artifact's declarations — not an install-time presence check on the target machine). The MSI built by CI is UNSIGNED and is never installed by CI.",
       "status": "in-progress",
       "requiresApproval": true
     }

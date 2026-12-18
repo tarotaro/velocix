@@ -26,6 +26,18 @@
       - Test-ReleaseManifest       : マニフェスト全体のリポジトリ整合チェック
                                     （指摘リスト = PSCustomObject{Level,Check,Message}）
 
+    VELO-41 追加（リリース前提の静的検査 — verify-release-prerequisites.ps1 /
+    build-release.ps1 が共有。PE ヘッダーは先頭数バイトのみを読む。アセンブリは
+    マニフェスト検証と同じくメタデータ読み取りのみで実行しない）:
+      - Get-PeMachineId                 : PE/COFF Machine フィールド読取り
+                                          （0x8664=AMD64 / 0x014C=I386(AnyCPU) / 0xAA64=ARM64）
+      - Format-PeMachineName            : PE マシン名の人間可読表現
+      - Get-RuntimeConfigFrameworkEntries: runtimeconfig.json のランタイム名+バージョン エントリ
+      - Get-TargetRuntimeMajorVersion   : target.runtime（".NET 10" 等）のメジャー整数抽出
+      - Get-SelfContainedRuntimeMarkers : ペイロード内の自己完結ランタイムファイル検出
+      - Test-ReleasePrerequisites       : publish 成果物のリリース前提フルチェック
+                                          （指摘リスト = PSCustomObject{Level,Check,Message}）
+
     設計方針（docs/RELEASE_AND_INSTALL.md セクション 9）:
       - 検証は「読み取り専用」。リポジトリ・ネットワーク・サービス登録に一切の変更を加えない。
       - Windows 固有情報（SCM / Get-NetAdapter 等）は使わないため、どの OS でも
@@ -477,6 +489,323 @@ function Test-PackagingConsistency {
     if ($null -ne $declaredScope -and -not [string]::IsNullOrWhiteSpace([string]$pkg.installScope) -and
         $declaredScope -cne [string]$pkg.installScope) {
         Add-PFinding 'error' 'wix-identity' "installScope 不一致: Package Scope='$declaredScope' / manifest.packaging.installScope='$($pkg.installScope)'"
+    }
+
+    return $findings
+}
+
+# ---------------------------------------------------------------------------
+# Get-PeMachineId — PE/COFF Machine フィールドの読取り（VELO-41）
+# ---------------------------------------------------------------------------
+function Get-PeMachineId {
+    <#
+        Windows PE/COFF ヘッダーの Machine フィールド（offset: PE署名+4、uint16 LE）を返す。
+          0x8664 = AMD64 (x64) / 0x014C = I386 (x86・AnyCPU アセンブリの慣行値) /
+          0xAA64 = ARM64 / 0x01C0 = ARM / 0x0200 = IA64
+        ファイル本体は読まない（DOS ヘッダー + PE 署名 + Machine の先頭数バイトのみを
+        FileStream で位置指定読み取り）。アセンブリの実行・ロードは起こりえない。
+        不在 / 64 バイト未満 / 'MZ' でない / e_lfanew 範囲外 / PE 署名不正 / 読取りエラー
+        → $null（呼び出し側は「読めない」を指摘として扱える）。
+    #>
+    param([Parameter(Mandatory)][string]$FilePath)
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        if ($fs.Length -lt 64) { return $null }
+        $hdr = New-Object byte[] 64
+        $read = $fs.Read($hdr, 0, 64)
+        if ($read -lt 64) { return $null }
+        if ($hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) { return $null }   # 'MZ'
+        $peOffset = [System.BitConverter]::ToUInt32($hdr, 0x3C)       # e_lfanew
+        if ($peOffset -lt 64 -or ($peOffset + 6) -gt $fs.Length) { return $null }
+        $fs.Position = $peOffset
+        $sig = New-Object byte[] 6
+        $read = $fs.Read($sig, 0, 6)
+        if ($read -lt 6) { return $null }
+        if ($sig[0] -ne 0x50 -or $sig[1] -ne 0x45 -or $sig[2] -ne 0 -or $sig[3] -ne 0) { return $null }  # PE\0\0
+        return [System.BitConverter]::ToUInt16($sig, 4)
+    }
+    catch {
+        return $null
+    }
+    finally {
+        if ($null -ne $fs) { $fs.Dispose() }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Format-PeMachineName — PE マシン名の人間可読表現（VELO-41）
+# ---------------------------------------------------------------------------
+function Format-PeMachineName {
+    param([AllowNull()][object]$MachineId)
+    if ($null -eq $MachineId) { return '読取り不可' }
+    switch ([int]$MachineId) {
+        0x8664 { return 'AMD64 (x64)' }
+        0x014C { return 'I386 (x86 / AnyCPU)' }
+        0xAA64 { return 'ARM64' }
+        0x01C0 { return 'ARM' }
+        0x0200 { return 'IA64' }
+        default { return ('不明 (0x{0:X4})' -f [int]$MachineId) }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Get-RuntimeConfigFrameworkEntries — runtimeconfig.json の name+version エントリ（VELO-41）
+# ---------------------------------------------------------------------------
+function Get-RuntimeConfigFrameworkEntries {
+    <#
+        Get-RuntimeConfigFrameworks の拡張版（バージョンも返す）。shape は publish 方式で違う:
+          - framework-dependent: runtimeOptions.framework（単一オブジェクト）
+          - self-contained / single-file: runtimeOptions.frameworks（配列）
+        各エントリ = @{ Name; Version }（ハッシュテーブル）。不在 / 破損 JSON /
+        runtimeOptions 不在 → 空配列。
+    #>
+    param([Parameter(Mandatory)][string]$RuntimeConfigPath)
+
+    if (-not (Test-Path -LiteralPath $RuntimeConfigPath -PathType Leaf)) { return @() }
+    try {
+        $json = Get-Content -LiteralPath $RuntimeConfigPath -Raw | ConvertFrom-Json -Depth 32
+    }
+    catch {
+        return @()
+    }
+    $opts = $json.runtimeOptions
+    if ($null -eq $opts) { return @() }
+
+    $entries = @()
+    if ($null -ne $opts.frameworks) {
+        foreach ($fw in @($opts.frameworks)) {
+            if ($null -ne $fw.name) {
+                $entries += @{ Name = [string]$fw.name; Version = [string]$fw.version }
+            }
+        }
+    }
+    if ($null -ne $opts.framework) {
+        if ($null -ne $opts.framework.name) {
+            $entries += @{ Name = [string]$opts.framework.name; Version = [string]$opts.framework.version }
+        }
+    }
+    return $entries
+}
+
+# ---------------------------------------------------------------------------
+# Get-TargetRuntimeMajorVersion — target.runtime のメジャー整数抽出（VELO-41）
+# ---------------------------------------------------------------------------
+function Get-TargetRuntimeMajorVersion {
+    <#
+        manifest target.runtime（例: ".NET 10" / ".NET 10.0"）からメジャーバージョンの
+        整数を取り出す（最初の整数列）。数字を含まない / 空 → $null。
+        注: 「最初の整数列」のみを解釈する単純な抽出（".NET Framework 4.8" のような
+        別系列は対象外 — 本リポジトリの manifest は ".NET 10" 形式）。
+    #>
+    param([AllowNull()][string]$TargetRuntime)
+    if ([string]::IsNullOrWhiteSpace($TargetRuntime)) { return $null }
+    $m = [regex]::Match($TargetRuntime, '\d+')
+    if (-not $m.Success) { return $null }
+    return [int]$m.Value
+}
+
+# ---------------------------------------------------------------------------
+# Get-SelfContainedRuntimeMarkers — 自己完結ランタイムファイルの検出（VELO-41）
+# ---------------------------------------------------------------------------
+function Get-SelfContainedRuntimeMarkers {
+    <#
+        framework-dependent ペイロードに「あってはならない」= .NET ランタイム本体の
+        ファイル一覧を再帰検索する（大文字小文字を区別しない）。見つかったファイル名
+        の配列を返す（空 = ランタイム同梱なし）。
+        マーカーは Windows ランタイム同梱 publish に現れる固有ファイルに限定する
+        （依存ライブラリと混同しないもののみ）。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$OutputDir,
+        [string[]]$Markers = @(
+            'coreclr.dll',
+            'hostfxr.dll',
+            'hostpolicy.dll',
+            'System.Private.CoreLib.dll',
+            'mscordaccore.dll',
+            'mscordbi.dll',
+            'clr.dll',
+            'createdump.exe'
+        )
+    )
+
+    $found = @()
+    if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) { return $found }
+    $files = @(Get-ChildItem -LiteralPath $OutputDir -Recurse -File -ErrorAction SilentlyContinue)
+    foreach ($marker in $Markers) {
+        if ([string]::IsNullOrWhiteSpace($marker)) { continue }
+        foreach ($f in $files) {
+            if ($f.Name.Equals($marker, [StringComparison]::OrdinalIgnoreCase)) { $found += $f.Name }
+        }
+    }
+    return $found
+}
+
+# ---------------------------------------------------------------------------
+# Test-ReleasePrerequisites — publish 成果物のリリース前提チェック（VELO-41）
+# ---------------------------------------------------------------------------
+function Test-ReleasePrerequisites {
+    <#
+        戻り値: 指摘の配列（PSCustomObject @{ Level; Check; Message }）— Test-ReleaseManifest と
+        同じ形。リリース publish 成果物（scripts/publish-components.ps1 のマージレイアウト）が
+        manifest の配布前提を「明示的に」宣言しているかを静的検査する（VELO-41）:
+
+          prereq:target              : target.runtime がメジャー整数として解釈可能。
+          prereq:deployment          : deployment が framework-dependent 以外の shape は
+                                       warning（本チェックのマーカー検査は framework-dependent
+                                       の形状をカバー）。
+          prereq:framework-dependent : framework-dependent 宣言なのにランタイム本体
+                                       （coreclr.dll 等）を同梱していないこと。
+          prereq:entrypoint:<id>     : entryPoint が成果物に存在。
+          prereq:runtimeconfig:<id>  : <assemblyName>.runtimeconfig.json が存在しパース可能。
+          prereq:runtime:<id>        : runtimeconfig が component.runtime を
+                                       target のメジャーバージョンで宣言している。
+          prereq:x64:<id>            : entryPoint の PE マシン = AMD64（win-x64 RID の
+                                       apphost）。主アセンブリ dll（存在する場合）は
+                                       AMD64 または AnyCPU(I386)（x64 上で動作）。
+          prereq:assembly-version:<id>: 主アセンブリのバージョン core = manifest.product.version
+                                       core（「同一のバージョン入力」の成果物側確認。
+                                       メタデータ読取り不能は warning）。
+          prereq:architecture        : ペイロード全 *.exe = AMD64、全 *.dll = AMD64 /
+                                       AnyCPU(I386)（意図しない他アーキテクチャの混入検出）。
+
+        これは「成果物の前提宣言と manifest の静的整合」であり、ターゲットマシンに
+        ランタイムがインストール済みであること・インストール/実行が成功することの
+        証明ではない（ゲート G2 — docs/RELEASE_AND_INSTALL.md セクション 8）。
+        ファイル本体は実行せず、PE ヘッダーとアセンブリメタデータのみを読む。
+    #>
+    param(
+        [Parameter(Mandatory)]$Manifest,
+        [Parameter(Mandatory)][string]$OutputDir
+    )
+
+    $findings = New-Object System.Collections.ArrayList
+    function Add-PrereqFinding {
+        param([string]$Level, [string]$Check, [string]$Message)
+        [void]$findings.Add([pscustomobject]@{ Level = $Level; Check = $Check; Message = $Message })
+    }
+
+    if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) {
+        Add-PrereqFinding 'error' 'prereq:output' "出力ディレクトリが存在しません: $OutputDir"
+        return $findings
+    }
+
+    # --- target ランタイムのメジャーバージョン ---------------------------------
+    $targetMajor = Get-TargetRuntimeMajorVersion -TargetRuntime ([string]$Manifest.target.runtime)
+    if ($null -eq $targetMajor) {
+        Add-PrereqFinding 'error' 'prereq:target' "target.runtime からメジャーバージョンを解釈できません: '$($Manifest.target.runtime)'（例: '.NET 10'）"
+    }
+
+    # --- deployment 形状（framework-dependent 契約） ----------------------------
+    $deployment = ([string]$Manifest.target.deployment).Trim()
+    if ($deployment -ine 'framework-dependent') {
+        Add-PrereqFinding 'warning' 'prereq:deployment' "target.deployment='$deployment' — マーカー検査は framework-dependent 形状をカバーするためスキップ"
+    }
+    else {
+        $markers = @(Get-SelfContainedRuntimeMarkers -OutputDir $OutputDir)
+        if ($markers.Count -gt 0) {
+            Add-PrereqFinding 'error' 'prereq:framework-dependent' "ペイロードに自己完結ランタイムのファイルが同梱されています（target.deployment=framework-dependent と矛盾）: $($markers -join ', ')"
+        }
+    }
+
+    # --- コンポーネントごと ------------------------------------------------------
+    foreach ($c in @($Manifest.components)) {
+        $id = [string]$c.id
+        $entryPoint = [string]$c.entryPoint
+        $assemblyName = [string]$c.assemblyName
+
+        # entryPoint の存在
+        $entryPath = Join-Path $OutputDir $entryPoint
+        $entryExists = Test-Path -LiteralPath $entryPath -PathType Leaf
+        if (-not $entryExists) {
+            Add-PrereqFinding 'error' "prereq:entrypoint:$id" "entryPoint が publish 成果物に存在しません: $entryPoint"
+        }
+
+        # runtimeconfig.json（存在 + パース + ランタイム宣言）
+        $rcPath = Join-Path $OutputDir ($assemblyName + '.runtimeconfig.json')
+        if (-not (Test-Path -LiteralPath $rcPath -PathType Leaf)) {
+            Add-PrereqFinding 'error' "prereq:runtimeconfig:$id" "runtimeconfig.json が存在しません: $assemblyName.runtimeconfig.json"
+        }
+        else {
+            $entries = @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcPath)
+            if ($entries.Count -eq 0) {
+                Add-PrereqFinding 'error' "prereq:runtimeconfig:$id" "runtimeconfig.json を検出/パースできません: $rcPath"
+            }
+            else {
+                $declared = @($entries | Where-Object { $_.Name -ieq [string]$c.runtime })
+                if ($declared.Count -eq 0) {
+                    $names = @($entries | ForEach-Object { "$($_.Name) $($_.Version)" }) -join ', '
+                    Add-PrereqFinding 'error' "prereq:runtime:$id" "runtimeconfig が必須ランタイム '$($c.runtime)' を宣言していません（実物: $names）"
+                }
+                elseif ($null -ne $targetMajor) {
+                    $versionOk = $false
+                    foreach ($d in $declared) {
+                        $vm = [regex]::Match([string]$d.Version, '^(\d+)')
+                        if ($vm.Success -and [int]$vm.Groups[1].Value -eq $targetMajor) { $versionOk = $true; break }
+                    }
+                    if (-not $versionOk) {
+                        $vers = @($declared | ForEach-Object { [string]$_.Version }) -join ', '
+                        Add-PrereqFinding 'error' "prereq:runtime:$id" "宣言ランタイム '$($c.runtime)' のバージョン ($vers) が target のメジャー .NET $targetMajor と一致しません"
+                    }
+                }
+            }
+        }
+
+        # x64（entryPoint = AMD64 必須 / 主 dll は AMD64 または AnyCPU）
+        if ($entryExists) {
+            $machine = Get-PeMachineId -FilePath $entryPath
+            if ($null -eq $machine) {
+                Add-PrereqFinding 'error' "prereq:x64:$id" "entryPoint の PE ヘッダーを読めません: $entryPoint"
+            }
+            elseif ([int]$machine -ne 0x8664) {
+                Add-PrereqFinding 'error' "prereq:x64:$id" "entryPoint が x64 (AMD64) ではありません: $entryPoint（実際: $(Format-PeMachineName $machine)）"
+            }
+        }
+        $mainDll = Join-Path $OutputDir ($assemblyName + '.dll')
+        if (Test-Path -LiteralPath $mainDll -PathType Leaf) {
+            $dllMachine = Get-PeMachineId -FilePath $mainDll
+            if ($null -eq $dllMachine) {
+                Add-PrereqFinding 'error' "prereq:x64:$id" "主アセンブリの PE ヘッダーを読めません: $assemblyName.dll"
+            }
+            elseif (([int]$dllMachine -ne 0x8664) -and ([int]$dllMachine -ne 0x014C)) {
+                Add-PrereqFinding 'error' "prereq:x64:$id" "主アセンブリのアーキテクチャが x64/AnyCPU の外です: $assemblyName.dll（実際: $(Format-PeMachineName $dllMachine)）"
+            }
+
+            # アセンブリバージョン ↔ manifest.product.version（同一バージョン入力の確認）
+            $expectedCore = (([string]$Manifest.product.version) -split '[-+]')[0]
+            try {
+                $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName($mainDll).Version
+                $asmCore = '{0}.{1}.{2}' -f $asmVer.Major, $asmVer.Minor, $asmVer.Build
+                if ($asmCore -cne $expectedCore) {
+                    Add-PrereqFinding 'error' "prereq:assembly-version:$id" "アセンブリバージョン ($asmCore) が manifest.product.version ($expectedCore) と不一致 — Directory.Build.props の同期を確認"
+                }
+            }
+            catch {
+                Add-PrereqFinding 'warning' "prereq:assembly-version:$id" "アセンブリバージョンを読めませんでした: $assemblyName.dll ($($_.Exception.Message))"
+            }
+        }
+    }
+
+    # --- グローバルなアーキテクチャ全走査（意図しない他アーキテクチャの混入検出） ----
+    foreach ($f in @(Get-ChildItem -LiteralPath $OutputDir -Recurse -File -ErrorAction SilentlyContinue)) {
+        if ($f.Extension -inotmatch '^\.(exe|dll)$') { continue }
+        $machine = Get-PeMachineId -FilePath $f.FullName
+        if ($null -eq $machine) {
+            Add-PrereqFinding 'error' 'prereq:architecture' "PE ヘッダーを読めません: $($f.Name)"
+            continue
+        }
+        if ($f.Extension -ieq '.exe') {
+            if ([int]$machine -ne 0x8664) {
+                Add-PrereqFinding 'error' 'prereq:architecture' "実行可能ファイルが AMD64 ではありません: $($f.Name)（実際: $(Format-PeMachineName $machine)）"
+            }
+        }
+        elseif (([int]$machine -ne 0x8664) -and ([int]$machine -ne 0x014C)) {
+            Add-PrereqFinding 'error' 'prereq:architecture' "ライブラリのアーキテクチャが x64/AnyCPU の外です: $($f.Name)（実際: $(Format-PeMachineName $machine)）"
+        }
     }
 
     return $findings
