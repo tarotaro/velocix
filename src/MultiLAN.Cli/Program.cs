@@ -520,6 +520,7 @@ internal static class Program
         {
             Bindings = bindings,
             ProxyListenEndPoint = listen,
+            AllowPrivateNetworksForTesting = o.Has("allow-lan-for-testing"),
             ExcludedNetworks = excludedNetworks,
             ExcludedHostSuffixes = excludedHosts,
             RouteInspector = new WindowsRouteInspector(),
@@ -715,6 +716,7 @@ Usage:
   multilan proxy [--port N] [--strategy rr|weighted|leastconn|adaptive]
                  [--nic <substr>] [--nic-exact <name|id|ifIndex>] [--include-wireless]
                  [--exclude <cidr,cidr...>] [--exclude-host <suffix,suffix...>]
+                 [--allow-lan-for-testing]
                  [--max-connections N] [--buffer BYTES] [--connect-timeout S]
                  [--attempts N] [--idle-timeout S] [--no-fallback]
                  [--log <path.jsonl>] [--stats-interval S] [--verbose]
@@ -724,7 +726,9 @@ Usage:
       distributed across NICs; LAN / loopback / CGNAT-Tailscale / link-local /
       multicast destinations, destinations whose Windows route is not a bound
       physical NIC (VPN, Tailscale exit node) and IPv6 (no IPv6 binding) go
-      direct via normal Windows routing. TLS is relayed opaquely (never
+      direct via normal Windows routing. Use --allow-lan-for-testing only for a
+      controlled LAN throughput test; it is not a normal acceleration setting.
+      TLS is relayed opaquely (never
       decrypted). No Windows proxy/route/DNS setting is changed; clients use the
       proxy only when explicitly configured. --log writes one JSON line per
       connection (host, port, route, NIC, bytes; never payload). Ctrl+C to stop.

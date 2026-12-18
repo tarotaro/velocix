@@ -37,6 +37,10 @@ curl.exe -x socks5h://127.0.0.1:18080 https://example.com/
 `--exclude 203.0.113.0/24,...`、`--exclude-host corp.example,...`、`--no-fallback`（全 NIC 失敗時に
 直接接続へ戻さない）、`--idle-timeout S`（既定 300 秒）、`--verbose`。
 
+LAN内の大容量WebサーバーでNIC合算を測定する場合だけ、`--allow-lan-for-testing` を追加できる。
+これはテスト専用で、通常利用では指定しない。指定時もWindowsのルート・DNS・システムプロキシは変更せず、
+対象サーバーへの接続だけを候補NICへ固定する。VPN/Tailscale等の除外とプロキシ自身のループ防止は維持する。
+
 停止・異常終了時: Windows 設定を変えていないので復元作業は不要。プロキシを設定したクライアントだけが
 接続できなくなる（curl は即時 `connection refused`）。クライアントのプロキシ指定を外せば通常通信に戻る。
 
