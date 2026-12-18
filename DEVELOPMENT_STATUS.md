@@ -1,9 +1,12 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-18 / Claude-mac（VELO-22: WiX MSI パッケージング（ゲート G4）をコードと CI の
+最終更新: 2026-12-18 / Claude-mac（VELO-29: ブラウザ含むインターネット全般の複数 NIC
+アクセラレーション — ローカル ユーザーモード フォワードプロキシ（HTTP CONNECT + SOCKS5、
+no-auth、loopback 既定）`ForwardProxyServer` + 宛先除外/ループ防止 `ProxyDestinationPolicy` +
+CLI `proxy` を実装。ADR 0010。TLS 非復号・DNS/ルーティング非変更。実機ブラウザ分散/帯域合算は未検証）
+前回: 2026-12-18 / Claude-mac（VELO-22: WiX MSI パッケージング（ゲート G4）をコードと CI の
 検査可能な形で実装 — `installer/wix/`・`scripts/publish-components.ps1`・`scripts/inspect-msi.ps1`・
 `Directory.Build.props`。署名 G1・実機サービス登録 G2・WFP G3 は引き続き未実装・未検証）
-前回: 2026-12-18 / Qwen4-mac（VELO-21: README・本ドキュメントを現行ソースと同期）
 
 ## フェーズ進捗
 
@@ -11,7 +14,7 @@
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算ゲートは未達** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算ゲートは未達。送出 NIC 実測は初回実機実行で 1 NIC（Killer）のカウンタ検証 PASS を観測、2本目（USB）は統計欠落で検証不能（下記 VELO-10 セクション） |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。ローカル フォワードプロキシサーバー（`ForwardProxyServer`、HTTP CONNECT + SOCKS5 の受信を解析し宛先を接続エンジン経由で開く、`ProxyDestinationPolicy` で LAN/loopback/Tailscale/VPN 既定除外、CLI `proxy`、TLS 非復号、既定 loopback 限定）を追加（VELO-29、ADR 0010）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算ゲートは未達。送出 NIC 実測は初回実機実行で 1 NIC（Killer）のカウンタ検証 PASS を観測、2本目（USB）は統計欠落で検証不能（下記 VELO-10 セクション） |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。トラフィック誘導（Phase 5）のため `AccelerationActive` は常に false。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | 未着手（ユーザーモードでの帯域合算実証が前提条件） |
@@ -836,3 +839,53 @@ VELO-9 の設計（`docs/RELEASE_AND_INSTALL.md`）と `installer/release-manife
 G4 は引き続き in-progress（署名 G1・実機インストール/サービス登録 G2・ランタイム前提検出・
 publish パイプラインが残る）。build-test の flaky テストは VELO-23 で追跡（本変更と無関係・
 テストゲートは緩和していない）。
+
+## VELO-29: ブラウザ含むインターネット全般の複数 NIC アクセラレーション（ローカル フォワードプロキシ）
+
+ブラウザ・curl・ダウンロードツール等の通常の TCP 通信を、ユーザーが明示的に有効化したときに
+VELOCIX 経由にし、新規接続を複数 NIC へ分散する。第一段階はユーザーモードのローカル HTTP
+CONNECT / SOCKS5 プロキシで、TLS は復号・中間者化しない。WFP 透過制御・UDP/QUIC は別フェーズ。
+設計の根拠は `docs/adr/0010-usermode-forward-proxy-server.md`。既存のクライアント側ネゴシエーター
+（VELO-11）・リッスン側固定上流中継（VELO-13）とは別の「ハンドシェイクから動的宛先を読むサーバー」。
+
+- `MultiLAN.Core.Net.Proxy.Server`:
+  - `ForwardProxyServer`: loopback 既定・認証なしで HTTP CONNECT / SOCKS5 受信を accept し、接続ごとに
+    注入された `ConnectionEngine.OpenAsync` で宛先へ上流接続（NIC 固定・接続単位分散・リトライ/
+    キャンセル/タイムアウト契約を再利用、エンジンは所有しない）。成功応答を返してから双方向中継。
+    ハンドシェイクタイムアウト・`SemaphoreSlim` バックプレッシャ・dispose 時の進行中接続 drain。
+    `ForwardProxyStatistics`（受理/拒否ハンドシェイク/ポリシー拒否/上流失敗/トンネル確立/アクティブ/
+    方向別バイトのみ・ペイロード非記録）。
+  - `InboundProxyConnection`: 先頭 1 バイトでプロトコル判定（SOCKS5=0x05 / HTTP CONNECT='C'）。HTTP は
+    リクエスト行＋ヘッダを CRLFCRLF まで上限付き 1 バイト読み（トンネルデータを食わない）、`CONNECT
+    host:port` を解析（IPv6 は角括弧）。SOCKS5 は no-auth のみ受理（他は 0x FF 拒否）、CONNECT のみ対応
+    （BIND/UDP は 0x07）、ATYP IPv4/IPv6/ドメイン。成功=HTTP 200 / SOCKS5 0x00、失敗=403/502 / 0x02/0x04。
+  - `ProxyDestinationPolicy`: 既定でパブリック宛先のみ許可。loopback・RFC1918・IPv6 ULA・link-local・
+    マルチキャスト/未指定・CGNAT 100.64/10（Tailscale）を除外。IPv4-mapped IPv6 は展開して判定。
+    各カテゴリに明示オプトイン。自リッスンポートは追加のループガード。DNS 名は通常リゾルバーで解決後に適用。
+  - `DuplexRelayPump`（`MultiLAN.Core.Net.Relay`）: 半クローズ伝播・全 4 方向 per-op アイドルタイムアウト・
+    エラー時共有キャンセルの双方向ポンプを 1 実装に集約し、`TcpRelayListener`（VELO-13）と `ForwardProxyServer`
+    が共有（VELO-13 の既存テスト 13 件で回帰なしを確認）。
+- CLI（`src/MultiLAN.Cli`）: 新規サブコマンド `proxy --listen-port [--listen-host --max-connections
+  --buffer --connect-timeout --idle-timeout --attempts --strategy --nic/--nic-exact --allow-nonloopback
+  --allow-loopback --allow-private --allow-linklocal --allow-cgnat]`。既存コマンドの既定動作は unchanged。
+- テスト:
+  - `tests/MultiLAN.Core.Tests/ForwardProxyServerTests.cs`（実ソケット・ループバック）: HTTP CONNECT /
+    SOCKS5(IPv4・ドメイン注入リゾルバー) のトンネル往復とエコー、ポリシー拒否（403 / 0x02）、自ポート
+    ループ拒否、上流到達不能（502）、未知ハンドシェイク拒否、no-auth 未提供拒否（0x FF）、dispose での
+    トンネル破棄、設定検証（非 loopback 拒否・範囲外値）。
+  - `tests/MultiLAN.Core.Tests/ProxyDestinationPolicyTests.cs`: 除外/許可カテゴリの単体検証
+    （IPv4-mapped 展開・CGNAT/172.16-31 境界・オプトイン含む）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.Core / MultiLAN.Cli -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.Core.Tests -c Release` → **Core 199 件合格**（ForwardProxy / ProxyDestinationPolicy
+  新規 + VELO-13 TcpRelayListener 既存テストの回帰なし）。`dotnet test MultiLAN.Cli.Tests` → **24 件合格**。
+- 実クライアント `curl`（macOS・ループバック）で `multilan proxy --listen-port 18888 --allow-loopback`
+  に対し検証（候補 NIC 3 本検出）:
+  - `curl -x socks5://127.0.0.1:18888 http://127.0.0.1:<httpd>/` → 上流コンテンツ取得（SOCKS5 IPv4 CONNECT）。
+  - `curl --proxytunnel -x http://127.0.0.1:18888 http://127.0.0.1:<httpd>/` → 上流コンテンツ取得（HTTP CONNECT）。
+  - `curl -x socks5://127.0.0.1:18888 http://127.0.0.1:18888/`（自ポート）→ 拒否（SOCKS5 ruleset 拒否）。
+- **未検証（成功扱いにしない）**: egress NIC 固定の実効（どの物理 NIC から出たか）、Windows 実機での
+  ブラウザ（Chrome/Edge）複数 NIC 分散・再現可能な合計帯域向上、Tailscale/VPN 併存、停止後復元は
+  Windows 実機の受入ゲート（VELO-10）に委任。非 CONNECT HTTP の絶対形式転送・UDP/QUIC・WFP 透過制御は別フェーズ。

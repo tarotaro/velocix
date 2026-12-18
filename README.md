@@ -16,7 +16,7 @@ Windows 11 上で複数の物理 LAN アダプターを同時使用し、接続�
 | プロジェクト | TFM | 役割 |
 |---|---|---|
 | `src/MultiLAN.Core` | `net10.0` | 動的 NIC 検出 + フィルタ、NIC 指定 TCP（bind + `IP_UNICAST_IF`）、接続分散プランナー、ベンチマークエンジン、**ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計**、**Adaptive バランサ / NIC 健康状態 / TCP 中継 / プロキシネゴシエーション（Phase 2 拡張）**、**IPC 契約（`Ipc/`）**、JSON/CSV 出力 |
-| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `sink` コマンド |
+| `src/MultiLAN.Cli` (`multilan`) | `net10.0` | `list` / `benchmark` / `transfer` / `relay` / `proxy` / `sink` コマンド |
 | `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・読み取り専用 status/nics/statistics）。コンソール実行でも同一ロジック（`--console`） |
 | `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
@@ -30,8 +30,10 @@ Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キ�
 確立済み接続の NIC 移動は行わない。その上の拡張（いずれも**コードレベル実装済み・
 Windows 実機での検証は未実施**）: HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継
 （VELO-11、ADR 0005、CLI `--proxy`・既定は直接接続）、ユーザーモード TCP 中継リッスン
-（VELO-13、ADR 0006、CLI `relay`・既定 loopback 限定）、Adaptive 分散
-（VELO-14、ADR 0007、CLI `--strategy adaptive`・opt-in）、NIC 健康状態と安全な再参加
+（VELO-13、ADR 0006、CLI `relay`・既定 loopback 限定）、ローカル フォワードプロキシサーバー
+（VELO-29、ADR 0010、CLI `proxy`・HTTP CONNECT + SOCKS5 の受信を解析し宛先を接続エンジン経由で開く・
+`ProxyDestinationPolicy` で LAN/loopback/Tailscale/VPN 既定除外・TLS 非復号・既定 loopback 限定）、
+Adaptive 分散（VELO-14、ADR 0007、CLI `--strategy adaptive`・opt-in）、NIC 健康状態と安全な再参加
 （VELO-15、ADR 0008、Service 経路）。
 
 Phase 3 の WPF ダッシュボード（VELO-6）は Core の NIC 検出/フィルタと接続統計モデルを再利用し、
@@ -90,6 +92,13 @@ multilan transfer --host 192.168.1.50 --port 5201 \
 
 # ユーザーモード TCP 中継（既定 loopback でリッスンし、エンジン経由で上流へ転送）
 multilan relay --listen-port 9000 --upstream-host 192.168.1.50 --upstream-port 80
+
+# ローカル フォワードプロキシ（HTTP CONNECT + SOCKS5・no-auth）。ブラウザ/curl のプロキシを
+# この待受に向けると、新規接続が複数 NIC へ分散される。TLS は復号しない。既定でパブリック
+# 宛先のみ（loopback/LAN/Tailscale/VPN は除外）。
+multilan proxy --listen-port 18080
+#   例: curl -x http://127.0.0.1:18080 https://example.com/   （HTTPS は CONNECT で中継）
+#       curl -x socks5://127.0.0.1:18080 https://example.com/
 
 # Phase 4 サービスホスト（コンソールモード・管理者不要。GUI はこのパイプに接続する）
 dotnet run --project src/MultiLAN.Service -- --console

@@ -9,6 +9,7 @@ using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
 using MultiLAN.Core.Net.Proxy;
+using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Core.Net.Relay;
 using MultiLAN.Core.Output;
 
@@ -29,6 +30,7 @@ internal static class Program
                 "benchmark" => await CmdBenchmark(opts).ConfigureAwait(false),
                 "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
                 "relay" => await CmdRelay(opts).ConfigureAwait(false),
+                "proxy" => await CmdProxy(opts).ConfigureAwait(false),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
                 "-h" or "--help" or "help" => PrintUsageAnd(0),
                 _ => Fail($"Unknown command '{args[0]}'."),
@@ -435,6 +437,110 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Runs the local forward-proxy server (VELO-29): accepts inbound HTTP CONNECT / SOCKS5
+    /// connections (loopback-only unless --allow-nonloopback) with no authentication, and
+    /// opens each client-requested destination through the NIC-pinned connection engine so new
+    /// connections are distributed across physical NICs. Point a browser's HTTP(S)/SOCKS5
+    /// proxy at the listen endpoint. TLS is never decrypted; LAN/loopback/Tailscale/VPN
+    /// destinations are excluded by default. Explicit, opt-in entry point.
+    /// </summary>
+    private static async Task<int> CmdProxy(ArgMap o)
+    {
+        if (!o.Has("listen-port")) return Fail("proxy requires --listen-port <N>.");
+        int listenPort = o.Int("listen-port", -1);
+
+        IPAddress listenAddress;
+        try
+        {
+            listenAddress = o.Value("listen-host") is { } lh ? IPAddress.Parse(lh) : IPAddress.Loopback;
+        }
+        catch (Exception ex)
+        {
+            return Fail($"invalid --listen-host: {ex.Message}");
+        }
+
+        var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
+            new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
+        IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
+
+        var bindings = new List<NicBinding>();
+        var speeds = new Dictionary<string, long>();
+        foreach (var c in adapters.Where(a => a.IsCandidate))
+        {
+            var b = NicBinding.FromAdapterIPv4(c);
+            if (b is null) continue;
+            bindings.Add(b);
+            speeds[b.NicName] = c.Descriptor.SpeedBitsPerSecond;
+        }
+
+        (string? nicError, NicExactResolution? resolution, IReadOnlyList<NicBinding>? selected) =
+            SelectNicBindings(o, adapters, bindings);
+        if (nicError is not null) return Fail(nicError);
+        bindings = selected!.ToList();
+        if (resolution is { Outcome: NicExactOutcome.Found, Binding: { } exactBinding, Adapter: { } exactAdapter })
+            speeds[exactBinding.NicName] = exactAdapter.Descriptor.SpeedBitsPerSecond;
+
+        if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
+
+        var policy = new ProxyDestinationPolicy(
+            allowLoopback: o.Has("allow-loopback"),
+            allowPrivateNetworks: o.Has("allow-private"),
+            allowLinkLocal: o.Has("allow-linklocal"),
+            allowCarrierGradeNat: o.Has("allow-cgnat"));
+
+        ForwardProxyOptions proxyOptions;
+        try
+        {
+            proxyOptions = ForwardProxyOptions.Create(
+                new IPEndPoint(listenAddress, listenPort),
+                maxConcurrentConnections: o.Int("max-connections", ForwardProxyOptions.DefaultMaxConcurrentConnections),
+                bufferSize: o.Int("buffer", ForwardProxyOptions.DefaultBufferSize),
+                connectTimeout: TimeSpan.FromSeconds(o.Int("connect-timeout", 5)),
+                idleTimeout: o.Has("idle-timeout") ? TimeSpan.FromSeconds(o.Int("idle-timeout", 0)) : null,
+                allowNonLoopbackListen: o.Has("allow-nonloopback"),
+                policy: policy);
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message);
+        }
+
+        var engineOptions = new EngineOptions
+        {
+            Strategy = ParseStrategy(o.Value("strategy")),
+            ConnectTimeout = proxyOptions.ConnectTimeout,
+            MaxConnectAttempts = o.Int("attempts", 3),
+            OperationTimeout = proxyOptions.IdleTimeout,
+        };
+
+        await using var engine = new ConnectionEngine(bindings, engineOptions, null, speeds);
+        await using var proxy = new ForwardProxyServer(proxyOptions, engine);
+        proxy.Start();
+
+        Console.Error.WriteLine(
+            $"Forward proxy (HTTP CONNECT + SOCKS5) listening on {proxy.ListenEndPoint} via {bindings.Count} NIC(s) " +
+            $"[{engineOptions.Strategy}], max {proxyOptions.MaxConcurrentConnections} conn(s). Press Ctrl+C to stop.");
+        Console.Error.WriteLine(
+            "Excluded by default: loopback, LAN (RFC1918/ULA), link-local, CGNAT/Tailscale (100.64/10). " +
+            "TLS is not decrypted; DNS/routing/adapter settings are not changed.");
+        if (proxyOptions.AllowNonLoopbackListen && !IPAddress.IsLoopback(proxyOptions.ListenEndPoint.Address))
+            Console.Error.WriteLine(
+                "warning: binding a non-loopback address exposes an unauthenticated proxy beyond this host.");
+
+        var tcs = new TaskCompletionSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };
+        await tcs.Task.ConfigureAwait(false);
+
+        ForwardProxyStatistics stats = proxy.Snapshot();
+        Console.Error.WriteLine(
+            $"Proxy stopped. accepted={stats.AcceptedConnections} tunnels={stats.TunnelsEstablished} " +
+            $"rejected={stats.RejectedHandshakes} policy-refused={stats.PolicyRefusals} " +
+            $"upstream-failures={stats.UpstreamConnectFailures} active={stats.ActiveConnections} " +
+            $"c->u={stats.BytesClientToUpstream} B u->c={stats.BytesUpstreamToClient} B.");
+        return 0;
+    }
+
     private static async Task<int> CmdSink(ArgMap o)
     {
         int port = o.Int("port", 5201);
@@ -562,6 +668,23 @@ Usage:
       listen address is loopback-only unless --allow-nonloopback is given; no
       authentication, TLS termination, WFP or routing changes are performed.
       Runs until Ctrl+C.
+
+  multilan proxy --listen-port N [--listen-host <ip>] [--max-connections N]
+                 [--buffer BYTES] [--connect-timeout S] [--idle-timeout S]
+                 [--attempts N] [--strategy rr|weighted|leastconn|adaptive]
+                 [--nic <substr>] [--nic-exact <name|id|ifIndex>] [--include-wireless]
+                 [--allow-nonloopback]
+                 [--allow-loopback] [--allow-private] [--allow-linklocal] [--allow-cgnat]
+      Run a local forward proxy (HTTP CONNECT + SOCKS5, no auth) and distribute each
+      NEW client connection across candidate NICs through the Phase 2 connection
+      engine. Point a browser / curl / download tool at this listen endpoint
+      (HTTP(S) proxy or SOCKS5). TLS is relayed opaquely (never decrypted). By
+      default only public internet destinations are dialed: loopback, LAN
+      (RFC1918 / IPv6 ULA), link-local and CGNAT/Tailscale (100.64/10) are excluded
+      so VPN/LAN traffic is not re-originated; the --allow-* flags opt specific
+      categories back in (e.g. for loopback/LAN testing). The listen address is
+      loopback-only unless --allow-nonloopback. No WFP, routing, adapter or DNS
+      changes are made. Runs until Ctrl+C.
 
   multilan sink [--port N] [--bind <ip>]
       Run a local TCP sink that drains received bytes (for loopback/LAN tests).

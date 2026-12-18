@@ -203,158 +203,20 @@ public sealed class TcpRelayListener : IAsyncDisposable
                 return;
             }
 
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
-
-            Task clientToUpstream = PumpClientToUpstreamAsync(client, upstream, linked);
-            Task upstreamToClient = PumpUpstreamToClientAsync(upstream, client, linked);
-            await Task.WhenAll(clientToUpstream, upstreamToClient).ConfigureAwait(false);
+            // Bidirectional relay via the shared pump (DuplexRelayPump): half-close
+            // propagation, per-direction idle timeout and cancel-on-error are owned there so
+            // this listener and the forward-proxy server share one proven implementation.
+            await DuplexRelayPump.RunAsync(
+                client, upstream, _options.BufferSize, _options.IdleTimeout,
+                n => Interlocked.Add(ref _bytesClientToUpstream, n),
+                n => Interlocked.Add(ref _bytesUpstreamToClient, n),
+                shutdownToken).ConfigureAwait(false);
         }
         finally
         {
             upstream?.Close();
             SafeClose(client);
         }
-    }
-
-    /// <summary>
-    /// Copies inbound (client) bytes to the upstream connection. On a clean inbound EOF it
-    /// half-closes the upstream send side (propagating the FIN) and returns without tearing
-    /// down the other direction, so the upstream reply still drains. Any error cancels the
-    /// shared token to abort both directions.
-    /// </summary>
-    private async Task PumpClientToUpstreamAsync(Socket client, EngineConnection upstream, CancellationTokenSource linked)
-    {
-        var buffer = new byte[_options.BufferSize];
-        try
-        {
-            while (true)
-            {
-                int n = await ReceiveFromSocketAsync(client, buffer, linked.Token).ConfigureAwait(false);
-                if (n == 0)
-                {
-                    upstream.ShutdownSend();
-                    return;
-                }
-
-                await SendToUpstreamAsync(upstream, buffer.AsMemory(0, n), linked.Token).ConfigureAwait(false);
-                Interlocked.Add(ref _bytesClientToUpstream, n);
-            }
-        }
-        catch (Exception)
-        {
-            Cancel(linked);
-        }
-    }
-
-    /// <summary>
-    /// Copies upstream bytes back to the inbound (client) socket. On a clean upstream EOF it
-    /// half-closes the client send side and returns. Any error cancels the shared token.
-    /// </summary>
-    private async Task PumpUpstreamToClientAsync(EngineConnection upstream, Socket client, CancellationTokenSource linked)
-    {
-        var buffer = new byte[_options.BufferSize];
-        try
-        {
-            while (true)
-            {
-                int n = await ReceiveFromUpstreamAsync(upstream, buffer, linked.Token).ConfigureAwait(false);
-                if (n == 0)
-                {
-                    TryShutdownSend(client);
-                    return;
-                }
-
-                await SendToSocketAsync(client, buffer.AsMemory(0, n), linked.Token).ConfigureAwait(false);
-                Interlocked.Add(ref _bytesUpstreamToClient, n);
-            }
-        }
-        catch (Exception)
-        {
-            Cancel(linked);
-        }
-    }
-
-    private async Task<int> ReceiveFromSocketAsync(Socket socket, Memory<byte> buffer, CancellationToken ct)
-    {
-        if (_options.IdleTimeout is not { } idle)
-            return await socket.ReceiveAsync(buffer, SocketFlags.None, ct).ConfigureAwait(false);
-
-        using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        opCts.CancelAfter(idle);
-        return await socket.ReceiveAsync(buffer, SocketFlags.None, opCts.Token).ConfigureAwait(false);
-    }
-
-    private async Task<int> ReceiveFromUpstreamAsync(EngineConnection upstream, Memory<byte> buffer, CancellationToken ct)
-    {
-        if (_options.IdleTimeout is not { } idle)
-            return await upstream.ReceiveAsync(buffer, ct).ConfigureAwait(false);
-
-        using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        opCts.CancelAfter(idle);
-        return await upstream.ReceiveAsync(buffer, opCts.Token).ConfigureAwait(false);
-    }
-
-    private async Task SendToSocketAsync(Socket socket, ReadOnlyMemory<byte> data, CancellationToken ct)
-    {
-        int offset = 0;
-        while (offset < data.Length)
-        {
-            int sent;
-            if (_options.IdleTimeout is { } idle)
-            {
-                using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                opCts.CancelAfter(idle);
-                sent = await socket.SendAsync(data.Slice(offset), SocketFlags.None, opCts.Token).ConfigureAwait(false);
-            }
-            else
-            {
-                sent = await socket.SendAsync(data.Slice(offset), SocketFlags.None, ct).ConfigureAwait(false);
-            }
-
-            if (sent <= 0) throw new IOException("client accepted no bytes.");
-            offset += sent;
-        }
-    }
-
-    /// <summary>
-    /// Writes <paramref name="data"/> to the upstream connection. The idle timeout is applied
-    /// per send op here too, symmetric with the other three pump directions (ADR 0006 §4): a
-    /// blocked upstream send must not keep a stalled relay alive forever even when only
-    /// <see cref="TcpRelayOptions.IdleTimeout"/> is set (independent of the engine's own
-    /// <c>OperationTimeout</c>).
-    /// </summary>
-    private async Task SendToUpstreamAsync(EngineConnection upstream, ReadOnlyMemory<byte> data, CancellationToken ct)
-    {
-        int offset = 0;
-        while (offset < data.Length)
-        {
-            int sent;
-            if (_options.IdleTimeout is { } idle)
-            {
-                using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                opCts.CancelAfter(idle);
-                sent = await upstream.SendAsync(data.Slice(offset), opCts.Token).ConfigureAwait(false);
-            }
-            else
-            {
-                sent = await upstream.SendAsync(data.Slice(offset), ct).ConfigureAwait(false);
-            }
-
-            if (sent <= 0) throw new IOException("upstream accepted no bytes.");
-            offset += sent;
-        }
-    }
-
-    private static void Cancel(CancellationTokenSource cts)
-    {
-        try { cts.Cancel(); }
-        catch (ObjectDisposedException) { /* relay already torn down */ }
-    }
-
-    private static void TryShutdownSend(Socket socket)
-    {
-        try { socket.Shutdown(SocketShutdown.Send); }
-        catch (Exception) { /* already closed/broken */ }
     }
 
     private static void SafeClose(Socket socket)
