@@ -1,12 +1,13 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-18 / Claude-mac（VELO-35: `multilan benchmark` に download 方向の受入測定を追加
+最終更新: 2026-12-18 / Qwen4-mac（VELO-37: 文書同期 — VELO-10 実機受入（upload）の
+初回 FAIL（0.74x）→ VELO-19 切り分け → VELO-20 修正 → 再測定 PASS（合算比 1.967x / 2.00x・
+独立レビュー + pktmon 確認）の経緯を VELO-10 節に記録し、フェーズ表・未検証一覧・
+VELO-17/35 の古い状態表現を最新化。製品コード・ネットワーク設定の変更なし）
+前回: 2026-12-18 / Claude-mac（VELO-35: `multilan benchmark` に download 方向の受入測定を追加
 — `BenchmarkDirection`・`TcpSource`・CLI `--direction up|down` と `source` サブコマンド。upload の
 既存契約（NIC 固定/分散/キャンセル/タイムアウト/統計/JSON・CSV）は不変。実機物理 NIC の download
 帯域・カウンタ整合・Tailscale 共存は M1 実機ゲートとして未検証）
-前回: 2026-12-18 / Claude-mac（VELO-22: WiX MSI パッケージング（ゲート G4）をコードと CI の
-検査可能な形で実装 — `installer/wix/`・`scripts/publish-components.ps1`・`scripts/inspect-msi.ps1`・
-`Directory.Build.props`。署名 G1・実機サービス登録 G2・WFP G3 は引き続き未実装・未検証）
 
 ## 製品の主軸
 
@@ -21,12 +22,12 @@
 | Phase | 内容 | 状態 |
 |---|---|---|
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
-| 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算ゲートは未達** |
-| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算ゲートは未達。送出 NIC 実測は初回実機実行で 1 NIC（Killer）のカウンタ検証 PASS を観測、2本目（USB）は統計欠落で検証不能（下記 VELO-10 セクション） |
+| 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算受入（upload）PASS**（2026-12-18・VELO-10/26・合算比 1.967x / 2.00x。download 方向は未検証 — 下記 VELO-10 セクション） |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は未検証 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | **設計境界・決定論的ポリシー seam 実装済み（VELO-32）**: `MultiLAN.Core.Wfp` に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open IPC 契約を追加。WFP登録・ドライバー・署名・HVCI/Secure Boot・実トラフィックは未実施・未検証（`docs/adr/0012-wfp-redirect-boundary.md`） |
-| 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・提案/独立レビュー待ち）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は VELO-10 ゲートに委任 |
+| 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・独立レビュー承認済み・PR #14 マージ済み）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は未実施（VELO-10 完了後の後続課題 — M6） |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
 | 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。**CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
 
@@ -102,7 +103,8 @@
 - Windows CI（windows-latest）での restore/build/test は PR の CI run で確認すること。
 
 > RTT サンプリング（TCP_INFO）は Windows 依存のため未実装。統計のレイテンシは接続レイテンシ
-> （connect 開始〜確立）のみ。エンジンでの送出 NIC 実測・帯域合算は実機受入ゲート（ADR 0002）が未達。
+> （connect 開始〜確立）のみ。エンジンでの送出 NIC 実測・帯域合算は実機受入ゲート（ADR 0002）
+> で検証 — upload 方向は 2026-12-18 に PASS（下記 VELO-10 セクション）、download 方向は未検証。
 
 ## Phase 2 プロキシ中継（VELO-11・検証済み＝コードレベル）
 
@@ -284,8 +286,8 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
   （`Get-NetAdapter` 等 Windows 固有情報の取得と物理 NIC を用いた実測）。
   手順は `docs/BUILD_GUIDE.md` セクション 9。
   （その後の実機実行状況は下記参照 — `nic-inventory.ps1` は VELO-18 で Windows 実機
-  完走済み、`accept-physical-nics.ps1` は 2026-12-18 に初回実行済み（総合判定 FAIL・
-  下記 VELO-10 セクション）。）
+  完走済み、`accept-physical-nics.ps1` は 2026-12-18 に初回実行（総合判定 FAIL）→
+  VELO-20 修正 → 同日再測定で総合判定 PASS（upload 方向・下記 VELO-10 セクション）。）
 
 ## VELO-9: リリース パッケージング & インストーラー設計（ドキュメント + manifest + 静的検証・製品コード変更なし）
 
@@ -582,7 +584,8 @@ NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalid
   （PR #13 レビューの blocking 指摘 — Degraded の恒久除外 — への修正後に再実行した結果。）
 - **macOS の合成テストであり、Windows 実機でのリンクイベント実検知（ケーブル抜き差しでの
   OS 報告変化・WM_DEVICECHANGE 相当）、SCM・WFP・物理 NIC 帯域合算は検証していない。**
-  リンク状態の即時検知は周期再検出間隔（既定 30s）粒度で、実機ゲート（VELO-10）で検証する。
+  リンク状態の即時検知は周期再検出間隔（既定 30s）粒度で**未検証のまま** — VELO-10 受入の
+  範囲外であり、BUILD_GUIDE セクション 11.3 の実機ゲート B2（NIC フラップ・未実施）で検証する。
 
 ## VELO-16: Phase 7 検証計画 + 長時間観測ハーネス（ドキュメント + スクリプト・製品コード変更なし）
 
@@ -646,14 +649,15 @@ WFP・ドライバー・管理者権限・ネットワーク設定変更は行�
   これらは `docs/BUILD_GUIDE.md` セクション 11.3 の B1〜B8（**すべて未実施**）であり、
   Windows 11 実機でのみ実施・判定可能。未実施の項目を成功として扱わない。
 
-## VELO-17: Phase 6 UDP/QUIC 実現可否と設計（ドキュメントのみ・提案）
+## VELO-17: Phase 6 UDP/QUIC 実現可否と設計（ドキュメントのみ・完了）
 
-設計の根拠は `docs/adr/0009-udp-quic-usermode-feasibility.md`（状態: **提案 — 独立レビュー待ち**）。
-**実装コードはなし**（フェーズ進捗表の Phase 6 行と同一内容の要約）。UDP フロー単位の
-NIC 固定（`bind` + `IP_UNICAST_IF` の UDP 再利用）を採用候補として設計。QUIC は
-`System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーションとの
-相性が未確定なため帯域合算機能としては非採用（検証用 no-op seam のみ）。WFP・管理者権限・
-ネットワーク設定変更は対象外。実機検証は VELO-10 ゲートに委任。
+設計の根拠は `docs/adr/0009-udp-quic-usermode-feasibility.md`。**独立レビュー完了 — 承認**
+（非ブロッカーの小提案 1 件・PR #14 マージ済み）。**実装コードはなし**（フェーズ進捗表の
+Phase 6 行と同一内容の要約）。UDP フロー単位の NIC 固定（`bind` + `IP_UNICAST_IF` の UDP
+再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress
+保証が弱く、接続マイグレーションとの相性が未確定なため帯域合算機能としては非採用（検証用
+no-op seam のみ）。WFP・管理者権限・ネットワーク設定変更は対象外。UDP の実機検証は
+未実施（VELO-10 完了後の後続課題 — M6）。
 
 ## VELO-18: nic-inventory 統計互換（Windows 実機検証済み・PR #16 マージ済み）
 
@@ -672,7 +676,17 @@ NIC 固定（`bind` + `IP_UNICAST_IF` の UDP 再利用）を採用候補とし�
   （`Get-CounterSnapshot` が `-InterfaceIndex` 直書き）には**未結線**。結線は VELO-20 の
   対象（VELO-19 レビュー指摘 N1）。
 
-## VELO-10 初回実機受入実行 + VELO-19 独立レビュー + VELO-20（進行中）
+## VELO-10 実機受入（upload）: 初回 FAIL → VELO-19 切り分け → VELO-20 修正 → 再測定 PASS
+
+**総合結論（2026-12-18）**: upload 方向（Windows → 受信側）の実機受入は **PASS** —
+合算比 1.967x（CLI 受入ゲート・5 run）および 2.00x（1 GB/接続再測定・VELO-26）でいずれも
+しきい値 1.8x 以上、両 NIC の実送出は NIC カウンタ（2 系統）+ pktmon の独立証拠で裏付け、
+Tailscale 併存と停止後復元（TCP 再接続 + 既定ルート不変）は PASS。独立レビューが
+生 JSON/CSV の突き合わせと数値の再計算を確認している。
+**この PASS の範囲は upload 方向・CLI 受入ゲート経路（`accept-physical-nics.ps1` +
+`multilan sink` + NIC カウンタ）のみ**。download 方向、正本 `verify-bandwidth.ps1`（iperf3）
+経路、GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間運転（B1〜B8）は
+含まない — 混同しないこと。
 
 **初回実行（2026-12-18・VELO-10・Windows 11 x64 実機）**: ホスト `MURAKUMO`
 （Killer E3100G 2.5GbE「イーサネット 2」ifIndex 26 + USB 2.5GbE「イーサネット 8」
@@ -709,14 +723,66 @@ ifIndex 18 + Tailscale）で、受信側 Mac `192.168.0.161:5201`（`multilan si
 独立証拠（読み取り専用手段）、**B3** 単独ベースラインの Verified / NOT_OBSERVABLE の
 三値分離（NOT_OBSERVABLE を PASS にも FAIL にもしない）。
 
-**後続対応**: VELO-18 の統計互換プランの計測経路への結線（N1）を含む修正・実機再測定は
-**VELO-20（進行中・Qwen4-win）** が担当（USB NIC 統計の代替取得・0.74x の原因切り分け・
-判定の三値化）。VELO-10 は B1〜B3 解消まで **blocked** のまま。**帯域合算ゲートを
-達成済みとも、合算失敗と断定とも書かない。**
+**修正（VELO-20・完了・PR #18・MURAKUMO 実機検証済み）**:
 
-## 未検証（成功扱いにしない）— 実機受入ゲート
+- **USB NIC 統計ギャップの解消（B2 の手段）**: USB Ethernet には
+  `MSFT_NetAdapterStatisticsData インスタンス自体が存在しない`（3 セレクターとも枯渇 —
+  セレクターフォールバックでは救えない）。恒久フォールバックとして
+  `Win32_PerfRawData_Tcpip_NetworkInterface`（`PerfCounterRaw`）を採用 — 累積バイトは
+  `Get-NetAdapterStatistics` の `SentBytes`/`ReceivedBytes` と cross-check 一致。
+  取得元は `CounterSource` 列として全成果物に記録。VELO-18 の互換プランも計測経路に結線（N1）。
+- **送出検証の三値化（B3）**: PASS / FAIL / NOT_OBSERVABLE に分離。カウンタ取得成功なしは
+  実失敗信号に含めない。`CounterDeltaMB` は取得成功時 0 でなく null。総合判定は
+  PARTIAL（実失敗なし + 取得不能あり）と FAIL を区別。
+- **0.74x の原因分類（B1 の前提）**: `bind` / `IP_UNICAST_IF` 経路は除外（NICごとの正しい
+  ソースバインド・失敗接続 0・if26 のワイヤカウンタ増分 ≈ アプリ転送量）。スクリプトの
+  起動オーバーヘッドは 0.74x をむしろ**過大評価**にしていた。主要因は**受信側律速 —
+  受信 Mac の Wi-Fi 接続による経路全体 約 1.1 Gbps の上限**（再測定で確定）。
 
-Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須:
+**再測定（2026-12-18・受信側を 10GbE 有線 `192.168.0.53` + VELOCIX sink に変更・
+製品コードは不変）**:
+
+- 15 秒 × 3 測定（`multilan benchmark --duration 15`）: 単独 約 2376 / 約 2375 Mbps・
+  **全 NIC 約 4754 Mbps（単独比 約 2.00x）**・per-NIC カウンタ増分（約 4260 / 約 4411 MB）が
+  アプリ転送と整合 — 2 本の物理 NIC に実際に分散。
+- 正式受入スクリプト `accept-physical-nics.ps1 -Runs 5 -CheckTailscale`（8 MB/接続）→
+  **総合判定 PASS**: 合算比 **1.967x**（最速単独 NIC 平均 1.042 Gbps / Aggregate 平均
+  2.05 Gbps・合算効率 0.999）・Aggregate CoV **0.0372**（しきい値 0.10 以下）・単独送出検証
+  **10/10 PASS**（対象外 NIC は静寂）・合算送出検証と分散 **5/5 PASS**・USB NIC の送出を
+  `PerfCounterRaw` で確認・Tailscale 併存（H3）/ 停止後復元（H4）**PASS**。
+  3 run 版も PASS（2.009x・CoV 0.070）。成果物 `velo10_acceptance_PASS_20261218.zip`
+  （VELO-10 に添付）。
+- **1 GB/接続再測定（VELO-26・`main@f76da55`・1 run 約 14.6 秒 — 起動オーバーヘッド
+  1% 未満）**: 単独 2.347 / 2.348 Gbps・全 NIC **4.696 Gbps** → 合算比 **2.00x**
+  （合算効率 1.00）・CoV **0.0004**・送出検証 **15/15 PASS**（NOT_OBSERVABLE 0）・
+  PerNic で両 NIC 各 4 GiB 送出（真の負荷分散）。成果物 `velo26_acceptance_PASS_20261218.zip`。
+  独立レビュー（Claude-mac）が生ログの再計算を確認し **blocking なしで受入可**。
+- **独立品質レビュー（VELO-10）**: 成果物を展開し・**生 JSON/CSV**（要約値ではない）を
+  突き合わせ、改ざん・集計ミスなし。M1 ゲートのコア条件（物理 NIC 2 本・合算比・分散・
+  絶対帯域・Tailscale 併存・復元）は実測で揃うと判断。
+- **pktmon 独立確認（管理者セッション）**: TCP/5201 対象の捕捉で USB Ethernet
+  WFP/TCPIP 層 Tx 約 208.8 MB・Killer E3100G 約 201.6 MB・`PktMon-VELO10.pcapng` 生成。
+  2 本の物理 NIC からの実送出を独立確認（ドロップ表示 12 はアプリ転送失敗ではない）。
+
+**上記 PASS の限界・未実施項目（成功扱いにしない）**:
+
+- **upload 方向のみ**: download 方向（T1d/T2d）の実機検証は未実施 — VELO-35 は
+  測定コード/CLI の提供のみ。
+- **正本スクリプト未実行**: M1 帯域合算の正本は `verify-bandwidth.ps1`（iperf3 ベース・
+  `docs/VALIDATION_PLAN.md` §3.3）。LAN 内 iperf3 サーバー不在のため未実行
+  （VELO-27 の判定は BLOCKED。スクリプト欠陥は PR #23 で修正・独立レビュー承認済み）。
+  数値基準の充足は CLI 受入ゲートによる。
+- **H4 の範囲**: 検証したのは TCP 再接続 + 既定ルート不変。DNS 復元プローブ
+  （`-RestoreProbeDomain`）は未指定、Tailscale アダプタ自体の停止/起動サイクルは
+  未検証（ユーザーモード経路はルートを変更しないため停止後復元は自明に成立）。
+- GUI/Service 実機ゲート（G2）・署名（G1）・WFP（G3）・長時間運転 B1〜B8 —
+  下記「未検証」節参照。
+
+## 実機受入ゲート — 未検証項目の状態（成功扱いにしない）
+
+Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須
+（1〜6 項は 2026-12-18 の再測定で upload 方向に実機観測 PASS — 下記参照。
+download 方向・7〜8 項・Service 経路は未検証のまま）:
 
 1. NIC 検出・候補フィルタの正しさ（物理 2 本が候補、仮想/Tailscale が除外）。
 2. `bind` + `IP_UNICAST_IF` による送出 NIC 実測（`Get-NetAdapterStatistics` 増分 / pktmon）。
@@ -738,32 +804,43 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
 検証による単独/複数 NIC 比較）。手順は `docs/BUILD_GUIDE.md` セクション 9。
 ツール自体の Windows 実機実行状況: `nic-inventory.ps1` は完走済み（VELO-18・
-`docs/BUILD_GUIDE.md` セクション 6.3）、`accept-physical-nics.ps1` は初回実行済み
-（2026-12-18・VELO-10 — 総合判定 FAIL。原因切り分けとゲート状態は上記 VELO-10
-セクション参照・再測定は VELO-20 進行中）。4 項の受信側は iperf3 ではなく**生 TCP シンク**
-（`multilan sink` 等）が必要 — iperf3 ベースの M1 帯域検証は `scripts/verify-bandwidth.ps1`
-（`docs/VALIDATION_PLAN.md` セクション 3.3）が正本。
+`docs/BUILD_GUIDE.md` セクション 6.3）、`accept-physical-nics.ps1` は初回実行 FAIL
+（0.74x）→ VELO-20 修正 → 同日再測定で**総合判定 PASS**（2026-12-18・VELO-10/26 —
+upload 方向のみ。経緯は上記 VELO-10 セクション参照）。4 項の受信側は iperf3 ではなく
+**生 TCP シンク**（`multilan sink` 等）で充足 — iperf3 ベースの M1 帯域検証の正本は
+`scripts/verify-bandwidth.ps1`（`docs/VALIDATION_PLAN.md` セクション 3.3）だが
+**LAN 内 iperf3 サーバー不在のため未実行**（数値基準の充足は CLI 受入ゲートによる）。
 
-### 初回実機実行（2026-12-18）での各項の観測状態
+### 各項の観測状態（2026-12-18 初回実行 → 同日再測定）
 
-- **1 項（検出・フィルタの正しさ）**: 部分観測 — 実機で物理候補 2 本を検出、製品候補と
-  診断候補が一致（CrossCheck 差分空）。完全なゲートはクローズしていない。
-- **2 項 / 6 項（送出 NIC 実測・エンジン送出）**: ifIndex 26（Killer）は**実機 PASS 観測**
-  （カウンタ増分 ≈ アプリ転送量）。ifIndex 18（USB）は NOT_OBSERVABLE — 送出の独立証拠
-  欠落（blocking B2）。
-- **3 項（合計スループット）**: 現行測定設計では**評価不能**（起動オーバーヘッド支配・
-  VELO-19 レビュー参照）。再測定必要（blocking B1）。**ゲートは未達のまま**。
-- **4 項（両 NIC 実送受信）**: 両 NIC でアプリ転送は成立。USB 側のカウンタ裏取り欠落。
-- **5 項（Tailscale 併存・停止後復元）**: 実機 **PASS 観測**（CLI 経路・`-CheckTailscale`・
-  H3/H4）。Service 経路のゲート（BUILD_GUIDE セクション 11.3 の B4/B5）は未実施。
+- **1 項（検出・フィルタの正しさ）**: 実機 **PASS**（受入 run で観測 — 物理候補 2 本・
+  製品候補と診断候補が一致・CrossCheck 差分空）。
+- **2 項 / 6 項（送出 NIC 実測・エンジン送出）**: **PASS** — 両 NIC の 2 系統カウンタ
+  （Killer = `NetAdapterStatistics`・USB = VELO-20 の `PerfCounterRaw` フォールバック）の
+  増分 ≈ アプリ転送量 + pktmon による独立確認。初回実行時は USB が NOT_OBSERVABLE
+  （blocking B2）だった — VELO-20 のフォールバックで解消。
+- **3 項（合計スループット）**: **PASS（upload）** — 合算比 1.967x（CLI 受入ゲート・
+  5 run・CoV 0.0372）および 2.00x / 4.696 Gbps（1 GB/接続・VELO-26・CoV 0.0004）。
+  15 秒測定では目標 4.0〜4.7 Gbps 圏（約 4.75 Gbps）に到達。初回の 0.74x FAIL は
+  受信側 Wi-Fi 律速 + 測定方法のアーティファクト（上記 VELO-10 セクション）。
+  **download 方向は未検証**。
+- **4 項（両 NIC 実送受信）**: **PASS（upload）** — 両 NIC でアプリ転送成立 +
+  カウンタ/pktmon 裏付け。受信側は生 TCP シンク（iperf3 ではない）。正本 iperf3 経路は
+  未検証（LAN 内サーバー不在）。
+- **5 項（Tailscale 併存・停止後復元）**: 実機 **PASS**（CLI 経路・`-CheckTailscale`・
+  H3/H4 — TCP 再接続 + 既定ルート不変。DNS プローブと Tailscale 自体の停止/起動は
+  含まない）。Service 経路のゲート（BUILD_GUIDE セクション 11.3 の B4/B5）は未実施。
 - **7 項 / 8 項（WPF GUI・Service SCM 等）**: 未実施 — 未検証のまま。
 
 ## 既知の制約 / TODO
 
 - ターゲットフレームワークは .NET 10 LTS（`net10.0`、ADR 0001）。
-- 送受信（ダウンロード方向）測定はアップロードのみ実装。Reverse 方向は後続フェーズで追加。
+- 送受信（ダウンロード方向）測定は VELO-35 で追加済み（CLI `benchmark --direction down` +
+  `source` サブコマンド・独立レビュー VELO-36 完了・PR #31 マージ済み）。実機での download
+  実効帯域・カウンタ整合・Tailscale 共存は未検証（M1 実機ゲート）。
 - IPv6 経路は実装はあるが Phase 1 では IPv4 を主検証。IPv6 の送出確定は実機個別検証。
-- アプリ転送量ベースの測定であり NIC カウンタ/パケットキャプチャ検証は実機ゲートに委ねる。
+- アプリ転送量ベースの測定であり NIC カウンタ/パケットキャプチャ検証は実機ゲートに委ねる —
+  upload 方向は VELO-10/26 受入で検証済み（2 系統カウンタ + pktmon）、download 方向は未実施。
 - 統計のレイテンシは接続レイテンシのみ。RTT（TCP_INFO）サンプリングは未実装（Windows 依存、後続フェーズ）。
 - エンジンは TCP クライアント側のみ。発信側フォワードプロキシ（VELO-11）に加え、リッスン側
   TCP 中継（VELO-13、`TcpRelayListener`）を追加。認証・TLS 終端・プロトコル解釈・UDP は未着手。
@@ -946,4 +1023,7 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 - **未検証（成功扱いにしない）**: Windows 物理 NIC での download 実効帯域・合算速度・送受信 NIC カウンタ
   整合・Tailscale 共存は M1 実機ゲートとして未実施。アプリレベル受信バイトは NIC カウンタ裏付けなしに
   成功扱いしない。実機操作・ネットワーク設定変更・ドライバー導入は本作業の対象外。
-- 独立レビュー: 実装者とは別エージェントによるレビュー待ち。
+- 独立レビュー（VELO-36）: 完了 — 初回レビュー（対象 `9b5e63a`）で blocker 2 件
+  （direction 検証が NIC 探索より後・CSV ヘッダーテストの CRLF 依存）を指摘、修正コミット
+  `5a7b51c` で両 blocker の修正を確認・Windows CI 成功を確認し再レビューで解消。
+  PR #31 マージ済み（`8e7c3dc`）。実機 download ゲートは上記どおり未検証のまま。
