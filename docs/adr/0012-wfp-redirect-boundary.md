@@ -1,8 +1,8 @@
 # ADR 0012: WFP TCP redirect boundary and fail-open contract
 
 - Status: Accepted as an implementation boundary
-- Date: 2026-12-18 (updated 2026-12-19, VELO-40: redirect lifecycle/retention scaffold)
-- Issue: VELO-32 (scaffold: VELO-40)
+- Date: 2026-12-18 (updated 2026-12-19, VELO-40: redirect lifecycle/retention scaffold; VELO-43: arm-plan / installability foundation)
+- Issue: VELO-32 (scaffold: VELO-40, foundation: VELO-43)
 
 ## Decision
 
@@ -60,6 +60,41 @@ its tests take no Windows dependency. `WindowsWfpRedirectEngine` is the clearly-
 registers no filters and arms nothing — `Start` fails open (never throws) so the session stays out of
 `Active` — and documents the FWPM/ALE arm sequence a real signed-callout implementation must follow.
 
+## Arm-plan and installability foundation (VELO-43)
+
+VELO-43 advances the clearly-marked Windows gate from a constant-string placeholder to a real, statically
+validated arm **plan** plus an installability **probe**, still inside `MultiLAN.Wfp.Windows` and still
+fail-open. No WFP object is created, no filter is installed, and no traffic is redirected. The deliverable
+is *installability and static contract checking only* — not a working callout.
+
+- `WfpObjectIdentity` — the durable identity (provider / sublayer / per-family ALE connect-redirect callout
+  GUIDs, names, sublayer weight) a future signed callout registers under and removes. Pure data, no
+  P/Invoke.
+- `WfpArmPlan` + `WfpArmPlanBuilder` — the **static contract check**. The builder turns a
+  `WfpEngineStartContext` into a validated plan: provider/sublayer specs, the single active-family callout,
+  and one filter per configured target process (`FWPM_CONDITION_ALE_APP_ID` equal to the image path). It
+  rejects every malformed or contradictory request with a short machine-readable reason instead of arming:
+  contract-version mismatch, invalid redirect address, out-of-range port, no/blank/over-length target
+  paths, and an IPv6 redirect endpoint without IPv6 explicitly enabled. Only the redirect endpoint's own
+  address family is armed — an IPv4 redirect arms only V4 and IPv6 flows bypass (default IPv6 bypass),
+  exactly matching `WfpRedirectPolicy`. The fine-grained loopback/proxy/DNS/DHCP/ARP/ND/LAN/VPN·Tailscale
+  exclusions remain the callout's classify-time responsibility (the policy), not separate filters. It is
+  pure and platform-neutral, unit-tested on macOS/Linux and Windows CI.
+- `WfpInstallability` + `IWfpEnvironment` — the **installability probe**. It reports whether the environment
+  could install a valid plan (Windows, elevated, callout registered) with a machine-readable reason, never
+  installing anything and never throwing. The production `WfpEnvironment` reports `IsCalloutRegistered ==
+  false` in every build, because no signed `.sys`/callout is produced, signed, or installed by this change
+  (G3). The interface is a test seam so every branch is exercised off-Windows.
+- `WindowsWfpRedirectEngine` — now runs both steps on `Start`: static contract check, then installability
+  probe. A valid plan + installable environment still stops at `wfp-arm-not-implemented` (the real
+  `FwpmTransaction…`/`FwpmFilterAdd` arm sequence is the G3 gate, sketched inline), so `Start` never arms,
+  never throws for an expected condition, and `WfpRedirectSession` stays out of `Active` (fail open).
+
+Contract tests live in the new `MultiLAN.Wfp.Windows.Tests` project. They exercise only pure logic (plan
+build/validation, installability evaluation via an injected fake environment, and the engine's fail-open
+behaviour), perform no P/Invoke and no real WFP registration, and so build on non-Windows CI
+(`EnableWindowsTargeting`) and run on both the developer host and Windows CI.
+
 ## Security and deployment boundary
 
 The driver side requires a production code-signing certificate and Windows driver signing/attestation as
@@ -81,11 +116,18 @@ separately prove signed installation, filter lifetime/rollback, ALE redirect sta
 sketched in `WindowsWfpRedirectEngine`), proxy loop prevention, and traffic behavior with the existing
 service proxy. Until those gates pass, WFP transparent control remains unimplemented.
 
-Remaining Windows-only gates (not performed or verified by VELO-40):
+Remaining Windows-only gates (NOT performed or verified by VELO-40 or VELO-43 — VELO-43 adds only the
+statically validated arm plan and the installability probe; it still arms nothing):
 
-1. Implement `WindowsWfpRedirectEngine` against FWPM user-mode APIs (provider/sublayer/ALE
-   connect-redirect callout/filters) with a dynamic session so filters auto-remove on service exit.
+1. Implement `WindowsWfpRedirectEngine`'s arm step against FWPM user-mode APIs: take the validated
+   `WfpArmPlan` and create its provider/sublayer/ALE connect-redirect callout/filters inside a single WFP
+   transaction on a dynamic session (filters auto-remove on service exit), aborting on any failure so no
+   partial filter set remains (gate **G3**).
 2. Correlate the proxy's accepted connection back to `WfpFlowKey` from real redirect state, and dial the
    resolved original destination through the existing `DestinationPolicy`/engine path.
-3. Prove signed callout installation, filter lifetime/rollback, HVCI/Secure Boot compatibility, and
-   real-traffic redirect + proxy-loop prevention on supported Windows 11 hardware.
+3. Prove signed callout **installation and registration** (`IWfpEnvironment.IsCalloutRegistered` becomes
+   true only here — gates **G1** code signing, **G2** real install/SCM registration), filter
+   lifetime/rollback, HVCI/Secure Boot compatibility, and real-traffic redirect + proxy-loop prevention on
+   supported Windows 11 hardware (gate **G3**).
+4. Real-hardware download/iperf3 throughput and the long-run **B1–B8** observation gates remain open and
+   are not part of this issue's success criteria (docs/BUILD_GUIDE.md, docs/RELEASE_AND_INSTALL.md).
