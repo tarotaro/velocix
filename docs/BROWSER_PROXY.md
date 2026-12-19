@@ -148,6 +148,10 @@ UI 設計・ユーザー承認フローを伴う**後続の独立作業**とし�
 本作業環境は macOS / .NET のみで、Windows 実機・2.5Gbps 超の受信側・物理 NIC 抜去が無い。以下は
 **BLOCKED（未実施）**。実施時の手順と成果物形式を定める。
 
+> 本 2 項目 + SCM サービス経由のプロキシ経路（§6.3 の未検証項）の実行手順・権限/物理操作・
+> エビデンス保存先・PASS/PARTIAL/FAIL 判定の統合 runbook は `docs/ACCEPTANCE_RUNBOOK.md` §5。
+> 成果物パスの計画（`artifacts/velo30/`）は同 runbook で `-OutDir` の指定として明文化する。
+
 1. 物理 NIC 抜去・再接続中の通信継続
    - 手順: 2 NIC で `multilan proxy --log proxy.jsonl --stats-interval 2` を起動 → `verify-browser-proxy.ps1`
      で 8 並列ダウンロードを継続中に、片方の NIC の LAN ケーブルを**物理的に抜く**（アダプター無効化=設定変更は

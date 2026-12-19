@@ -129,6 +129,10 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 
 → **M1 ゲートは Windows 11 x64 実機での T1/T1d/T2/T2d/T2b/T5/T7 実行とセクション 3.3 の定量ゲート充足を必須とする。** スクリプトは Windows 11 で初回実行時にデバッグする前提（既知の調整点: アダプター除外パターン、iperf3 パス、`-Sink` のファイアウォール例外）。
 
+> M1 の残存ゲート（download 方向 T1d/T2d・正本 iperf3 経路 T1/T2/T2b）の実行手順・権限・
+> エビデンス保存先・PASS/PARTIAL/FAIL 判定の統合 runbook は `docs/ACCEPTANCE_RUNBOOK.md`
+> §3/§4。定量基準の正本は本書セクション 3.3 のまま。
+
 ## 6. スクリプトの使い方（要約）
 
 ```powershell

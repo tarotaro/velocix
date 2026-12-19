@@ -8,6 +8,7 @@
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-38 — セクション 6.3 の `-InterfaceIndex` 互換対応を VELO-20/27 の解消済み状態に同期)
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-41 — セクション 2/3/10: リリース publish 共通入口 `scripts/build-release.ps1` + ランタイム前提静的検査 `scripts/verify-release-prerequisites.ps1` + `package-msi` ジョブの前提検査ステップとペイロード成果物)
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-46 — セクション 0/10.3: プロジェクト数（11 プロジェクト）と WFP Phase 5 の実装状態（VELO-32/40/43/44・ADR 0012）と未検証ゲート（G1/G2/G3）を同期)
+更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-47 — §7.2/§10.3/§11.3: 残存ゲート（G2・download・正本 iperf3・ブラウザプロキシ・B1〜B8）の単一 runbook `docs/ACCEPTANCE_RUNBOOK.md` への参照を追加)
 位置づけ: VELOCIX の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
 関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計 + MSI パッケージング、セクション 10）、`scripts/publish-components.ps1` / `scripts/inspect-msi.ps1`（MSI ペイロード/静的検査、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
@@ -297,6 +298,8 @@ dotnet src/MultiLAN.Service/bin/Release/net10.0/MultiLAN.Service.dll --console
 
 以下は Windows 11 実機でのみ実行・検証可能。本コミット時点では**未実施**（macOS 上の
 開発・自動テストのみ。誠実な報告方針に従い未検証を未検証と明示する）。
+実機ゲート G2 の実行手順（MSI インストール・SCM ライフサイクル・イベントログ・パイプ ACL・
+GUI 実接続の統合チェックリスト）は `docs/ACCEPTANCE_RUNBOOK.md` §2 を参照。
 
 ```powershell
 # 管理者 PowerShell:
@@ -559,7 +562,8 @@ MSI の**ビルド**と静的検査は実装済みで Windows CI で確認済み
 リリース publish パイプライン（再現可能な共通入口 + 前提検査 + ペイロード成果物保存）は
 VELO-41 で実装済み（セクション 10.1/10.2）。
 **未実施（成功扱いにしない）**: MSI のインストール/アップグレード/アンインストールの
-**実行**と SCM でのサービス登録・開始/停止/復旧・イベントログ・実パイプ ACL 強制（G2）、
+**実行**と SCM でのサービス登録・開始/停止/復旧・イベントログ・実パイプ ACL 強制（G2 —
+実行 runbook は `docs/ACCEPTANCE_RUNBOOK.md` §2）、
 コード署名（G1 — **CI がビルドする MSI は未署名で、CI はインストールしない**）、
 WFP ドライバーの導入・署名と live WFP 登録・実トラフィック誘導（G3 — managed
 arm/teardown 結線は VELO-44 でコードレベル実装済みだが、live 検証は未実施）、
@@ -627,6 +631,9 @@ Windows 上の Tailscale アダプタの実際の挙動、長時間運転にわ�
 前提: Windows 11 x64 実機、物理 NIC 2 本以上、.NET 10 ランタイム（または SDK）、
 PowerShell 5.1 以上（7 推奨）。再起動シナリオ（B3）は SCM 登録済みサービスが前提
 （セクション 7.2 — 管理者権限必須・CI 対象外）。
+
+> B1〜B8 の実行手順・権限/物理操作・エビデンス保存先・PASS/PARTIAL/FAIL 判定の統合 runbook は
+> `docs/ACCEPTANCE_RUNBOOK.md` §6（G2 等の残存ゲート全体は同文書）。本表がシナリオの正本。
 
 | # | シナリオ | 手順（要点） | 証拠 / 判定 | 状態 |
 |---|---|---|---|---|
