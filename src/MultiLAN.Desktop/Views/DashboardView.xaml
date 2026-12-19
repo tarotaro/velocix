@@ -66,6 +66,45 @@
         </StackPanel>
       </Border>
 
+      <!-- System proxy, one-click (VELO-54, ADR 0014): sets the per-user Windows (WinINET)
+           proxy so normally-launched Chrome/Edge go through VELOCIX. Consent + conflict
+           checked before any write; exact restore on stop / service loss / manual restore.
+           Hidden entirely when no system-proxy channel is wired (HasSystemProxy=false). -->
+      <Border>
+        <Border.Style>
+          <Style TargetType="Border" BasedOn="{StaticResource CardStyle}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding HasSystemProxy}" Value="False">
+                <Setter Property="Visibility" Value="Collapsed" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
+        <StackPanel>
+          <TextBlock Text="{loc:Loc SysProxy.Title}" Style="{StaticResource SectionHeaderText}" />
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Style="{StaticResource BodyText}">
+                <Run Text="{loc:Loc SysProxy.State}" />
+                <Run Text=": " />
+                <Run Text="{Binding SystemProxyStateText, Mode=OneWay}" />
+              </TextBlock>
+              <TextBlock Text="{Binding SystemProxyConflictText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+              <TextBlock Text="{Binding SystemProxyDetailText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+              <TextBlock Text="{Binding SystemProxyWarningText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+              <TextBlock Text="{Binding SystemProxyMessage}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" VerticalAlignment="Center" Padding="16,6" MinWidth="140"
+                    Command="{Binding ToggleSystemProxyCommand}" Content="{Binding SystemProxyToggleText}" />
+          </Grid>
+          <TextBlock Text="{loc:Loc SysProxy.UsageHint}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+        </StackPanel>
+      </Border>
+
       <!-- Metric tiles -->
       <UniformGrid Rows="1" Margin="0,4,0,0">
         <Border Style="{StaticResource CardStyle}">

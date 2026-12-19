@@ -6,6 +6,7 @@ using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
 using MultiLAN.Presentation.ViewModels;
+using MultiLAN.SystemProxy;
 
 namespace MultiLAN.Desktop;
 
@@ -15,6 +16,12 @@ namespace MultiLAN.Desktop;
 /// to <see cref="IServiceConnection"/> and updates itself when snapshots arrive),
 /// the shared localizer, and a Dispatcher-based update marshaller.
 ///
+/// VELO-54 also wires the one-click Windows system proxy (WinINET): the production
+/// <see cref="SystemProxyManager"/> over the registry-backed <see cref="WinINETProxyStore"/>,
+/// exposed to the view model through <see cref="ISystemProxyService"/>. The GUI process is
+/// the only writer of those settings (the service host never touches them), per-user only,
+/// no elevation.
+///
 /// If the MultiLAN service is not running the connection explicitly reports
 /// Unavailable and the GUI keeps working (no crash, no fabricated data) — see the
 /// error contract in docs/adr/0004-service-host-and-ipc.md.
@@ -22,6 +29,7 @@ namespace MultiLAN.Desktop;
 public partial class App : Application
 {
     private IpcServiceConnection? _serviceConnection;
+    private DashboardViewModel? _viewModel;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -34,6 +42,11 @@ public partial class App : Application
         _serviceConnection = service;
         Dispatcher dispatcher = Dispatcher;
 
+        // VELO-54: per-user Windows (WinINET) system proxy. HKCU-only writes + the wininet
+        // broadcast; conflicts / backups / rollback all live in SystemProxyManager.
+        var systemProxy = new SystemProxyServiceAdapter(
+            new SystemProxyManager(new WinINETProxyStore(), SystemProxyPaths.Default));
+
         var viewModel = new DashboardViewModel(
             inventory,
             service,
@@ -41,10 +54,13 @@ public partial class App : Application
             action => dispatcher.Invoke(action),
             proxyControl: service,
             // VELO-31: enabling the service-hosted proxy always requires explicit consent.
+            // VELO-54: the same dialog carries the system-proxy consent (scope, changes, restore).
             confirm: (title, message) => MessageBox.Show(
-                message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+                message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes,
+            systemProxy: systemProxy);
+        _viewModel = viewModel;
 
-        var window = new MainWindow { DataContext = viewModel };
+        var window = new MainWindow(viewModel);
         window.Show();
 
         // Connect + keep refreshing in the background. IpcServiceConnection maps every
@@ -63,6 +79,11 @@ public partial class App : Application
                 System.Diagnostics.Debug.WriteLine($"[MultiLAN] service connection failed: {ex.Message}");
             }
         });
+
+        // VELO-54 startup recovery: if a previous session left the system proxy applied
+        // (crash / service stop / GUI killed), offer to restore the original settings.
+        // Fire-and-forget on the dispatcher; the handler never throws.
+        _ = dispatcher.BeginInvoke(new Func<Task>(viewModel.HandleStartupSystemProxyAsync));
     }
 
     protected override void OnExit(ExitEventArgs e)

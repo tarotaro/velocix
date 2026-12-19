@@ -23,6 +23,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
+    <!-- VELO-54: WinINET system-proxy model/manager (cross-platform library; only its
+         production store touches the registry, on Windows). -->
+    <ProjectReference Include="..\MultiLAN.SystemProxy\MultiLAN.SystemProxy.csproj" />
   </ItemGroup>
 
 </Project>

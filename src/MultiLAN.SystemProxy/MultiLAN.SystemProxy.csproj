@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    VELO-54: WinINET (Windows user) system-proxy management for the one-click browser
+    acceleration flow (docs/adr/0014).
+
+    Plain cross-platform net10.0 on purpose: all decision logic (conflict detection, backup
+    model, apply/restore orchestration, orphan recovery) is pure and unit-tested on any OS
+    through the IWinINETProxyStore seam. Only WinINETProxyStore touches the real registry and
+    wininet, is guarded by OperatingSystem.IsWindows(), and is the single place that writes
+    Windows settings — and it writes ONLY the per-user WinINET proxy values the issue scope
+    allows (never routes, DNS, adapters, firewall, WinHTTP or machine-wide settings).
+
+    The service never uses this project: the WinINET proxy is per-user (HKCU), so it must be
+    applied by the interactive user's GUI/CLI process, not by the LocalService service host.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>MultiLAN.SystemProxy</AssemblyName>
+    <RootNamespace>MultiLAN.SystemProxy</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Microsoft.Win32.Registry (HKCU/HKLM access) ships with the net10.0 base framework —
+      no PackageReference needed (an explicit one is flagged NU1510). -->
+
+</Project>

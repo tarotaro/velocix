@@ -14,6 +14,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
+    <!-- VELO-54: 'system-proxy status|enable|restore' — per-user WinINET proxy management. -->
+    <ProjectReference Include="..\MultiLAN.SystemProxy\MultiLAN.SystemProxy.csproj" />
   </ItemGroup>
 
   <ItemGroup>

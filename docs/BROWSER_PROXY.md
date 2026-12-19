@@ -1,6 +1,7 @@
 # ブラウザ・一般通信の複数 NIC 利用（ローカルプロキシ）— 利用手順と実機検証記録
 
-対象: VELO-29 / 設計: `docs/adr/0010-local-browser-proxy.md`
+対象: VELO-29 / 設計: `docs/adr/0010-local-browser-proxy.md`（§7 のシステムプロキシ自動設定は
+`docs/adr/0014-onclick-system-proxy-wininet.md`・VELO-54）
 
 本機能をVELOCIXの主利用経路とする。PC間の直接転送・受信・ベンチマークCLIは、内部エンジンの
 診断・開発・受入検証用として残す。
@@ -15,8 +16,10 @@
 - LAN 内 / loopback / Tailscale（100.64/10・fd7a:115c:a1e0::/48・`*.ts.net`）/ リンクローカル /
   マルチキャスト / IPv6（現状 NIC 固定は IPv4 のみ）/ Windows の経路が物理 NIC 以外（VPN 等）の宛先は、
   **NIC 固定せず通常の Windows ルーティングで直接接続**する（VPN を迂回しない）。
-- Windows のプロキシ設定・ルート・DNS・アダプター・ドライバーは変更しない。プロキシ非対応アプリ・
-  UDP/QUIC は今まで通り Windows が直接通信する（遮断しない）。
+- Windows のプロキシ設定・ルート・DNS・アダプター・ドライバーは変更しない（例外: VELO-54 の
+  ワンクリックシステムプロキシが**ユーザー単位の WinINET プロキシ 6 値のみ**を、同意・バックアップ・
+  検証付き復元を伴って変更し得る — §7 / ADR 0014。それ以外と WinHTTP・マシン全体は不変）。
+  プロキシ非対応アプリ・UDP/QUIC は今まで通り Windows が直接通信する（遮断しない）。
 - 速度は回線・ルーター・相手サーバーの上限を超えない。効果が出るのは **複数接続の合計帯域** で、
   単一接続の速度や遅延は改善しない。
 
@@ -226,3 +229,99 @@ NIC 変化時: 候補 NIC 集合が変わるとエンジン再構築に合わせ
 
 **未検証（成功扱いにしない）**: SCM 登録サービス（LocalSystem）での実行、物理 NIC 抜去中の自動再待受
 （ロジックは合成 NIC で結合テスト済み）、2.5Gbps 超の合算スループット（§5.4 BLOCKED のまま）。
+
+## 7. ワンクリックシステムプロキシ（VELO-54、ADR 0014）
+
+通常起動のままの Chrome / Edge（WinINET システムプロキシを読む）を VELOCIX 経由にする。GUI / トレイ /
+CLI のいずれか 1 操作で、**ユーザー単位（HKCU）の WinINET プロキシ 6 値のみ**を変更する。
+昇格は不要。Windows のルート・DNS・アダプター・ファイアウォール・WinHTTP・マシン全体設定は
+一切変更しない（§1 の注記・ADR 0014 §決定2）。
+
+### 7.1 使い方
+
+```powershell
+# 状態の確認（読み取り専用。競合・方針・バックアップ・現在の値 — 資格情報はマスク済み）
+multilan system-proxy status
+
+# GUI: 「システムプロキシ」カードのワンクリック（初回は日本語の同意ダイアログ → 影響範囲・変更内容・復元方法）
+# トレイ: 「システムプロキシを有効化 / 無効化」「元の設定に戻す」「診断」
+# CLI（実際のレジストリを書き換える — 自動テストでは実行しない）:
+multilan system-proxy enable [--port 18080]
+multilan system-proxy restore
+```
+
+ワンクリックの順序（ADR 0014 §決定6）: **競合チェック → 同意 → サービス待受確認 → 適用 + 検証**。
+競合時は同意ダイアログすら出さず、現在値（マスク済み）を示して停止する。サービスプロキシが
+待受でなければ `proxy.start` を試し、失敗したら Windows 設定に**何も触れずに**拒否する
+（死んだポートを向けない）。
+
+### 7.2 競合（安全停止の条件）
+
+| 競合 | 検出 | 動作 |
+|---|---|---|
+| 既存プロキシ | `ProxyEnable=1` | 現在値を表示して停止（上書きしない） |
+| PAC スクリプト | `AutoConfigURL` あり | 停止（PAC は固定プロキシに優先 — 上書きすると黙って無効化される） |
+| WPAD 自動検出 | `AutoDetect=1` | 停止（同上） |
+| 組織方針 | ポリシーハイブの**プロキシ関連値名**（`ProxyUser`/`ProxyPass` の値は読まない） | 停止（管理下設定と戦わない） |
+| マシン全体強制 | `ProxySettingsPerUser=0` | 停止（ユーザー単位の適用は構造的に不可） |
+| バックアップ保留 | 前回適用のバックアップがあり現在値と不一致 | 停止（`restore` を先に。ユーザーの自前設定を消さない） |
+
+VELOCIX **自身が**適用した値は競合扱いしない（バックアップで証明できるため、冪等に成功）。
+
+### 7.3 復元経路（すべて存在厳密・検証付き）
+
+- **停止**: GUI / トレイの「高速化を停止」はシステムプロキシも同時に復元する。
+- **手動**: 「元の設定に戻す」（GUI / トレイ）または `multilan system-proxy restore`（冪等）。
+- **サービス消失**: 適用中 & 連続 3 回（約 15 秒）の非接続で自動復元（一時的な再起動でフラップしない）。
+- **次回起動時**: 前セッションの適用が残っていれば復元を提案（「いいえ」なら適用したまま残す）。
+- **終了時**: トレイからの終了のみ（X はトレイへ隠す）。適用中なら復元を提案。
+- 復元は**存在（presence）厳密**: 元々無かった値は復元後に消え、空文字は空文字のまま戻る。
+  書き戻し後は読み戻しで検証し、不一致ならバックアップを保持して再試行を促す（成功を偽らない）。
+- バックアップ: `%LOCALAPPDATA%\VELOCIX\system-proxy-backup.json`（ユーザー単位・MSI は触らない）。
+  生値を保持（完全復元のため）。状態ログ `system-proxy.log` は遷移のみ・資格情報なし。
+
+### 7.4 アンインストール後の復元（MSI カスタムアクションはしない — ADR 0014 §決定8）
+
+CI が MSI をインストールしないため、インストーラーに復元コードを置くと未検証コードを出荷する
+ことになる。代替経路:
+
+1. GUI を起動すれば**起動時チェックが復元を案内する**（推奨）。
+2. `multilan system-proxy restore`（バックアップが `%LOCALAPPDATA%\VELOCIX` にある限り動作）。
+3. 手動（バックアップを紛失した場合）: 「設定 → ネットワークとインターネット → プロキシ」で
+   手動プロキシ設定をオフにする。またはレジストリを直接修復:
+   `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` の
+   `ProxyEnable` を元値（多くの環境では `0`）に戻し、`ProxyServer` / `AutoConfigURL` / `ProxyOverride` /
+   `AutoDetect` を元値に設定（不明な場合は VELOCIX が設定した `ProxyServer=127.0.0.1:18080` 等と
+   `ProxyEnable=1` を削除）。変更後はブラウザの再起動（または `InternetSetOption` の代わりとして
+   ログオフ/ログイン）で反映される。
+
+### 7.5 対象外（安全なフォールバックのまま）
+
+- QUIC/HTTP3・UDP・システムプロキシを使わないアプリ: 通常通信のまま（遮断しない）。
+- プロキシ対応アプリだが明示設定しているもの: 自前の設定がそのまま効く（VELOCIX は触らない）。
+- WinHTTP（システムサービスのプロキシ）: 別問題として変更しない。
+- NIC 選択と Wi-Fi 扱いは後続サブ issue（本節の範囲外）。
+
+### 7.6 実機検証記録（2026-12-20・Windows 11 x64・CLI 経路・非昇格シェル）
+
+`docs/ACCEPTANCE_RUNBOOK.md` §5.4 のコア経路（有効化 → 適用 → 復元 → ベースライン完全一致）を
+CLI 経路で実施。GUI と同じ `SystemProxyManager` を通る。エビデンスは実行側
+`artifacts/velo54/`（gitignore 済み・再実行スクリプト `run-acceptance.ps1` 同梱）:
+
+- ベースライン: `ProxyEnable=0`・`ProxyOverride=*.local`・`ProxyServer`/`Proxy`/
+  `AutoConfigURL`/`AutoDetect` absent・競合なし・方針値なし・バックアップなし
+  （`status-before.txt` / `reg-before.txt`）。
+- 適用窓中は一時 `multilan proxy --port 18080` を起動（`Get-NetTCPConnection` で
+  `127.0.0.1:18080` LISTEN を確認・完了後停止 — `listener-check.txt`）。
+- `enable` → `ProxyEnable=1`・`ProxyServer=127.0.0.1:18080`・`ProxyOverride` は**そのまま保持**・
+  バックアップ作成（`reg-after-enable.txt` / `status-enabled.txt`）。
+- `restore` → 検証済み復元・バックアップ削除・**レジストリがベースラインと存在厳密に一致**
+  （`Compare-Object` 空 — `verdict.txt` PASS / `reg-after-restore.txt` / `status-final.txt`）。
+- 状態ログは遷移とマスク値のみ: `applied | port=18080 | server=127.0.0.1:18080` /
+  `restored | ...`（`%LOCALAPPDATA%\VELOCIX\logs\system-proxy.log`）。
+
+**未検証（成功扱いにしない）**: GUI 同意ダイアログ + ワンクリック（サービス自動起動を含む）・
+トレイ操作・Chrome / Edge の実機経路観察・競合ダイアログの実機表示・サービス消失自動復元・
+再起動 + 起動時残留チェック・アンインストール経路 — runbook §5.4 の手順 1/4/5/6。
+サービスは非昇格シェルでは起動不可（`Start-Service` 拒否）で、本検証はサービス無しの
+CLI 経路。ロジックは SystemProxy / Presentation テスト（計 131 件）でカバー。

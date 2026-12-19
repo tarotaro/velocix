@@ -16,6 +16,9 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <!-- VELO-54: the tray icon (NotifyIcon) lives in System.Windows.Forms; WPF + WinForms
+         coexist fine in one project (both only pull in their own reference assemblies). -->
+    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -27,11 +30,26 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
 
     <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- WFO0003: the WinForms analyzers want DPI configured via ApplicationHighDpiMode, but
+         this is a WPF app whose DPI awareness is (correctly) declared in app.manifest —
+         WinForms is only used for the VELO-54 tray NotifyIcon. The manifest setting wins. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- UseWindowsForms adds implicit usings for System.Windows.Forms / System.Drawing,
+         which make Application / UserControl / Color etc. ambiguous with the WPF ones.
+         The tray code uses a `WinForms` alias instead, so drop both implicit usings. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
     <ProjectReference Include="..\MultiLAN.Presentation\MultiLAN.Presentation.csproj" />
+    <!-- VELO-54: one-click Windows system proxy (WinINET) — registry access lives here. -->
+    <ProjectReference Include="..\MultiLAN.SystemProxy\MultiLAN.SystemProxy.csproj" />
   </ItemGroup>
 
 </Project>

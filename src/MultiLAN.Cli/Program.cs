@@ -12,6 +12,7 @@ using MultiLAN.Core.Net.Proxy;
 using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Core.Net.Relay;
 using MultiLAN.Core.Output;
+using MultiLAN.SystemProxy;
 
 namespace MultiLAN.Cli;
 
@@ -31,6 +32,7 @@ internal static class Program
                 "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
                 "relay" => await CmdRelay(opts).ConfigureAwait(false),
                 "proxy" => await CmdProxy(opts).ConfigureAwait(false),
+                "system-proxy" => CmdSystemProxy(args),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
                 "source" => await CmdSource(opts).ConfigureAwait(false),
                 "-h" or "--help" or "help" => PrintUsageAnd(0),
@@ -592,6 +594,144 @@ internal static class Program
         return 0;
     }
 
+     /// <summary>
+    /// VELO-54 (ADR 0014): inspect or manage the per-user Windows (WinINET) system proxy —
+    /// the setting normally-launched Chrome/Edge use. Same safety rules as the GUI one-click
+    /// flow: conflict stops before any write, the original settings are backed up before the
+    /// first change, restore is presence-exact and verified. Per-user HKCU only, no elevation,
+    /// no route/DNS/adapter/firewall changes.
+    ///
+    /// 'enable' writes the real registry and is therefore NOT exercised by automated tests;
+    /// 'status' only reads, and 'restore' with --root pointing at an empty directory is a
+    /// hermetic no-op (backup checked before any registry access).
+    /// </summary>
+    private static int CmdSystemProxy(string[] args)
+    {
+        // args[0] == "system-proxy"; the first non-flag token of the rest is the subcommand.
+        var rest = args.Skip(1).ToArray();
+        string? sub = rest.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal));
+        var o = new ArgMap(rest);
+
+        if (sub is "-h" or "--help" or "help")
+        {
+            PrintSystemProxyUsage();
+            return 0;
+        }
+        if (sub is null)
+        {
+            PrintSystemProxyUsage();
+            return Fail("system-proxy requires a subcommand (status|enable|restore).");
+        }
+
+        if (!OperatingSystem.IsWindows())
+            return Fail("system-proxy manages the per-user Windows (WinINET) proxy and requires Windows.");
+
+        if (o.Has("root") && string.IsNullOrWhiteSpace(o.Value("root")))
+            return Fail("--root requires a non-empty <dir> value.");
+        var paths = o.Value("root") is { } root
+            ? new SystemProxyPaths(root)
+            : SystemProxyPaths.Default;
+        var manager = new SystemProxyManager(new WinINETProxyStore(), paths);
+
+        return sub.ToLowerInvariant() switch
+        {
+            "status" => SystemProxyStatusCommand(manager),
+            "enable" => SystemProxyEnableCommand(manager, o.Int("port", LocalProxyOptions.DefaultPort)),
+            "restore" => SystemProxyRestoreCommand(manager),
+            _ => Fail($"Unknown system-proxy subcommand '{sub}' (use status|enable|restore)."),
+        };
+    }
+
+    private static int SystemProxyStatusCommand(SystemProxyManager manager)
+    {
+        SystemProxyStatus status = manager.GetStatus();
+        if (status.ReadError is { } error)
+        {
+            Console.Error.WriteLine($"error: could not read the Windows proxy settings: {error}");
+            return 2;
+        }
+
+        string state = status.IsApplied
+            ? $"applied ({status.Backup?.AppliedServer})"
+            : status.HasMismatchedBackup
+                ? $"changed outside VELOCIX (backup of the original kept; VELOCIX had applied {status.Backup?.AppliedServer})"
+                : status.Conflict.Kind != SystemProxyConflictKind.None
+                    ? $"not applied (blocked by conflict: {status.Conflict.Kind})"
+                    : "not applied";
+
+        Console.WriteLine("System proxy (WinINET, per-user HKCU)");
+        Console.WriteLine($"  State:    {state}");
+        Console.WriteLine($"  Conflict: {status.Conflict.Kind}" +
+                          (string.IsNullOrEmpty(status.Conflict.Detail) ? "" : $" — {status.Conflict.Detail}"));
+        string policyText = status.Policy.HasProxyRelatedValues
+            ? "managed — proxy-related policy values: " + string.Join(", ", status.Policy.ProxyRelatedValues.Order(StringComparer.OrdinalIgnoreCase))
+            : "no proxy-related policy values";
+        Console.WriteLine($"  Policy:   {policyText}");
+        string backupText = status.Backup is { } backup
+            ? $"{manager.Paths.BackupFile} (created {backup.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}, applied {backup.AppliedServer})"
+            : "none";
+        Console.WriteLine($"  Backup:   {backupText}");
+        Console.WriteLine($"  Current:  {status.Current}");
+        Console.WriteLine($"  Log:      {manager.Paths.LogFile}");
+        return 0;
+    }
+
+    private static int SystemProxyEnableCommand(SystemProxyManager manager, int port)
+    {
+        SystemProxyApplyResult result = manager.Apply(port);
+        switch (result.Outcome)
+        {
+            case SystemProxyApplyOutcome.Applied:
+                Console.WriteLine($"Applied the VELOCIX local proxy as the Windows user proxy ({result.AppliedServer}).");
+                Console.WriteLine("System-proxy apps (Chrome, Edge, ...) now go through VELOCIX; LAN / VPN / Tailscale " +
+                                  "destinations stay direct: the local proxy connects to them directly, and your " +
+                                  "existing exception list is preserved unchanged. " +
+                                  "QUIC/HTTP3, UDP and proxy-unaware apps are unaffected.");
+                Console.WriteLine($"Restore with: multilan system-proxy restore   (or 'Stop acceleration' / 'Restore original settings' in the GUI)");
+                return 0;
+            case SystemProxyApplyOutcome.Conflict:
+                return Fail($"cannot apply — conflict: {result.Conflict?.Kind}" +
+                            (string.IsNullOrEmpty(result.Conflict?.Detail) ? "" : $" — {result.Conflict.Detail}") +
+                            ". Nothing was changed.");
+            case SystemProxyApplyOutcome.PendingRestore:
+                return Fail("a backup of the original settings is pending; run 'multilan system-proxy restore' first. Nothing was changed.");
+            default:
+                return Fail(result.Message ?? "the system proxy could not be applied. Nothing was changed.");
+        }
+    }
+
+    private static int SystemProxyRestoreCommand(SystemProxyManager manager)
+    {
+        SystemProxyRestoreResult result = manager.Restore();
+        switch (result.Outcome)
+        {
+            case SystemProxyRestoreOutcome.Restored:
+                Console.WriteLine("Restored the original Windows proxy settings (verified) and deleted the backup.");
+                return 0;
+            case SystemProxyRestoreOutcome.NothingToRestore:
+                Console.WriteLine("No VELOCIX backup found; nothing to restore.");
+                return 0;
+            default:
+                return Fail(result.Message ?? "the original settings could not be restored.");
+        }
+    }
+
+    private static void PrintSystemProxyUsage() => Console.WriteLine(
+@"multilan system-proxy status|enable|restore [--port N] [--root <dir>]
+    Inspect or manage the per-user Windows (WinINET) system proxy that
+    VELOCIX can set for normally-launched Chrome/Edge (VELO-54).
+      status    show the current state (applied / conflict / backup / policy).
+      enable    apply 127.0.0.1:<port> as the Windows user proxy; the original
+                settings are backed up first, and applying is refused when an
+                existing proxy / PAC / auto-detect / organization policy
+                conflicts or a backup is pending (nothing is changed then).
+      restore   restore the backed-up original settings (verified, idempotent).
+      --port N  the VELOCIX local proxy port (default 18080).
+      --root    override the backup/log directory (diagnostics; the registry
+                key is always the real per-user HKCU key).
+    Windows only; per-user HKCU only — no elevation, and no Windows
+    route/DNS/adapter/firewall setting is ever changed.");
+
     private static IEnumerable<string> SplitList(string? value) =>
         (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -777,6 +917,20 @@ Usage:
       decrypted). No Windows proxy/route/DNS setting is changed; clients use the
       proxy only when explicitly configured. --log writes one JSON line per
       connection (host, port, route, NIC, bytes; never payload). Ctrl+C to stop.
+
+  multilan system-proxy status|enable|restore [--port N] [--root <dir>]
+      Inspect or manage the per-user Windows (WinINET) system proxy that
+      VELOCIX can set for normally-launched Chrome/Edge (VELO-54, ADR 0014).
+        status   show the current state (applied / conflict / backup / policy).
+        enable   apply 127.0.0.1:<port> as the Windows user proxy; the original
+                 settings are backed up first, and applying is refused when an
+                 existing proxy / PAC / auto-detect / organization policy
+                 conflicts or a backup is pending (nothing is changed then).
+        restore  restore the backed-up original settings (verified, idempotent).
+      Windows only; per-user HKCU only — no elevation, and no Windows
+      route/DNS/adapter/firewall setting is ever changed. QUIC/HTTP3, UDP and
+      proxy-unaware apps are unaffected; LAN/VPN/Tailscale stay direct (the local
+      proxy connects to them directly; your existing exception list is preserved).
 
   multilan sink [--port N] [--bind <ip>]
       Run a local TCP sink that drains received bytes (upload-direction peer for

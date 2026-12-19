@@ -404,6 +404,7 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 **実機確認済み**（BROWSER_PROXY §3/§6.3 の記録）。残は以下 — 2026-12-19 時点の現状:
 項目1 **未実施**、項目2 **BLOCKED**（受信側2経路不足）、項目3 **PARTIAL**（VELO-49・
 付録B: SCM サービス経路での有効化→待受→転送→統計表示を確認。停止/再有効化等は未実施）。
+項目4（§5.4・VELO-54 ワンクリックシステムプロキシ）は **未実施**。
 
 ### 5.0 共通前提
 
@@ -480,6 +481,46 @@ BROWSER_PROXY §6.3 の未検証項。§2（G2）で登録した SCM サービ�
 サービス側監査ログの `proxy.start -> ok` / `proxy.stop -> ok` 該当行）。
 **判定**: §2.4 と同じ PASS/PARTIAL/FAIL。物理 NIC 抜去中の自動再待受は §5.1 の手順を
 Service 経路で繰り返して確認する（ロジックは合成 NIC 結合テスト済み・実機未検証）。
+
+### 5.4 項目 4: ワンクリックシステムプロキシ（WinINET）有効化 / 完全復元ゲート（VELO-54）
+
+正本: `docs/BROWSER_PROXY.md` §7 / ADR 0014。管理者権限不要（ユーザー単位 HKCU のみ）。
+前提: G2 の SCM サービス登録済み（または `--console` の開発経路）、Chrome / Edge 導入済み、
+物理 NIC は §1.1 と同じ。**実施記録は `docs/BROWSER_PROXY.md` §7.6 に追記する。**
+
+```powershell
+# 0. ベースライン（変更前の状態を記録 — 以降の「完全復元」判定の基準）:
+multilan system-proxy status | Tee-Object artifacts/velo54/status-before.txt
+
+# 1. GUI ワンクリック有効化: 「システムプロキシ」カード → 有効化 → 同意ダイアログ（日本語で
+#    影響範囲・変更内容・復元方法を提示、既定ボタン「いいえ」）→「はい」
+#    → 状態「適用済み」、Chrome / Edge が 127.0.0.1:18080 経由になる
+#    （ブラウザの確立済み接続を Get-NetTCPConnection -RemotePort 18080 で確認 + GUI 統計）
+#    → LAN 内 / Tailscale 宛ては直接のまま（ローカルプロキシの直接ルーティング — BROWSER_PROXY §1。
+#      既存の ProxyOverride 例外リストはそのまま保持される）
+
+# 2. 競合の安全停止（それぞれ後で元に戻す）:
+#    a. 手動プロキシを ON（ProxyEnable=1・任意の値）にした上で再有効化 → 拒否・現在値表示・無変更
+#    b. PAC（AutoConfigURL）を設定した上で再有効化 → 拒否・無変更
+#    c. restore は競合有無に関わらずバックアップどおり復元し、検証してバックアップ削除
+
+# 3. 停止経路: 「高速化を停止」→ システムプロキシも同時に復元（ProxyEnable=0・検証付き）
+# 4. サービス消失の自動復元: 適用中にサービスを停止 → 約 15 秒（3 回連続非接続）で自動復元
+# 5. 再起動: 適用中に再起動 → 次回 GUI 起動時に復元提案（起動時残留チェック。拒否すれば適用維持）
+# 6. アンインストール経路（MSI カスタムアクションなし — ADR 0014 §決定8）:
+#    `multilan system-proxy restore` と起動時案内、復元の手動手順は BROWSER_PROXY §7.4
+
+# 7. 最終照合: multilan system-proxy status == ステップ0 のベースライン（存在厳密）
+```
+
+**エビデンス**: `artifacts/velo54/`（`status-before.txt` / `status-after.txt`、競合時の
+ダイアログとレジストリのスクリーンショット、`Get-NetTCPConnection -RemotePort 18080` の出力、
+サービス停止→自動復元と再起動→起動時案内の記録、`system-proxy.log` の該当行）。
+
+**判定**: PASS = 有効化で Chrome/Edge が VELOCIX 経由 + 競合時に無変更で安全停止 +
+停止/サービス停止/再起動/手動 restore ですべて**ステップ 0 と完全一致**（存在厳密）に復元。
+PARTIAL = 一部経路のみ確認（理由明記）。FAIL = 復元が不完全、または競合時にユーザー設定が
+変更される、またはルート/DNS/アダプター/ファイアウォール/WinHTTP の変更が観測される。
 
 ## 6. B1〜B8 — 長時間運転 Windows 実機ゲート
 

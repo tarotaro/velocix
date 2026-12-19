@@ -12,7 +12,8 @@ namespace MultiLAN.Presentation.ViewModels;
 public sealed class DesignDashboardViewModel : DashboardViewModel
 {
     public DesignDashboardViewModel()
-        : base(new MockNicInventory(), new MockServiceConnection(), new LocalizationManager())
+        : base(new MockNicInventory(), new MockServiceConnection(), new LocalizationManager(),
+            systemProxy: new MockSystemProxyService())
     {
     }
 }

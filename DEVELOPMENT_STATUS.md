@@ -1,9 +1,24 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-19 / Claude-mac（VELO-51: ユーザーモード UDP/IPv6 NIC 固定 seam を
+最終更新: 2026-12-20 / Qwen4-win（VELO-54: ワンクリック Windows システムプロキシ（WinINET）—
+新規クロスプラットフォームライブラリ `MultiLAN.SystemProxy`（`IWinINETProxyStore` seam・
+`SystemProxyManager`・存在厳密バックアップ/検証付き復元・競合検出・資格情報マスク）+ GUI
+ワンクリック（同意ダイアログ・競合は同意の前に安全停止・サービス自動起動・サービス消失自動復元・
+起動時残留チェック）+ トレイ（WinForms NotifyIcon・X はトレイへ隠す・終了はトレイのみ）+
+CLI `system-proxy status|enable|restore`。ADR 0014 が ADR 0010/0011 の「Windows 設定を変更しない」
+不変条件を「ユーザー単位 WinINET プロキシ 6 値・同意+バックアップ+検証付き復元を伴う」ものへ
+意図的に限定。ルート/DNS/アダプター/ファイアウォール/WinHTTP/マシン全体/サービスによる書き込みは
+従来どおり一切変更しない。ソリューション全体ビルド 0 警告・全 581 テスト合格
+（SystemProxy 60・Presentation 71・CLI 32 ほか）。CLI 実機コア経路（enable→restore）は
+Windows 11 x64 実機で検証 — レジストリはベースラインと存在厳密に一致
+（`artifacts/velo54/`・gitignore 済み）。**GUI 同意ダイアログ/トレイの操作・Chrome/Edge の
+実機経路・競合ダイアログ実機表示・サービス消失自動復元・再起動・アンインストール経路は
+実機未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §5.4 の手順 — 下記 VELO-54 節参照）。
+NIC 選択と Wi-Fi扱いは後続サブ issue として分離）。
+直前更新: 2026-12-19 / Claude-mac（VELO-51: ユーザーモード UDP/IPv6 NIC 固定 seam を
 実装 — `MultiLAN.Core.Net.Datagram` に UDP フロー固定 seam・`DatagramFlowStatistics`・
 共通 NIC 選択 API を追加、ループバック/契約テスト合格、QUIC は非採用維持、ADR 0013。
-Phase 6 行参照）。直前更新: Qwen4-mac（VELO-49: Windows 実機受入 初回実施の記録 —
+Phase 6 行参照）。それ以前: Qwen4-mac（VELO-49: Windows 実機受入 初回実施の記録 —
 Windows 11 x64 実機で MSI インストール（exit 0）・MultiLAN サービス
 Running/Automatic・GUI⇄サービス接続・SCM サービス経路のプロキシ有効化・
 プロキシ経由 HTTP 200 + 256MiB 転送（**約2.32Gbps・単一NIC直接経路**、
@@ -13,7 +28,7 @@ BLOCKED（受信側Mac実効NIC1本・ユーザー確認済みで対象外）。
 未実施のまま。速度表記は独立レビュー（Claude-mac）の指摘で 2.90→約2.32Gbps に
 訂正済み。詳細は下記 VELO-49 節と `docs/ACCEPTANCE_RUNBOOK.md` 付録B。
 文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
-前回: 2026-12-19 / Qwen4-mac（VELO-46: 文書同期 — VELO-40/43/44 の WFP 実装を
+それ以前: 2026-12-19 / Qwen4-mac（VELO-46: 文書同期 — VELO-40/43/44 の WFP 実装を
 Phase 5 状態へ反映: ポリシー seam（VELO-32）・リダイレクト ライフサイクル/保持
 スキャフォールド（VELO-40）・arm plan / 設置可能性プローブ（VELO-43）・FWPM
 ユーザーモード arm/teardown 結線（VELO-44）はコードレベル実装済みでクロスプラットフォーム
@@ -1251,3 +1266,80 @@ Qwen4-mac: Approve）→ 新 MSI で項目 7 を実機確認、という経緯�
   実測 約2.32Gbps は単一NIC直接経路の値であり、合算の実証ではない。
 - **M1 download / M1 iperf3、B1〜B8、G1/G3 = 未実施 / BLOCKED**（従来どおり。解除条件は
   `docs/ACCEPTANCE_RUNBOOK.md` 付録A.4）。
+
+## VELO-54: ワンクリック Windows システムプロキシ（WinINET）— GUI/トレイ/CLI・完全復元（コード + テスト + CLI 実機コア経路）
+
+設計の正本は `docs/adr/0014-onclick-system-proxy-wininet.md`（採択）。ADR 0011 §8 が予約した
+「システムプロキシ自動設定 + 確実な復元設計」を実現する。ADR 0010/0011 の「Windows 設定を
+変更しない」不変条件は**本 issue で意図的に限定**される: 変更し得るのは**ユーザー単位
+（HKCU）の WinINET プロキシ 6 値のみ**、かつ同意 + バックアップ + 検証付き復元を伴う。
+WinHTTP・マシン全体・ルート・DNS・アダプター・ファイアウォール・サービス（LocalSystem）による
+書き込みは従来どおり一切変更しない。
+
+実装:
+
+- `src/MultiLAN.SystemProxy/`（新規・クロスプラットフォームライブラリ）:
+  - `IWinINETProxyStore` seam — レジストリを触るのは `WinINETProxyStore` **ただ 1 つ**のみ
+    （`[SupportedOSPlatform("windows")]`・6 値の presence 含むスナップショット・
+    `InternetSetOption` ブロードキャスト）。テスト/デザイナーは `InMemoryWinINETProxyStore`
+    （読み書き失敗・検証不一致の障害注入付き）。
+  - `SystemProxyManager` — Orchestrator: 競合 → バックアップ → 書き込み → 読み戻し検証 →
+    ブロードキャスト。復元は存在厳密 + 検証付き（検証成功後にのみバックアップ削除。失敗時は
+    バックアップ保持・他を一切書かない）。バックアップ保留中の再適用は拒否
+    （`PendingRestore`）、VELOCIX 自身の変更は冪等（`MatchesAppliedServer`）。
+  - `SystemProxyBackup`（アトミック JSON・バージョン付き・破損は null）、`SystemProxyPaths`
+    （既定 `%LOCALAPPDATA%\VELOCIX`・MSI は触らない）、`SystemProxyText`（`user:pass@` マスク —
+    表示/ログ/メッセージは必ず通す。バックアップのみ生値保持）、`SystemProxyConflictDetector`
+    （既存プロキシ / PAC / WPAD / 組織方針＝ポリシーハイブの**プロキシ関連値名**のみ・
+    `ProxyUser`/`ProxyPass` は読まない / `ProxySettingsPerUser=0`）。
+- `src/MultiLAN.Presentation/`: `ISystemProxyService` + `SystemProxyServiceAdapter` +
+  `MockSystemProxyService`（VM はレジストリを知らない）。`DashboardViewModel`:
+  トグル/復元コマンド、**競合チェック → 同意 → サービス待受確認（必要なら `proxy.start`・
+  失敗時は Windows 設定に何も触れずに拒否）→ 適用**の順序、サービス消失時の自動復元
+  （適用中 & 連続 3 回 ≈15 秒の非接続・debounce・接続中の非 listening は警告のみ）、
+  起動時残留チェック（復元提案・外部変更時は上書きせず警告）、診断テキスト、
+  日英 `SysProxy.*` / `Tray.*` 文言（パリティテスト済み）。
+- `src/MultiLAN.Desktop/`: 本番配線（`WinINETProxyStore` → `SystemProxyManager` → VM・
+  起動時残留チェックの fire-and-forget）、システムプロキシカード（`HasSystemProxy=false`
+  では非表示）、**トレイ**（WinForms `NotifyIcon`・`UseWindowsForms`・状態ヘッダ・
+  有効化/停止/元の設定に戻す/診断/開く/終了・X はトレイへ隠す・終了はトレイのみ +
+  適用中の復元提案・アイコンは `SystemIcons.Application`）。
+- `src/MultiLAN.Cli/`: `system-proxy status|enable|restore [--port N] [--root <dir>]`
+  （`status` は読み取り専用・`enable` は実レジストリ書き換えのため自動テストでは実行しない・
+  `--root` はバックアップ/ログ位置のみ）。
+- ソリューションは **13 プロジェクト（ソース 7 + テスト 6）** になった。
+
+### 検証ログ（この環境 = Windows 11 x64 / .NET SDK 10.0.405・非昇格シェル）
+
+- `dotnet build MultiLAN.sln` → **0 警告 0 エラー**（`TreatWarningsAsErrors=true`）。
+- `dotnet test MultiLAN.sln` → **581 件すべて合格**: SystemProxy **60**（新規: テキスト
+  マスク / 競合検出 / バックアップの原子的性・バージョン・破損 / マネージャの適用・復元・
+  ロールバック・pending ガード・冪等・ログマスク）、Presentation **71**（新規
+  `DashboardSystemProxyTests`: 同意順序 / 競合停止 / サービス自動起動拒否 / サービス消失
+  debounce / 起動時残留 / 診断）、CLI **32**（新規 `SystemProxyCliTests`: HERMETIC —
+  `--help`・サブコマンド必須・不明サブコマンド exit 2・`restore --root` 空dir は
+  レジストリ無触り no-op・`status` は読み取りのみ）、Core 313 / Service 53 /
+  Wfp.Windows 52（無改変・回帰なし）。
+- **CLI 実機コア経路**（`artifacts/velo54/`・gitignore 済み・2026-12-20 04:43 JST）:
+  実レジストリで `status`（ベースライン: `ProxyEnable=0`・`ProxyOverride=*.local`・他 absent・
+  競合/方針/バックアップなし）→ 一時 `multilan proxy --port 18080` リスナー起動
+  （`Get-NetTCPConnection` で LISTEN 確認）→ `enable`（`ProxyEnable=1`・
+  `ProxyServer=127.0.0.1:18080`・`ProxyOverride` 保持・バックアップ作成）→ `restore`
+  （検証済み復元・バックアップ削除）→ **レジストリがベースラインと存在厳密に一致**
+  （`Compare-Object` 空・verdict PASS）。状態ログは遷移 + マスク値のみ
+  （`applied | port=18080 | server=127.0.0.1:18080` / `restored | ...`）。
+
+### 未実施（成功扱いにしない）
+
+- **GUI 同意ダイアログ / トレイ / システムプロキシカードの実機操作**: 未実施（ロジックは
+  Presentation テスト = モックストア + SystemProxy テスト = InMemoryストアでカバー。
+  Desktop の配線は薄いが見た目・DPI・トレイ アイコンの実機確認は別途）。
+- **Chrome / Edge の実機経路確認**（ブラウザが 18080 経由になることの直接観察・
+  `Get-NetTCPConnection -RemotePort 18080` + GUI 統計）: 未実施。
+- **競合の安全停止の実機表示**（既存プロキシ / PAC を実際に設定した上での拒否ダイアログ）:
+  未実施（競合判定ロジックは 60 テストでカバー・CLI `enable` の競合拒否も実装済み）。
+- **サービス消失時の自動復元 / 再起動 + 起動時残留チェック / アンインストール経路**:
+  実機未検証（runbook §5.4 の手順 4/5/6）。サービス自体が非昇格シェルでは起動不可
+  （`Start-Service` 拒否 — 本機能は昇格不要だが、サービス併用経路の検証には管理者が必要）。
+- SCM 登録サービス（LocalSystem）での GUI⇄サービス経路でのワンクリック: 未実施
+  （§5.3 の PARTIAL と同じ範囲）。GUI 描画/高 DPI は従来どおり未検証。
