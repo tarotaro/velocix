@@ -1,6 +1,17 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-19 / Qwen4-mac（VELO-42: 文書同期 — VELO-41 以前の古い状態表現
+最終更新: 2026-12-19 / Qwen4-mac（VELO-46: 文書同期 — VELO-40/43/44 の WFP 実装を
+Phase 5 状態へ反映: ポリシー seam（VELO-32）・リダイレクト ライフサイクル/保持
+スキャフォールド（VELO-40）・arm plan / 設置可能性プローブ（VELO-43）・FWPM
+ユーザーモード arm/teardown 結線（VELO-44）はコードレベル実装済みでクロスプラットフォーム
+ユニットテスト合格（macOS 実測: Core 299（Wfp 65）/ Wfp.Windows 52・Windows CI main HEAD
+`2ab163b` も同数合格）。ドライバー導入・署名（G1）・実機サービス登録（G2）・live WFP
+登録・実トラフィック誘導・HVCI/Secure Boot 互換は未着手・未検証のまま（G3）—
+VELO-40/43/44 節＋`docs/adr/0012-wfp-redirect-boundary.md` 参照。あわせて
+README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プロジェクト数
+（11 プロジェクト）記述を同期（`docs/BROWSER_PROXY.md` は WFP 記述なし・変更なし）。
+文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
+前回: 2026-12-19 / Qwen4-mac（VELO-42: 文書同期 — VELO-41 以前の古い状態表現
 （README.md / フェーズ表 8 行目 / VELO-22 節の G4 残項目）を実装済み範囲に更新:
 リリース publish パイプライン（`scripts/build-release.ps1`）・ランタイム前提 静的検査
 （`scripts/verify-release-prerequisites.ps1`）・CI 前提検査ステップ + publish ペイロード
@@ -8,10 +19,6 @@
 `docs/RELEASE_AND_INSTALL.md` §10 参照）。署名 G1・実機インストール/サービス登録 G2・
 WFP G3・B1〜B8 は未着手のまま。文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・
 署名の変更なし）
-前回: 2026-12-18 / Qwen4-mac（VELO-37: 文書同期 — VELO-10 実機受入（upload）の
-初回 FAIL（0.74x）→ VELO-19 切り分け → VELO-20 修正 → 再測定 PASS（合算比 1.967x / 2.00x・
-独立レビュー + pktmon 確認）の経緯を VELO-10 節に記録し、フェーズ表・未検証一覧・
-VELO-17/35 の古い状態表現を最新化。製品コード・ネットワーク設定の変更なし）
 
 ## 製品の主軸
 
@@ -30,7 +37,7 @@ VELO-17/35 の古い状態表現を最新化。製品コード・ネットワー
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は未検証 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
-| 5 | WFP TCP 透過制御 | **設計境界・決定論的ポリシー seam 実装済み（VELO-32）**: `MultiLAN.Core.Wfp` に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open IPC 契約を追加。WFP登録・ドライバー・署名・HVCI/Secure Boot・実トラフィックは未実施・未検証（`docs/adr/0012-wfp-redirect-boundary.md`） |
+| 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・独立レビュー承認済み・PR #14 マージ済み）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は未実施（VELO-10 完了後の後続課題 — M6） |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
 | 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1`（バージョン入力整合 → マージ publish → 前提検査 → [Windows] MSI ビルド + 検査）、成果物の .NET ランタイム / Windows x64 前提を PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + publish ペイロード成果物（`velocix-publish-payload`）を追加（下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。**前提検査は静的検査でありターゲットマシンへのランタイムインストール済み証明ではない（G2）。CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
@@ -860,6 +867,12 @@ upload 方向のみ。経緯は上記 VELO-10 セクション参照）。4 項�
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
   （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
   検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
+- Phase 5 WFP: managed ポリシー seam / リダイレクトスキャフォールド / arm plan /
+  FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み（VELO-32/40/43/44・
+  ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、**実トラフィックは一切
+  誘導しない**。ドライバー導入・署名（G1）・live WFP 登録・実トラフィック誘導・
+  HVCI/Secure Boot 互換はすべて未検証（G3）。coordinator は Service ホスト/CLI にも
+  未結線（呼び出し側なし・下記 VELO-40/43/44 節）。
 
 ## VELO-22: WiX MSI パッケージング & リリース検証（コード + CI の検査可能な実装）
 
@@ -1085,3 +1098,96 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 - インストーラー UX でのインストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の
   静的検査であり、インストール時の実ランタイム存在検出ではない — G4 の残）。
 - コード署名（G1）、実機インストール/サービス登録・開始/停止/復旧（G2）、WFP（G3）。
+
+## VELO-40/43/44: WFP リダイレクトスキャフォールド・arm plan・FWPM ユーザーモード arm/teardown 結線（コード + テスト・Windows 実機検証なし）
+
+設計境界の正本は `docs/adr/0012-wfp-redirect-boundary.md`（Accepted・VELO-44 まで更新済み）。
+この 3 issue は Phase 5 の WFP 透過リダイレクトを **managed コードレベル** で実装した:
+ポリシー seam（VELO-32）→ リダイレクト ライフサイクル/保持スキャフォールド
+（VELO-40・PR #35）→ arm plan + 設置可能性プローブ（VELO-43・PR #38）→ FWPM
+ユーザーモード arm/teardown 結線（VELO-44・PR #39）。**WFP オジェクトは一切登録せず、
+フィルターは一切インストールせず、実トラフィックも一切誘導しない** — 純粋ロジック/契約
+テストのみで、Service ホスト/CLI にも未結線（呼び出し側なし）である。
+
+実装（コード/テスト レベル）:
+
+- `src/MultiLAN.Core/Wfp/`（クロスプラットフォーム・VELO-32/40）:
+  - `WfpRedirectPolicy` — 明示的に設定されたターゲットプロセスパスのみがリダイレクト
+    対象になり得る。loopback/プロキシ自身/DNS/DHCP/ARP/IPv6近隣探索/LAN/VPN・
+    Tailscale はバイパス。IPv6 は既定バイパス。非 TCP は常にバイパス。
+  - `WfpRedirectCoordinator` — サービス側単一エントリ。分類 → リダイレクト時の元宛先保持 →
+    契約バージョン付き `WfpRedirectRequest`（フロー固有 `FlowId`）構築 → ドライバー応用の
+    適用。応答は**そのフローが発行した要求と FlowId が相関し、accepted・非 fail-open・
+    バージョン一致**の場合のみリダイレクトとして尊重（不一致/未知の応答は無視）。
+  - `WfpFlowRedirectTable` + `WfpFlowKey` — バウンデッド・TTL 失効・スレッドセーフの
+    元宛先保持（元 5-tuple キー）。不明/期限切れ/追放済みキーは `null`（fail open）。
+  - `WfpRedirectSession` — Stopped/Active/Faulted/StopFailed 状態機械。fail-open は
+    `Stopped`/`Faulted` のみ（フィルター未設置）。arm 失敗は teardown 成功時のみ
+    `Faulted`。teardown 自体が失敗なら `StopFailed`（フィルター残存の可能性・再 arm 拒否・
+    `Stop` は `WfpRedirectStopException`）。
+- `src/MultiLAN.Wfp.Windows/`（`net10.0-windows`・`EnableWindowsTargeting` で非 Windows
+  CI でもビルド可・VELO-40/43/44）:
+  - `WindowsWfpRedirectEngine` — 明確にマークされた Windows ゲート。`Start` は期待条件下で
+    決して投げず fail-open（本番環境では設置可能性プローブで停止するため `Active` に
+    ならない — arm 経路は latent）。
+  - `WfpObjectIdentity` + `WfpArmPlan` / `WfpArmPlanBuilder`（VELO-43）— 永続アイデンティティ
+    と**静的契約検査**: プロバイダ/サブレイヤ/アクティブファミリーの ALE connect-redirect
+    callout/ターゲットプロセスごとのフィルター（`FWPM_CONDITION_ALE_APP_ID`）を計画し、
+    契約バージョン不一致・redirect オプション欠落・不正アドレス/ポート・ターゲットパス
+    不正・IPv6 未有効時の IPv6 endpoint を機械可読な理由で拒否。IPv4 redirect は V4 のみ
+    arm（IPv6 既定バイパスはポリシーと一致）。
+  - `WfpInstallability` / `IWfpEnvironment`（VELO-43）— **設置可能性プローブ**（何もしない・
+    投げない・機械可読な理由）。本番 `WfpEnvironment` は全ビルドで
+    `IsCalloutRegistered == false`（署名付き `.sys`/callout を生成・署名・インストールしない —
+    G3）。
+  - `Interop/`（VELO-44）— `IWfpFwpmEngine` / `IWfpFwpmSession` seam + 本番
+    `FwpmNativeEngine` / `FwpmNativeSession` + `WfpNativeMethods`（**実 WFP 呼び出しを宣言する
+    唯一の場所**）。動的セッション（`FWPM_SESSION_FLAG_DYNAMIC`・ハンドルクローズ/プロセス
+    終了で自動削除 = fail open）、単一 WFP トランザクションで
+    プロバイダ → サブレイヤ → callout → フィルター → commit、いずれかの失敗は abort +
+    セッションクローズ（**部分集合が live に残らない**）。`FwpmGetAppIdFromFileName0` による
+    app-id blob の lifetime 管理。FWPM エラーは fail-open 理由
+    （`wfp-access-denied` / `wfp-object-exists` / `wfp-callout-not-found` /
+    `wfp-unsupported-platform` / `wfp-arm-failed:<op>:0x<code>`）に分類。`Stop` は
+    再入可能・失敗時ハンドル保持で `StopFailed`（teardown 未確認を fail-open と誤認しない）。
+- `tests/MultiLAN.Wfp.Windows.Tests/`（新規・VELO-43/44）: arm plan の構築/検証、
+  設置可能性プローブ（注入 fake 環境）、エンジンの fail-open/トランザクション/teardown
+  契約（recording fake）、`WfpNativeConstantsTests`（FWPM レイヤ/条件 GUID・action 定数・
+  64bit マーシャリング構造体サイズを Windows SDK 値に pin — **ソース定数の SDK
+  クロスチェックであり、live 動作の証明ではない**）。P/Invoke なし・実 WFP 登録なしの
+  ため任意 OS + Windows CI で実行可能。
+- ソリューションは **11 プロジェクト（ソース 6 + テスト 5）** になった。
+  `MultiLAN.Wfp.Windows` を参照するのはテストプロジェクトのみ — Service/CLI/Desktop の
+  配布コンポーネントに含まれず、MSI ペイロードも不変（`installer/release-manifest.json` /
+  `scripts/publish-components.ps1` に Wfp の記載なし）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet test tests/MultiLAN.Core.Tests -c Release` → **299 件すべて合格**
+  （うち Wfp 65 件: `--filter FullyQualifiedName~Wfp` — ポリシー/coordinator/フロー
+  テーブル/セッション）。
+- `dotnet test tests/MultiLAN.Wfp.Windows.Tests -c Release` → **52 件すべて合格**
+  （arm plan / 設置可能性 / エンジン fail-open / SDK 定数 cross-check）。
+- Windows CI（`build-test` ジョブ・windows-latest）: VELO-44 マージコミット `2ab163b`
+  （main HEAD）の run が **success** — Core 299 / Wfp.Windows 52 / Service 53 すべて
+  合格（macOS 実測と同数）。参考: VELO-43 コミット `d63d619` の run は既存の flaky
+  Service 結合テスト（VELO-23 追跡・`GuiEnable_ProxyCarriesTraffic...`）1 件で failure
+  だったが、WFP テスト（当時 34 件）は合格しており、VELO-44 の run（全 52 件）で
+  success。
+- **これらは純粋ロジック/契約テストの合格であり、Windows 実機検証でもドライバー/署名/
+  WFP 登録の成功証明でもない。**
+
+### 未実施（成功扱いにしない）
+
+- **ドライバー導入と署名（G1）**: `.sys`/callout はいずれも生成・署名・インストール
+  されていない。本番環境は `IsCalloutRegistered == false` を報告するため、arm 経路は
+  実ホストでは到達しない（latent）。
+- **live WFP 登録、トランザクションロールバック、動的セッション teardown、ALE redirect
+  state、実トラフィック挙動（G3）**: 署名付き callout を登録した実 Windows 11
+  ハードウェアでのみ検証可能。ソース定数の SDK 一致は live 動作を証明しない。
+- **HVCI/メモリ整合性・Secure Boot 互換**: 未実施。
+- **プロキシ受領接続 ↔ `WfpFlowKey` の相関と元宛先への dial**（ADR 0012 検証計画
+  項目 2）: 未実装。coordinator は Service ホスト/CLI にも未結線。
+- 実 MSI インストール/サービス登録（G2）、download 方向の実機検証、正本 iperf3 経路
+  （`scripts/verify-bandwidth.ps1`・LAN 内 iperf3 サーバー不在）、長時間運転 B1〜B8、
+  GUI 描画/高 DPI は従来どおり未検証 — 本節の実装はこれらのいずれも充足しない。

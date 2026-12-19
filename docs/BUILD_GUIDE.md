@@ -7,12 +7,14 @@
 更新: Qwen4-mac (Multica) / 2026-12-18 (VELO-24 — セクション 0/2/3/6/10 を VELO-22 の WiX MSI 実装状況と未検証ゲートに同期)
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-38 — セクション 6.3 の `-InterfaceIndex` 互換対応を VELO-20/27 の解消済み状態に同期)
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-41 — セクション 2/3/10: リリース publish 共通入口 `scripts/build-release.ps1` + ランタイム前提静的検査 `scripts/verify-release-prerequisites.ps1` + `package-msi` ジョブの前提検査ステップとペイロード成果物)
+更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-46 — セクション 0/10.3: プロジェクト数（11 プロジェクト）と WFP Phase 5 の実装状態（VELO-32/40/43/44・ADR 0012）と未検証ゲート（G1/G2/G3）を同期)
 位置づけ: VELOCIX の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
 関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計 + MSI パッケージング、セクション 10）、`scripts/publish-components.ps1` / `scripts/inspect-msi.ps1`（MSI ペイロード/静的検査、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
 ## 0. 現状（本コミット時点）
 
-- リポジトリにはビルド対象のソリューションが存在する: `MultiLAN.sln`（ソース 5 + テスト 4 = 9 プロジェクト・**.NET 10**、ADR 0001）は VELO-2 で導入・マージ済みで、CI がビルド/テストする。
+- リポジトリにはビルド対象のソリューションが存在する: `MultiLAN.sln`（ソース 6 + テスト 5 = 11 プロジェクト・**.NET 10**、ADR 0001）は VELO-2 で導入・マージ済みで、CI がビルド/テストする。
+- Phase 5 WFP（VELO-32/40/43/44）で `src/MultiLAN.Wfp.Windows`（`net10.0-windows`・`EnableWindowsTargeting` で非 Windows でもビルド可）と `tests/MultiLAN.Wfp.Windows.Tests`（純粋ロジックの契約テスト・任意 OS + Windows CI で実行）が追加された。managed ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済みでクロスプラットフォーム ユニットテスト合格。**ただしドライバー導入・署名（G1）・live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換は未着手・未検証（G3）** — WFP オジェクト/フィルターを一切登録せず、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`）。
 - リリースパッケージング（VELO-22）として WiX v5 の MSI 定義（`installer/wix/`）が追加され、CI の独立 `package-msi` ジョブがマージ publish → MSI ビルド → 静的検査を行う（セクション 10.2）。**CI の MSI は未署名で、インストールもしない**。
 - リリース publish パイプライン（VELO-41）として、共通入口 `scripts/build-release.ps1`（バージョン入力整合 → マージ publish → ランタイム前提検査 → [Windows] MSI ビルド + 検査）と、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（任意 OS・静的）が追加された。`package-msi` ジョブは前提検査ステップと publish ペイロード成果物（`velocix-publish-payload`）を保存する（セクション 10.2）。**前提検査は「成果物の前提宣言」の静的検査であり、ターゲットマシンへのランタイムインストール済み・インストール成功の証明ではない（G2）**。
 - CI と `scripts/build.ps1` は**検出方式（固定パスなし）**で設計している（VELO-4 指示「実装対象のプロジェクト構成が確定していない場合は、現状を記録し、壊れた固定パスを作らず最小限の汎用設定にする」— 検出設計はそのまま維持）:
@@ -559,7 +561,9 @@ VELO-41 で実装済み（セクション 10.1/10.2）。
 **未実施（成功扱いにしない）**: MSI のインストール/アップグレード/アンインストールの
 **実行**と SCM でのサービス登録・開始/停止/復旧・イベントログ・実パイプ ACL 強制（G2）、
 コード署名（G1 — **CI がビルドする MSI は未署名で、CI はインストールしない**）、
-WFP ドライバー（G3）、インストーラー UX での実行時ランタイム存在検出（G4 の残 —
+WFP ドライバーの導入・署名と live WFP 登録・実トラフィック誘導（G3 — managed
+arm/teardown 結線は VELO-44 でコードレベル実装済みだが、live 検証は未実施）、
+インストーラー UX での実行時ランタイム存在検出（G4 の残 —
 VELO-41 の前提検査は生成時/検査時の静的検査であり、インストール時の実ランタイム
 存在検出ではない）、Windows 実機での GUI 実行。**CI の MSI の成功は「再現可能な
 ビルド + レイアウト/サービス登録表の静的整合 + 成果物の前提宣言の静的整合」であり、

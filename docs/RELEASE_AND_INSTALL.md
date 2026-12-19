@@ -13,6 +13,12 @@
 `package-msi` ジョブの前提検査ステップ + publish ペイロード成果物保存（`velocix-publish-payload`）。
 G4 の残項目（署名付きインストーラー G1・実機検証 G2・インストーラー UX の実行時
 ランタイム存在検出）は未実装のまま。
+更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-46) — WFP（G3）の状態記述を同期: managed
+ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み
+（VELO-32/40/43/44・ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、
+ドライバー導入・署名・live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換は
+未着手・未検証のまま。本書の配布コンポーネント（Service / Desktop / CLI）に WFP
+コードは含まれない。
 位置づけ: 既存の Core / Desktop / Service / CLI 成果物を、将来の **Windows 11 x64 配布**へつなげる
 リリース・インストーラー設計。物理 NIC 帯域合算の実機受入や WFP ドライバー実装には着手しない。
 関連: `docs/adr/0001-target-framework.md`（.NET 10）、`docs/adr/0004-service-host-and-ipc.md`（Service/IPC）、
@@ -40,7 +46,9 @@ G4 の残項目（署名付きインストーラー G1・実機検証 G2・イ�
 
 **このタスクで実行しないもの（すべて将来の明示的な承認・検証ゲート — セクション 8）:**
 
-- WFP ドライバーの導入・実装（G3 — Phase 5、M1 ゲート通過が前提条件）。いかなる `.sys` も収録しない。
+- WFP ドライバーの導入・実装（G3 — Phase 5、M1 ゲート通過が前提条件）。いかなる `.sys` も収録しない
+  （managed arm/teardown 結線は VELO-44 でコードレベル実装済みだが、本書の配布コンポーネントに
+  含まれず、WFP オジェクトも一切登録しない）。
 - コード署名（G1）。CI がビルドする MSI は **未署名**。
 - Windows 実機でのインストール・サービス登録 / 開始 / 停止 / 復旧・アップグレード・アンインストール・
   管理者操作（G2）。**CI も本手順も実 MSI をインストールしない**。
@@ -262,7 +270,7 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 |---|---|---|---|
 | G1 | コード署名 | 全バイナリ + 将来 MSI の Authenticode 署名。証明書調達、CI 署名パイプライン、SmartScreen レピュテーション | 明示的承認 + 証明書調達 |
 | G2 | 実機サービス登録 | Windows 11 実機での SCM 登録・開始/停止/復旧、イベントログソース、実パイプ ACL 強制（非対話ユーザー拒否）、GUI⇄サービス実接続、スリープ復帰時の NIC 再検出 | 管理者権限 + Windows 11 x64 実機。手順: `docs/BUILD_GUIDE.md` §7、`DEVELOPMENT_STATUS.md` 実機受入ゲート 8 |
-| G3 | WFP ドライバー（Phase 5） | トラフィック誘導用カーネルドライバー + ドライバー署名（WHQL/attestation）+ HVCI/メモリ整合性との互換性。**テスト署名は開発 VM まで** | **M1 ゲート（物理 NIC 帯域合算の実機実証）通過が前提**。明示的承認。本 manifest のいかなるパッケージにも含まれない |
+| G3 | WFP ドライバー（Phase 5） | トラフィック誘導用カーネルドライバー + ドライバー署名（WHQL/attestation）+ HVCI/メモリ整合性との互換性 + live WFP 登録・実トラフィック誘導。**テスト署名は開発 VM まで**。managed ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み（VELO-32/40/43/44・ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、WFP オジェクト/フィルターを一切登録しておらず、live 検証は未実施 | **M1 ゲート（物理 NIC 帯域合算の実機実証）通過が前提**。明示的承認。本 manifest のいかなるパッケージにも含まれない |
 | G4 | MSI パッケージング | **一部実装済み（VELO-22 + VELO-41）**: WiX v5 MSI（`ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、マージ publish、ビルド済み MSI のレイアウト/サービス登録表の静的検査、`product.version` ↔ アセンブリ/`.wixproj` 同期検証（`installer/wix/`・`scripts/inspect-msi.ps1`・`Directory.Build.props`）。**VELO-41 でリリース publish パイプラインを実装**: 再現可能な共通入口 `scripts/build-release.ps1`（同一のバージョン入力から publish 成果物 + MSI を生成）、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + ペイロード成果物保存。**未実装（本ゲートに残る）**: 署名付きインストーラー（G1 前提）、インストーラー UX での**実行時**ランタイム存在検出（VELO-41 の検査は生成時/検査時の静的検査であり、インストール時の実ランタイム存在検出ではない）、実機インストール/登録検証（G2）。CI がビルドする MSI は未署名でインストールもしない | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
 
 **ゲートルール:** G1–G4 のいずれも未通過の間、本設計のいかなる部分も「インストール可能」「署名済み」

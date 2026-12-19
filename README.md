@@ -12,7 +12,7 @@ CLI の直接転送・受信・ベンチマーク機能は、エンジンとNIC�
 
 ## 現在の到達点（ブラウザ・一般通信向けプロキシを主機能として実装、帯域向上は宛先依存で継続検証）
 
-`MultiLAN.sln` に 9 プロジェクト（ソース 5 + テスト 4・**.NET 10**、ADR 0001）:
+`MultiLAN.sln` に 11 プロジェクト（ソース 6 + テスト 5・**.NET 10**、ADR 0001）:
 
 | プロジェクト | TFM | 役割 |
 |---|---|---|
@@ -21,10 +21,12 @@ CLI の直接転送・受信・ベンチマーク機能は、エンジンとNIC�
 | `src/MultiLAN.Service` | `net10.0` | **Windows サービスホスト（Phase 4）** + ローカル IPC サーバー（名前パイプ・status/nics/statistics + 同意必須の proxy.start/stop、VELO-31）+ 常駐ローカルプロキシ。コンソール実行でも同一ロジック（`--console`） |
 | `src/MultiLAN.Presentation` | `net10.0` | **WPF 非依存のクロスプラットフォーム** MVVM 層（ビューモデル・サービス接続抽象・**IPC クライアント**・NIC インベントリ・ローカライズ・表示整形）。どの OS でもテスト可能 |
 | `src/MultiLAN.Desktop` | `net10.0-windows` | **WPF ダッシュボード シェル**（XAML/テーマ/配線）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ** |
+| `src/MultiLAN.Wfp.Windows` | `net10.0-windows` | **Phase 5 WFP の Windows ゲート（VELO-40/43/44）**: arm plan / 設置可能性プローブ + FWPM ユーザーモード arm/teardown P/Invoke（動的セッション・単一トランザクション）。非 Windows でもビルドのみ可（`EnableWindowsTargeting`）、**実行は Windows のみ**。現状 WFP オジェクトを一切登録しない（fail-open・`docs/adr/0012`） |
 | `tests/MultiLAN.Core.Tests` | `net10.0` | xUnit ユニット + ループバック結合テスト |
 | `tests/MultiLAN.Service.Tests` | `net10.0` | サービスホスト/IPC の単体 + 実パイプ経由の結合テスト（E2E 転送統計含む） |
 | `tests/MultiLAN.Presentation.Tests` | `net10.0` | ビューモデル/変換/IPC クライアントの単体テスト |
 | `tests/MultiLAN.Cli.Tests` | `net10.0` | CLI の NIC 選択（`--nic-exact` 等）単体 + 終了コード契約テスト（トラフィックは開かない） |
+| `tests/MultiLAN.Wfp.Windows.Tests` | `net10.0-windows` | WFP arm plan / 設置可能性 / エンジン fail-open の契約テスト（純粋ロジックのみ・P/Invoke なし — 任意 OS と Windows CI で実行） |
 
 Phase 2 のエンジン（ADR 0003）は Phase 1 の部品を再利用し、キャンセル可能な NIC 固定接続・
 接続失敗時の別 NIC リトライ・RR/Weighted/Least Connections 分散・構造化統計を提供する。
@@ -56,6 +58,18 @@ Phase 4 のサービスホスト + ローカル IPC（VELO-7、ADR 0004）は、
 `AccelerationActive` はプロキシ待受中のみ true（明示設定したアプリだけが分散対象。帯域向上の実証ではない —
 `docs/BROWSER_PROXY.md` §6）。SCM 登録・実パイプ ACL・イベントログは
 Windows 実機でのみ検証可能で**未検証**（手順は `docs/BUILD_GUIDE.md` セクション 7）。
+
+Phase 5 の WFP 透過リダイレクトは**設計境界 + managed コードレベルで実装済み
+（VELO-32/40/43/44・ADR 0012）**: `MultiLAN.Core.Wfp` のポリシー seam（対象プロセス選択・
+元宛先保持・LAN/VPN/Tailscale/DNS/DHCP/ARP/IPv6 除外・既定 IPv6 バイパス・fail-open）+
+リダイレクト ライフサイクル/保持スキャフォールド（coordinator / フローテーブル / セッション
+状態機械）+ arm plan（静的契約検査）/ 設置可能性プローブ + FWPM ユーザーモード arm/teardown
+結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort）が
+コードレベル実装済みで、クロスプラットフォーム ユニットテストに合格（Windows CI:
+Core 299 / Wfp.Windows 52 全合格）。**ただし実トラフィックは一切誘導しない** —
+ドライバー導入・コード署名（G1）・実機サービス登録（G2）・live WFP 登録・実トラフィック
+誘導・HVCI/Secure Boot 互換はすべて未実施・未検証（G3）であり、Service/CLI にも未結線
+（`docs/adr/0012-wfp-redirect-boundary.md`）。
 
 ## Build & Test
 
@@ -210,5 +224,9 @@ GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間�
   前提検査は静的検査であり、実機のランタイムインストール済み証明ではない。**
   未着手（G4 の残）: コード署名（G1）、実機インストール/サービス登録検証（G2）、
   インストーラー UX でのインストール時ランタイム存在検出。
-- WFP ドライバー・透過プロキシ（トラフィック誘導）は未着手
-  （ユーザーモードでの帯域合算実証を優先する方針のため）。
+- Phase 5 WFP 透過リダイレクト: ポリシー seam + リダイレクトスキャフォールド + arm plan +
+  FWPM ユーザーモード arm/teardown 結線は**コードレベル実装済み**（VELO-32/40/43/44・
+  ADR 0012・クロスプラットフォーム ユニットテスト合格）。**ドライバー導入・署名（G1）・
+  live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換は未着手・未検証（G3）** —
+  実トラフィックは一切誘導せず、Service/CLI にも未結線（ユーザーモードでの帯域合算
+  実証を優先する方針は継続）。
