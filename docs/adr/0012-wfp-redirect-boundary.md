@@ -128,7 +128,10 @@ probe. This change wires the *path*; live registration remains the G3 hardware g
   classified into short, machine-readable fail-open reasons (`wfp-access-denied`, `wfp-object-exists`,
   `wfp-callout-not-found`, `wfp-unsupported-platform`, or `wfp-arm-failed:<op>:0x<code>`) with no payload.
   `Stop` closes the dynamic session handle, is re-entrant, and keeps the handle on a failed close so the
-  session reports `StopFailed` and the teardown is retried rather than falsely claimed complete.
+  session reports `StopFailed` and the teardown is retried rather than falsely claimed complete. The same
+  holds when the teardown of a *failed arm* fails: the engine retains the session handle (never drops it)
+  and appends `;teardown-failed:<reason>`, so the unconfirmed teardown is retriable and is never mistaken
+  for fail-open — the arm-time parallel of the `StopFailed` contract.
 
 The existing `WfpRedirectPolicy`, flow-id correlation, loopback/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6
 exclusions, default IPv6 bypass, and unknown-response rejection contracts are **unchanged** — the callout

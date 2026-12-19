@@ -122,12 +122,34 @@ public sealed class WindowsWfpRedirectEngine : IWfpRedirectEngine
         }
         catch (Exception ex)
         {
-            // Fail open: close the session handle (a dynamic session removes anything that slipped
-            // through) and report a short machine-readable reason. Start never throws for an expected
-            // "cannot arm" condition.
-            SafeDispose(session);
+            // Start never throws for an expected "cannot arm" condition — it tears the failed arm down and
+            // returns a reason instead.
+            return FailOpenAfterArmFailure(session, WfpArmFailure.Classify(ex));
+        }
+    }
+
+    // Tears down a just-failed arm. The transaction is already aborted, so closing the dynamic session
+    // handle removes anything staged and no partial provider/sublayer/callout/filter set is left live.
+    //   - Close succeeds → fail open: the handle is released and the plain arm reason is returned.
+    //   - Close fails → the session handle is RETAINED (not nulled) so a later Stop() can retry the
+    //     teardown, and the reason carries ";teardown-failed:<reason>". Teardown is unconfirmed, so the
+    //     caller must NOT treat it as fail-open — this is the arm-time parallel of the StopFailed contract
+    //     (ADR 0012). A dropped handle here would leak the engine session and lose the retry.
+    private WfpEngineStartResult FailOpenAfterArmFailure(IWfpFwpmSession? session, string reason)
+    {
+        if (session is null)
+            return WfpEngineStartResult.Failure(reason); // the engine never opened — nothing to tear down
+
+        try
+        {
+            session.Dispose();
             _armedSession = null;
-            return WfpEngineStartResult.Failure(WfpArmFailure.Classify(ex));
+            return WfpEngineStartResult.Failure(reason);
+        }
+        catch (Exception closeEx)
+        {
+            _armedSession = session;
+            return WfpEngineStartResult.Failure($"{reason};teardown-failed:{WfpArmFailure.Classify(closeEx)}");
         }
     }
 
@@ -153,21 +175,6 @@ public sealed class WindowsWfpRedirectEngine : IWfpRedirectEngine
         catch
         {
             // Best-effort rollback; closing the dynamic session handle still removes any staged object.
-        }
-    }
-
-    private static void SafeDispose(IWfpFwpmSession? session)
-    {
-        if (session is null)
-            return;
-        try
-        {
-            session.Dispose();
-        }
-        catch
-        {
-            // On the arm-failure path nothing was committed, so there is nothing live to leak; the
-            // original arm failure is the reason we report.
         }
     }
 }

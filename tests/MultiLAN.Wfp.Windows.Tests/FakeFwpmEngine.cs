@@ -45,8 +45,15 @@ internal sealed class RecordingFwpmSession : IWfpFwpmSession
     /// <summary>The FWPM error code the thrown <see cref="WfpInteropException"/> carries.</summary>
     public uint ThrowErrorCode { get; init; } = 0x80320035;
 
-    /// <summary>When true, <see cref="Dispose"/> throws (unconfirmed teardown → StopFailed upstream).</summary>
+    /// <summary>When true, every <see cref="Dispose"/> throws (unconfirmed teardown → StopFailed upstream).</summary>
     public bool ThrowOnDispose { get; init; }
+
+    /// <summary>
+    /// Number of leading <see cref="Dispose"/> calls that throw before one succeeds — models a close that
+    /// fails then recovers on retry. <c>0</c> (with <see cref="ThrowOnDispose"/> false) means close always
+    /// succeeds.
+    /// </summary>
+    public int DisposeFailures { get; init; }
 
     public int DisposeCount { get; private set; }
 
@@ -77,7 +84,7 @@ internal sealed class RecordingFwpmSession : IWfpFwpmSession
     {
         DisposeCount++;
         Operations.Add("dispose");
-        if (ThrowOnDispose)
+        if (ThrowOnDispose || DisposeCount <= DisposeFailures)
             throw new WfpInteropException("FwpmEngineClose0", 0x00000005);
     }
 }

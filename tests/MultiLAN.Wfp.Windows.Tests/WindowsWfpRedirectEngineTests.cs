@@ -211,6 +211,53 @@ public sealed class WindowsWfpRedirectEngineTests
     }
 
     [Fact]
+    public void Start_retains_the_session_for_retry_when_teardown_of_a_failed_arm_fails()
+    {
+        // Arm fails (a filter add throws) AND the follow-up close fails: the engine must NOT drop the
+        // handle or claim fail-open. It retains the session for a retried Stop() and reports the
+        // unconfirmed teardown, so a dropped handle can never leak the engine session.
+        var session = new RecordingFwpmSession { ThrowOn = $"filter:{AppPath}", DisposeFailures = 1 };
+        var engine = new WindowsWfpRedirectEngine(FakeWfpEnvironment.Installable, new RecordingFwpmEngine(session));
+
+        WfpEngineStartResult result = engine.Start(ValidContext());
+
+        Assert.False(result.Armed);
+        Assert.Contains("teardown-failed", result.FailureReason);
+        Assert.True(engine.IsArmed);                 // handle retained for retry (not fail-open yet)
+        Assert.Equal(1, session.DisposeCount);
+        Assert.Contains("abort", session.Operations); // the transaction was still aborted — no partial state
+        Assert.DoesNotContain("commit", session.Operations);
+
+        // Retry teardown: the second close succeeds, so it reaches a confirmed fail-open state.
+        engine.Stop();
+        Assert.False(engine.IsArmed);
+        Assert.Equal(2, session.DisposeCount);
+    }
+
+    [Fact]
+    public void Session_reports_StopFailed_when_teardown_after_a_failed_arm_fails()
+    {
+        // End-to-end: a failed arm whose teardown also fails must land in StopFailed (teardown unconfirmed,
+        // filters may remain), never Faulted/fail-open, and must stay retriable via Stop().
+        var fwpm = new RecordingFwpmEngine(
+            new RecordingFwpmSession { ThrowOn = $"filter:{AppPath}", ThrowOnDispose = true });
+        using var session = new WfpRedirectSession(
+            new WindowsWfpRedirectEngine(FakeWfpEnvironment.Installable, fwpm));
+
+        WfpEngineStartResult result = session.Start(
+            new WfpEngineStartContext { RedirectOptions = ValidContext().RedirectOptions });
+
+        Assert.False(result.Armed);
+        Assert.False(session.IsActive);
+        Assert.False(session.IsFailOpen);
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+
+        // Still retriable: Stop() surfaces the unconfirmed teardown rather than falsely reporting Stopped.
+        Assert.Throws<WfpRedirectStopException>(() => session.Stop());
+        Assert.Equal(WfpRedirectSessionState.StopFailed, session.State);
+    }
+
+    [Fact]
     public void Default_engine_never_arms_on_this_host()
     {
         // The production environment ships no registered callout, so the default engine cannot arm on any
