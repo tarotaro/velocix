@@ -4,50 +4,57 @@ using MultiLAN.Core.Wfp;
 namespace MultiLAN.Wfp.Windows;
 
 /// <summary>
-/// Windows WFP implementation of <see cref="IWfpRedirectEngine"/>. It now builds and statically validates
-/// the real WFP arm plan and probes whether the redirect could be installed, then <b>fails open</b>: no
-/// signed callout is shipped or installed by VELO-43, so it never arms real filters.
+/// Windows WFP implementation of <see cref="IWfpRedirectEngine"/>. It builds and statically validates the
+/// real WFP arm plan, probes whether the redirect could be installed, and — when both pass — arms the plan
+/// against the FWPM user-mode API inside a single WFP transaction on a dynamic session, aborting on any
+/// failure so no partial filter set remains. It stays <b>fail-open</b> by construction: every "cannot arm"
+/// condition returns a machine-readable failure instead of throwing, and teardown is re-entrant.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is the explicit, unverified Windows gate described in docs/adr/0012. It does NOT open the WFP
-/// engine, register a provider/sublayer/callout, add filters, change routes, or redirect any real traffic.
-/// Doing so requires a signed kernel/user-mode callout, driver installation, and HVCI/Secure Boot work that
-/// are manual, administrator-approved gates (G1/G2/G3) outside this change — and must not be reported as
-/// done until a Windows-only verification gate proves signed installation, filter lifetime/rollback, ALE
-/// redirect state, proxy loop prevention, and traffic behavior on real hardware.
+/// The boundary from docs/adr/0012 is unchanged: this change wires the arm/teardown <em>path</em> to the
+/// FWPM user-mode API (<see cref="FwpmNativeEngine"/>), but ships no signed callout. The production
+/// <see cref="WfpEnvironment"/> reports <c>IsCalloutRegistered == false</c> in every build, so the default
+/// engine never reaches the arm step on a real host — it fails open at the installability probe. Live FWPM
+/// registration, filter lifetime/rollback, ALE redirect state, signed-callout installation (G1/G2), and
+/// real-traffic behaviour remain the administrator-approved Windows hardware gate (G3) and are NOT verified
+/// by this change.
 /// </para>
 /// <para>
-/// What VELO-43 adds over the earlier constant-string placeholder: <see cref="Start"/> now runs the two
-/// deliverables of this issue before failing open —
+/// <see cref="Start"/> runs three steps:
 /// </para>
 /// <list type="number">
 /// <item><b>Static contract check</b> — <see cref="WfpArmPlanBuilder"/> turns the start context into a
-/// validated <see cref="WfpArmPlan"/> (contract version, redirect endpoint, target processes, IPv6 gating,
-/// per-process filters). A malformed or contradictory request fails here with a precise reason.</item>
+/// validated <see cref="WfpArmPlan"/>, rejecting a malformed/contradictory request with a precise reason.</item>
 /// <item><b>Installability probe</b> — <see cref="WfpInstallability"/> reports whether the environment
-/// could install the plan (Windows, elevated, callout registered). Because no signed callout is installed,
-/// this returns <c>wfp-callout-not-installed</c> and the engine fails open.</item>
+/// could install the plan (Windows, elevated, callout registered). If not, the engine fails open.</item>
+/// <item><b>Arm transaction</b> — opens a dynamic FWPM session and, inside one WFP transaction, adds the
+/// provider, sublayer, active-family callout, and one filter per target process, then commits. Any failure
+/// aborts the transaction and closes the session so no partial state remains (fail open).</item>
 /// </list>
-/// <para>
-/// <see cref="Start"/> never throws for an expected condition and never arms, so
-/// <see cref="WfpRedirectSession"/> stays out of the Active state and ordinary Windows networking is in
-/// effect. The FWPM/ALE arm sequence a real implementation must follow is sketched below so the boundary
-/// and ordering stay unambiguous for the follow-up work.
-/// </para>
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsWfpRedirectEngine : IWfpRedirectEngine
 {
     private readonly IWfpEnvironment _environment;
+    private readonly IWfpFwpmEngine _fwpm;
+    private IWfpFwpmSession? _armedSession;
 
     public WindowsWfpRedirectEngine()
-        : this(new WfpEnvironment()) { }
+        : this(new WfpEnvironment(), new FwpmNativeEngine()) { }
 
     /// <summary>Test seam: inject a fake environment to exercise every installability branch off-Windows.</summary>
     public WindowsWfpRedirectEngine(IWfpEnvironment environment)
+        : this(environment, new FwpmNativeEngine()) { }
+
+    /// <summary>
+    /// Full test seam: inject both the environment and the FWPM engine so the arm transaction, rollback,
+    /// teardown, and error classification are unit-testable off-Windows with no P/Invoke.
+    /// </summary>
+    public WindowsWfpRedirectEngine(IWfpEnvironment environment, IWfpFwpmEngine fwpm)
     {
         _environment = environment ?? throw new ArgumentNullException(nameof(environment));
+        _fwpm = fwpm ?? throw new ArgumentNullException(nameof(fwpm));
     }
 
     /// <summary>The plan built by the last <see cref="Start"/> attempt, or null before the first/invalid one.</summary>
@@ -55,6 +62,9 @@ public sealed class WindowsWfpRedirectEngine : IWfpRedirectEngine
 
     /// <summary>The installability evaluated by the last <see cref="Start"/> attempt that got that far.</summary>
     public WfpInstallability? LastInstallability { get; private set; }
+
+    /// <summary>True only while a committed FWPM session is held (filters installed and the policy is live).</summary>
+    public bool IsArmed => _armedSession is not null;
 
     public WfpEngineStartResult Start(WfpEngineStartContext context)
     {
@@ -69,31 +79,95 @@ public sealed class WindowsWfpRedirectEngine : IWfpRedirectEngine
 
         LastPlan = planResult.Plan;
 
-        // 2. Installability probe — can this environment install the (valid) plan at all?
+        // 2. Installability probe — can this environment install the (valid) plan at all? The production
+        //    environment reports no registered callout, so the default engine stops here and fails open.
         WfpInstallability installability = WfpInstallability.Evaluate(_environment);
         LastInstallability = installability;
         if (!installability.CanInstall)
             return WfpEngineStartResult.Failure(installability.Reason);
 
-        // 3. Even with a valid plan and an installable environment, the actual FWPM arming is the
-        //    unimplemented G3 gate — we never install filters here. A real arm sequence would, inside a
-        //    single WFP transaction (FwpmTransactionBegin/Commit, aborting on ANY failure so no partial
-        //    filter set remains):
-        //      1. FwpmEngineOpen (dynamic session so filters auto-remove if the service dies — fail open).
-        //      2. FwpmProviderAdd / FwpmSubLayerAdd for LastPlan.Provider / LastPlan.SubLayer.
-        //      3. FwpmCalloutAdd for LastPlan.Callout (ALE_CONNECT_REDIRECT_V4/V6) that preserves the
-        //         original destination in per-flow redirect state and rewrites to LastPlan.RedirectEndpoint,
-        //         running WfpRedirectPolicy in its classifyFn for the loopback/proxy/DNS/DHCP/ARP/ND/LAN/
-        //         VPN·Tailscale/IPv6 exclusions.
-        //      4. FwpmFilterAdd for each LastPlan.Filters entry (one per target process, AleAppId match).
-        //    None of that is done here: this scaffold stays fail-open by design.
-        return WfpEngineStartResult.Failure("wfp-arm-not-implemented");
+        // 3. Arm the validated plan against the FWPM user-mode API as one transaction.
+        return Arm(planResult.Plan!);
+    }
+
+    private WfpEngineStartResult Arm(WfpArmPlan plan)
+    {
+        IWfpFwpmSession? session = null;
+        try
+        {
+            session = _fwpm.OpenDynamicSession();
+            session.BeginTransaction();
+            try
+            {
+                // Order matters: a sublayer references the provider, the callout references the provider,
+                // and each filter references the sublayer + callout.
+                session.AddProvider(plan.Provider);
+                session.AddSubLayer(plan.SubLayer);
+                session.AddCallout(plan.Callout);
+                foreach (WfpFilterSpec filter in plan.Filters)
+                    session.AddFilter(filter);
+                session.CommitTransaction();
+            }
+            catch
+            {
+                // Roll the whole arm back as one unit: abort discards every staged add, so no partial
+                // provider/sublayer/callout/filter set is ever left live.
+                SafeAbort(session);
+                throw;
+            }
+
+            // Committed: hold the dynamic session so its objects stay live, and are auto-removed on close.
+            _armedSession = session;
+            return WfpEngineStartResult.Success();
+        }
+        catch (Exception ex)
+        {
+            // Fail open: close the session handle (a dynamic session removes anything that slipped
+            // through) and report a short machine-readable reason. Start never throws for an expected
+            // "cannot arm" condition.
+            SafeDispose(session);
+            _armedSession = null;
+            return WfpEngineStartResult.Failure(WfpArmFailure.Classify(ex));
+        }
     }
 
     public void Stop()
     {
-        // Nothing is ever armed by this scaffold, so there is nothing to remove. A real implementation
-        // closes the WFP engine handle (a dynamic session removes its own filters), making the system
-        // return to ordinary routing. Safe to call when never started and safe to call repeatedly.
+        // Re-entrant and fail-open. Closing the dynamic session handle removes its filters. If the close
+        // throws, the session is kept set and the exception propagates so the caller treats teardown as
+        // unconfirmed (StopFailed) and retries, rather than assuming ordinary routing was restored.
+        IWfpFwpmSession? session = _armedSession;
+        if (session is null)
+            return;
+
+        session.Dispose();
+        _armedSession = null;
+    }
+
+    private static void SafeAbort(IWfpFwpmSession session)
+    {
+        try
+        {
+            session.AbortTransaction();
+        }
+        catch
+        {
+            // Best-effort rollback; closing the dynamic session handle still removes any staged object.
+        }
+    }
+
+    private static void SafeDispose(IWfpFwpmSession? session)
+    {
+        if (session is null)
+            return;
+        try
+        {
+            session.Dispose();
+        }
+        catch
+        {
+            // On the arm-failure path nothing was committed, so there is nothing live to leak; the
+            // original arm failure is the reason we report.
+        }
     }
 }

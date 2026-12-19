@@ -1,8 +1,8 @@
 # ADR 0012: WFP TCP redirect boundary and fail-open contract
 
 - Status: Accepted as an implementation boundary
-- Date: 2026-12-18 (updated 2026-12-19, VELO-40: redirect lifecycle/retention scaffold; VELO-43: arm-plan / installability foundation)
-- Issue: VELO-32 (scaffold: VELO-40, foundation: VELO-43)
+- Date: 2026-12-18 (updated 2026-12-19, VELO-40: redirect lifecycle/retention scaffold; VELO-43: arm-plan / installability foundation; VELO-44: FWPM user-mode arm/teardown integration)
+- Issue: VELO-32 (scaffold: VELO-40, foundation: VELO-43, arm integration: VELO-44)
 
 ## Decision
 
@@ -96,6 +96,45 @@ build/validation, installability evaluation via an injected fake environment, an
 behaviour), perform no P/Invoke and no real WFP registration, and so build on non-Windows CI
 (`EnableWindowsTargeting`) and run on both the developer host and Windows CI.
 
+## FWPM user-mode arm/teardown integration (VELO-44)
+
+VELO-44 connects the clearly-marked Windows gate from a constant-string placeholder
+(`wfp-arm-not-implemented`) to a real FWPM user-mode arm/teardown path. The boundary is unchanged: no
+signed callout is shipped, so the production `WfpEnvironment` still reports `IsCalloutRegistered == false`
+and the default engine never reaches the arm step on a real host — it fails open at the installability
+probe. This change wires the *path*; live registration remains the G3 hardware gate.
+
+- `IWfpFwpmEngine` / `IWfpFwpmSession` — the FWPM session seam. Each method maps 1:1 onto a FWPM
+  user-mode call (`FwpmTransactionBegin0`/`Commit0`/`Abort0`, `FwpmProviderAdd0`, `FwpmSubLayerAdd0`,
+  `FwpmCalloutAdd0`, `FwpmFilterAdd0`), so the orchestration — transaction, add ordering, rollback on any
+  failure, and teardown — lives in managed code and is unit-testable off-Windows with a recording fake.
+- `FwpmNativeEngine` / `FwpmNativeSession` + `WfpNativeMethods` — the production P/Invoke implementation,
+  the **only** place real WFP calls are declared. It opens a *dynamic* session
+  (`FWPM_SESSION_FLAG_DYNAMIC`) so every object it adds is auto-removed when the handle closes or the
+  process exits (fail open). `FWPM_CONDITION_ALE_APP_ID` is built from each target image path with
+  `FwpmGetAppIdFromFileName0`, referenced in the filter, and freed after the add (the app-ID blob lifetime
+  acceptance criterion). All of it is isolated in `MultiLAN.Wfp.Windows`, guarded by
+  `[SupportedOSPlatform("windows")]`, and builds on non-Windows CI against reference assemblies.
+- `WindowsWfpRedirectEngine` — now arms a valid, installable plan inside a **single WFP transaction**:
+  provider → sublayer → active-family callout → one filter per target process → commit. Any failure
+  aborts the transaction and closes the session so **no partial provider/sublayer/callout/filter set ever
+  remains live**. `Start` still never throws for an expected "cannot arm" condition — FWPM errors are
+  classified into short, machine-readable fail-open reasons (`wfp-access-denied`, `wfp-object-exists`,
+  `wfp-callout-not-found`, `wfp-unsupported-platform`, or `wfp-arm-failed:<op>:0x<code>`) with no payload.
+  `Stop` closes the dynamic session handle, is re-entrant, and keeps the handle on a failed close so the
+  session reports `StopFailed` and the teardown is retried rather than falsely claimed complete.
+
+The existing `WfpRedirectPolicy`, flow-id correlation, loopback/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6
+exclusions, default IPv6 bypass, and unknown-response rejection contracts are **unchanged** — the callout
+still enforces the fine-grained exclusions at classify time; VELO-44 only adds the arm/teardown wiring.
+
+**Not verified by VELO-44.** The live FWPM behaviour that the native layer drives — real provider/sublayer/
+callout/filter registration, transaction rollback, dynamic-session teardown, the `FWPM_LAYER_*` /
+`FWPM_CONDITION_ALE_APP_ID` GUID values and 64-bit struct layouts, ALE redirect state, and real-traffic
+behaviour — is exercised only on real Windows 11 hardware with a signed callout registered, which is the
+administrator-approved G3 gate below and is **not performed or verified by this change**. The off-Windows
+unit tests cover only the managed orchestration via the recording fake; they perform no P/Invoke.
+
 ## Security and deployment boundary
 
 The driver side requires a production code-signing certificate and Windows driver signing/attestation as
@@ -117,15 +156,20 @@ separately prove signed installation, filter lifetime/rollback, ALE redirect sta
 sketched in `WindowsWfpRedirectEngine`), proxy loop prevention, and traffic behavior with the existing
 service proxy. Until those gates pass, WFP transparent control remains unimplemented.
 
-Remaining Windows-only gates (NOT performed or verified by VELO-40 or VELO-43 — VELO-43 adds only the
-statically validated arm plan and the installability probe; it still arms nothing):
+Remaining Windows-only gates (NOT performed or verified by VELO-40, VELO-43, or VELO-44 — VELO-44 adds the
+managed arm/teardown orchestration and the isolated FWPM user-mode P/Invoke layer, exercised only through a
+recording fake off-Windows; it installs no signed callout and performs no live WFP registration or traffic):
 
-1. Implement `WindowsWfpRedirectEngine`'s arm step against FWPM user-mode APIs: take the validated
-   `WfpArmPlan` and create its provider/sublayer/ALE connect-redirect callout/filters inside a single WFP
-   transaction on a dynamic session (filters auto-remove on service exit), aborting on any failure so no
-   partial filter set remains (gate **G3**). `FWPM_CONDITION_ALE_APP_ID` is a native app-ID blob, so the
-   plan's image-path strings must be converted with `FwpmGetAppIdFromFileName` (or equivalent) and their
-   lifetime managed — an acceptance criterion of the arm implementation.
+1. **(Implemented by VELO-44, verification still open.)** `WindowsWfpRedirectEngine`'s arm step now runs
+   against the FWPM user-mode API: it takes the validated `WfpArmPlan` and creates its provider/sublayer/
+   ALE connect-redirect callout/filters inside a single WFP transaction on a dynamic session (objects
+   auto-remove on service exit), aborting on any failure so no partial filter set remains, and converting
+   each `FWPM_CONDITION_ALE_APP_ID` from the image path with `FwpmGetAppIdFromFileName0` (blob lifetime
+   managed). What remains gated to real Windows 11 hardware with a signed callout (gate **G3**): proving
+   the live registration, transaction rollback, and dynamic-session teardown actually behave as coded, and
+   confirming the `FWPM_LAYER_*` GUID values and 64-bit struct layouts against the installed Windows SDK
+   headers. Until then the arm path is latent — the production environment reports no registered callout,
+   so it is never reached on a real host.
 2. Correlate the proxy's accepted connection back to `WfpFlowKey` from real redirect state, and dial the
    resolved original destination through the existing `DestinationPolicy`/engine path.
 3. Prove signed callout **installation and registration** (`IWfpEnvironment.IsCalloutRegistered` becomes
