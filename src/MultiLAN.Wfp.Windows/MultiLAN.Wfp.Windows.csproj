@@ -30,4 +30,9 @@
     <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
   </ItemGroup>
 
+  <!-- The P/Invoke constants/structs are internal; the contract tests pin them to the Windows SDK values. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="MultiLAN.Wfp.Windows.Tests" />
+  </ItemGroup>
+
 </Project>
