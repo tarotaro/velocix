@@ -226,3 +226,75 @@ NIC 変化時: 候補 NIC 集合が変わるとエンジン再構築に合わせ
 
 **未検証（成功扱いにしない）**: SCM 登録サービス（LocalSystem）での実行、物理 NIC 抜去中の自動再待受
 （ロジックは合成 NIC で結合テスト済み）、2.5Gbps 超の合算スループット（§5.4 BLOCKED のまま）。
+
+## 7. ワンクリック導線：WinINET システムプロキシの明示同意付き利用（VELO-54、バックエンド）
+
+VELO-31 までは「ブラウザに `127.0.0.1:18080` を手動設定」が必要だった。VELO-54 は、利用者の
+**明示同意のもと**で Windows 標準の per-user プロキシ設定（WinINET）を一時的に VELOCIX の
+ループバックプロキシへ向け、**通常起動の Chrome/Edge をそのまま**高速化経路に載せる導線を目指す。
+TLS 復号や Chrome への注入は行わない（§の方針どおり）。
+
+本 PR は、その**安全性の中核（退避→適用→復元→競合検出）をコードとして実装し、OS 非依存の
+ユニットテストで検証**した部分である。GUI ボタン・同意ダイアログ・タスクトレイ・複数 NIC 選択 UI と
+Windows 実機受入は、§7.4 の残作業として明示する（未検証を完成扱いにしない方針）。
+
+### 7.1 設計（`MultiLAN.Core/Net/Proxy/SystemProxy`）
+
+- `WinInetProxySettings`（record）: WinINET の per-connection 設定一式（direct/proxy/auto の各フラグ、
+  ProxyServer、ProxyBypass、PAC URL、auto-detect）の値オブジェクト。**復元の「完全一致」は record の
+  等価比較で検証**する。
+- `ISystemProxyStore`: 生の WinINET 設定の read/write シーム。`IsAvailable`（Windows かつユーザー
+  コンテキスト）、`IsManagedByPolicy`（組織ポリシー所有）も公開。**変更できるのは WinINET プロキシのみ**で、
+  ルート・DNS・アダプター・Firewall には一切触れない契約。
+- `SystemProxyManager`: 状態機械。
+  - **同意必須**: `Apply(endpoint, userConsent)` は同意が無ければ何も読み書きしない。
+  - **先に退避**: 変更前の設定を捕捉し、`ISystemProxyBackupStore` で**ディスクへ永続化してから**適用する
+    （クラッシュしても次回起動で復元可能）。
+  - **競合安全**: 既存プロキシ／PAC／auto-detect／組織ポリシーを検出したら**上書きせず停止**し、現在値を返す。
+  - **厳密復元**: `Restore()` は退避値を書き戻し、再読込で**完全一致を確認**してからバックアップを消す。
+    不一致・書込失敗時はバックアップを保持し、現在値をそれ以上**上書きしない**（GUI は警告＋再試行）。
+  - 冪等・ドリフト検出（管理中に第三者が変更した場合を `GetStatus().Drifted` で表面化）。
+- `JsonFileSystemProxyBackupStore`: 退避の永続化（`%LOCALAPPDATA%\VELOCIX\system-proxy-backup.json`、
+  原子的置換、資格情報・通信本文は保存しない）。壊れたファイルは null 扱いで管理を阻害しない。
+- `InMemorySystemProxyStore`: テスト／設計時用のフェイク（unavailable・policy・write 失敗・sticky write を
+  再現）。
+
+**per-user（非昇格）の根拠**: WinINET プロキシは HKCU の per-user 設定であり、変更は対話ユーザーの
+プロセス（`MultiLAN.Desktop`）で行う。LocalSystem サービスからの HKCU 変更を避けるため、WinINET 変更は
+サービスではなくユーザー側 UI プロセスが所有する（管理者権限不要）。
+
+### 7.2 Windows 実装（`MultiLAN.Desktop/SystemProxy/WinInetSystemProxyStore.cs`）
+
+`InternetQueryOption` / `InternetSetOption`（`INTERNET_OPTION_PER_CONNECTION_OPTION`）で per-user の
+WinINET プロキシを読み書きし、`INTERNET_OPTION_SETTINGS_CHANGED` + `REFRESH` で**起動中アプリの新規接続へ
+反映**する（Chrome 起動オプション不要）。組織ポリシー検出は
+`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings` を best-effort で参照。
+`netsh`・route・DNS・アダプター・Firewall の呼び出しは**無い**。
+
+**正直な境界**: この P/Invoke は参照アセンブリでビルドは通る（macOS CI 含む）が、**Windows 実機での
+動作は未検証**。これが VELO-54 の実機受入の残項目。
+
+### 7.3 検証済み（OS 非依存ユニットテスト）
+
+`tests/MultiLAN.Core.Tests/SystemProxyManagerTests.cs`・`JsonFileSystemProxyBackupStoreTests.cs`:
+
+- 同意なし／unavailable／組織ポリシーでは**何も変更しない**。
+- クリーンな direct 環境で、**退避→VELOCIX プロキシ適用**（退避は変更前の値＝元設定）。
+- 既存プロキシ／PAC／auto-detect を**競合として停止**（現在値を保持・返却）。
+- 同一エンドポイント再適用は冪等（二重 write しない）、別エンドポイントは再適用し**元の退避は保持**。
+- 適用時の write 失敗は**ロールバック**（管理状態にしない、元設定のまま）。
+- 復元は**完全一致を検証**してバックアップ消去。書込が反映されない（sticky）／失敗／unavailable では
+  **バックアップ保持・現在値を上書きしない・再試行で成功**。
+- クラッシュ復旧: 永続化バックアップを別インスタンスが拾って復元。
+- バックアップ JSON の全フィールド往復・原子的置換・壊れファイルの非throw。
+
+### 7.4 残作業（この PR 対象外・未検証）
+
+1. GUI カード「ブラウザ高速化を有効化」＋**日本語同意ダイアログ**（対象範囲・変更内容・停止時復元の明示、
+   既定は「いいえ」）と `SystemProxyManager` の結線（`MultiLAN.Desktop`、WPF）。
+2. **タスクトレイ常駐**（状態表示・高速化の有効/停止・元の設定を復元・診断ログ）。
+3. **複数 NIC 選択 UI**（チェックボックスでの 1本/複数/自動、Wi-Fi の明示オプトイン、抜去/切断/電波低下の
+   監視と新規接続候補からの自動除外・復帰）。
+4. アプリ終了・サービス停止・**アンインストール時の確実な復元**（インストーラ連携）。
+5. **Windows 実機受入**: 通常起動 Chrome/Edge がオプションなしでプロキシ経由になること、既存プロキシ/PAC/
+   組織ポリシー競合、再起動・サービス停止・アンインストール後の**完全一致復元**、NIC 別カウンターでの分散確認。

@@ -1,0 +1,243 @@
+namespace MultiLAN.Core.Net.Proxy.SystemProxy;
+
+/// <summary>
+/// The backup / apply / restore / conflict state machine behind VELOCIX's one-click browser
+/// acceleration (VELO-54). It lets normally-launched Chrome / Edge use the loopback proxy by
+/// pointing the per-user WinINET proxy at it — but only after capturing and persisting the
+/// user's original configuration, and only with explicit consent.
+///
+/// Guarantees (the acceptance criteria):
+/// <list type="bullet">
+///   <item><b>Consent required.</b> <see cref="Apply"/> changes nothing unless
+///   <c>userConsent</c> is true.</item>
+///   <item><b>Back up first.</b> The original WinINET configuration (enabled/disabled, server,
+///   bypass, PAC, auto-detect) is captured and persisted <i>before</i> any change, so it can
+///   be restored on stop, exit, uninstall, or after a crash on the next start.</item>
+///   <item><b>Conflict-safe.</b> If a non-VELOCIX proxy, a PAC script, auto-detect, or an
+///   organization policy already owns the proxy, VELOCIX stops and reports the live
+///   configuration instead of overwriting it.</item>
+///   <item><b>Exact restore.</b> <see cref="Restore"/> writes the captured configuration back
+///   and re-reads to confirm a complete match; on mismatch it keeps the backup for a retry and
+///   does not overwrite the live configuration further.</item>
+///   <item><b>Narrow scope.</b> Only the WinINET proxy is touched — never routes, DNS,
+///   adapters or the firewall (enforced by the <see cref="ISystemProxyStore"/> contract).</item>
+/// </list>
+///
+/// It is safe to construct at startup: it adopts any persisted backup (crash recovery) without
+/// changing anything until asked.
+/// </summary>
+public sealed class SystemProxyManager
+{
+    private readonly ISystemProxyStore _store;
+    private readonly ISystemProxyBackupStore _backupStore;
+    private readonly TimeProvider _time;
+    private readonly object _sync = new();
+
+    /// <summary>
+    /// A conservative bypass list so the proxy process, loopback and local names are never
+    /// routed through the proxy itself (avoids a proxy loop); LAN / VPN / Tailscale exclusion is
+    /// handled by the loopback proxy's own destination policy (it connects those directly).
+    /// </summary>
+    public const string DefaultBypass = "localhost;127.0.0.1;<local>";
+
+    public SystemProxyManager(
+        ISystemProxyStore store,
+        ISystemProxyBackupStore backupStore,
+        TimeProvider? timeProvider = null)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _backupStore = backupStore ?? throw new ArgumentNullException(nameof(backupStore));
+        _time = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>Reads the current state without changing anything (for the GUI / tray / diagnostics).</summary>
+    public SystemProxyStatus GetStatus()
+    {
+        lock (_sync)
+        {
+            SystemProxyBackup? backup = _backupStore.Load();
+            if (!_store.IsAvailable)
+                return new SystemProxyStatus(false, backup is not null, backup?.AppliedProxyServer ?? string.Empty,
+                    Drifted: false, Current: null, backup?.CapturedAt);
+
+            WinInetProxySettings current = _store.Read();
+            bool managed = backup is not null;
+            bool drifted = managed &&
+                !(current.ProxyEnabled && string.Equals(current.ProxyServer, backup!.AppliedProxyServer, StringComparison.OrdinalIgnoreCase));
+            return new SystemProxyStatus(true, managed, backup?.AppliedProxyServer ?? string.Empty, drifted, current, backup?.CapturedAt);
+        }
+    }
+
+    /// <summary>
+    /// Points the per-user WinINET proxy at <paramref name="proxyServer"/> (e.g.
+    /// <c>"127.0.0.1:18080"</c>), after capturing the original configuration. Idempotent and
+    /// never throws — the outcome (applied / already applied / consent / conflict / unavailable
+    /// / failed) is returned.
+    /// </summary>
+    public SystemProxyApplyResult Apply(string proxyServer, bool userConsent)
+    {
+        if (string.IsNullOrWhiteSpace(proxyServer))
+            throw new ArgumentException("A proxy server endpoint is required.", nameof(proxyServer));
+        proxyServer = proxyServer.Trim();
+
+        lock (_sync)
+        {
+            if (!userConsent)
+            {
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.ConsentRequired,
+                    SystemProxyConflictKind.None, null, null,
+                    "ブラウザ高速化の有効化には利用者の明示的な同意が必要です。設定は変更していません。");
+            }
+
+            if (!_store.IsAvailable)
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Unavailable,
+                    SystemProxyConflictKind.None, null, null,
+                    "この環境ではWindowsのプロキシ設定（WinINET）を変更できません。設定は変更していません。");
+
+            if (_store.IsManagedByPolicy)
+            {
+                WinInetProxySettings currentPolicy = SafeRead();
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Conflict,
+                    SystemProxyConflictKind.OrganizationPolicy, currentPolicy, null,
+                    "プロキシ設定が組織のポリシーで管理されています。上書きせず停止しました。現在の設定: " + currentPolicy.Describe());
+            }
+
+            SystemProxyBackup? backup = _backupStore.Load();
+            WinInetProxySettings current = _store.Read();
+            WinInetProxySettings desired = WinInetProxySettings.VelocixProxy(proxyServer, DefaultBypass);
+
+            if (backup is not null)
+            {
+                // Already managing. Re-assert our proxy (handles drift and endpoint changes)
+                // without re-capturing a foreign value as the "original".
+                if (current == desired)
+                    return new SystemProxyApplyResult(SystemProxyApplyOutcome.AlreadyApplied,
+                        SystemProxyConflictKind.None, current, current,
+                        "ブラウザ高速化は既に有効です（" + proxyServer + "）。");
+
+                try
+                {
+                    _store.Write(desired);
+                }
+                catch (SystemProxyStoreException ex)
+                {
+                    return Fail(ex);
+                }
+
+                if (!string.Equals(backup.AppliedProxyServer, proxyServer, StringComparison.OrdinalIgnoreCase))
+                    _backupStore.Save(backup with { AppliedProxyServer = proxyServer });
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Applied,
+                    SystemProxyConflictKind.None, current, desired,
+                    "ブラウザ高速化を有効化しました（" + proxyServer + "）。通常起動のChrome/Edgeは新規接続から経由します。反映されない場合はブラウザを再起動してください。");
+            }
+
+            // Not managing yet: refuse if someone else already owns the proxy.
+            SystemProxyConflictKind conflict = DetectConflict(current);
+            if (conflict != SystemProxyConflictKind.None)
+            {
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Conflict,
+                    conflict, current, null,
+                    ConflictMessage(conflict) + " 現在の設定: " + current.Describe() + "。上書きせず停止しました。");
+            }
+
+            // Persist the backup BEFORE changing anything, so a crash right after the write is
+            // still recoverable on next start.
+            var newBackup = new SystemProxyBackup
+            {
+                Original = current,
+                AppliedProxyServer = proxyServer,
+                CapturedAt = _time.GetUtcNow(),
+            };
+            _backupStore.Save(newBackup);
+
+            try
+            {
+                _store.Write(desired);
+            }
+            catch (SystemProxyStoreException ex)
+            {
+                // Roll back the backup marker: nothing was applied, so we are not managing.
+                _backupStore.Clear();
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Failed,
+                    SystemProxyConflictKind.None, current, null,
+                    "プロキシ設定の変更に失敗しました。元の設定のままです（" + ex.Message + "）。");
+            }
+
+            return new SystemProxyApplyResult(SystemProxyApplyOutcome.Applied,
+                SystemProxyConflictKind.None, current, desired,
+                "ブラウザ高速化を有効化しました（" + proxyServer + "）。通常起動のChrome/Edgeは新規接続から経由します。反映されない場合はブラウザを再起動してください。");
+        }
+    }
+
+    /// <summary>
+    /// Restores the user's original WinINET configuration and clears the backup once a re-read
+    /// confirms an exact match. Idempotent and never throws. On a verify/write failure the
+    /// backup is kept (for a retry) and the live configuration is not overwritten further.
+    /// </summary>
+    public SystemProxyRestoreResult Restore()
+    {
+        lock (_sync)
+        {
+            SystemProxyBackup? backup = _backupStore.Load();
+            if (backup is null)
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.NothingToRestore, null, null,
+                    "復元する設定はありません（VELOCIXはプロキシ設定を管理していません）。");
+
+            if (!_store.IsAvailable)
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Unavailable, null, null,
+                    "この環境ではWindowsのプロキシ設定を変更できません。退避した設定は保持しています。");
+
+            WinInetProxySettings original = backup.Original;
+            try
+            {
+                _store.Write(original);
+            }
+            catch (SystemProxyStoreException ex)
+            {
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Failed, null, SafeRead(),
+                    "プロキシ設定の復元に失敗しました。退避した設定は保持しています。再試行してください（" + ex.Message + "）。");
+            }
+
+            WinInetProxySettings after = _store.Read();
+            if (after != original)
+            {
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.VerifyFailed, original, after,
+                    "プロキシ設定の復元結果が元の設定と一致しませんでした。現在の設定は上書きせず、退避した設定を保持しています。再試行してください。");
+            }
+
+            _backupStore.Clear();
+            return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Restored, original, after,
+                "元のプロキシ設定に復元しました（" + original.Describe() + "）。");
+        }
+    }
+
+    private SystemProxyApplyResult Fail(SystemProxyStoreException ex)
+    {
+        return new SystemProxyApplyResult(SystemProxyApplyOutcome.Failed,
+            SystemProxyConflictKind.None, SafeRead(), null,
+            "プロキシ設定の変更に失敗しました（" + ex.Message + "）。");
+    }
+
+    private WinInetProxySettings SafeRead()
+    {
+        try { return _store.Read(); }
+        catch (SystemProxyStoreException) { return WinInetProxySettings.Direct; }
+    }
+
+    private static SystemProxyConflictKind DetectConflict(WinInetProxySettings current)
+    {
+        if (current.ProxyEnabled && current.ProxyServer.Length > 0) return SystemProxyConflictKind.ExistingProxy;
+        if (current.AutoConfigUrl.Length > 0) return SystemProxyConflictKind.AutoConfigScript;
+        if (current.AutoDetect) return SystemProxyConflictKind.AutoDetect;
+        return SystemProxyConflictKind.None;
+    }
+
+    private static string ConflictMessage(SystemProxyConflictKind kind) => kind switch
+    {
+        SystemProxyConflictKind.ExistingProxy => "既に別のプロキシが設定されています。",
+        SystemProxyConflictKind.AutoConfigScript => "自動構成スクリプト（PAC）が設定されています。",
+        SystemProxyConflictKind.AutoDetect => "プロキシの自動検出が有効です。",
+        SystemProxyConflictKind.OrganizationPolicy => "プロキシ設定が組織のポリシーで管理されています。",
+        _ => "プロキシ設定に競合があります。",
+    };
+}
