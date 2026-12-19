@@ -115,6 +115,12 @@ probe. This change wires the *path*; live registration remains the G3 hardware g
   `FwpmGetAppIdFromFileName0`, referenced in the filter, and freed after the add (the app-ID blob lifetime
   acceptance criterion). All of it is isolated in `MultiLAN.Wfp.Windows`, guarded by
   `[SupportedOSPlatform("windows")]`, and builds on non-Windows CI against reference assemblies.
+- `WfpNativeConstantsTests` — a **source-constant SDK cross-check**. It pins the FWPM layer GUIDs
+  (`FWPM_LAYER_ALE_CONNECT_REDIRECT_V4`/`V6`), the `FWPM_CONDITION_ALE_APP_ID` GUID, the action/data-type
+  constants (`FWP_ACTION_CALLOUT_TERMINATING` etc.), and the 64-bit marshalled struct sizes to their
+  documented Windows SDK values, so a mistyped constant or a reordered struct field is caught in CI — the
+  fake-based orchestration tests cannot catch a wrong P/Invoke constant. This is a source cross-check, not
+  proof of live behaviour (below).
 - `WindowsWfpRedirectEngine` — now arms a valid, installable plan inside a **single WFP transaction**:
   provider → sublayer → active-family callout → one filter per target process → commit. Any failure
   aborts the transaction and closes the session so **no partial provider/sublayer/callout/filter set ever
@@ -128,12 +134,18 @@ The existing `WfpRedirectPolicy`, flow-id correlation, loopback/VPN/Tailscale/LA
 exclusions, default IPv6 bypass, and unknown-response rejection contracts are **unchanged** — the callout
 still enforces the fine-grained exclusions at classify time; VELO-44 only adds the arm/teardown wiring.
 
-**Not verified by VELO-44.** The live FWPM behaviour that the native layer drives — real provider/sublayer/
-callout/filter registration, transaction rollback, dynamic-session teardown, the `FWPM_LAYER_*` /
-`FWPM_CONDITION_ALE_APP_ID` GUID values and 64-bit struct layouts, ALE redirect state, and real-traffic
-behaviour — is exercised only on real Windows 11 hardware with a signed callout registered, which is the
-administrator-approved G3 gate below and is **not performed or verified by this change**. The off-Windows
-unit tests cover only the managed orchestration via the recording fake; they perform no P/Invoke.
+**Verified at source vs. gated to hardware.** Two distinct levels, kept separate:
+
+- *Source-constant SDK cross-check (done here).* The `FWPM_LAYER_*` / `FWPM_CONDITION_ALE_APP_ID` GUID
+  values, the action/data-type constants, and the 64-bit struct sizes are pinned to the Windows SDK by
+  `WfpNativeConstantsTests` and the managed arm/teardown orchestration is covered by the recording-fake
+  tests. These run off-Windows and perform no P/Invoke.
+- *Live Windows G3 verification (NOT done here).* The live FWPM behaviour the native layer drives — real
+  provider/sublayer/callout/filter registration, transaction rollback, dynamic-session teardown, the
+  runtime marshalling against the real layers, ALE redirect state, and real-traffic behaviour — is
+  exercised only on real Windows 11 hardware with a signed callout registered (the administrator-approved
+  G3 gate below) and is **not performed or verified by this change**. A pinned source constant is not a
+  live-tested one: matching the SDK value does not prove the arm succeeds on hardware.
 
 ## Security and deployment boundary
 
@@ -165,11 +177,12 @@ recording fake off-Windows; it installs no signed callout and performs no live W
    ALE connect-redirect callout/filters inside a single WFP transaction on a dynamic session (objects
    auto-remove on service exit), aborting on any failure so no partial filter set remains, and converting
    each `FWPM_CONDITION_ALE_APP_ID` from the image path with `FwpmGetAppIdFromFileName0` (blob lifetime
-   managed). What remains gated to real Windows 11 hardware with a signed callout (gate **G3**): proving
-   the live registration, transaction rollback, and dynamic-session teardown actually behave as coded, and
-   confirming the `FWPM_LAYER_*` GUID values and 64-bit struct layouts against the installed Windows SDK
-   headers. Until then the arm path is latent — the production environment reports no registered callout,
-   so it is never reached on a real host.
+   managed). The source constants — `FWPM_LAYER_*`/`FWPM_CONDITION_ALE_APP_ID` GUIDs, action/data-type
+   constants, and 64-bit struct sizes — are pinned to the Windows SDK by `WfpNativeConstantsTests`. What
+   remains gated to real Windows 11 hardware with a signed callout (gate **G3**): proving the live
+   registration, transaction rollback, and dynamic-session teardown actually behave as coded at runtime.
+   Until then the arm path is latent — the production environment reports no registered callout, so it is
+   never reached on a real host.
 2. Correlate the proxy's accepted connection back to `WfpFlowKey` from real redirect state, and dial the
    resolved original destination through the existing `DestinationPolicy`/engine path.
 3. Prove signed callout **installation and registration** (`IWfpEnvironment.IsCalloutRegistered` becomes

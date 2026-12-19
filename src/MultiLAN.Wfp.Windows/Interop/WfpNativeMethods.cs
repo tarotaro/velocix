@@ -45,12 +45,21 @@ internal static class WfpNativeMethods
     internal const uint FwpActionFlagCallout = 0x00004000;
     internal const uint FwpActionCalloutTerminating = 0x00000003 | FwpActionFlagCallout | FwpActionFlagTerminating;
 
-    // Well-known WFP GUIDs (fwpmu.h). MUST be confirmed against the installed Windows SDK headers in the
-    // G3 hardware gate before trusting a live arm — they are latent until then.
+    // Well-known WFP GUIDs, transcribed from the Windows SDK DEFINE_GUIDs in fwpmu.h. The exact values are
+    // pinned by WfpNativeConstantsTests so an accidental edit is caught; live registration against the
+    // matching layers is still the G3 hardware gate. The DEFINE_GUID byte groups map to the string form as
+    // {Data1}-{Data2}-{Data3}-{Data4[0..1]}-{Data4[2..7]}.
+    //
+    //   DEFINE_GUID(FWPM_LAYER_ALE_CONNECT_REDIRECT_V4,
+    //       0xc6e63c8c, 0xb784, 0x4562, 0xaa, 0x7d, 0x0a, 0x67, 0xcf, 0xca, 0xf9, 0xa3);
     internal static readonly Guid FwpmLayerAleConnectRedirectV4 =
-        new("c6e63c8c-b784-4562-903c-5f85c1d4ce95");
+        new("c6e63c8c-b784-4562-aa7d-0a67cfcaf9a3");
+    //   DEFINE_GUID(FWPM_LAYER_ALE_CONNECT_REDIRECT_V6,
+    //       0x587e54a7, 0x8046, 0x42ba, 0xa0, 0xaa, 0xb7, 0x16, 0x25, 0x0f, 0xc7, 0xfd);
     internal static readonly Guid FwpmLayerAleConnectRedirectV6 =
-        new("587e54b7-9a4e-4f72-a3b7-6d0f4e6d5d9b");
+        new("587e54a7-8046-42ba-a0aa-b716250fc7fd");
+    //   DEFINE_GUID(FWPM_CONDITION_ALE_APP_ID,
+    //       0xd78e1e87, 0x8644, 0x4ea5, 0x94, 0x37, 0xd8, 0x09, 0xec, 0xef, 0xc9, 0x71);
     internal static readonly Guid FwpmConditionAleAppId =
         new("d78e1e87-8644-4ea5-9437-d809ecefc971");
 
