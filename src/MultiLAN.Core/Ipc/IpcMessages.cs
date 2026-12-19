@@ -268,6 +268,12 @@ public sealed class IpcProxyStatusResult
     public long Rejected { get; init; }
     public long Failed { get; init; }
 
+    /// <summary>Bytes sent on proxy connections that used the normal unbound route.</summary>
+    public long DirectBytesUp { get; init; }
+
+    /// <summary>Bytes received on proxy connections that used the normal unbound route.</summary>
+    public long DirectBytesDown { get; init; }
+
     /// <summary>Per-NIC counters of the accelerated (NIC-pinned) path.</summary>
     public IReadOnlyList<IpcProxyNicInfo> PerNic { get; init; } = Array.Empty<IpcProxyNicInfo>();
 }

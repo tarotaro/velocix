@@ -125,12 +125,18 @@ public class DashboardViewModel : ObservableObject, IDisposable
     public int ConnectionCount => _snapshot.Statistics?.Established ?? 0;
 
     public string TotalSentText => _snapshot.Statistics is { } s
-        ? DisplayFormat.Bytes(s.TotalBytesSent)
+        ? DisplayFormat.Bytes(s.TotalBytesSent + ProxyDirectBytesSent)
         : _loc.Get("Stats.Unavailable");
 
     public string TotalReceivedText => _snapshot.Statistics is { } s
-        ? DisplayFormat.Bytes(s.TotalBytesReceived)
+        ? DisplayFormat.Bytes(s.TotalBytesReceived + ProxyDirectBytesReceived)
         : _loc.Get("Stats.Unavailable");
+
+    // EngineStatistics already includes accelerated proxy traffic. Direct proxy traffic is
+    // intentionally kept outside the engine, so add only the direct counters here to avoid
+    // double-counting NIC-pinned bytes while still showing LAN/VPN/Tailscale proxy activity.
+    private long ProxyDirectBytesSent => _snapshot.Proxy?.DirectBytesUp ?? 0;
+    private long ProxyDirectBytesReceived => _snapshot.Proxy?.DirectBytesDown ?? 0;
 
     public bool HasNics => Nics.Count > 0;
 
