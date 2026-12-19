@@ -49,18 +49,25 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// Asks the user to confirm enabling the proxy: (title, message) → true when the user
     /// agreed. Null = no way to ask, so enabling is refused (consent is never assumed).
     /// </param>
+    /// <param name="browserAcceleration">
+    /// The VELO-56 system-proxy onboarding (Windows proxy integration). Null where it is not
+    /// supported (non-Windows, or no store wired) — the view hides the section rather than
+    /// showing a control that cannot work.
+    /// </param>
     public DashboardViewModel(
         INicInventory inventory,
         IServiceConnection service,
         ILocalizer localizer,
         Action<Action>? dispatch = null,
         IProxyControlConnection? proxyControl = null,
-        Func<string, string, bool>? confirm = null)
+        Func<string, string, bool>? confirm = null,
+        BrowserAccelerationViewModel? browserAcceleration = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _dispatch = dispatch ?? (action => action());
+        BrowserAcceleration = browserAcceleration;
 
         Nics = new ObservableCollection<NicRowViewModel>();
         RefreshCommand = new RelayCommand(Refresh);
@@ -77,6 +84,12 @@ public class DashboardViewModel : ObservableObject, IDisposable
     }
 
     public ILocalizer Localizer => _loc;
+
+    /// <summary>The VELO-56 browser-acceleration onboarding, or null when unsupported/not wired.</summary>
+    public BrowserAccelerationViewModel? BrowserAcceleration { get; }
+
+    /// <summary>True when the browser-acceleration section should be shown.</summary>
+    public bool HasBrowserAcceleration => BrowserAcceleration is not null;
 
     public ObservableCollection<NicRowViewModel> Nics { get; }
 
@@ -331,6 +344,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
     {
         _service.SnapshotChanged -= OnServiceSnapshotChanged;
         _loc.PropertyChanged -= _locHandler;
+        BrowserAcceleration?.Dispose();
         foreach (NicRowViewModel row in Nics)
             row.Dispose();
     }

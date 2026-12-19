@@ -1,7 +1,11 @@
 using System.Windows;
 using System.Windows.Threading;
+using MultiLAN.Core.Net.Proxy.Server;
+using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Desktop.Localization;
+using MultiLAN.Desktop.SystemProxy;
 using MultiLAN.Desktop.Theming;
+using MultiLAN.Desktop.Tray;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
@@ -22,6 +26,8 @@ namespace MultiLAN.Desktop;
 public partial class App : Application
 {
     private IpcServiceConnection? _serviceConnection;
+    private ISystemProxyControl? _systemProxyControl;
+    private VelocixTrayIcon? _trayIcon;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -34,18 +40,42 @@ public partial class App : Application
         _serviceConnection = service;
         Dispatcher dispatcher = Dispatcher;
 
-        var viewModel = new DashboardViewModel(
+        Func<string, string, bool> confirm = (title, message) => MessageBox.Show(
+            message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+        // VELO-56: browser acceleration over the real per-user WinINET store and a durable
+        // on-disk backup (crash-recoverable). The DashboardViewModel points the Windows proxy at
+        // the loopback proxy endpoint it is configured for.
+        var systemProxyManager = new SystemProxyManager(
+            new WinInetSystemProxyStore(),
+            new JsonFileSystemProxyBackupStore(JsonFileSystemProxyBackupStore.DefaultPath()));
+        var systemProxyControl = new SystemProxyManagerControl(systemProxyManager);
+        _systemProxyControl = systemProxyControl;
+
+        DashboardViewModel viewModel = null!;
+        var browserAcceleration = new BrowserAccelerationViewModel(
+            systemProxyControl,
+            LocalizationProvider.Current,
+            proxyEndpointProvider: () => $"127.0.0.1:{(viewModel?.ProxyPort ?? LocalProxyOptions.DefaultPort)}",
+            confirm: confirm,
+            dispatch: action => dispatcher.Invoke(action));
+
+        viewModel = new DashboardViewModel(
             inventory,
             service,
             LocalizationProvider.Current,
             action => dispatcher.Invoke(action),
             proxyControl: service,
             // VELO-31: enabling the service-hosted proxy always requires explicit consent.
-            confirm: (title, message) => MessageBox.Show(
-                message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+            confirm: confirm,
+            browserAcceleration: browserAcceleration);
 
         var window = new MainWindow { DataContext = viewModel };
         window.Show();
+
+        // VELO-56 tray residency: keep running in the notification area so acceleration stays
+        // active while the window is closed; "Exit" from the tray is the only real shutdown path.
+        _trayIcon = new VelocixTrayIcon(window, systemProxyControl, LocalizationProvider.Current);
 
         // Connect + keep refreshing in the background. IpcServiceConnection maps every
         // service-side failure onto an explicit snapshot (Unavailable/Error), so this
@@ -67,6 +97,23 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // VELO-56 restore hook: if browser acceleration is still managing the Windows proxy when
+        // the app exits, restore the user's original configuration so a stopped VELOCIX never
+        // leaves the browser pointed at a loopback proxy that is no longer listening. This is a
+        // synchronous, best-effort WinINET call (never throws; outcome is reported, not raised)
+        // and must complete before exit, so it runs inline rather than on a background thread.
+        try
+        {
+            if (_systemProxyControl is { } control && control.GetStatus().ManagedByVelocix)
+                control.Disable();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MultiLAN] system-proxy restore on exit failed: {ex.Message}");
+        }
+
+        _trayIcon?.Dispose();
+
         // Best effort, NON-blocking: the polling thread may be parked in a
         // synchronous Dispatcher.Invoke that can no longer complete while the
         // UI thread is shutting down, so waiting for it here would deadlock

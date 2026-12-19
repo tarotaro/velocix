@@ -50,17 +50,34 @@ public sealed class SystemProxyManager
         _time = timeProvider ?? TimeProvider.System;
     }
 
-    /// <summary>Reads the current state without changing anything (for the GUI / tray / diagnostics).</summary>
+    /// <summary>
+    /// Reads the current state without changing anything (for the GUI / tray / diagnostics).
+    /// Never throws: a backup-store or WinINET read failure degrades to a best-effort status
+    /// (unknown current configuration) rather than propagating — the GUI/tray poll this on a
+    /// timer and must not crash on a transient I/O or P/Invoke error.
+    /// </summary>
     public SystemProxyStatus GetStatus()
     {
         lock (_sync)
         {
-            SystemProxyBackup? backup = _backupStore.Load();
+            SystemProxyBackup? backup = TryLoadBackup();
             if (!_store.IsAvailable)
                 return new SystemProxyStatus(false, backup is not null, backup?.AppliedProxyServer ?? string.Empty,
                     Drifted: false, Current: null, backup?.CapturedAt);
 
-            WinInetProxySettings current = _store.Read();
+            WinInetProxySettings? current;
+            try
+            {
+                current = _store.Read();
+            }
+            catch (SystemProxyStoreException)
+            {
+                // Live read failed but changes are nominally available; report what we know
+                // (managed state from the backup) without a current snapshot or a drift claim.
+                return new SystemProxyStatus(true, backup is not null, backup?.AppliedProxyServer ?? string.Empty,
+                    Drifted: false, Current: null, backup?.CapturedAt);
+            }
+
             bool managed = backup is not null;
             bool drifted = managed &&
                 !(current.ProxyEnabled && string.Equals(current.ProxyServer, backup!.AppliedProxyServer, StringComparison.OrdinalIgnoreCase));
@@ -70,9 +87,12 @@ public sealed class SystemProxyManager
 
     /// <summary>
     /// Points the per-user WinINET proxy at <paramref name="proxyServer"/> (e.g.
-    /// <c>"127.0.0.1:18080"</c>), after capturing the original configuration. Idempotent and
-    /// never throws — the outcome (applied / already applied / consent / conflict / unavailable
-    /// / failed) is returned.
+    /// <c>"127.0.0.1:18080"</c>), after capturing the original configuration. Idempotent. The
+    /// outcome (applied / already applied / consent / conflict / unavailable / failed /
+    /// verify-failed) is returned rather than thrown — including backup-store I/O failures, which
+    /// map to <see cref="SystemProxyApplyOutcome.Failed"/>. The only exception it raises is an
+    /// <see cref="ArgumentException"/> for an empty <paramref name="proxyServer"/> (a programming
+    /// error, not a runtime condition).
     /// </summary>
     public SystemProxyApplyResult Apply(string proxyServer, bool userConsent)
     {
@@ -102,7 +122,11 @@ public sealed class SystemProxyManager
                     "プロキシ設定が組織のポリシーで管理されています。上書きせず停止しました。現在の設定: " + currentPolicy.Describe());
             }
 
-            SystemProxyBackup? backup = _backupStore.Load();
+            if (!TryLoadBackup(out SystemProxyBackup? backup))
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Failed,
+                    SystemProxyConflictKind.None, null, null,
+                    "退避済みのプロキシ設定を読み取れませんでした。安全のため設定は変更していません。再試行してください。");
+
             WinInetProxySettings current = _store.Read();
             WinInetProxySettings desired = WinInetProxySettings.VelocixProxy(proxyServer, DefaultBypass);
 
@@ -124,8 +148,15 @@ public sealed class SystemProxyManager
                     return Fail(ex);
                 }
 
+                // Honest verification: confirm our proxy actually took effect before reporting
+                // success (symmetric with Restore). The backup is kept so the user can restore.
+                if (!VerifyApplied(desired, out WinInetProxySettings after))
+                    return new SystemProxyApplyResult(SystemProxyApplyOutcome.VerifyFailed,
+                        SystemProxyConflictKind.None, after, desired,
+                        "ブラウザ高速化の適用を確認できませんでした（設定が反映されていません）。現在の設定: " + after.Describe() + "。停止して元に戻すことができます。");
+
                 if (!string.Equals(backup.AppliedProxyServer, proxyServer, StringComparison.OrdinalIgnoreCase))
-                    _backupStore.Save(backup with { AppliedProxyServer = proxyServer });
+                    TrySaveBackup(backup with { AppliedProxyServer = proxyServer });
                 return new SystemProxyApplyResult(SystemProxyApplyOutcome.Applied,
                     SystemProxyConflictKind.None, current, desired,
                     "ブラウザ高速化を有効化しました（" + proxyServer + "）。通常起動のChrome/Edgeは新規接続から経由します。反映されない場合はブラウザを再起動してください。");
@@ -141,14 +172,18 @@ public sealed class SystemProxyManager
             }
 
             // Persist the backup BEFORE changing anything, so a crash right after the write is
-            // still recoverable on next start.
+            // still recoverable on next start. If the backup cannot be persisted we must not
+            // change the proxy — a change with no recoverable backup is exactly what we forbid.
             var newBackup = new SystemProxyBackup
             {
                 Original = current,
                 AppliedProxyServer = proxyServer,
                 CapturedAt = _time.GetUtcNow(),
             };
-            _backupStore.Save(newBackup);
+            if (!TrySaveBackup(newBackup))
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.Failed,
+                    SystemProxyConflictKind.None, current, null,
+                    "元の設定を退避できなかったため、プロキシ設定は変更していません。再試行してください。");
 
             try
             {
@@ -157,16 +192,36 @@ public sealed class SystemProxyManager
             catch (SystemProxyStoreException ex)
             {
                 // Roll back the backup marker: nothing was applied, so we are not managing.
-                _backupStore.Clear();
+                TryClearBackup();
                 return new SystemProxyApplyResult(SystemProxyApplyOutcome.Failed,
                     SystemProxyConflictKind.None, current, null,
                     "プロキシ設定の変更に失敗しました。元の設定のままです（" + ex.Message + "）。");
             }
 
+            // The write reported success but may not have taken (policy / silent OS refusal).
+            // Keep the backup (the write may have partially landed) so Restore can recover, and
+            // report honestly instead of claiming the proxy is active.
+            if (!VerifyApplied(desired, out WinInetProxySettings reread))
+                return new SystemProxyApplyResult(SystemProxyApplyOutcome.VerifyFailed,
+                    SystemProxyConflictKind.None, reread, desired,
+                    "ブラウザ高速化の適用を確認できませんでした（設定が反映されていません）。現在の設定: " + reread.Describe() + "。停止して元に戻すことができます。");
+
             return new SystemProxyApplyResult(SystemProxyApplyOutcome.Applied,
                 SystemProxyConflictKind.None, current, desired,
                 "ブラウザ高速化を有効化しました（" + proxyServer + "）。通常起動のChrome/Edgeは新規接続から経由します。反映されない場合はブラウザを再起動してください。");
         }
+    }
+
+    /// <summary>
+    /// Confirms, by re-reading, that the VELOCIX proxy actually took effect. Unlike Restore's
+    /// exact-equality check this only requires the manual proxy + endpoint to match: WinINET may
+    /// normalise other bits (e.g. the DIRECT flag) on write, so demanding full equality here
+    /// would risk a false failure on a perfectly applied proxy.
+    /// </summary>
+    private bool VerifyApplied(WinInetProxySettings desired, out WinInetProxySettings after)
+    {
+        after = SafeRead();
+        return after.ProxyEnabled && string.Equals(after.ProxyServer, desired.ProxyServer, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -178,7 +233,9 @@ public sealed class SystemProxyManager
     {
         lock (_sync)
         {
-            SystemProxyBackup? backup = _backupStore.Load();
+            if (!TryLoadBackup(out SystemProxyBackup? backup))
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Failed, null, null,
+                    "退避済みのプロキシ設定を読み取れませんでした。退避した設定は保持しています。再試行してください。");
             if (backup is null)
                 return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.NothingToRestore, null, null,
                     "復元する設定はありません（VELOCIXはプロキシ設定を管理していません）。");
@@ -205,7 +262,13 @@ public sealed class SystemProxyManager
                     "プロキシ設定の復元結果が元の設定と一致しませんでした。現在の設定は上書きせず、退避した設定を保持しています。再試行してください。");
             }
 
-            _backupStore.Clear();
+            // Verified restore succeeded; drop the backup. If clearing the marker fails the
+            // live config is already correct, so the only effect is a stale "managed" marker —
+            // report it as a retryable failure rather than claiming a clean restore.
+            if (!TryClearBackup())
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Failed, original, after,
+                    "元の設定への復元は完了しましたが、管理状態の記録を消去できませんでした。再試行してください。");
+
             return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Restored, original, after,
                 "元のプロキシ設定に復元しました（" + original.Describe() + "）。");
         }
@@ -222,6 +285,34 @@ public sealed class SystemProxyManager
     {
         try { return _store.Read(); }
         catch (SystemProxyStoreException) { return WinInetProxySettings.Direct; }
+    }
+
+    // Backup-store I/O is persistence that can fail (file locked by AV/backup software, disk
+    // full, profile made read-only). The manager's "never throws" contract requires these to be
+    // treated as recoverable conditions, not propagated exceptions. The caught set matches the
+    // backup store's own documented failure modes.
+    private SystemProxyBackup? TryLoadBackup()
+    {
+        try { return _backupStore.Load(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private bool TryLoadBackup(out SystemProxyBackup? backup)
+    {
+        try { backup = _backupStore.Load(); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { backup = null; return false; }
+    }
+
+    private bool TrySaveBackup(SystemProxyBackup backup)
+    {
+        try { _backupStore.Save(backup); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private bool TryClearBackup()
+    {
+        try { _backupStore.Clear(); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static SystemProxyConflictKind DetectConflict(WinInetProxySettings current)

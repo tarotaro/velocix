@@ -43,8 +43,11 @@ public sealed class JsonFileSystemProxyBackupStore : ISystemProxyBackupStore
                 SystemProxyBackup? backup = JsonSerializer.Deserialize<SystemProxyBackup>(json, Json);
                 // A present-but-unparseable or empty backup is treated as "no backup" rather
                 // than throwing: the caller should not be blocked from managing the proxy by a
-                // corrupt file, and nothing is overwritten on a null load.
-                return backup is { Original: not null } ? backup : null;
+                // corrupt file, and nothing is overwritten on a null load. An unexpected schema
+                // version is also treated as corrupt — we must never restore a record we cannot
+                // interpret under the current format.
+                if (backup is not { Original: not null }) return null;
+                return backup.Schema == 1 ? backup : null;
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {

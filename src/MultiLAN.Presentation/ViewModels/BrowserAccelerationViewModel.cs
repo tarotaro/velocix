@@ -1,0 +1,295 @@
+using System.ComponentModel;
+using System.Globalization;
+using MultiLAN.Core.Net.Proxy.SystemProxy;
+using MultiLAN.Presentation.Localization;
+using MultiLAN.Presentation.Mvvm;
+using MultiLAN.Presentation.Services;
+
+namespace MultiLAN.Presentation.ViewModels;
+
+/// <summary>
+/// The "browser acceleration" onboarding (VELO-56): the user-facing front end to VELO-54's
+/// system-proxy state machine. It lets a user, with one explicit consent, point normally-launched
+/// Chrome / Edge at the VELOCIX loopback proxy and stop/restore their original configuration at
+/// any time.
+///
+/// It owns no proxy logic — consent gating, backup-before-change, conflict safety, exact restore
+/// and drift detection all live in Core's <see cref="SystemProxyManager"/> behind
+/// <see cref="ISystemProxyControl"/>. This view model only turns the returned outcomes into
+/// localized, honest UI state: it never claims the feature changed a Windows setting it could not,
+/// surfaces drift and restore-retry explicitly, and always shows the out-of-scope boundary
+/// (QUIC/HTTP3, UDP, non-proxy apps, TLS) so the user is not misled about what acceleration covers.
+/// </summary>
+public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
+{
+    private readonly ISystemProxyControl _control;
+    private readonly ILocalizer _loc;
+    private readonly Func<string> _proxyEndpointProvider;
+    private readonly Func<string, string, bool>? _confirm;
+    private readonly Action<Action> _dispatch;
+    private readonly PropertyChangedEventHandler _locHandler;
+
+    private SystemProxyStatus _status;
+    private bool _isBusy;
+    private string _message = string.Empty;
+    private bool _needsRestoreRetry;
+
+    /// <param name="proxyEndpointProvider">
+    /// Yields the loopback endpoint the WinINET proxy should point at (e.g. <c>"127.0.0.1:18080"</c>).
+    /// </param>
+    /// <param name="confirm">
+    /// Asks the user to consent to enabling acceleration: (title, message) → true when agreed.
+    /// Null = no way to ask, so enabling is refused (consent is never assumed).
+    /// </param>
+    /// <param name="dispatch">Marshals status refreshes onto the UI thread; defaults to inline (for tests).</param>
+    public BrowserAccelerationViewModel(
+        ISystemProxyControl control,
+        ILocalizer localizer,
+        Func<string> proxyEndpointProvider,
+        Func<string, string, bool>? confirm = null,
+        Action<Action>? dispatch = null)
+    {
+        _control = control ?? throw new ArgumentNullException(nameof(control));
+        _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
+        _proxyEndpointProvider = proxyEndpointProvider ?? throw new ArgumentNullException(nameof(proxyEndpointProvider));
+        _confirm = confirm;
+        _dispatch = dispatch ?? (action => action());
+
+        EnableCommand = new RelayCommand(() => _ = EnableAsync(), () => CanEnable);
+        DisableCommand = new RelayCommand(() => _ = DisableAsync(), () => CanDisable);
+        RefreshStatusCommand = new RelayCommand(RefreshStatus);
+
+        _status = SafeGetStatus();
+        _locHandler = (_, _) => RaiseLocalizedTextChanged();
+        _loc.PropertyChanged += _locHandler;
+    }
+
+    public ILocalizer Localizer => _loc;
+
+    public RelayCommand EnableCommand { get; }
+    public RelayCommand DisableCommand { get; }
+    public RelayCommand RefreshStatusCommand { get; }
+
+    // ---- state ------------------------------------------------------------------------------
+
+    /// <summary>Feature available (Windows, user context); false elsewhere.</summary>
+    public bool IsSupported => _status.Available;
+
+    /// <summary>VELOCIX currently owns the WinINET proxy (a backup exists).</summary>
+    public bool IsManaged => _status.ManagedByVelocix;
+
+    /// <summary>Managing, but something else changed the live proxy away from what VELOCIX applied.</summary>
+    public bool IsDrifted => _status.Drifted;
+
+    /// <summary>The restore write did not verifiably take; the user should retry Stop.</summary>
+    public bool NeedsRestoreRetry
+    {
+        get => _needsRestoreRetry;
+        private set => SetProperty(ref _needsRestoreRetry, value);
+    }
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+                RaiseCommandsChanged();
+        }
+    }
+
+    /// <summary>Can enable: supported, not busy, and not already managing.</summary>
+    public bool CanEnable => IsSupported && !_isBusy && !_status.ManagedByVelocix;
+
+    /// <summary>Can stop/restore: supported, not busy, and currently managing.</summary>
+    public bool CanDisable => IsSupported && !_isBusy && _status.ManagedByVelocix;
+
+    public string Title => _loc.Get("BrowserAccel.Title");
+    public string Description => _loc.Get("BrowserAccel.Description");
+    public string EnableText => _loc.Get("BrowserAccel.Enable");
+    public string DisableText => _loc.Get("BrowserAccel.Disable");
+
+    /// <summary>The high-level state line (unavailable / drifted / on / off).</summary>
+    public string StateText => _loc.Get(
+        !IsSupported ? "BrowserAccel.State.Unavailable"
+        : IsDrifted ? "BrowserAccel.State.Drifted"
+        : IsManaged ? "BrowserAccel.State.On"
+        : "BrowserAccel.State.Off");
+
+    /// <summary>The applied endpoint while managing, otherwise empty.</summary>
+    public string AppliedServerText => IsManaged && _status.AppliedProxyServer.Length > 0
+        ? string.Format(CultureInfo.InvariantCulture, _loc.Get("BrowserAccel.AppliedServer"), _status.AppliedProxyServer)
+        : string.Empty;
+
+    /// <summary>When the original configuration was captured, while managing; otherwise empty.</summary>
+    public string CapturedAtText => IsManaged && _status.BackupCapturedAt is { } at
+        ? string.Format(CultureInfo.InvariantCulture, _loc.Get("BrowserAccel.CapturedAt"),
+            at.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+        : string.Empty;
+
+    /// <summary>Diagnostics: the live WinINET configuration VELOCIX observed (credential-free), or empty.</summary>
+    public string DiagnosticsText => _status.Current is { } c
+        ? string.Format(CultureInfo.InvariantCulture, _loc.Get("BrowserAccel.Diagnostics"), c.Describe())
+        : string.Empty;
+
+    /// <summary>The out-of-scope boundary, always shown so the user is not misled about coverage.</summary>
+    public string OutOfScopeText => _loc.Get("BrowserAccel.OutOfScope");
+
+    /// <summary>Result of the last action (localized), or empty.</summary>
+    public string Message
+    {
+        get => _message;
+        private set => SetProperty(ref _message, value);
+    }
+
+    // ---- behaviour --------------------------------------------------------------------------
+
+    /// <summary>Re-reads the live status (for a poll timer or after an external change). Never throws.</summary>
+    public void RefreshStatus()
+    {
+        _status = SafeGetStatus();
+        RaiseStatusChanged();
+    }
+
+    /// <summary>
+    /// Enables acceleration: asks for consent (explaining scope), then applies. Declining, or
+    /// having no way to ask, changes nothing. Never throws.
+    /// </summary>
+    public async Task EnableAsync()
+    {
+        if (!CanEnable) return;
+
+        string endpoint = _proxyEndpointProvider();
+        if (string.IsNullOrWhiteSpace(endpoint))
+        {
+            Message = _loc.Get("BrowserAccel.NoEndpoint");
+            return;
+        }
+
+        if (_confirm is null)
+        {
+            Message = _loc.Get("BrowserAccel.ConfirmUnavailable");
+            return;
+        }
+
+        string confirmMessage = string.Format(CultureInfo.InvariantCulture,
+            _loc.Get("BrowserAccel.ConfirmMessage"), endpoint);
+        if (!_confirm(_loc.Get("BrowserAccel.ConfirmTitle"), confirmMessage))
+        {
+            Message = _loc.Get("BrowserAccel.Declined");
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            SystemProxyApplyResult result = await Task.Run(() => _control.Enable(endpoint.Trim(), userConsent: true));
+            NeedsRestoreRetry = false;
+            Message = DescribeApply(result);
+            RefreshStatus();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    /// <summary>Stops acceleration and restores the original configuration, surfacing a retry on failure. Never throws.</summary>
+    public async Task DisableAsync()
+    {
+        if (!CanDisable) return;
+
+        IsBusy = true;
+        try
+        {
+            SystemProxyRestoreResult result = await Task.Run(() => _control.Disable());
+            NeedsRestoreRetry = result.NeedsRetry;
+            Message = DescribeRestore(result);
+            RefreshStatus();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private SystemProxyStatus SafeGetStatus()
+    {
+        try { return _control.GetStatus(); }
+        catch
+        {
+            // The seam contract is non-throwing, but a misbehaving implementation must not crash
+            // the GUI: degrade to "unavailable" rather than propagate.
+            return new SystemProxyStatus(false, false, string.Empty, false, null, null);
+        }
+    }
+
+    private string DescribeApply(SystemProxyApplyResult r) => r.Outcome switch
+    {
+        SystemProxyApplyOutcome.Applied => _loc.Get("BrowserAccel.Result.Applied"),
+        SystemProxyApplyOutcome.AlreadyApplied => _loc.Get("BrowserAccel.Result.AlreadyApplied"),
+        SystemProxyApplyOutcome.ConsentRequired => _loc.Get("BrowserAccel.Result.ConsentRequired"),
+        SystemProxyApplyOutcome.Unavailable => _loc.Get("BrowserAccel.Result.Unavailable"),
+        SystemProxyApplyOutcome.VerifyFailed => _loc.Get("BrowserAccel.Result.VerifyFailed"),
+        SystemProxyApplyOutcome.Conflict => string.Format(CultureInfo.InvariantCulture,
+            _loc.Get("BrowserAccel.Result.Conflict"), ConflictText(r.Conflict),
+            r.Current?.Describe() ?? string.Empty),
+        _ => _loc.Get("BrowserAccel.Result.Failed"),
+    };
+
+    private string DescribeRestore(SystemProxyRestoreResult r) => r.Outcome switch
+    {
+        SystemProxyRestoreOutcome.Restored => _loc.Get("BrowserAccel.Result.Restored"),
+        SystemProxyRestoreOutcome.NothingToRestore => _loc.Get("BrowserAccel.Result.NothingToRestore"),
+        SystemProxyRestoreOutcome.VerifyFailed => _loc.Get("BrowserAccel.Result.RestoreVerifyFailed"),
+        SystemProxyRestoreOutcome.Unavailable => _loc.Get("BrowserAccel.Result.Unavailable"),
+        _ => _loc.Get("BrowserAccel.Result.RestoreFailed"),
+    };
+
+    private string ConflictText(SystemProxyConflictKind kind) => _loc.Get(kind switch
+    {
+        SystemProxyConflictKind.ExistingProxy => "BrowserAccel.Conflict.ExistingProxy",
+        SystemProxyConflictKind.AutoConfigScript => "BrowserAccel.Conflict.AutoConfigScript",
+        SystemProxyConflictKind.AutoDetect => "BrowserAccel.Conflict.AutoDetect",
+        SystemProxyConflictKind.OrganizationPolicy => "BrowserAccel.Conflict.OrganizationPolicy",
+        _ => "BrowserAccel.Conflict.Generic",
+    });
+
+    private void RaiseStatusChanged() => _dispatch(() =>
+    {
+        OnPropertyChanged(nameof(IsSupported));
+        OnPropertyChanged(nameof(IsManaged));
+        OnPropertyChanged(nameof(IsDrifted));
+        OnPropertyChanged(nameof(CanEnable));
+        OnPropertyChanged(nameof(CanDisable));
+        OnPropertyChanged(nameof(StateText));
+        OnPropertyChanged(nameof(AppliedServerText));
+        OnPropertyChanged(nameof(CapturedAtText));
+        OnPropertyChanged(nameof(DiagnosticsText));
+        RaiseCommandsChanged();
+    });
+
+    private void RaiseCommandsChanged()
+    {
+        OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(CanEnable));
+        OnPropertyChanged(nameof(CanDisable));
+        EnableCommand.RaiseCanExecuteChanged();
+        DisableCommand.RaiseCanExecuteChanged();
+    }
+
+    private void RaiseLocalizedTextChanged()
+    {
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(Description));
+        OnPropertyChanged(nameof(EnableText));
+        OnPropertyChanged(nameof(DisableText));
+        OnPropertyChanged(nameof(StateText));
+        OnPropertyChanged(nameof(AppliedServerText));
+        OnPropertyChanged(nameof(CapturedAtText));
+        OnPropertyChanged(nameof(DiagnosticsText));
+        OnPropertyChanged(nameof(OutOfScopeText));
+    }
+
+    public void Dispose() => _loc.PropertyChanged -= _locHandler;
+}

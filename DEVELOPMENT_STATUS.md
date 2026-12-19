@@ -1,6 +1,13 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-20 / Claude-mac（VELO-52: ユーザーモード UDP relay とフロー単位分散を
+最終更新: 2026-12-20 / Claude-mac（VELO-56: ブラウザ高速化のユーザー導線を実装 —
+WPF GUI カード（明示同意ダイアログ・状態/診断表示・停止=復元・復元再試行・日英ローカライズ・対象外明示）、
+タスクトレイ常駐、アプリ終了時の WinINET 復元フックを `MultiLAN.Desktop` に追加。VELO-55 独立レビューの
+安全指摘を反映（`SystemProxyManager` の never-throws 厳密化=M1、Apply 再読込検証=M2、未知スキーマ破損扱い=L1、
+WinINET の `dwOptionError` 検査=H1-3）。すべて OS 非依存ユニットテストで検証（Core 372 / Presentation 66 合格）。
+WinINET P/Invoke 実動作・トレイ実挙動・複数 NIC 明示選択の engine 結線・Windows 実機受入は未検証（境界は
+`docs/BROWSER_PROXY.md` §7.5-7.6・`docs/ACCEPTANCE_RUNBOOK.md` §5.4）。下記 VELO-54/56 節参照。
+直前更新: Claude-mac（VELO-52: ユーザーモード UDP relay とフロー単位分散を
 実装 — `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`
 （RR/WRR/LeastConn をフロー逐次で適用・Adaptive は weighted へ縮退）、`MultiLAN.Core.Net.Relay`
 に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・フロー単位 NIC 固定・
@@ -994,6 +1001,10 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 - GUI/Service 統合は**監査**: 現状プロキシは CLI 専用、Service はプロキシ通信を駆動せず、IPC は読み取り専用。
   システムプロキシ/既定ルート/DNS/アダプターを変更する API を呼ぶ箇所は無い（不変条件は維持）。常駐導線の実装は
   IPC 書き込み追加と UI・ユーザー承認フローを要する後続独立作業として本 PR 対象外。
+  （**更新・VELO-54/56**: この「システムプロキシを変更する API を呼ぶ箇所は無い」は VELO-54 以降は
+  **WinINET プロキシの明示同意付き変更パスに限って成立しない**。`MultiLAN.Desktop` の `WinInetSystemProxyStore`
+  が、利用者が「ブラウザ高速化」に同意した場合にのみ per-user WinINET プロキシを変更する。既定ルート/DNS/
+  アダプター/Firewall は引き続き不変。下記 VELO-54/56 節参照。）
 - テスト: `LocalProxyServerTests` / `DestinationPolicyTests` に 5 件追加（IPv6 ゲート×3、NIC フェイルオーバー、
   停止時ポート解放）。Core 合計 225 件合格（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため
   `DOTNET_ROLL_FORWARD=Major`）。
@@ -1258,3 +1269,31 @@ Qwen4-mac: Approve）→ 新 MSI で項目 7 を実機確認、という経緯�
   実測 約2.32Gbps は単一NIC直接経路の値であり、合算の実証ではない。
 - **M1 download / M1 iperf3、B1〜B8、G1/G3 = 未実施 / BLOCKED**（従来どおり。解除条件は
   `docs/ACCEPTANCE_RUNBOOK.md` 付録A.4）。
+
+## VELO-54/56: ブラウザ高速化（WinINET システムプロキシ）中核 + ユーザー導線
+
+設計・利用手順・実機受入は `docs/BROWSER_PROXY.md` §7、受入証跡は `docs/ACCEPTANCE_RUNBOOK.md` §5.4。
+
+- **中核（VELO-54・PR #48 で main 統合済み）**: `MultiLAN.Core` の `SystemProxyManager`（同意必須・
+  バックアップ先行永続化・競合安全・厳密復元・ドリフト検出）、`ISystemProxyStore`/`ISystemProxyBackupStore`
+  seam、`JsonFileSystemProxyBackupStore`（`%LOCALAPPDATA%\VELOCIX`・原子的置換・資格情報/本文非保存）、
+  `MultiLAN.Desktop` の `WinInetSystemProxyStore`（per-user WinINET の P/Invoke）。独立レビュー=VELO-55（合格）。
+- **ユーザー導線（VELO-56・本 PR）**:
+  - `BrowserAccelerationViewModel`（`MultiLAN.Presentation`）+ GUI カード（`DashboardView.xaml`）: 明示同意
+    ダイアログ（既定「いいえ」）、状態/適用エンドポイント/退避日時/診断、停止=復元と再試行、対象外（QUIC/HTTP3・
+    UDP・プロキシ非対応アプリ・TLS 復号）の明示、日英ローカライズ。
+  - タスクトレイ常駐（`VelocixTrayIcon`）とアプリ終了時の WinINET 復元フック（`App.xaml.cs`）。
+- **VELO-55 独立レビュー指摘の反映**:
+  - M1: `SystemProxyManager` の never-throws を厳密化（バックアップ I/O と `GetStatus` の live read を
+    結果へマップ、バックアップ永続化不可時はプロキシ非変更）。
+  - M2: `Apply` に再読込検証（反映されなければ `VerifyFailed`、成功扱いにしない）。
+  - L1: 未知スキーマのバックアップを破損扱い。H1-3: WinINET の `dwOptionError` を Read/Write で検査。
+  - L5: `WinInetProxySettings` のコメント訂正。L3: 本ファイルと `docs/BROWSER_PROXY.md` の同期・「macOS CI」表記訂正。
+- **テスト（OS 非依存）**: Core 372 合格（`SystemProxyManagerTests` に M1/M2/L1 の 7 件追加）、
+  Presentation 66 合格（`BrowserAccelerationViewModelTests` 12 件追加）。`MultiLAN.sln` Release ビルド
+  警告0/エラー0（`MultiLAN.Desktop` net10.0-windows クロスビルド含む）。環境は macOS / .NET SDK 11.0.101
+  （net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=LatestMajor`）。
+- **未検証（成功扱いにしない）**: WinINET P/Invoke の実動作（フラグ正規化ラウンドトリップ=H1-1・`GlobalFree`=H1-2・
+  SETTINGS_CHANGED 反映・ポリシー実測マトリクス=M3）、タスクトレイ/最小化/復元の実挙動、複数 NIC 明示/自動選択
+  UI とその engine/IPC 結線、サービス停止・アンインストール時の復元、Windows 実機受入一式。詳細は
+  `docs/BROWSER_PROXY.md` §7.5-7.6。

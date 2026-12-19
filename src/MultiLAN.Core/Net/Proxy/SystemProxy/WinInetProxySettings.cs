@@ -68,7 +68,11 @@ public sealed record WinInetProxySettings
         AutoConfigUrl = string.Empty,
     };
 
-    /// <summary>Canonical constructor normalisation so equality ignores null-vs-empty differences.</summary>
+    /// <summary>
+    /// Parameterless constructor. String properties are kept non-null (empty by default) via
+    /// their initialisers and <see cref="Normalize"/> on the factory, so record equality never
+    /// depends on a null-vs-empty difference.
+    /// </summary>
     public WinInetProxySettings()
     {
     }

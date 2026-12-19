@@ -98,4 +98,17 @@ public class JsonFileSystemProxyBackupStoreTests : IDisposable
         var store = new JsonFileSystemProxyBackupStore(_path);
         Assert.Null(store.Load());
     }
+
+    [Fact]
+    public void Load_UnknownSchemaVersion_IsTreatedAsNoBackup()
+    {
+        // A backup written by a future, incompatible format must never be restored blind
+        // (VELO-56, review L1): an unrecognised schema reads as "not managed".
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        File.WriteAllText(_path,
+            "{\"schema\":2,\"original\":{\"proxyEnabled\":false,\"directConnection\":true}," +
+            "\"appliedProxyServer\":\"127.0.0.1:18080\",\"capturedAt\":\"2026-12-20T00:00:00+00:00\"}");
+        var store = new JsonFileSystemProxyBackupStore(_path);
+        Assert.Null(store.Load());
+    }
 }

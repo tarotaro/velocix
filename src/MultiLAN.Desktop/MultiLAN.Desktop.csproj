@@ -16,6 +16,8 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <!-- VELO-56: tray residency uses System.Windows.Forms.NotifyIcon (WPF has no native tray). -->
+    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -27,7 +29,24 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
 
     <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!--
+      This is a WPF app: DPI awareness is declared in app.manifest (the WPF way). The WinForms
+      DPI analyzer (WFO0003) only applies to WinForms-primary apps and would otherwise be
+      promoted to an error by TreatWarningsAsErrors, so it is suppressed here.
+    -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
+
+  <!--
+    This is a WPF-primary project; WindowsForms is enabled only for the tray NotifyIcon. Drop the
+    implicit global usings WinForms adds so WPF's System.Windows(.Controls) types (Application,
+    UserControl, …) are unambiguous. The tray code references WinForms via an explicit alias.
+  -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MultiLAN.Core\MultiLAN.Core.csproj" />
