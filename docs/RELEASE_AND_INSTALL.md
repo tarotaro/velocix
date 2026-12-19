@@ -13,12 +13,31 @@
 `package-msi` ジョブの前提検査ステップ + publish ペイロード成果物保存（`velocix-publish-payload`）。
 G4 の残項目（署名付きインストーラー G1・実機検証 G2・インストーラー UX の実行時
 ランタイム存在検出）は未実装のまま。
+更新: Claude-mac (主任開発者 / 品質管理) / 2026-12-19 (VELO-48) — **インストール時 .NET 10
+ランタイム存在検出を実装**（`installer/wix/Package.wxs` の `AppSearch`/`RegistrySearch` +
+`Launch` 条件、SSOT `packaging.runtimePrerequisite`、`Test-InstallerRuntimeCheck` と
+`inspect-msi.ps1` の `RegLocator`/`LaunchCondition` 検査 — セクション 3.6）。認可 + 静的検査
+のレベルであり、実機での検出動作・パッチ ロールフォワードの厳密一致は引き続き G2。
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-46) — WFP（G3）の状態記述を同期: managed
 ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み
 （VELO-32/40/43/44・ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、
 ドライバー導入・署名・live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換は
 未着手・未検証のまま。本書の配布コンポーネント（Service / Desktop / CLI）に WFP
 コードは含まれない。
+更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-48 レビュー修正) — **検出方式を実インストーラーの
+登録形式に修正**: 旧方式は `sharedfx\<framework>` 配下の固定値名 `10.0.0` を探索するが、実
+.NET インストーラーは正確なパッチバージョン（例 `10.0.16`）ごとに 1 値を書きベースライン値は
+存在しない → 有効なマシンを誤って停止しうる。`InstalledVersions\x64\sharedhost` の `Version`
+値（host インストーラーが書く導入済みランタイムの完全バージョン文字列）を読み、Launch 条件は
+MSI 条件式の前方一致（substring）演算子 `<< "<major>."` によるメジャー系列一致（=
+framework-dependent の最小バージョン契約: 同一メジャー + 下位マイナー/パッチへのロール
+フォワード）を使用。注: SQL/WQL の `LIKE "%"` は MSI 条件式に存在せず、ビルド時 ICE03/WIX0204
+失敗となる（package-msi CI で実測・検出。静的検査もこの構文を拒否する変異テストを追加）。
+あわせて LaunchCondition メッセージが MSI 255 文字 Description 列制限（ICE03/WIX1076）を
+超える問題を修正し、メッセージ長を `Test-InstallerRuntimeCheck` / `inspect-msi.ps1` の静的
+検査に追加。既知の native-MSI 限界（x-copy 未検出・sharedhost は最新メジャー反映・framework
+別判定不可・アンインストール後 stale 値）はセクション 3.6 に明記。実機での実際の検出動作は
+引き続き G2。
 位置づけ: 既存の Core / Desktop / Service / CLI 成果物を、将来の **Windows 11 x64 配布**へつなげる
 リリース・インストーラー設計。物理 NIC 帯域合算の実機受入や WFP ドライバー実装には着手しない。
 関連: `docs/adr/0001-target-framework.md`（.NET 10）、`docs/adr/0004-service-host-and-ipc.md`（Service/IPC）、
@@ -81,7 +100,9 @@ CI が反転を検出して失敗する（セクション 9）。CI の成功は
 manifest の `target.deployment = framework-dependent`。理由:
 
 - .NET 10 ランタイム（Desktop GUI は Windows Desktop ランタイム）を前提にする。インストーラーは
-  ランタイムを検出し、未検出時は**明確なエラー**で中断する（G4 の実装要件 — 沈黙フォールバックしない）。
+  ランタイムを検出し、未検出時は**明確なエラー**で中断する（沈黙フォールバックしない）。
+  **実装済み（VELO-48）**: `Package.wxs` の `RegistrySearch` + `Launch` 条件（認可 + 静的検査。
+  実機での検出動作は G2 — セクション 3.6）。
 - サイズが小さく、ランタイムのセキュリティ更新を OS/ランタイム更新経路で受けられる。
 - 自己完結（self-contained）配布はオフライン環境向けの代替。サイズと更新経路のトレードオフがあるため、
   最終判断は MSI 実装ゲート（G4）で行う。current manifest は framework-dependent を宣言し、
@@ -195,6 +216,33 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 エンジンはアウトバウンド TCP クライアントのみ）。したがってファイアウォールルールの変更は不要で、
 インストーラーはファイアウォールに触れない。manifest `safety.opensInboundPorts = false` を CI で強制。
 
+### 3.6 インストール時 .NET ランタイム存在検出（実装済み・VELO-48 / ゲート G4 残項目）
+
+framework-dependent 配布（セクション 1.2）のため、対象マシンに .NET 10（x64）ランタイムが
+存在することをインストール時に確認し、**未検出なら明確なエラーで停止**する（沈黙フォールバック
+しない）。正本（SSOT）は `installer/release-manifest.json` の `packaging.runtimePrerequisite`。
+
+| 項目 | 内容 |
+|---|---|
+| 機構 | `installer/wix/Package.wxs` のネイティブ `AppSearch`/`RegistrySearch`（`RegLocator`）+ `Launch` 条件（`LaunchCondition`）。カスタムアクション不使用（セクション最小化方針を維持） |
+| 検出キー | `HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost` の値 `Version`（**実インストーラーが導入済みランタイムの完全バージョンを 1 本の文字列として書く場所** — dotnet/runtime `host.wxs` の `cmpSharedHostVersionRegistry`。例: `10.0.16`）。`sharedfx\<framework>` 配下は「正確なパッチバージョン 1 つにつき 1 値」でベースライン値は存在せず、素の MSI は値名列挙できないため。ハイブ位置が環境で異なるため **64bit ビューと WOW6432Node（32bit）ビューの両方**を探索し OR |
+| 最小バージョン契約 | MSI 条件式の前方一致（substring）演算子 `<< "<major>."` によるメジャー系列一致（末尾ドット付きのため 9.x / 100.x を誤受理しない。SQL/WQL の `LIKE "%"` は MSI 条件式に存在せず ICE03/WIX0204 失敗）。framework-dependent アプリは同一メジャーを要求し下位マイナー/パッチへロールフォワードする（Microsoft のロールフォワード契約）ため、これは「minimum 10.0.0 充足」と一致する |
+| 対象 framework | `Microsoft.WindowsDesktop.App`（WPF GUI。Desktop ランタイム導入で `Microsoft.NETCore.App` も入る上位集合）/ `Microsoft.NETCore.App`（Service + CLI）— ネイティブ検査では区別できないため manifest は documentation として宣言 |
+| メッセージ | 「.NET 10 (x64) を入手して再実行」+「**Setup はランタイムをダウンロード/インストールしない**」（公式配布先を案内）。MSI `LaunchCondition.Description` 列制限 255 文字以内（ICE03/WIX1076）を静的検査で強制 |
+| ガード | `Installed OR <検出プロパティ> << "10."` により新規インストールのみブロック（アンインストール/メンテナンスは通す） |
+| 静的検証 | `Test-InstallerRuntimeCheck`（`scripts/verify-release-manifest.ps1`・任意 OS）が manifest ↔ `.wxs` 認可の整合（RegistrySearch キー/値名・`<<` 前方一致系列（WQL `LIKE` 構文の拒否を含む）・メッセージ文言 + 長・ガード）を、`scripts/inspect-msi.ps1`（Windows 専用）がビルド済み MSI の `RegLocator` / `LaunchCondition`（含メッセージ長）を検査 |
+
+**誠実な境界:** これはインストーラー**認可 + 静的検査**である。素の MSI は（カスタムアクション /
+Burn バンドルなしに）レジストリ値名列挙やフレームワーク別判定ができない（WiX は無人 CI のため
+v5 固定、カスタムアクションは最小化という既存方針）。既知の native-MSI 限界 —
+(1) 未登録の x-copy 導入は検出できない（そのマシンは `DOTNET_ROOT` なしでは framework-dependent
+アプリを動かせない）、(2) `sharedhost\Version` は**最後に登録されたホストバージョン**を反映するため
+10.x とより新しいメジャー（例 11.x）が同居するマシンは 10.x があっても停止しうる（誤停止。黙って
+許可はしない）、(3) Desktop / ベースランタイムの区別はできない（公式 Desktop Runtime のダウンロード
+に両方が含まれる）、(4) 最後の .NET アンインストール後の stale 値はインストールを許可しうる
+（初回起動時に apphost 自身の明確なエラーで失敗する）。**実機での実際の検出 → 停止/許可の動作と
+これらの限界の実挙動は G2**（セクション 8。CI では一切実行しない）。
+
 ## 4. 設定・ログの保存場所
 
 | 保存先 | 内容 | 現状 |
@@ -271,7 +319,7 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 | G1 | コード署名 | 全バイナリ + 将来 MSI の Authenticode 署名。証明書調達、CI 署名パイプライン、SmartScreen レピュテーション | 明示的承認 + 証明書調達 |
 | G2 | 実機サービス登録 | Windows 11 実機での SCM 登録・開始/停止/復旧、イベントログソース、実パイプ ACL 強制（非対話ユーザー拒否）、GUI⇄サービス実接続、スリープ復帰時の NIC 再検出 | 管理者権限 + Windows 11 x64 実機。手順: `docs/BUILD_GUIDE.md` §7、`DEVELOPMENT_STATUS.md` 実機受入ゲート 8 |
 | G3 | WFP ドライバー（Phase 5） | トラフィック誘導用カーネルドライバー + ドライバー署名（WHQL/attestation）+ HVCI/メモリ整合性との互換性 + live WFP 登録・実トラフィック誘導。**テスト署名は開発 VM まで**。managed ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み（VELO-32/40/43/44・ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、WFP オジェクト/フィルターを一切登録しておらず、live 検証は未実施 | **M1 ゲート（物理 NIC 帯域合算の実機実証）通過が前提**。明示的承認。本 manifest のいかなるパッケージにも含まれない |
-| G4 | MSI パッケージング | **一部実装済み（VELO-22 + VELO-41）**: WiX v5 MSI（`ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、マージ publish、ビルド済み MSI のレイアウト/サービス登録表の静的検査、`product.version` ↔ アセンブリ/`.wixproj` 同期検証（`installer/wix/`・`scripts/inspect-msi.ps1`・`Directory.Build.props`）。**VELO-41 でリリース publish パイプラインを実装**: 再現可能な共通入口 `scripts/build-release.ps1`（同一のバージョン入力から publish 成果物 + MSI を生成）、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + ペイロード成果物保存。**未実装（本ゲートに残る）**: 署名付きインストーラー（G1 前提）、インストーラー UX での**実行時**ランタイム存在検出（VELO-41 の検査は生成時/検査時の静的検査であり、インストール時の実ランタイム存在検出ではない）、実機インストール/登録検証（G2）。CI がビルドする MSI は未署名でインストールもしない | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
+| G4 | MSI パッケージング | **一部実装済み（VELO-22 + VELO-41）**: WiX v5 MSI（`ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、マージ publish、ビルド済み MSI のレイアウト/サービス登録表の静的検査、`product.version` ↔ アセンブリ/`.wixproj` 同期検証（`installer/wix/`・`scripts/inspect-msi.ps1`・`Directory.Build.props`）。**VELO-41 でリリース publish パイプラインを実装**: 再現可能な共通入口 `scripts/build-release.ps1`（同一のバージョン入力から publish 成果物 + MSI を生成）、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + ペイロード成果物保存。**VELO-48 でインストール時 .NET 10 ランタイム存在検出を実装**: `Package.wxs` の `AppSearch`/`RegistrySearch` + `Launch` 条件（未検出時は明確なエラーで停止・自動導入なし。レビュー修正で検出キーを実インストーラーの登録形式 `InstalledVersions\x64\sharedhost\Version` + MSI 前方一致演算子 `<< "10."` のメジャー系列一致 = 最小バージョン契約に修正（SQL/WQL の LIKE は MSI 条件式に不正 — ICE03/WIX0204 のため不使用）、メッセージは MSI 255 文字制限内）、SSOT `packaging.runtimePrerequisite`、`Test-InstallerRuntimeCheck`（任意 OS）+ `inspect-msi.ps1` の `RegLocator`/`LaunchCondition` 検査（Windows）— セクション 3.6。**未実装（本ゲートに残る）**: 署名付きインストーラー（G1 前提）、実機インストール/登録検証 + **実機でのランタイム検出の実動作（検出 → 停止/許可、ならびにセクション 3.6 に明記した native-MSI 限界の実挙動）**（G2。VELO-41/48 の検査はいずれも静的であり実機動作の証明ではない）。CI がビルドする MSI は未署名でインストールもしない | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
 
 **ゲートルール:** G1–G4 のいずれも未通過の間、本設計のいかなる部分も「インストール可能」「署名済み」
 「サービス登録済み」として報告してはならない。未検証の成功を完成と書かない（スクワッドルール）。
@@ -286,12 +334,12 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 
 | 検証 | ローカル（任意 OS） | CI（windows-ci.yml） |
 |---|---|---|
-| `scripts/tests/Test-VelocixReleaseManifest.ps1` — 検証ロジックの単体テスト（合成データ 166 項目 + 実リポジトリ統合スモーク。VELO-41 で +42） | 可 | **はい** |
-| `scripts/verify-release-manifest.ps1` — マニフェスト ↔ リポジトリ実物の静的整合 + バージョン同期（`Directory.Build.props`）+ WiX 同一性（`.wixproj`）（読み取り専用） | 可 | **はい** |
+| `scripts/tests/Test-VelocixReleaseManifest.ps1` — 検証ロジックの単体テスト（合成データ + 実リポジトリ統合スモーク。VELO-41 で前提検査 +42、VELO-48 でランタイム検出 +15） | 可 | **はい** |
+| `scripts/verify-release-manifest.ps1` — マニフェスト ↔ リポジトリ実物の静的整合 + バージョン同期（`Directory.Build.props`）+ WiX 同一性（`.wixproj`）+ **インストール時ランタイム検出認可（`Test-InstallerRuntimeCheck`・VELO-48）**（読み取り専用） | 可 | **はい** |
 | `scripts/verify-release-manifest.ps1 -CheckPublishOutput` — 各コンポーネントを win-x64 framework-dependent で publish し、`requiredFiles` + `runtimeconfig.json` のランタイム宣言 + 実アセンブリバージョン ↔ manifest を検証 | 可（win-x64 向け publish は macOS/Linux でも可） | **はい** |
 | **`scripts/verify-release-prerequisites.ps1`（VELO-41）** — マージ publish 成果物の .NET 10 ランタイム宣言（runtimeconfig.json）/ Windows x64（PE マシン AMD64）/ framework-dependent 契約 / アセンブリバージョンを PASS/FAIL で検査（静的・PE ヘッダーとメタデータのみ） | 可 | **はい（`package-msi`・MSI ビルドより前）** |
 | **`scripts/build-release.ps1`（VELO-41）** — 上記を 1 本の入口から: バージョン入力整合 → マージ publish → 前提検査 →（`-BuildMsi`・Windows）MSI ビルド + inspect | publish/検査は任意 OS。**`-BuildMsi` は Windows のみ** | （CI は同じスクリプトを個別ステップで実行） |
-| **`scripts/publish-components.ps1` + `dotnet build installer/wix` + `scripts/inspect-msi.ps1`** — マージ publish → WiX v5 で MSI ビルド → ビルド済み MSI の File / ServiceInstall / ServiceControl / Property テーブルを manifest と突き合わせ | publish/検証ロジックは任意 OS。**MSI ビルド + inspect は Windows のみ** | **はい（Windows runner）** |
+| **`scripts/publish-components.ps1` + `dotnet build installer/wix` + `scripts/inspect-msi.ps1`** — マージ publish → WiX v5 で MSI ビルド → ビルド済み MSI の File / ServiceInstall / ServiceControl / Property / **LaunchCondition / RegLocator（ランタイム検出・VELO-48）** テーブルを manifest と突き合わせ | publish/検証ロジックは任意 OS。**MSI ビルド + inspect は Windows のみ** | **はい（Windows runner）** |
 
 ### 9.2 静的検証チェック一覧
 
@@ -371,7 +419,10 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 - リリース前提の拡張（G4 以降）: `Get-SelfContainedRuntimeMarkers` のマーカー一覧の追加や
   `Test-ReleasePrerequisites` へのチェック追加（純粋関数 + 単体テスト
   `Test-VelocixReleaseManifest.ps1` — 合成フィクスチャで正常系/変異を検証する）。
-  インストーラー UX の実行時ランタイム存在検出は別項目（G4 の残・本検査は静的）。
+  インストール時ランタイム存在検出は VELO-48 で実装済み（`Package.wxs` + `Test-InstallerRuntimeCheck`
+  + `inspect-msi.ps1` の `RegLocator`/`LaunchCondition` 検査 — セクション 3.6）。拡張時は manifest
+  `packaging.runtimePrerequisite`（SSOT）と `.wxs` 認可を同時更新する（検査が不一致を失敗させる）。
+  実機での検出動作・セクション 3.6 の native-MSI 限界の実挙動は G2。
 
 ## 10. 検証状況（誠実な報告 — 未検証を完成と書かない）
 

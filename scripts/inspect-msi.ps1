@@ -24,6 +24,14 @@
             StartType=auto(2)、ServiceType=ownProcess(16)、StartName=NT AUTHORITY\LocalService
       - ServiceControl テーブル:
           * Name=manifest.service.serviceName の行が存在
+      - LaunchCondition / RegLocator テーブル（インストール時 .NET ランタイム存在検出・VELO-48）:
+          * RegLocator に baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
+            完全バージョン）で読むエントリが存在（実インストーラーの登録形式 — sharedhost 等）
+          * LaunchCondition に前方一致演算子 << "<major>." のメジャー系列一致条件が存在
+            （最小バージョン契約。MSI 条件式に LIKE / % は無い — ICE03/WIX0204）
+          * LaunchCondition に messageMustMention を全て含む検出メッセージ行が存在し、かつその
+            Description が 255 文字以内（MSI 列制限 — ICE03/WIX1076）
+            （未検出時にインストールを明確なエラーで停止する条件）
 
     これは「MSI ファイルレイアウトとサービス登録表の静的整合」であり、Windows 実機での
     インストール成功・サービスの実登録/開始/復旧・署名ではない（ゲート G1 署名 / G2 実機
@@ -278,6 +286,76 @@ try {
         $ctrl = @($ctrlRows | Where-Object { $_[0] -eq $expectedService })
         if ($ctrl.Count -eq 0) {
             Add-Finding 'error' 'msi-service-control' "ServiceControl に Name='$expectedService' の行がありません"
+        }
+    }
+
+    # --- LaunchCondition / RegLocator（インストール時 .NET ランタイム存在検出・VELO-48）-----
+    # manifest.packaging.runtimePrerequisite の宣言が、ビルド済み MSI の RegLocator（RegistrySearch）
+    # と LaunchCondition（未検出時の停止条件 + メッセージ）として実在するかを検査する。これは
+    # 「認可が MSI テーブルに landed したか」の静的整合であり、Windows 実機での実際の検出/
+    # ブロック/許可の動作ではない（ゲート G2 — docs/RELEASE_AND_INSTALL.md セクション 8）。
+    $rp = $manifest.packaging.runtimePrerequisite
+    if ($null -eq $rp) {
+        Add-Finding 'error' 'msi-runtime-check' 'manifest.packaging.runtimePrerequisite が未宣言（インストール時ランタイム検出の SSOT が無い — VELO-48）'
+    }
+    else {
+        $rpMentions = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        $rpBaseKey = ([string]$rp.registryBaseKey).TrimEnd('\')
+        $rpVersionKey = ([string]$rp.versionKey).Trim()
+        $rpVersionValue = ([string]$rp.versionValueName).Trim()
+        $rpMinVer = ([string]$rp.minimumVersion).Trim()
+        $rpMajor = [regex]::Match($rpMinVer, '^\s*(\d+)')
+
+        # RegLocator: baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
+        # 完全バージョン値 — 実インストーラーが書く sharedhost の "Version" 等）で読むエントリ。
+        if (-not (Test-MsiTableExists -Database $db -Table 'RegLocator')) {
+            Add-Finding 'error' 'msi-runtime-check' 'RegLocator テーブルがありません（ランタイム検出の RegistrySearch が MSI に収録されていない）'
+        }
+        else {
+            $regRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Key`,`Name` FROM `RegLocator`' -Columns 2
+            $expectedKey = $rpBaseKey + '\' + $rpVersionKey
+            $hit = @($regRows | Where-Object {
+                ([string]$_[0]).TrimEnd('\').Equals($expectedKey, [StringComparison]::OrdinalIgnoreCase) -and
+                ([string]$_[1]).Equals($rpVersionValue, [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($hit.Count -eq 0) {
+                Add-Finding 'error' 'msi-runtime-check' "RegLocator に '$expectedKey' を Name='$rpVersionValue'（導入済みランタイムバージョン）で読む検出エントリがありません"
+            }
+        }
+
+        # LaunchCondition: messageMustMention を全て含む検出メッセージ行が存在し、かつ
+        #   a) メッセージが 255 文字以内（MSI LaunchCondition.Description 列制限 — ICE03/WIX1076）
+        #   b) 条件に前方一致演算子 << "<major>." のメジャー系列一致がある（最小バージョン契約）。
+        if (-not (Test-MsiTableExists -Database $db -Table 'LaunchCondition')) {
+            Add-Finding 'error' 'msi-runtime-check' 'LaunchCondition テーブルがありません（未検出時にインストールを停止する条件が無い）'
+        }
+        else {
+            $lcRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Condition`,`Description` FROM `LaunchCondition`' -Columns 2
+            $runtimeLc = @($lcRows | Where-Object {
+                $desc = [string]$_[1]
+                $all = $true
+                foreach ($t in $rpMentions) { if ($desc -notmatch [regex]::Escape([string]$t)) { $all = $false; break } }
+                $all -and ($rpMentions.Count -gt 0)
+            })
+            if ($runtimeLc.Count -eq 0) {
+                Add-Finding 'error' 'msi-runtime-check' "LaunchCondition に messageMustMention（$($rpMentions -join ', ')）を全て含むランタイム検出メッセージ行がありません"
+            }
+            else {
+                foreach ($row in $runtimeLc) {
+                    $desc = [string]$row[1]
+                    if ($desc.Length -gt 255) {
+                        Add-Finding 'error' 'msi-runtime-check' "LaunchCondition のメッセージが 255 文字を超えています（$($desc.Length) 文字）— MSI Description 列制限（ICE03/WIX1076）で切り詰まり、利用者向けエラーが欠けうる"
+                    }
+                    if ($rpMajor.Success) {
+                        # MSI 条件式の前方一致（substring）演算子 << "<major>."（LIKE / % は
+                        # MSI 条件式に存在しない — 使えばビルド時 ICE03/WIX0204 失敗）。
+                        $startsWithPattern = '<<\s*"' + $rpMajor.Groups[1].Value + '\."'
+                        if (([string]$row[0]) -notmatch $startsWithPattern) {
+                            Add-Finding 'error' 'msi-runtime-check' ("LaunchCondition に '$($rpMajor.Groups[1].Value).' の前方一致（MSI substring 演算子 <<）がありません（最小バージョン契約）: '$([string]$row[0])'")
+                        }
+                    }
+                }
+            }
         }
     }
 }

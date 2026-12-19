@@ -107,6 +107,10 @@ $findings = @(Test-ReleaseManifest -Manifest $manifest -RepoRoot $RepoRoot)
 # （manifest ↔ installer/wix/*.wixproj）の静的検証（VELO-22 / ゲート G4）。
 $findings += @(Test-PackagingConsistency -Manifest $manifest -RepoRoot $RepoRoot)
 
+# インストール時 .NET ランタイム存在検出の認可 ↔ manifest（packaging.runtimePrerequisite）の
+# 静的整合（VELO-48 / ゲート G4 残項目）。実機での検出動作は G2（本検査は認可の静的整合のみ）。
+$findings += @(Test-InstallerRuntimeCheck -Manifest $manifest -RepoRoot $RepoRoot)
+
 # ---------------------------------------------------------------------------
 # [2/2] （任意）publish 成果物のパッケージ構成検査
 # ---------------------------------------------------------------------------
