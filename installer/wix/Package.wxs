@@ -48,72 +48,71 @@
       Install-time .NET 10 runtime prerequisite detection (VELO-48, gate G4 remaining item).
 
       SSOT: installer/release-manifest.json -> packaging.runtimePrerequisite. The payload is
-      framework-dependent (design section 1.2), so the target machine must already carry the
-      required .NET 10 shared frameworks. These native AppSearch/RegistrySearch properties plus
-      Launch conditions make a missing runtime a CLEAR, EARLY STOP with an actionable message —
-      never a silent fallback and never an auto-download/auto-install of the runtime (the message
-      points the user at the official download instead).
+      framework-dependent (design section 1.2), so the target machine must already carry a .NET 10
+      (x64) runtime. These native AppSearch/RegistrySearch properties plus a Launch condition make
+      a missing runtime a CLEAR, EARLY STOP with an actionable message — never a silent fallback
+      and never an auto-download/auto-install of the runtime (the message points the user at the
+      official download instead).
 
-      What is detected: the baseline "10.0.0" value the .NET 10 runtime installer writes under
-        SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\<framework>
-      for each required shared framework. The hive location varies between the native 64-bit view
-      and the WOW6432Node (32-bit) view across machines/installers, so BOTH views are searched
-      (Bitness always64 / always32) and OR-ed. A non-empty value => the family is present.
+      What is detected — the ACTUAL registration format of the .NET installers:
+        HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost  ->  value "Version"
+      a single STRING holding the full installed runtime version (e.g. "10.0.16"), written by the
+      .NET host installer component (dotnet/runtime src/installer/pkg/sfx/installers/host.wxs,
+      cmpSharedHostVersionRegistry). The per-framework keys
+        ...InstalledVersions\x64\sharedfx\<framework>
+      instead carry ONE value per EXACT installed patch version (value name = "10.0.16" etc.);
+      there is no baseline "10.0.0" value, and a bare MSI RegistrySearch cannot enumerate value
+      names (custom actions / Burn bundles are deliberately avoided — custom actions are minimized
+      and WiX is pinned to v5 for unattended CI). Reading sharedhost\Version is therefore the only
+      native way to learn the registered runtime version.
 
-        - Microsoft.WindowsDesktop.App : required by the WPF GUI (MultiLAN.Desktop). Installing the
-          .NET Desktop Runtime also provides Microsoft.NETCore.App, so this is the superset check.
-        - Microsoft.NETCore.App         : required by the service + CLI (MultiLAN.Service, multilan).
+      Minimum-version contract: framework-dependent apps require the SAME major version and roll
+      forward to any higher minor/patch (Microsoft's documented roll-forward contract), so
+      "registered version LIKE '10.%'" is exactly "minimum 10.0.0 satisfied" — any 10.x patch
+      qualifies, and a machine with only 8.x/9.x/11.x is stopped. The InstalledVersions hive is
+      the redirected 32-bit view by design, but hive location varies across machines/installers,
+      so BOTH views are searched (Bitness always64 / always32) and OR-ed.
 
       The "Installed OR ..." guard means the gate applies to a fresh install only — it never blocks
-      maintenance/uninstall of an already-installed product.
+      maintenance/uninstall of an already-installed product. The message stays within the MSI
+      LaunchCondition.Description 255-character column limit (ICE03/WIX1076), also enforced by
+      scripts/inspect-msi.ps1 and Test-InstallerRuntimeCheck.
 
       Honest boundary: this is installer AUTHORING + static verification (Test-InstallerRuntimeCheck
-      in scripts/verify-release-manifest.ps1 on any OS; LaunchCondition/RegLocator tables in
-      scripts/inspect-msi.ps1 on the built MSI on Windows). A bare MSI cannot enumerate arbitrary
-      patch value names without a custom action or a Burn bundle (both deliberately avoided — custom
-      actions are minimized and WiX is pinned to v5 for unattended CI), so exact patch roll-forward
-      matching AND the REAL on-machine detect/block/allow behaviour are gate G2 (never run by CI).
+      in scripts/verify-release-manifest.ps1 on any OS; RegLocator/LaunchCondition tables in
+      scripts/inspect-msi.ps1 on the built MSI on Windows). Known native-MSI limits, to be verified
+      on a real machine under gate G2 (never exercised by CI):
+        - x-copy (unregistered) .NET installs are not detected; such machines also cannot run
+          framework-dependent apps without DOTNET_ROOT.
+        - sharedhost\Version reflects the NEWEST registered host version: a machine carrying a
+          newer major (e.g. 11.x) alongside 10.x would be stopped although 10.x is present (a
+          false stop, never a silent pass); a stale value after uninstalling the last .NET can
+          allow the install and fail at first run with the apphost's own clear error.
+        - Desktop vs base runtime presence is not distinguishable natively; the .NET 10 Desktop
+          Runtime download includes both frameworks this product needs
+          (Microsoft.WindowsDesktop.App for MultiLAN.Desktop, Microsoft.NETCore.App for
+          MultiLAN.Service + multilan).
     -->
-    <Property Id="DOTNETWINDOWSDESKTOPAPPX64" Secure="yes">
-      <RegistrySearch Id="DotNetWindowsDesktopAppX64"
+    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion64"
                       Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
-                      Name="10.0.0"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version"
                       Type="raw"
                       Bitness="always64" />
     </Property>
-    <Property Id="DOTNETWINDOWSDESKTOPAPPX86" Secure="yes">
-      <RegistrySearch Id="DotNetWindowsDesktopAppX86"
+    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion32"
                       Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
-                      Name="10.0.0"
-                      Type="raw"
-                      Bitness="always32" />
-    </Property>
-    <Property Id="DOTNETNETCOREAPPX64" Secure="yes">
-      <RegistrySearch Id="DotNetNetCoreAppX64"
-                      Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
-                      Name="10.0.0"
-                      Type="raw"
-                      Bitness="always64" />
-    </Property>
-    <Property Id="DOTNETNETCOREAPPX86" Secure="yes">
-      <RegistrySearch Id="DotNetNetCoreAppX86"
-                      Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
-                      Name="10.0.0"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version"
                       Type="raw"
                       Bitness="always32" />
     </Property>
 
     <Launch
-        Condition="Installed OR DOTNETWINDOWSDESKTOPAPPX64 OR DOTNETWINDOWSDESKTOPAPPX86"
-        Message="[ProductName] requires the Microsoft .NET 10 Desktop Runtime (x64), which was not detected on this computer. Install the .NET 10 Desktop Runtime (x64) from https://dotnet.microsoft.com/download/dotnet/10.0 and run this installer again. Setup will not download or install the runtime for you." />
-
-    <Launch
-        Condition="Installed OR DOTNETNETCOREAPPX64 OR DOTNETNETCOREAPPX86"
-        Message="[ProductName] requires the Microsoft .NET 10 Runtime (x64) for its service and CLI, which was not detected on this computer. Install the .NET 10 Desktop Runtime (x64), which includes it, from https://dotnet.microsoft.com/download/dotnet/10.0 and run this installer again. Setup will not download or install the runtime for you." />
+        Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot; OR DOTNETHOSTVERSION32 LIKE &quot;10.%&quot;"
+        Message="[ProductName] requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) at https://dotnet.microsoft.com/download/dotnet/10.0 and run setup again. Setup will not download or install the runtime." />
 
     <Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1">
       <ComponentGroupRef Id="PayloadComponents" />

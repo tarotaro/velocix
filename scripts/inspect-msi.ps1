@@ -25,9 +25,11 @@
       - ServiceControl テーブル:
           * Name=manifest.service.serviceName の行が存在
       - LaunchCondition / RegLocator テーブル（インストール時 .NET ランタイム存在検出・VELO-48）:
-          * RegLocator に manifest.packaging.runtimePrerequisite.frameworks の各共有
-            フレームワーク（baseKey\<name> を Name=minimumVersion で読む）エントリが存在
-          * LaunchCondition に messageMustMention を全て含む検出メッセージ行が存在
+          * RegLocator に baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
+            完全バージョン）で読むエントリが存在（実インストーラーの登録形式 — sharedhost 等）
+          * LaunchCondition に LIKE "<major>.%" のメジャー系列一致条件が存在（最小バージョン契約）
+          * LaunchCondition に messageMustMention を全て含む検出メッセージ行が存在し、かつその
+            Description が 255 文字以内（MSI 列制限 — ICE03/WIX1076）
             （未検出時にインストールを明確なエラーで停止する条件）
 
     これは「MSI ファイルレイアウトとサービス登録表の静的整合」であり、Windows 実機での
@@ -296,31 +298,33 @@ try {
         Add-Finding 'error' 'msi-runtime-check' 'manifest.packaging.runtimePrerequisite が未宣言（インストール時ランタイム検出の SSOT が無い — VELO-48）'
     }
     else {
-        $rpFrameworks = @($rp.frameworks)
         $rpMentions = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
         $rpBaseKey = ([string]$rp.registryBaseKey).TrimEnd('\')
+        $rpVersionKey = ([string]$rp.versionKey).Trim()
+        $rpVersionValue = ([string]$rp.versionValueName).Trim()
+        $rpMinVer = ([string]$rp.minimumVersion).Trim()
+        $rpMajor = [regex]::Match($rpMinVer, '^\s*(\d+)')
 
-        # RegLocator: 各 framework の baseKey\<name> を Name=minimumVersion で読むエントリ。
+        # RegLocator: baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
+        # 完全バージョン値 — 実インストーラーが書く sharedhost の "Version" 等）で読むエントリ。
         if (-not (Test-MsiTableExists -Database $db -Table 'RegLocator')) {
             Add-Finding 'error' 'msi-runtime-check' 'RegLocator テーブルがありません（ランタイム検出の RegistrySearch が MSI に収録されていない）'
         }
         else {
             $regRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Key`,`Name` FROM `RegLocator`' -Columns 2
-            foreach ($fw in $rpFrameworks) {
-                $fwName = [string]$fw.name
-                $minVer = [string]$fw.minimumVersion
-                $expectedKey = $rpBaseKey + '\' + $fwName
-                $hit = @($regRows | Where-Object {
-                    ([string]$_[0]).TrimEnd('\').Equals($expectedKey, [StringComparison]::OrdinalIgnoreCase) -and
-                    ([string]$_[1]) -eq $minVer
-                })
-                if ($hit.Count -eq 0) {
-                    Add-Finding 'error' 'msi-runtime-check' "RegLocator に '$fwName'（Key='$expectedKey' / Name='$minVer'）の検出エントリがありません"
-                }
+            $expectedKey = $rpBaseKey + '\' + $rpVersionKey
+            $hit = @($regRows | Where-Object {
+                ([string]$_[0]).TrimEnd('\').Equals($expectedKey, [StringComparison]::OrdinalIgnoreCase) -and
+                ([string]$_[1]).Equals($rpVersionValue, [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($hit.Count -eq 0) {
+                Add-Finding 'error' 'msi-runtime-check' "RegLocator に '$expectedKey' を Name='$rpVersionValue'（導入済みランタイムバージョン）で読む検出エントリがありません"
             }
         }
 
-        # LaunchCondition: messageMustMention を全て含む検出メッセージ行が存在すること。
+        # LaunchCondition: messageMustMention を全て含む検出メッセージ行が存在し、かつ
+        #   a) メッセージが 255 文字以内（MSI LaunchCondition.Description 列制限 — ICE03/WIX1076）
+        #   b) 条件に LIKE "<major>.%" のメジャー系列一致がある（最小バージョン契約）。
         if (-not (Test-MsiTableExists -Database $db -Table 'LaunchCondition')) {
             Add-Finding 'error' 'msi-runtime-check' 'LaunchCondition テーブルがありません（未検出時にインストールを停止する条件が無い）'
         }
@@ -334,6 +338,20 @@ try {
             })
             if ($runtimeLc.Count -eq 0) {
                 Add-Finding 'error' 'msi-runtime-check' "LaunchCondition に messageMustMention（$($rpMentions -join ', ')）を全て含むランタイム検出メッセージ行がありません"
+            }
+            else {
+                foreach ($row in $runtimeLc) {
+                    $desc = [string]$row[1]
+                    if ($desc.Length -gt 255) {
+                        Add-Finding 'error' 'msi-runtime-check' "LaunchCondition のメッセージが 255 文字を超えています（$($desc.Length) 文字）— MSI Description 列制限（ICE03/WIX1076）で切り詰まり、利用者向けエラーが欠けうる"
+                    }
+                    if ($rpMajor.Success) {
+                        $likePattern = 'LIKE\s*"' + $rpMajor.Groups[1].Value + '\.%'
+                        if (([string]$row[0]) -notmatch $likePattern) {
+                            Add-Finding 'error' 'msi-runtime-check' ("LaunchCondition に LIKE '$($rpMajor.Groups[1].Value).%' のメジャー系列一致がありません（最小バージョン契約）: '$([string]$row[0])'")
+                        }
+                    }
+                }
             }
         }
     }

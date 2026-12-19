@@ -220,30 +220,18 @@ public static class IpcProtocol
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
            UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
-    <Property Id="DOTNETWINDOWSDESKTOPAPPX64" Secure="yes">
-      <RegistrySearch Id="DotNetWindowsDesktopAppX64" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
-                      Name="10.0.0" Type="raw" Bitness="always64" />
+    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always64" />
     </Property>
-    <Property Id="DOTNETWINDOWSDESKTOPAPPX86" Secure="yes">
-      <RegistrySearch Id="DotNetWindowsDesktopAppX86" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
-                      Name="10.0.0" Type="raw" Bitness="always32" />
+    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion32" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always32" />
     </Property>
-    <Property Id="DOTNETNETCOREAPPX64" Secure="yes">
-      <RegistrySearch Id="DotNetNetCoreAppX64" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
-                      Name="10.0.0" Type="raw" Bitness="always64" />
-    </Property>
-    <Property Id="DOTNETNETCOREAPPX86" Secure="yes">
-      <RegistrySearch Id="DotNetNetCoreAppX86" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
-                      Name="10.0.0" Type="raw" Bitness="always32" />
-    </Property>
-    <Launch Condition="Installed OR DOTNETWINDOWSDESKTOPAPPX64 OR DOTNETWINDOWSDESKTOPAPPX86"
-            Message="Fixture Product requires the Microsoft .NET 10 Desktop Runtime (x64), which was not detected. Install it and run setup again. Setup will not download or install the runtime for you." />
-    <Launch Condition="Installed OR DOTNETNETCOREAPPX64 OR DOTNETNETCOREAPPX86"
-            Message="Fixture Product requires the Microsoft .NET 10 Runtime (x64), which was not detected. Install it and run setup again. Setup will not download or install the runtime for you." />
+    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot; OR DOTNETHOSTVERSION32 LIKE &quot;10.%&quot;"
+            Message="Fixture Product requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) and run setup again. Setup will not download or install the runtime." />
   </Package>
 </Wix>
 '@
@@ -331,10 +319,14 @@ $script:FixtureManifestJson = @'
       "mechanism": "wix-registrysearch-launchcondition",
       "autoInstallsRuntime": false,
       "wixFile": "installer/wix/Fixture.Package.wxs",
-      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx",
-      "frameworks": [
-        { "name": "Microsoft.WindowsDesktop.App", "minimumVersion": "10.0.0", "requiredBy": ["Fixture.Desktop"] },
-        { "name": "Microsoft.NETCore.App", "minimumVersion": "10.0.0", "requiredBy": ["Fixture.Service", "fixturecli"] }
+      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64",
+      "versionKey": "sharedhost",
+      "versionValueName": "Version",
+      "minimumVersion": "10.0.0",
+      "matchMode": "major-family",
+      "requiredFrameworks": [
+        { "name": "Microsoft.WindowsDesktop.App", "requiredBy": ["Fixture.Desktop"] },
+        { "name": "Microsoft.NETCore.App", "requiredBy": ["Fixture.Service", "fixturecli"] }
       ],
       "messageMustMention": [".NET 10", "x64"],
       "verifiedOnRealMachine": false
@@ -654,28 +646,30 @@ try {
     Invoke-RcMutation { param($m) $m.packaging.PSObject.Properties.Remove('runtimePrerequisite') } 'runtime-check:manifest' '変異: runtimePrerequisite 欠落'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.autoInstallsRuntime = $true } 'runtime-check:no-autoinstall' '変異: autoInstallsRuntime=true（自動導入を偽る）'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.verifiedOnRealMachine = $true } 'runtime-check:verified-flag' '変異: verifiedOnRealMachine=true（実機検証を偽る）'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.frameworks[0].minimumVersion = '9.0.0' } 'runtime-check:version' '変異: minimumVersion メジャーが target(.NET 10) と不一致'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.frameworks[0].name = 'Microsoft.AspNetCore.App' } 'runtime-check:registry:Microsoft.AspNetCore.App' '変異: .wxs に無い framework'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.frameworks[0].minimumVersion = '10.0.5' } 'runtime-check:registry:Microsoft.WindowsDesktop.App' '変異: .wxs に無いバージョン値'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.registryBaseKey = 'SOFTWARE\wrong\base' } 'runtime-check:registry:Microsoft.WindowsDesktop.App' '変異: registryBaseKey が .wxs と不一致'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.messageMustMention = @('.NET 10', 'x64', 'ARM64') } 'runtime-check:message:Microsoft.WindowsDesktop.App' '変異: Launch メッセージに必須文言不足'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.PSObject.Properties.Remove('versionValueName') } 'runtime-check:manifest' '変異: versionValueName 欠落（レジストリ値名未宣言）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.minimumVersion = '9.0.0' } 'runtime-check:version' '変異: minimumVersion メジャーが target(.NET 10) と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.matchMode = 'exact-patch' } 'runtime-check:matchmode' '変異: matchMode が major-family 以外'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.versionKey = 'sharedfx' } 'runtime-check:registry' '変異: versionKey が .wxs の RegistrySearch と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.registryBaseKey = 'SOFTWARE\wrong\base' } 'runtime-check:registry' '変異: registryBaseKey が .wxs と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.messageMustMention = @('.NET 10', 'x64', 'ARM64') } 'runtime-check:message' '変異: Launch メッセージに必須文言不足'
 
-    # .wxs 側の変異（Launch 欠落 / Installed ガード欠落）。検査後は New-FixtureRepo で復元。
+    # .wxs 側の変異（Launch 欠落 / LIKE 欠落 / Installed ガード欠落 / メッセージ長超過）。
+    # 検査後は New-FixtureRepo で復元。
     function Write-FixtureWxsWithLaunches {
         param([string]$LaunchXml)
         $body = @'
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
            UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
-    <Property Id="DOTNETWINDOWSDESKTOPAPPX64" Secure="yes">
-      <RegistrySearch Id="DotNetWindowsDesktopAppX64" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
-                      Name="10.0.0" Type="raw" Bitness="always64" />
+    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always64" />
     </Property>
-    <Property Id="DOTNETNETCOREAPPX64" Secure="yes">
-      <RegistrySearch Id="DotNetNetCoreAppX64" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
-                      Name="10.0.0" Type="raw" Bitness="always64" />
+    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion32" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always32" />
     </Property>
 __LAUNCHES__
   </Package>
@@ -684,19 +678,29 @@ __LAUNCHES__
         Write-FixtureFile 'installer/wix/Fixture.Package.wxs' ($body.Replace('__LAUNCHES__', $LaunchXml))
     }
 
-    # WindowsDesktop の Launch を欠落（NETCore のみ存在）→ 未検出時に停止できない。
-    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETNETCOREAPPX64" Message="Needs the Microsoft .NET 10 Runtime (x64). Setup will not download it." />'
+    # 検出プロパティを参照する Launch 自体が無い → 未検出時にインストールを停止できない。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="VersionNT64" Message="Fixture Product requires 64-bit Windows." />'
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
-    Assert-HasErrorFinding $f 'runtime-check:launch:Microsoft.WindowsDesktop.App' '変異: WindowsDesktop の Launch 条件欠落'
+    Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ランタイム検出プロパティを参照する Launch 条件欠落'
+    New-FixtureRepo | Out-Null
+
+    # Launch はあるが LIKE "<major>.%" のメジャー系列一致が無い → 最小バージョン契約を表現できない。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: Launch 条件に LIKE メジャー系列一致なし'
     New-FixtureRepo | Out-Null
 
     # Installed ガード欠落 → アンインストール/メンテナンスまでブロックしうる。
-    Write-FixtureWxsWithLaunches @'
-    <Launch Condition="DOTNETWINDOWSDESKTOPAPPX64" Message="Needs the Microsoft .NET 10 Desktop Runtime (x64). Setup will not download it." />
-    <Launch Condition="Installed OR DOTNETNETCOREAPPX64" Message="Needs the Microsoft .NET 10 Runtime (x64). Setup will not download it." />
-'@
+    Write-FixtureWxsWithLaunches '    <Launch Condition="DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
-    Assert-HasErrorFinding $f 'runtime-check:guard:Microsoft.WindowsDesktop.App' '変異: Launch 条件に Installed ガードなし'
+    Assert-HasErrorFinding $f 'runtime-check:guard' '変異: Launch 条件に Installed ガードなし'
+    New-FixtureRepo | Out-Null
+
+    # メッセージが 255 文字超過 → MSI LaunchCondition.Description 列制限（ICE03/WIX1076）で切り詰まる。
+    $longMessage = ('Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install the runtime for you. ' * 4).Trim()
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="' + $longMessage + '" />')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:message-length' '変異: Launch メッセージが 255 文字超過'
     New-FixtureRepo | Out-Null
 
     # -----------------------------------------------------------------------
