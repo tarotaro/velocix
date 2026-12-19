@@ -1,6 +1,16 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-19 / Qwen4-mac（VELO-46: 文書同期 — VELO-40/43/44 の WFP 実装を
+最終更新: 2026-12-19 / Qwen4-mac（VELO-49: Windows 実機受入 初回実施の記録 —
+Windows 11 x64 実機で MSI インストール（exit 0）・MultiLAN サービス
+Running/Automatic・GUI⇄サービス接続・SCM サービス経路のプロキシ有効化・
+プロキシ経由 HTTP 200 + 256MiB 転送（**約2.32Gbps・単一NIC直接経路**、
+高速化・合算ではない）・GUI 転送統計表示（PR #44 の直接経路統計修正）を
+実機確認。G2 / ブラウザプロキシ §5.3 は PARTIAL、2NIC 分散と 2.5Gbps 超合算は
+BLOCKED（受信側Mac実効NIC1本・ユーザー確認済みで対象外）。M1 / B1〜B8 / G1/G3 は
+未実施のまま。速度表記は独立レビュー（Claude-mac）の指摘で 2.90→約2.32Gbps に
+訂正済み。詳細は下記 VELO-49 節と `docs/ACCEPTANCE_RUNBOOK.md` 付録B。
+文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
+前回: 2026-12-19 / Qwen4-mac（VELO-46: 文書同期 — VELO-40/43/44 の WFP 実装を
 Phase 5 状態へ反映: ポリシー seam（VELO-32）・リダイレクト ライフサイクル/保持
 スキャフォールド（VELO-40）・arm plan / 設置可能性プローブ（VELO-43）・FWPM
 ユーザーモード arm/teardown 結線（VELO-44）はコードレベル実装済みでクロスプラットフォーム
@@ -11,14 +21,6 @@ VELO-40/43/44 節＋`docs/adr/0012-wfp-redirect-boundary.md` 参照。あわせ�
 README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プロジェクト数
 （11 プロジェクト）記述を同期（`docs/BROWSER_PROXY.md` は WFP 記述なし・変更なし）。
 文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
-前回: 2026-12-19 / Qwen4-mac（VELO-42: 文書同期 — VELO-41 以前の古い状態表現
-（README.md / フェーズ表 8 行目 / VELO-22 節の G4 残項目）を実装済み範囲に更新:
-リリース publish パイプライン（`scripts/build-release.ps1`）・ランタイム前提 静的検査
-（`scripts/verify-release-prerequisites.ps1`）・CI 前提検査ステップ + publish ペイロード
-成果物（`velocix-publish-payload`）はコード/CI レベルで実装済み（VELO-41 節＋
-`docs/RELEASE_AND_INSTALL.md` §10 参照）。署名 G1・実機インストール/サービス登録 G2・
-WFP G3・B1〜B8 は未着手のまま。文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・
-署名の変更なし）
 
 ## 製品の主軸
 
@@ -793,7 +795,9 @@ ifIndex 18 + Tailscale）で、受信側 Mac `192.168.0.161:5201`（`multilan si
 
 Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須
 （1〜6 項は 2026-12-18 の再測定で upload 方向に実機観測 PASS — 下記参照。
-download 方向・7〜8 項・Service 経路は未検証のまま）:
+7〜8 項は 2026-12-19 の VELO-49 実機実施で部分確認（PARTIAL・下記参照）。
+download 方向と 7〜8 項の残サブ項目（GUI 描画品質・SCM ライフサイクル・パイプ
+ACL 強制・イベントログ等）は未検証のまま）:
 
 1. NIC 検出・候補フィルタの正しさ（物理 2 本が候補、仮想/Tailscale が除外）。
 2. `bind` + `IP_UNICAST_IF` による送出 NIC 実測（`Get-NetAdapterStatistics` 増分 / pktmon）。
@@ -841,7 +845,14 @@ upload 方向のみ。経緯は上記 VELO-10 セクション参照）。4 項�
 - **5 項（Tailscale 併存・停止後復元）**: 実機 **PASS**（CLI 経路・`-CheckTailscale`・
   H3/H4 — TCP 再接続 + 既定ルート不変。DNS プローブと Tailscale 自体の停止/起動は
   含まない）。Service 経路のゲート（BUILD_GUIDE セクション 11.3 の B4/B5）は未実施。
-- **7 項 / 8 項（WPF GUI・Service SCM 等）**: 未実施 — 未検証のまま。
+- **7 項（WPF GUI）**: **PARTIAL（2026-12-19・VELO-49）** — Windows 11 実機での実行、
+  Dashboard「接続済み」、転送統計表示（リクエスト数・送受信バイト・PR #44 の直接経路
+  統計修正）を実機確認。描画品質・テーマ/言語/高 DPI は未検証のまま。
+- **8 項（Service SCM 等）**: **PARTIAL（2026-12-19・VELO-49）** — MSI インストール
+  （exit 0）・SCM 登録とサービス開始（Running/Automatic）・GUI⇄サービス接続・
+  SCM サービス経路のプロキシ有効化と転送を実機確認。SCM ライフサイクル
+  （停止/開始/復旧/再起動）・実パイプ ACL 強制・イベントログ・スリープ復帰後の
+  NIC 再検出は未検証のまま。
 
 ## 既知の制約 / TODO
 
@@ -1191,3 +1202,49 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 - 実 MSI インストール/サービス登録（G2）、download 方向の実機検証、正本 iperf3 経路
   （`scripts/verify-bandwidth.ps1`・LAN 内 iperf3 サーバー不在）、長時間運転 B1〜B8、
   GUI 描画/高 DPI は従来どおり未検証 — 本節の実装はこれらのいずれも充足しない。
+
+## VELO-49: Windows 実機受入 初回実施記録（2026-12-19・G2 PARTIAL / ブラウザプロキシ PARTIAL / 2NIC 合算 BLOCKED）
+
+`docs/ACCEPTANCE_RUNBOOK.md` の残存ゲートについて、Windows 11 x64 実機（承認済みテスト
+マシン・ユーザー操作 + Codex-mac 逐次案内）で初回実施した。証跡は issue VELO-49 の
+コメントスレッド（コマンドトランスクリプト・スクリーンショット・MSI インストールログは
+測定側 `%USERPROFILE%\artifacts\g2\install-pr44.log`）。独立レビューは Claude-mac が
+実施（**Changes requested**: スレッド内の速度表記「約2.90Gbps」が ×10 計算誤り —
+本節で約2.32Gbps に訂正して反映済み）。
+
+### 実施結果（2026-12-19 13:06〜13:17 JST・MSI は PR #44 の Windows CI 成果物）
+
+| # | 項目 | 結果 |
+|---|---|---|
+| 1 | G2-a: MSI インストール（`velocix-msi-unsigned`・未署名） | `msiexec` 終了コード `0`（成功） |
+| 2 | G2: SCM 登録・サービス開始 | `MultiLAN` = `Running` / `Automatic` |
+| 3 | G2-d: GUI⇄サービス実接続 | Dashboard「接続済み」 |
+| 4 | ブラウザプロキシ §5.3: SCM サービス経路でのプロキシ有効化 | 高速化有効状態「有効」、`127.0.0.1:18080` 待受 |
+| 5 | プロキシ経由 小ページ取得 | `HTTP=200 SIZE=238` |
+| 6 | プロキシ経由 256MiB 転送 | `HTTP=200 SIZE=268435456 SPEED=290477467B/s` — **約2.32Gbps**（290,477,467 B/s × 8 ÷ 1e9。単一NIC直接経路・高速化/合算ではない） |
+| 7 | GUI 転送統計表示（PR #44 の修正） | リクエスト2 / 送信 213 B / 受信 256.00 MB / 直接2 / NIC分散0 — 送受信が 0B のままになる問題は解消 |
+
+速度表記の訂正: `290,477,467 B/s × 8 = 2,323,819,736 bit/s ≈ 2.32 Gbps`。スレッド内の
+「約2.90Gbps」は B/s を Gbps と読み違えた ×10 の誤り（独立レビュー Claude-mac が指摘）。
+2.90Gbps は単一 2.5GbE NIC の実効上限（約2.35Gbps）を超えるため、スクリーンショットの
+「直接2 / NIC分散0」（単一直接経路）と矛盾する。約2.32Gbps は単一NIC直接経路と整合する。
+
+事前脈略（同一日・旧MSI）: PR #44 インストール前に旧 MSI で基本経路（小HTML 200）と
+256MiB×4 転送（1.53〜2.30Gbps）の成功を確認したが、GUI の転送統計が 0B のまま表示される
+問題を再現 → PR #44（直接経路バイトの IPC 経由 Dashboard 統計への受け渡し・独立レビュー
+Qwen4-mac: Approve）→ 新 MSI で項目 7 を実機確認、という経緯。
+
+### 判定（未検証を PASS としない）
+
+- **G2 = PARTIAL**: 項目 1〜3 を確認。未実施 — G2-b（SCM ライフサイクル: 停止/開始/
+  復旧/再起動）、G2-c（名前パイプ ACL の実強制）、イベントログ、アップグレード/
+  アンインストール、遅延起動調整。
+- **ブラウザプロキシ §5.3（SCM サービス経路）= PARTIAL**: 有効化→待受→転送→統計表示を
+  確認。未実施 — 停止/再有効化（ポート解放）、サービス停止時のプロキシ解放、
+  WinINET/WinHTTP 不変確認。
+- **ブラウザプロキシ §5.1（物理 NIC 抜去中の継続）= 未実施**（物理操作を実施せず）。
+- **ブラウザプロキシ §5.2（2.5Gbps 超の合算実証）= BLOCKED**: 受信側 Mac の実効物理 NIC
+  が 1 本（`en29` 10GbEのみ active）で 2 経路を構成不能（ユーザー確認済み・対象外）。
+  実測 約2.32Gbps は単一NIC直接経路の値であり、合算の実証ではない。
+- **M1 download / M1 iperf3、B1〜B8、G1/G3 = 未実施 / BLOCKED**（従来どおり。解除条件は
+  `docs/ACCEPTANCE_RUNBOOK.md` 付録A.4）。
