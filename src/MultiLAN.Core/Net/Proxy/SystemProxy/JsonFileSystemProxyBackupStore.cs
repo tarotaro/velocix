@@ -1,0 +1,79 @@
+using System.Text.Json;
+
+namespace MultiLAN.Core.Net.Proxy.SystemProxy;
+
+/// <summary>
+/// A durable <see cref="ISystemProxyBackupStore"/> that keeps the single pre-VELOCIX proxy
+/// backup as a JSON file (VELO-54). Writing to disk is what makes restore survive a crash: on
+/// the next start the manager finds the file and can restore the user's original settings.
+///
+/// The file holds no credentials or traffic — only the proxy configuration (enabled flag,
+/// server/bypass strings, PAC URL, auto-detect) and the capture time. Writes are atomic
+/// (temp file + replace) so a crash mid-write cannot leave a half-written, unparseable backup.
+/// </summary>
+public sealed class JsonFileSystemProxyBackupStore : ISystemProxyBackupStore
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    private readonly string _path;
+    private readonly object _sync = new();
+
+    /// <param name="path">Full path of the backup file (e.g. under <c>%LOCALAPPDATA%\VELOCIX</c>).</param>
+    public JsonFileSystemProxyBackupStore(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("A backup file path is required.", nameof(path));
+        _path = path;
+    }
+
+    /// <summary>The conventional per-user backup path (<c>%LOCALAPPDATA%\VELOCIX\system-proxy-backup.json</c>).</summary>
+    public static string DefaultPath()
+    {
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(root, "VELOCIX", "system-proxy-backup.json");
+    }
+
+    public SystemProxyBackup? Load()
+    {
+        lock (_sync)
+        {
+            if (!File.Exists(_path)) return null;
+            try
+            {
+                string json = File.ReadAllText(_path);
+                SystemProxyBackup? backup = JsonSerializer.Deserialize<SystemProxyBackup>(json, Json);
+                // A present-but-unparseable or empty backup is treated as "no backup" rather
+                // than throwing: the caller should not be blocked from managing the proxy by a
+                // corrupt file, and nothing is overwritten on a null load.
+                return backup is { Original: not null } ? backup : null;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public void Save(SystemProxyBackup backup)
+    {
+        ArgumentNullException.ThrowIfNull(backup);
+        lock (_sync)
+        {
+            string? dir = Path.GetDirectoryName(_path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            string tmp = _path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(backup, Json));
+            // Atomic replace where supported; fall back to delete+move on first write.
+            if (File.Exists(_path)) File.Replace(tmp, _path, null);
+            else File.Move(tmp, _path);
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_sync)
+        {
+            if (File.Exists(_path)) File.Delete(_path);
+        }
+    }
+}
