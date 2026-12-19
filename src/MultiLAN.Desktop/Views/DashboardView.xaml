@@ -94,6 +94,10 @@
             </StackPanel>
           </Grid>
           <TextBlock Text="{Binding Message}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
+          <!-- VELO-56 review M1 gate: enabling needs the local proxy listening; a stopped proxy
+               while acceleration is managed warns explicitly instead of silently breaking browsers. -->
+          <TextBlock Text="{Binding GateBlockedText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          <TextBlock Text="{Binding GateWarningText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
           <TextBlock Text="{Binding DiagnosticsText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
           <TextBlock Text="{Binding OutOfScopeText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
         </StackPanel>
@@ -155,6 +159,18 @@
                     ScrollViewer.HorizontalScrollBarVisibility="Auto">
             <ListView.View>
               <GridView>
+                <GridViewColumn Width="100">
+                  <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.Selection.Use}" /></GridViewColumn.Header>
+                  <GridViewColumn.CellTemplate>
+                    <DataTemplate>
+                      <!-- VELO-56: draft selection checkbox — candidates only, enabled only while
+                           the connected service reports/accepts a selection and is idle. -->
+                      <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding SelectionCheckBoxEnabled}"
+                                HorizontalAlignment="Center" />
+                    </DataTemplate>
+                  </GridViewColumn.CellTemplate>
+                </GridViewColumn>
                 <GridViewColumn Width="220">
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.Name}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
@@ -162,6 +178,8 @@
                       <StackPanel>
                         <TextBlock Text="{Binding Name}" Style="{StaticResource BodyText}" />
                         <TextBlock Text="{Binding Description}" Style="{StaticResource SubtleText}" />
+                        <TextBlock Text="{loc:Loc Nic.Wireless}" Style="{StaticResource SubtleText}"
+                                   Visibility="{Binding IsWireless, Converter={StaticResource BoolToVis}}" />
                       </StackPanel>
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
@@ -170,7 +188,12 @@
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.Status}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding StatusText}" Style="{StaticResource BodyText}" />
+                      <StackPanel>
+                        <TextBlock Text="{Binding StatusText}" Style="{StaticResource BodyText}" />
+                        <!-- VELO-56: exclusion reason / service health reason (disconnect, cooldown,
+                             rejoin) as a diagnostic sub-line. -->
+                        <TextBlock Text="{Binding StatusDetailText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" />
+                      </StackPanel>
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>
@@ -217,6 +240,27 @@
               </GridView>
             </ListView.View>
           </ListView>
+
+          <!-- NIC selection (VELO-56): explicit/auto selection for NEW connections only. Shown
+               only when the connected service reports and accepts a selection; an older service
+               gets an explicit "not supported" hint instead of controls that imply a mode. -->
+          <StackPanel Margin="0,10,0,0"
+                      Visibility="{Binding HasNicSelectionSupport, Converter={StaticResource BoolToVis}}">
+            <TextBlock Text="{loc:Loc Nic.Selection.Title}" Style="{StaticResource SectionHeaderText}" />
+            <TextBlock Text="{Binding NicSelectionStateText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+            <TextBlock Text="{Binding NicSelectionWarning}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+            <TextBlock Text="{Binding NicSelectionMessage}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+            <TextBlock Text="{loc:Loc Nic.Selection.PendingText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap"
+                       Margin="0,4,0,0" Visibility="{Binding HasPendingSelectionChange, Converter={StaticResource BoolToVis}}" />
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+              <Button Padding="16,6" MinWidth="140" Margin="0,0,8,0"
+                      Command="{Binding ApplyNicSelectionCommand}" Content="{loc:Loc Nic.Selection.Apply}" />
+              <Button Padding="16,6" MinWidth="140"
+                      Command="{Binding UseAutoNicSelectionCommand}" Content="{loc:Loc Nic.Selection.UseAuto}" />
+            </StackPanel>
+            <TextBlock Text="{loc:Loc Nic.Selection.Help}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+          </StackPanel>
+          <TextBlock Text="{Binding NicSelectionUnsupportedText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,10,0,0" />
         </StackPanel>
       </Border>
 

@@ -151,6 +151,13 @@ public sealed class IpcStatusResult
 public sealed class IpcNicListResult
 {
     public required IReadOnlyList<IpcNicInfo> Nics { get; init; }
+
+    /// <summary>
+    /// The service's current NIC selection for new connections (VELO-56). Null when the
+    /// connected service does not report a selection (older than this field) — clients must
+    /// treat null as "selection unknown / not supported", never as automatic mode.
+    /// </summary>
+    public IpcNicSelection? Selection { get; init; }
 }
 
 /// <summary>
@@ -194,6 +201,85 @@ public sealed class IpcNicInfo
     /// credentials, TLS plaintext or payload content.
     /// </summary>
     public string HealthReason { get; init; } = string.Empty;
+
+    /// <summary>
+    /// True when the adapter is a wireless (802.11) physical adapter (VELO-56 display).
+    /// Wireless adapters stay excluded from candidates by default (the Core filter policy);
+    /// this flag only lets the GUI label them honestly as Wi-Fi.
+    /// </summary>
+    public bool IsWireless { get; init; }
+}
+
+/// <summary>
+/// NIC selection mode of the service (VELO-56): which candidate NICs new connections may use.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum IpcNicSelectionMode
+{
+    /// <summary>Automatic: every current candidate NIC is usable for new connections.</summary>
+    Auto,
+
+    /// <summary>Explicit: only the named NICs (see <see cref="IpcNicSelection.Names"/>) are usable.</summary>
+    Explicit,
+}
+
+/// <summary>
+/// The service's NIC selection state (VELO-56), reported by the <c>nics</c> method and by
+/// <c>nics.select</c>. The selection only shapes <b>new</b> connection NIC choice — established
+/// connections are never migrated — and is not persisted across service restarts (a restart
+/// returns to <see cref="IpcNicSelectionMode.Auto"/>, like the proxy enablement).
+/// </summary>
+public sealed class IpcNicSelection
+{
+    /// <summary>Auto (all candidates) or Explicit (the named NICs).</summary>
+    public required IpcNicSelectionMode Mode { get; init; }
+
+    /// <summary>
+    /// The explicitly selected NIC names in selection order; empty in
+    /// <see cref="IpcNicSelectionMode.Auto"/> mode. Names are the inventory's canonical NIC
+    /// names (as reported by <see cref="IpcNicInfo.Name"/>).
+    /// </summary>
+    public IReadOnlyList<string> Names { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Of <see cref="Names"/>: the ones that are current candidate NICs with a usable binding
+    /// and are therefore actually usable for new connections right now. A selected NIC that is
+    /// disconnected/removed appears here only while it is usable; empty in Auto mode.
+    /// </summary>
+    public IReadOnlyList<string> ActiveNames { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Of <see cref="Names"/>: the ones that are <b>not</b> currently usable (disconnected,
+    /// removed, excluded, or without a usable IPv4). They stay selected and rejoin automatically
+    /// when they return — reported so the GUI can warn instead of implying they are in use.
+    /// Empty in Auto mode.
+    /// </summary>
+    public IReadOnlyList<string> UnavailableNames { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Human-readable state detail (e.g. why an explicit selection has no usable NIC right
+    /// now); empty when there is nothing to explain. Diagnostics only — no secrets.
+    /// </summary>
+    public string Detail { get; init; } = string.Empty;
+}
+
+/// <summary>Parameters of the <c>nics.select</c> write method (VELO-56).</summary>
+public sealed class IpcNicSelectParams
+{
+    /// <summary>
+    /// The NIC names to select; null or empty = automatic mode (every candidate NIC). A
+    /// non-empty list must contain only current candidate NIC names (matched
+    /// case-insensitively); unknown names are rejected with
+    /// <see cref="IpcErrorCode.InvalidParams"/> and change nothing.
+    /// </summary>
+    public IReadOnlyList<string>? NicNames { get; init; }
+
+    /// <summary>
+    /// Must be true: the caller attests that the interactive user explicitly confirmed the
+    /// selection in the GUI. Requests without it fail with <see cref="IpcErrorCode.ConsentRequired"/>
+    /// and change nothing.
+    /// </summary>
+    public bool UserConsent { get; init; }
 }
 
 /// <summary>Lifecycle state of the service-hosted local browser proxy (VELO-31, docs/adr/0011).</summary>

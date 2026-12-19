@@ -317,17 +317,30 @@ WinINET プロキシを読み書きし、`INTERNET_OPTION_SETTINGS_CHANGED` + `R
     `GetStatus` の live read を try/catch し、例外ではなく結果へマップ（M1）。バックアップを永続化できない
     場合は**プロキシを変更しない**（復元不能な変更を禁止）。
   - `Apply` に再読込検証を追加（M2）。`JsonFileSystemProxyBackupStore` は未知スキーマを破損扱い（L1）。
+- **ローカルプロキシゲート（VELO-56 継続レビュー M1 対応）**: ブラウザ高速化の有効化は VELOCIX
+  ローカルプロキシが**実際にリッスンしている間のみ**可能（`BrowserAccelerationViewModel` の
+  `isLocalProxyRunning` seam、`CanEnable` / `EnableAsync` の実行時再チェック）。プロキシ停止中に管理中へ
+  なった場合は明示的な警告（`GateWarningText`）を表示。停止・復元はゲート対象外（復元は接続回復にしか
+  ならないため）。
+- **NIC の明示/自動選択（VELO-56 継続、`nics.select` IPC メソッド）**: ダッシュボードの候補 NIC 行に
+  チェックボックス（明示選択）と「自動に戻す」を追加。選択は IPC の書き込みメソッド `nics.select`
+  （同意フラグ必須、旧サービスは `UnknownMethod` → 選択 UI 無効化）でサービスへ渡り、
+  `NicSelectionPolicy` が候補インベントリへ射影してエンジン再構築に反映する（**新規接続のみ**に影響、
+  確立済み接続は引き移らない、サービス再起動後は自動モードへ戻る）。切断/復旧は selection ∩ 現行候補の
+  再計算で自動反映され、利用不可の選択 NIC は警告表示上も区別される（`ActiveNames` / `UnavailableNames`）。
+  Wi-Fi は行に表示される（`IsWireless` フラグ）が、候補分類は Core の既定ポリシー（除外）のまま変更しない。
 
 ### 7.5 残作業（この PR 対象外・未検証）
 
-1. **複数 NIC 明示/自動選択 UI と結線**: 候補 NIC のチェックボックス（1本/複数/自動）、Wi-Fi の明示オプトイン、
-   切断/復旧時の新規接続候補の更新。表示（一覧・状態・リンク速度・IP・送受信量・候補分類・VPN/Tailscale/
-   仮想の既定除外）と Core 側の per-connection 分散（`AdaptiveNicBalancer`）・インベントリ監視
-   （`NicInventoryMonitor`/`NicHealthMonitor`）は既存。残るのは GUI での明示選択を service/engine のバインド
-   構築 seam（CLI `NicSelection` 相当）へ IPC で渡す配線で、実機サービス稼働が前提のため実機検証とあわせて
-   後続作業とする。
+1. ~~**複数 NIC 明示/自動選択 UI と結線**~~ — **VELO-56 継続 PR で実装済み**（§7.4 の
+   「NIC の明示/自動選択」項、`nics.select` IPC + `NicSelectionPolicy` + ダッシュボードのチェックボックス
+   / 自動モード / 切断・復旧時の自動更新 / Wi-Fi 表示）。**未実装で残るもの**: (a) Wi-Fi の明示オプトイン
+   （候補分類の変更には Core の `AdapterFilter` ポリシー変更が要るため別作業。現状は表示のみ・既定除外）、
+   (b) Windows 実機での振る舞い検証（§7.6 項 7、VELO-58 へ引き継ぎ）。クロスプラットフォームのユニット /
+   IPC 統合テストは `NicSelectionPolicyTests` / `NicSelectionIpcRequestTests` /
+   `NicSelectionHostIntegrationTests` / `DashboardNicSelectionTests` で実施済み。
 2. **サービス停止・アンインストール時の確実な復元**（インストーラ連携。アプリ終了フックは本 PR で実装済み）。
-3. **Windows 実機受入**（§7.6 の受入手順）。
+3. **Windows 実機受入**（§7.6 の受入手順。NIC 選択の実機確認は VELO-58 に包含）。
 
 ### 7.6 Windows 実機受入手順（成功扱いにしない — VELO-56 で未実施）
 

@@ -9,9 +9,12 @@ namespace MultiLAN.Presentation.Services;
 /// for manual demos, and by unit tests. The sample data is clearly synthetic and is never
 /// presented as a measured bandwidth result.
 /// </summary>
-public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection
+public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection
 {
     private ServiceSnapshot _current;
+
+    /// <summary>Names sent through the last <see cref="SelectNicsAsync"/> (test assertion hook).</summary>
+    public IReadOnlyList<string>? LastSelectedNames { get; private set; }
 
     public MockServiceConnection(ServiceSnapshot? initial = null)
         => _current = initial ?? SampleConnected();
@@ -57,7 +60,41 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
         Statistics = _current.Statistics,
         Proxy = proxy,
         ProxyControlSupported = true,
+        NicSelection = _current.NicSelection,
+        ServiceNics = _current.ServiceNics,
     };
+
+    /// <summary>
+    /// In-memory NIC selection (VELO-56): records the requested names and pushes a snapshot
+    /// whose reported selection reflects them. Nothing is sent anywhere — designer/demo only.
+    /// </summary>
+    public Task<NicSelectionCommandResult> SelectNicsAsync(IReadOnlyList<string> nicNames, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(nicNames);
+        LastSelectedNames = nicNames.ToArray();
+
+        var selection = nicNames.Count == 0
+            ? new IpcNicSelection { Mode = IpcNicSelectionMode.Auto }
+            : new IpcNicSelection
+            {
+                Mode = IpcNicSelectionMode.Explicit,
+                Names = nicNames.ToArray(),
+                ActiveNames = nicNames.ToArray(),
+            };
+
+        Push(new ServiceSnapshot
+        {
+            Availability = _current.Availability,
+            IsAccelerationActive = _current.IsAccelerationActive,
+            Detail = _current.Detail,
+            Statistics = _current.Statistics,
+            Proxy = _current.Proxy,
+            ProxyControlSupported = _current.ProxyControlSupported,
+            NicSelection = selection,
+            ServiceNics = _current.ServiceNics,
+        });
+        return Task.FromResult(NicSelectionCommandResult.Ok(selection));
+    }
 
     /// <summary>A connected snapshot with synthetic per-NIC and total transfer statistics.</summary>
     public static ServiceSnapshot SampleConnected() => new()
@@ -78,6 +115,12 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
             Direct = 1,
         },
         ProxyControlSupported = true,
+        NicSelection = new IpcNicSelection { Mode = IpcNicSelectionMode.Auto },
+        ServiceNics = new[]
+        {
+            new IpcNicInfo { Name = "Ethernet (Killer E3100G 2.5G)", Description = "Sample NIC", IsCandidate = true, HealthState = MultiLAN.Core.Health.NicHealthState.Available },
+            new IpcNicInfo { Name = "Ethernet 2 (USB 2.5GbE)", Description = "Sample NIC", IsCandidate = true, HealthState = MultiLAN.Core.Health.NicHealthState.Available },
+        },
     };
 
     /// <summary>Synthetic <see cref="EngineStatistics"/> for two NICs; sample only, not measured.</summary>

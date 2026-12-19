@@ -58,6 +58,9 @@ public partial class App : Application
             LocalizationProvider.Current,
             proxyEndpointProvider: () => $"127.0.0.1:{(viewModel?.ProxyPort ?? LocalProxyOptions.DefaultPort)}",
             confirm: confirm,
+            // VELO-56 review M1: only enable the Windows proxy integration while the VELOCIX
+            // loopback proxy is actually listening — never point browsers at a dead endpoint.
+            isLocalProxyRunning: () => service.Current.Proxy is { State: MultiLAN.Core.Ipc.IpcProxyState.Running },
             dispatch: action => dispatcher.Invoke(action));
 
         viewModel = new DashboardViewModel(

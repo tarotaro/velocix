@@ -6,6 +6,7 @@ using MultiLAN.Core.Detection;
 using MultiLAN.Core.Health;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Models;
+using MultiLAN.Core.Net;
 using MultiLAN.Service.Engine;
 using MultiLAN.Service.Ipc;
 using MultiLAN.Service.Nics;
@@ -44,7 +45,7 @@ namespace MultiLAN.Service;
 /// <see cref="IpcServiceState.Error"/> when the retry budget is exhausted; stop and start
 /// are cancellation-aware and idempotent where safe.
 /// </summary>
-public sealed class MultiLANServiceHost : IAsyncDisposable
+public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 {
     private readonly MultiLANServiceOptions _options;
     private readonly ILogger<MultiLANServiceHost> _logger;
@@ -53,6 +54,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
     private readonly EngineSession _engineSession;
     private readonly ProxyController _proxy;
     private readonly IpcServer _ipcServer;
+    private readonly NicSelectionPolicy _selection = new();
     private readonly Stopwatch _uptime = new();
 
     private volatile IpcServiceState _state = IpcServiceState.Stopped;
@@ -98,7 +100,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
 
         var processor = new IpcRequestProcessor(
             BuildStatus, BuildNicList, () => _engineSession.Snapshot(),
-            factories.CreateLogger<IpcRequestProcessor>(), _proxy);
+            factories.CreateLogger<IpcRequestProcessor>(), _proxy, this);
         _ipcServer = new IpcServer(_options, processor,
             factories.CreateLogger<IpcServer>(), pipeFactory, acceptRetryDelay);
         _ipcServer.FatalError += OnIpcFatalError;
@@ -257,12 +259,18 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
                 // The proxy stops using the old engine before it is disposed and resumes on
                 // the same port with the new one (VELO-31). Refresh runs on the start path or
                 // the refresh-loop thread (no synchronization context), so blocking is safe.
+                //
+                // VELO-56: the engine is rebuilt from the NIC-selection-filtered binding set,
+                // so a disconnected/removed NIC drops out of new-connection candidates and a
+                // returning selected NIC rejoins automatically (automatic mode is unaffected —
+                // the filter is the identity there).
+                NicSet effective = _selection.Apply(result.Bindings);
                 _proxy.RunEngineRebuildAsync(
-                    () => _engineSession.Rebuild(result.Bindings.Bindings, result.Bindings.LinkSpeeds))
+                    () => _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds))
                     .GetAwaiter().GetResult();
                 _logger.LogInformation(
-                    "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), engine rebuilt",
-                    trigger, result.Candidates.Count);
+                    "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode}), engine rebuilt",
+                    trigger, result.Candidates.Count, effective.Count, _selection.Mode);
             }
             else
             {
@@ -308,7 +316,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
             bool tracked = _healthMonitor.TryGetHealth(info.Name, out NicHealthRecord record);
             nics.Add(MapNic(info, tracked ? record : null));
         }
-        return new IpcNicListResult { Nics = nics };
+
+        // VELO-56: the current NIC selection travels with the inventory so the GUI can show
+        // and edit it without a second round-trip (null is never needed here — this host
+        // always reports a selection; null only occurs against older services).
+        return new IpcNicListResult { Nics = nics, Selection = _selection.Describe(_monitor.CurrentBindings) };
     }
 
     private static IpcNicInfo MapNic(AdapterInfo info, NicHealthRecord? health = null) => new()
@@ -323,6 +335,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         InterfaceIndex = info.Descriptor.IPv4InterfaceIndex,
         HealthState = health?.State,
         HealthReason = health?.Reason ?? string.Empty,
+        IsWireless = info.Descriptor.InterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211,
     };
 
     private static string FirstRoutableAddress(AdapterInfo info)
@@ -336,4 +349,102 @@ public sealed class MultiLANServiceHost : IAsyncDisposable
         }
         return string.Empty;
     }
+
+    // ---- NIC selection (VELO-56, INicSelectionControl) ------------------------------------
+
+    /// <summary>The current selection projected against the latest inventory (thread-safe).</summary>
+    public IpcNicSelection GetSelection() => _selection.Describe(_monitor.CurrentBindings);
+
+    /// <summary>
+    /// Applies a new NIC selection and rebuilds the engine session so <b>new</b> connections
+    /// use it (established connections are never migrated). Names are validated against the
+    /// current candidate inventory — case-insensitively, like the CLI's <c>--nic-exact</c> —
+    /// and stored in the inventory's canonical spelling; a request naming a non-candidate
+    /// (excluded/virtual/unknown) adapter changes nothing and is rejected. The rebuild runs
+    /// through the proxy gate, so it is serialised with refresh-loop rebuilds and the local
+    /// proxy resumes on the same port.
+    /// </summary>
+    public async Task<IpcNicSelection> SelectAsync(IpcNicSelectParams parameters, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+
+        IReadOnlyList<string>? requested = parameters.NicNames;
+        if (requested is null || requested.Count == 0)
+        {
+            _selection.SetAuto();
+            _logger.LogInformation("NIC selection set to automatic (every candidate NIC is usable for new connections)");
+        }
+        else
+        {
+            IReadOnlyList<AdapterInfo> candidates = _monitor.GetCandidates();
+            var canonical = new List<string>(requested.Count);
+            var unknown = new List<string>();
+            foreach (string name in requested)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                    throw new NicSelectionRejectedException("NIC names must not be empty.");
+
+                AdapterInfo? match = null;
+                foreach (AdapterInfo candidate in candidates)
+                {
+                    if (string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        match = candidate;
+                        break;
+                    }
+                }
+
+                if (match is null)
+                {
+                    unknown.Add(name.Trim());
+                }
+                else if (!canonical.Contains(match.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    canonical.Add(match.Name); // dedupe, keep the inventory's spelling and order
+                }
+            }
+
+            if (unknown.Count > 0)
+            {
+                throw new NicSelectionRejectedException(
+                    $"Not a current candidate NIC: {string.Join(", ", unknown)}. " +
+                    "Only candidate physical NICs can be selected (virtual/VPN adapters stay excluded).");
+            }
+
+            _selection.SetExplicit(canonical);
+            _logger.LogInformation("NIC selection set to explicit: {Names}", string.Join(", ", canonical));
+        }
+
+        await _proxy.RunEngineRebuildAsync(() =>
+        {
+            // Recompute inside the gate: the refresh loop may have changed the inventory
+            // between validation and here, and the engine must always be built from one
+            // consistent (selection, inventory) pair.
+            NicSet effective = _selection.Apply(_monitor.CurrentBindings);
+            var (_, currentBindings) = _engineSession.Current;
+            if (!EffectiveSetUnchanged(currentBindings, effective))
+            {
+                _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "NIC selection applied without an engine rebuild ({Count} NIC(s) unchanged); established connections and statistics are kept",
+                    effective.Count);
+            }
+        }).ConfigureAwait(false);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return GetSelection();
+    }
+
+    /// <summary>
+    /// True when rebuilding would change nothing: the same (name, address, index) binding
+    /// tuples. This is the same order-insensitive comparison the inventory monitor uses for
+    /// its Changed flag, so a link-speed-only change never triggered a rebuild before VELO-56
+    /// and still doesn't. Skipping the no-op rebuild keeps the current engine (and its
+    /// statistics/health history) instead of churning it on a repeated selection.
+    /// </summary>
+    private static bool EffectiveSetUnchanged(IReadOnlyList<NicBinding> current, NicSet effective)
+        => NicSet.SameSet(new NicSet(current, NicSet.Empty.LinkSpeeds), effective);
 }
