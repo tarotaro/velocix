@@ -512,6 +512,7 @@ VELO-56 で GUI カード「ブラウザ高速化を有効化」・タスクト�
 **エビデンス**: `artifacts/browser-accel/`（Windows プロキシ設定の before/after スクリーンショット、
 Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復元後の設定一致、トレイ/終了時復元の記録）。
 **判定**: §2.4 と同じ PASS/PARTIAL/FAIL。実測していない項目は成功と書かない。
+**実施記録**: 付録C（VELO-58・2026-12-20・Qwen4-win 実機実施）参照。
 
 ## 6. B1〜B8 — 長時間運転 Windows 実機ゲート
 
@@ -714,3 +715,126 @@ IPC 経由 Dashboard 統計への受け渡し・独立レビュー Qwen4-mac: Ap
 3. **§5.2 / 2NIC 分散**: 受信側で 2 経路（別 NIC の物理接続または別受信機）の確保。
    現状の受信側 Mac は `en29` のみ active で構成不能（2026-12-19 ユーザー確認）。
 4. **§5.3 残項目**: プロキシ停止/再有効化とサービス停止時の解放、Windows 設定不変確認。
+
+## 付録C: VELO-58 ブラウザ高速化 実機受入ゲート実施記録（2026-12-20・Windows 11 Home・Qwen4-win）
+
+> 本付録は issue VELO-58 の実施記録。実施はエージェント（Qwen4-win）が非昇格ユーザー
+> セッション（session 1・対話デスクトップ）で自律実行。証跡は `artifacts/browser-accel/`
+> （gitignore 済み）を zip 化して issue に添付済み。QA ハーネス（リポジトリ外・
+> 製品 DLL を直接駆動するスクラッチツール）も同一 zip に収録。判定基準の正本は
+> §2.4 / §5.4 / §7 のままだ。**未実施・PARTIAL・BLOCKED は成功と書かない**（§7.3）。
+
+### C.1 環境と制約
+
+- 実機: Windows 11 Home build 26300、ユーザー `tarot`（**非管理者**）、pwsh 7.6.11、
+  .NET SDK 10.0.405 + 8.0.428。コード: PR #50 マージコミット `bdc9a81`
+  （`agent/qwen4-win/b4fae94166b9`）を本機でネイティブビルド。
+- **本機ビルド+テスト**: `dotnet build MultiLAN.sln -c Release` 警告0/エラー0、
+  `dotnet test` **570 件合格・0 失敗**（Core 372 / Presentation 66 / Service 53 /
+  Cli 27 / Wfp.Windows 52）— PR #50 の CI（Windows 両ジョブ SUCCESS）と一致。
+  証跡: `dotnet-test-windows.log`。
+- NIC: Killer E3100G 2.5GbE Up（192.168.0.18）・USB Ethernet Up（192.168.0.107 + IPv6）・
+  Tailscale Up（仮想）・Wi-Fi / TAP-Windows / Bluetooth Disconnected。
+- WinINET 初期値: `ProxyEnable=0`・ProxyServer なし・`ProxyOverride=*.local`・
+  AutoConfigURL なし・**AutoDetect DWORD なし → 実効状態は auto-detect (WPAD) 有効**
+  （Windows 11 の既定。レジストリ DWORD 不在でも WinINET フラグは PROXY_TYPE_AUTO_DETECT
+  を返す — `WinInetSystemProxyStore.Read()` は実効状態を正しく報告）。WinHTTP: 直接アクセス。
+- サービス `MultiLAN`: 登録済み・Automatic・**Stopped**（非管理者では開始/停止/
+  アンインストール不可）。
+- 受信側 Mac（192.168.0.53:8080・VELO-49 のもの）は到達不能。許可済み測定先なし。
+- issue 制約: ドライバー導入なし・**Windows ネットワーク設定の変更なし**・Firewall/署名
+  変更なし・未署名ドライバー/未承認の管理者操作なし。アプリ自身の同意ゲーティング済み
+  Apply/Restore フロー（被験機能）は対象; 競合を作るための手動レジストリ書き込み
+  （ゲート B の一部）と HKLM ポリシーは対象外。
+
+### C.2 実施内容
+
+1. **Phase B（ハーネス・製品コード直接駆動）**: リポジトリ外の QA ハーネスが実物の
+   `WinInetSystemProxyStore`（P/Invoke）+ `SystemProxyManager` +
+   `JsonFileSystemProxyBackupStore` を駆動。
+   - `status`/`Read()`: `IsAvailable=true`・`IsManagedByPolicy=false`・バックアップなし・
+     現在値 `auto-detect (WPAD)` — **実 P/Invoke 読み取りが実機で動作**（dwOptionError=0・
+     GlobalFree 経路通過）。証跡: `phase-b-01-pre-status.json`。
+   - CLI ローカルプロキシ: `multilan proxy --port 18080` が 127.0.0.1:18080 で LISTEN、
+     起動/終了とも正常（テストの安全網として使用）。証跡: `phase-b-04-listener.json`。
+   - `Apply("127.0.0.1:18080", consent)` → **Conflict（AutoDetect）で拒否**: 設定不変・
+     バックアップファイル非作成・WinHTTP 不変。証跡: `phase-b-05-roundtrip.json`。
+     これにより Apply/Restore ラウンドトリップ（H1-1）は本機では実行不能（C.3 参照）。
+2. **Phase C（実 GUI・UI Automation 駆動・非昇格セッション）**: `MultiLAN.Desktop.exe`
+   （本機ビルド成果物）を通常起動し UIA で操作。
+   - Dashboard 描画: サービス状態は「利用不可」（パイプ接続タイムアウトの正直な表示・
+     偽データなし）、**物理候補 NIC 数 = 2**、NIC 一覧は 候補/除外/仮想VPN の状態付き、
+     ローカルプロキシカード、ブラウザ高速化カード。証跡: `phase-c-02-window-texts.txt`。
+   - ブラウザ高速化カード: 状態「無効（Windows プロキシは変更していません）」・
+     診断「現在の Windows プロキシ設定: auto-detect (WPAD)」・対象外境界（QUIC/HTTP3・
+     UDP・プロキシ非対応アプリ・TLS 復号）の明示 — **実機の実効状態を正直表示**。
+   - 「更新」ボタン: NIC 一覧が再描画され候補数 2 のまま（手動更新経路の動作確認）。
+     証跡: `phase-c-02b-window-texts-after-refresh.txt`。
+   - 「ブラウザ高速化を有効化」→ **同意ダイアログ**（Endpoint 127.0.0.1:18080・
+     退避/復元・WinINET のみ・管理者不要・競合時停止・対象外の全文、既定「いいえ」）→
+     「はい(Y)」→ カードに **競合メッセージ**: 「プロキシの自動検出が有効です。
+     上書きせず停止しました（現在の設定: auto-detect (WPAD)）。」
+     証跡: `phase-c-03-consent-dialog.txt`・`phase-c-04-window-texts-after-conflict.txt`・
+     `phase-c-09-summary.json`。
+   - **拒否後の無変更検証**: レジストリ不変（ProxyEnable=0・ProxyServer なし）・
+     バックアップファイル非作成・WinHTTP 直接アクセスのまま。
+     証跡: `phase-c-05-registry-after-attempt.json`・`phase-c-07-final-registry.json`・
+     `phase-c-08-final-winhttp.txt`。
+   - ウィンドウを閉じる → **トレイ常駐 PASS**: プロセス生存・ウィンドウは UIA ツリーから
+     消滅（非表示）。証跡: `phase-c-09-summary.json`（trayResidency）。
+   - トレイメニュー/「終了」の UIA 自動操作: **本環境の Win11 通知領域は NotifyIcon を
+     UIA に公開しない**（Shell_TrayWnd・オーバーフロー・全トップレベルを走査しても
+     発見不能 — `phase-c2-01-topwindow-classes.txt`・`phase-c2-03-summary.json`）。
+    メニューコード経路（`VelocixTrayIcon`: 閉じる=トレイ隠去・Exit=実終了・
+     `App.OnExit` フック）はコードリーディングで確認。プロセスは QA 側で停止
+     （適用していないため安全・WinINET 無変更）。
+   - 最終状態 = 初期状態（無残置: レジストリ不変・バックアップなし・18080 リスナーなし・
+     VELOCIX プロセスなし）。
+3. **NIC 検出クロスチェック**: CLI `list --json`（既定フィルタ）= GUI の候補集合
+   （Killer E3100G + USB Ethernet = 2 候補・Tailscale/TAP/Bluetooth/Wi-Fi は除外）。
+
+### C.3 §5.4 ゲート判定（A〜E + issue 目標2）
+
+| ゲート | 判定 | 内訳 |
+|---|---|---|
+| A: 通常起動 Chrome/Edge がプロキシ経由 | **BLOCKED** | Apply が AutoDetect 競合で拒否され、clean な基線を作れない（issue 制約でネットワーク設定変更不可）。許可済み測定先も不在（Mac 受信側到達不能）。前提証跡: CLI プロキシの LISTEN/正常終了は実機確認済み |
+| B: 競合・ポリシー（上書きしない） | **PARTIAL** | **AutoDetect/WPAD 競合: 実機 PASS**（ハーネス + GUI 両経路で競合拒否・設定不変・バックアップ非作成・正直なメッセージ）。`IsManagedByPolicy=false` 実測（ポリシーキーなし）。ExistingProxy / AutoConfigScript / OrganizationPolicy の競合: **BLOCKED**（手動レジストリ書き込みは issue 制約対象外・HKLM は管理者必要） |
+| C: 復元・ラウンドトリップ（H1-1 完全一致復元） | **BLOCKED** | 本機では Apply 不可（AutoDetect 既定競合）。解除条件: ユーザーが「自動検出設定」を無効化（またはその一回限り変更を明示承認）→ ハーネス `roundtrip` / `apply`+`restore`（別プロセス採用）で再実行可能 |
+| D-7: トレイ常駐・復帰 | **PARTIAL** | 常駐（閉じる→トレイ隠去・プロセス生存）は**実機 PASS**。トレイメニュー開く/「終了」/ダブルクリック復帰はコード確認のみ（Win11 トレイが UIA 非公開 — 自動化不可。手動確認を推奨） |
+| D-8: 終了時復元フック | **PARTIAL** | 非管理時 no-op 経路は実機確認（終了後も WinINET 無変更）。管理時の復元経路は C と同じく Apply 不可のため実機未検証。コード確認: `App.OnExit` → `ManagedByVelocix` → `Disable()` |
+| D-9: サービス停止/アンインストール/再起動後の復元 | **BLOCKED** | サービスは元々 Stopped・非管理者では操作不可・現在ビルドの MSI 未入手（本机には旧 PR #44 の appset のみ） |
+| E: 50× Apply/Restore ストレス（H1-2 ハンドルリーク） | **BLOCKED** | C と同じく Apply 不可。ハーネス `stress 50` は準備済み（ハンドル数サンプル計測込み） |
+| issue 目標2: NIC 候補の表示/選択/再接続時更新 | **表示 PASS / 選択 未実装 / 更新 PARTIAL** | 表示: 実機 PASS（候補数 2・NIC 別状態・CLI と一致）。選択: **未実装**（コードレベル — GUI に NIC 選択 UI なし・BROWSER_PROXY §7.5 項目1 と一致。CLI プロキシは `--nic` 選択あり・GUI/システムプロキシ経路はエンジン自動選択）。更新: 手動「更新」は実機確認・SnapshotChanged イベント駆動はコード確認・NIC 再接続そのものは未検証（NIC の無効化/有効化には管理者権限が必要 + 実行中のユーザー通信への影響 + サービス停止中） |
+
+### C.4 発見事項（レビュー・製品判断へ）
+
+1. **Win11 既定の WPAD がブラウザ高速化を標準構成で塞ぐ**: 「自動検出設定」は DWORD 不在でも
+   実効有効（Win11 既定）。`SystemProxyManager` は設計どおり競合拒否するが、その結果
+   **既定の Win11 マシンではユーザーが自動検出を切るまでブラウザ高速化有効化が不可能**。
+   コード欠陥ではない（競合安全は仕様どおり）。対応案: (a) 同意ダイアログ/ドキュメントに
+   事前案内を追加、(b) 将来の「競合解決」フローで自動検出の無効化を明示同意付きで提示、
+   (c) 安全優先で現状維持 — いずれも製品判断（本受入のスコープ外）。
+2. **NIC 一覧に WFP フィルダ/ファントム NIC の行が混入**: 「イーサネット-WFP Native MAC
+   Layer LightWeight Filter-0000」等のネットワークコンポーネントと「イーサネット 4/5/6/9」
+   「(カーネル デバッガー)」等のファントムデバイスが 除外 行として一覧される
+   （データソースがコンポーネントごと列挙）。候補判定・候補数（2）は正しく、機能への
+   影響なし — 表示のノイズとしてレビュー用所見。
+3. **トレイの UIA 非公開**: Win11 の通知領域は NotifyIcon を UIA に公開しない（本環境）。
+   自動化の限界であり製品欠陥ではない。トレイ操作は手動確認が必要。
+4. USB Ethernet のリンク速度は OS 報告値 2.5 Gbps（表示は「OS 報告値」であり正直）。
+
+### C.5 残りの解除条件
+
+1. **C / E / H1-1 / H1-2（ラウンドトリップ・ストレス・クラッシュ復旧）**: ユーザーが
+   「設定 > ネットワークとインターネット > プロキシ > 自動検出設定」を無効化する
+   （またはその一回限り変更を明示承認）。以降はハーネス（zip 収録の
+   `run-phase-b.ps1` / `QaHarness.exe`）で `roundtrip`・`stress 50`・
+   `apply`→新プロセス `status`（バックアップ採用）→`restore` を再実行。
+2. **B 残競合種（ExistingProxy / AutoConfigScript / OrganizationPolicy）**: 管理者の
+  時間帯と、テスト用 HKCU/HKLM プロキシ/PAC 値の書き込み+後片付けの承認。
+3. **D-9**: 管理者操作時間帯（サービス停止/開始・MSI インストール/アンインストール）と
+   PR #50 ビルドの MSI（Windows CI 成果物）の入手。
+4. **A（ブラウザ実測）**: 許可済み測定先（受信側）の確保 + 基線 1 の解除。
+   NIC 別カウンターでの分散確認を含む。
+5. **独立レビュー（§7.5）**: 本付録の判定と添付エビデンス（生 JSON/UIA ダンプ）の
+   突き合わせを Claude-mac または Codex-mac に依頼すること。
