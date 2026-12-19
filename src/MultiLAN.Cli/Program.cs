@@ -8,6 +8,7 @@ using MultiLAN.Core.Detection;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
+using MultiLAN.Core.Net.Datagram;
 using MultiLAN.Core.Net.Proxy;
 using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Core.Net.Relay;
@@ -30,6 +31,7 @@ internal static class Program
                 "benchmark" => await CmdBenchmark(opts).ConfigureAwait(false),
                 "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
                 "relay" => await CmdRelay(opts).ConfigureAwait(false),
+                "relay-udp" => await CmdRelayUdp(opts).ConfigureAwait(false),
                 "proxy" => await CmdProxy(opts).ConfigureAwait(false),
                 "sink" => await CmdSink(opts).ConfigureAwait(false),
                 "source" => await CmdSource(opts).ConfigureAwait(false),
@@ -454,6 +456,178 @@ internal static class Program
     }
 
     /// <summary>
+    /// Runs the user-mode UDP relay (Phase 6, VELO-52, ADR 0009/0014): receives datagrams on a
+    /// loopback-by-default endpoint and relays each distinct client flow to one explicit upstream
+    /// endpoint over a NIC-pinned UDP socket, distributing flows across candidate NICs. The listen
+    /// address is loopback-only unless --allow-nonloopback is given; no WFP, driver, admin or
+    /// Windows network configuration change is made, and only datagrams sent to the listen endpoint
+    /// are touched (no DNS/DHCP/ARP/ND or implicit whole-traffic capture). QUIC is NOT implemented.
+    /// </summary>
+    private static async Task<int> CmdRelayUdp(ArgMap o)
+    {
+        if (!o.Has("listen-port")) return Fail("relay-udp requires --listen-port <N>.");
+        int listenPort = o.Int("listen-port", -1);
+        string? upstreamHost = o.Value("upstream-host");
+        if (upstreamHost is null) return Fail("relay-udp requires --upstream-host <ip|name>.");
+        if (!o.Has("upstream-port")) return Fail("relay-udp requires --upstream-port <N>.");
+        int upstreamPort = o.Int("upstream-port", 0);
+
+        IPAddress upstreamAddress;
+        try
+        {
+            upstreamAddress = await ResolveHostAsync(upstreamHost).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Fail($"cannot resolve upstream host '{upstreamHost}': {ex.Message}");
+        }
+
+        // Flow NICs must match the upstream's address family (the binder enforces this), so the
+        // candidate bindings are built for that family — IPv4 or IPv6 upstream, independently of
+        // the listen side's family.
+        AddressFamily upstreamFamily = upstreamAddress.AddressFamily;
+
+        IPAddress listenAddress;
+        try
+        {
+            listenAddress = o.Value("listen-host") is { } lh
+                ? IPAddress.Parse(lh)
+                : (o.Has("listen6") ? IPAddress.IPv6Loopback : IPAddress.Loopback);
+        }
+        catch (Exception ex)
+        {
+            return Fail($"invalid --listen-host: {ex.Message}");
+        }
+
+        var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
+            new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
+        IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
+
+        (string? nicError, IReadOnlyList<NicBinding>? selected, Dictionary<string, long> speeds) =
+            SelectDatagramBindings(o, adapters, upstreamFamily);
+        if (nicError is not null) return Fail(nicError);
+        List<NicBinding> bindings = selected!.ToList();
+        if (bindings.Count == 0)
+            return Fail($"No candidate NICs with a usable {(upstreamFamily == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4")} address were found.");
+
+        UdpRelayOptions relayOptions;
+        try
+        {
+            relayOptions = UdpRelayOptions.Create(
+                new IPEndPoint(listenAddress, listenPort),
+                new IPEndPoint(upstreamAddress, upstreamPort),
+                maxConcurrentFlows: o.Int("max-flows", UdpRelayOptions.DefaultMaxConcurrentFlows),
+                datagramSize: o.Int("buffer", UdpRelayOptions.DefaultDatagramSize),
+                idleTimeout: o.Has("idle-timeout") ? TimeSpan.FromSeconds(o.Int("idle-timeout", 0)) : null,
+                allowNonLoopbackListen: o.Has("allow-nonloopback"));
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message);
+        }
+
+        LoadBalancingStrategy strategy = ParseStrategy(o.Value("strategy"));
+        var selector = new DatagramFlowNicSelector(bindings, strategy, speeds);
+
+        await using var relay = new UdpRelayListener(relayOptions, selector, new NicBoundDatagramBinder());
+        try
+        {
+            relay.Start();
+        }
+        catch (SocketException ex)
+        {
+            return Fail($"cannot listen on {relayOptions.ListenEndPoint}: {ex.Message}");
+        }
+
+        Console.Error.WriteLine(
+            $"UDP relay listening on {relay.ListenEndPoint} -> {upstreamHost}:{upstreamPort} via {bindings.Count} NIC(s) " +
+            $"[{strategy}], max {relayOptions.MaxConcurrentFlows} flow(s), idle {relayOptions.IdleTimeout.TotalSeconds:F0}s. " +
+            "QUIC is not implemented. Press Ctrl+C to stop.");
+        if (relayOptions.AllowNonLoopbackListen && !IPAddress.IsLoopback(relayOptions.ListenEndPoint.Address))
+            Console.Error.WriteLine(
+                "warning: binding a non-loopback address exposes the relay beyond this host. " +
+                "Ensure the upstream and access are intended.");
+
+        var tcs = new TaskCompletionSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };
+
+        int interval = o.Int("stats-interval", 0);
+        if (interval > 0)
+        {
+            while (!tcs.Task.IsCompleted)
+            {
+                await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(interval))).ConfigureAwait(false);
+                Console.Error.WriteLine(FormatUdpRelayStats(relay.Snapshot()));
+            }
+        }
+        else
+        {
+            await tcs.Task.ConfigureAwait(false);
+        }
+
+        Console.Error.WriteLine("UDP relay stopped. " + FormatUdpRelayStats(relay.Snapshot()));
+        return 0;
+    }
+
+    private static string FormatUdpRelayStats(UdpRelayStatistics s) =>
+        $"flows={s.FlowsOpened} active={s.ActiveFlows} rejected={s.FlowsRejected} bind-fail={s.UpstreamBindFailures} " +
+        $"c->u={s.DatagramsClientToUpstream} dg/{s.BytesClientToUpstream} B u->c={s.DatagramsUpstreamToClient} dg/{s.BytesUpstreamToClient} B" +
+        (s.PerNic.Count == 0 ? "" : " | " + string.Join(" | ",
+            s.PerNic.Select(n => $"{n.NicName}: flows={n.Flows} up={n.BytesClientToUpstream} down={n.BytesUpstreamToClient}")));
+
+    /// <summary>
+    /// NIC selection for the UDP relay: builds candidate bindings for the upstream's address
+    /// family and applies the same --nic / --nic-exact contract as the TCP data-path commands.
+    /// --nic-exact resolves the adapter via the shared resolver, then binds it in the upstream
+    /// family (so an IPv6 upstream pins to the adapter's IPv6 source). Returns the selected
+    /// bindings and their link speeds, or an error for an exit-2 stop before any socket opens.
+    /// </summary>
+    private static (string? Error, IReadOnlyList<NicBinding>? Bindings, Dictionary<string, long> Speeds)
+        SelectDatagramBindings(ArgMap o, IReadOnlyList<AdapterInfo> adapters, AddressFamily family)
+    {
+        var speeds = new Dictionary<string, long>();
+        var candidates = new List<NicBinding>();
+        foreach (AdapterInfo a in adapters.Where(a => a.IsCandidate))
+        {
+            NicBinding? b = NicBinding.FromAdapter(a, family);
+            if (b is null) continue;
+            candidates.Add(b);
+            speeds[b.NicName] = a.Descriptor.SpeedBitsPerSecond;
+        }
+
+        string? nicFilter = o.Value("nic");
+        string? nicExact = o.Value("nic-exact");
+
+        if (o.Has("nic-exact") && string.IsNullOrWhiteSpace(nicExact))
+            return ("--nic-exact requires a non-empty <name|id|ifIndex> value.", null, speeds);
+        if (NicSelection.ValidateMutuallyExclusive(nicFilter, nicExact) is { } conflict)
+            return (conflict, null, speeds);
+
+        if (nicExact is not null)
+        {
+            NicExactResolution resolution = NicSelection.ResolveExact(adapters, nicExact);
+            // ResolveExact validates the match count and candidacy; its IPv4 binding is only
+            // reused directly for an IPv4 upstream. For IPv6 we rebind the resolved adapter.
+            if (resolution.Outcome is not (NicExactOutcome.Found or NicExactOutcome.NoUsableIPv4))
+                return (DescribeNicExactFailure(nicExact, resolution), null, speeds);
+            if (resolution.Adapter is not { } adapter)
+                return (DescribeNicExactFailure(nicExact, resolution), null, speeds);
+
+            NicBinding? binding = NicBinding.FromAdapter(adapter, family);
+            if (binding is null)
+                return ($"--nic-exact '{nicExact}' matched candidate '{adapter.Name}' but it has no usable " +
+                        $"{(family == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4")} address to bind.", null, speeds);
+            speeds[binding.NicName] = adapter.Descriptor.SpeedBitsPerSecond;
+            return (null, new[] { binding }, speeds);
+        }
+
+        if (nicFilter is not null)
+            return (null, NicSelection.ApplyPartialFilter(candidates, nicFilter), speeds);
+
+        return (null, candidates, speeds);
+    }
+
+    /// <summary>
     /// Runs the loopback-only local SOCKS5 / HTTP CONNECT proxy (VELO-29, ADR 0010) for browsers
     /// and other proxy-aware apps. Accelerated destinations are opened NIC-pinned through the
     /// engine (connection-level distribution); excluded destinations (LAN, VPN/Tailscale routes,
@@ -757,6 +931,22 @@ Usage:
       listen address is loopback-only unless --allow-nonloopback is given; no
       authentication, TLS termination, WFP or routing changes are performed.
       Runs until Ctrl+C.
+
+  multilan relay-udp --listen-port N --upstream-host <ip|name> --upstream-port N
+                     [--listen-host <ip>] [--listen6] [--max-flows N] [--buffer BYTES]
+                     [--idle-timeout S] [--strategy rr|weighted|leastconn|adaptive]
+                     [--nic <substr>] [--nic-exact <name|id|ifIndex>] [--include-wireless]
+                     [--allow-nonloopback] [--stats-interval S]
+      Receive UDP datagrams on a loopback-by-default endpoint and relay each distinct
+      client flow (one source endpoint) to the single explicit upstream endpoint over a
+      NIC-pinned UDP socket, distributing flows across candidate NICs per --strategy. A
+      flow is pinned to one NIC for its whole life and is never split or migrated; an
+      idle flow (no traffic either way for --idle-timeout, default 30s) is torn down.
+      The upstream address family (IPv4/IPv6) selects the NIC binding family; the listen
+      side is independent (--listen6 for an IPv6 loopback listener). The listen address is
+      loopback-only unless --allow-nonloopback. No reliability, ordering, encryption, QUIC,
+      WFP, driver, admin or Windows network configuration change is involved; only datagrams
+      sent to the listen endpoint are touched. Runs until Ctrl+C.
 
   multilan proxy [--port N] [--strategy rr|weighted|leastconn|adaptive]
                  [--nic <substr>] [--nic-exact <name|id|ifIndex>] [--include-wireless]
