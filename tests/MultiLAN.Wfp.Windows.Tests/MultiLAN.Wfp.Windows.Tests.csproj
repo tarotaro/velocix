@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Contract tests for the Windows-only WFP arm-plan / installability foundation (VELO-43).
+
+    These tests exercise ONLY pure, platform-neutral logic: arm-plan construction and static validation,
+    installability evaluation via an injected fake environment, and the engine's fail-open behaviour. They
+    perform NO P/Invoke and NO real WFP registration, so they build on non-Windows CI (EnableWindowsTargeting,
+    like the project under test) and run on both the developer's host and Windows CI.
+
+    The TFM matches the project under test (net10.0-windows) because MultiLAN.Wfp.Windows is Windows-targeted;
+    nothing here depends on a signed callout, driver install, elevation, or real traffic — those remain the
+    G1/G2/G3 gates (docs/adr/0012) and are out of scope for this project's tests.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <LangVersion>latest</LangVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MultiLAN.Wfp.Windows\MultiLAN.Wfp.Windows.csproj" />
+  </ItemGroup>
+
+</Project>
