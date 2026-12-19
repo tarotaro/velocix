@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Target framework: .NET 10 (LTS) per docs/adr/0001-target-framework.md. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>MultiLAN.Core</AssemblyName>
+    <RootNamespace>MultiLAN.Core</RootNamespace>
+  </PropertyGroup>
+
+</Project>

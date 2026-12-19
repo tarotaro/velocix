@@ -1,0 +1,180 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using MultiLAN.Core.Balancing;
+using MultiLAN.Core.Net;
+
+namespace MultiLAN.Core.Benchmark;
+
+/// <summary>
+/// Opens a set of TCP connections distributed across the given NIC bindings and transfers
+/// data to or from the target for a fixed duration, recording per-NIC application-level
+/// transfer. This is the Phase 1 "single NIC vs. multiple NICs" comparison harness.
+///
+/// Direction (<see cref="BenchmarkOptions.Direction"/>): <c>Upload</c> streams a payload to
+/// the remote and counts bytes written (requires a draining <c>sink</c>/iperf3 server);
+/// <c>Download</c> reads bytes streamed by the remote and counts bytes received (requires a
+/// <c>source</c> peer or an iperf3 reverse-mode server). Both share the same NIC-pinning,
+/// multi-NIC distribution, cancellation and deadline semantics.
+///
+/// Semantics: <see cref="BenchmarkOptions.DurationSeconds"/> bounds the whole run —
+/// connect establishment as well as the transfer — so the reported duration cannot be
+/// exceeded by a hanging connect. Reaching the deadline is a normal partial result;
+/// cancellation of the caller's token instead propagates as <see cref="OperationCanceledException"/>.
+/// </summary>
+public sealed class MultiNicBenchmark
+{
+    private readonly INicBoundConnector _connector;
+
+    public MultiNicBenchmark(INicBoundConnector? connector = null)
+        => _connector = connector ?? new NicBoundConnector();
+
+    public async Task<BenchmarkResult> RunAsync(
+        IReadOnlyList<NicBinding> nics, BenchmarkOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(nics);
+        ArgumentNullException.ThrowIfNull(options);
+        if (nics.Count == 0) throw new ArgumentException("At least one NIC binding required.", nameof(nics));
+
+        var speeds = new Dictionary<string, long>();
+        var planner = new ConnectionPlanner(nics, speeds);
+        IReadOnlyList<NicBinding> plan = planner.Plan(options.ConnectionCount, options.Strategy);
+
+        IPAddress remoteAddr = await ResolveAsync(options.Host, cancellationToken).ConfigureAwait(false);
+        var remote = new IPEndPoint(remoteAddr, options.Port);
+
+        var sentByNic = new ConcurrentDictionary<string, long>();
+        var receivedByNic = new ConcurrentDictionary<string, long>();
+        var establishedByNic = new ConcurrentDictionary<string, int>();
+        var unicastByNic = new ConcurrentDictionary<string, bool>();
+        var errorsByNic = new ConcurrentDictionary<string, ConcurrentQueue<string>>();
+
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
+        var deadlineToken = runCts.Token;
+
+        // Upload uses a single shared, read-only payload across all connections; download
+        // allocates a per-connection read buffer inside each task instead.
+        var payload = options.Direction == BenchmarkDirection.Upload
+            ? new byte[options.BufferSizeBytes]
+            : Array.Empty<byte>();
+        if (payload.Length > 0) Random.Shared.NextBytes(payload);
+
+        var sw = Stopwatch.StartNew();
+        var tasks = plan.Select(binding => Task.Run(async () =>
+        {
+            var errQueue = errorsByNic.GetOrAdd(binding.NicName, _ => new ConcurrentQueue<string>());
+            try
+            {
+                // The deadline token caps connect establishment as well, so a peer that
+                // never accepts cannot keep the run alive past the measurement window.
+                using NicBoundConnection conn = await _connector
+                    .ConnectAsync(binding, remote, options.ConnectTimeout, deadlineToken)
+                    .ConfigureAwait(false);
+
+                establishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
+                unicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
+
+                if (options.Direction == BenchmarkDirection.Download)
+                {
+                    // Download: read bytes streamed by the remote 'source' and count them.
+                    // Each connection needs its own read buffer (unlike the shared, read-only
+                    // upload payload) because the reads run concurrently.
+                    var recvBuffer = new byte[options.BufferSizeBytes];
+                    long received = 0;
+                    try
+                    {
+                        while (!deadlineToken.IsCancellationRequested)
+                        {
+                            int n = await conn.Socket.ReceiveAsync(recvBuffer, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                            if (n <= 0) break; // peer closed the stream
+                            received += n;
+                        }
+                    }
+                    finally
+                    {
+                        // The duration deadline usually cancels an in-flight receive; record the
+                        // bytes transferred so far instead of losing the whole accounting.
+                        receivedByNic.AddOrUpdate(binding.NicName, received, (_, v) => v + received);
+                    }
+                }
+                else
+                {
+                    long sent = 0;
+                    try
+                    {
+                        while (!deadlineToken.IsCancellationRequested)
+                        {
+                            int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                            if (n <= 0) break;
+                            sent += n;
+                        }
+                    }
+                    finally
+                    {
+                        // The duration deadline usually cancels an in-flight send; record the
+                        // bytes transferred so far instead of losing the whole accounting
+                        // (fix: otherwise a deadline-hit send discarded the connection's stats).
+                        sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw; // Caller cancellation is not a completed measurement: propagate it.
+            }
+            catch (OperationCanceledException)
+            {
+                /* Duration deadline reached: normal partial result, already accounted. */
+            }
+            catch (Exception ex)
+            {
+                errQueue.Enqueue(ex.GetType().Name + ": " + ex.Message);
+            }
+        }, cancellationToken)).ToList();
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        sw.Stop();
+        double elapsed = sw.Elapsed.TotalSeconds;
+
+        var perNic = nics.Select(n =>
+        {
+            var errs = errorsByNic.TryGetValue(n.NicName, out var q) ? q.ToArray() : Array.Empty<string>();
+            return new NicBenchmarkResult
+            {
+                NicName = n.NicName,
+                LocalAddress = n.LocalAddress.ToString(),
+                InterfaceIndex = n.InterfaceIndex,
+                ConnectionsPlanned = plan.Count(p => p.NicName == n.NicName),
+                ConnectionsEstablished = establishedByNic.TryGetValue(n.NicName, out int c) ? c : 0,
+                UnicastInterfaceApplied = unicastByNic.TryGetValue(n.NicName, out bool u) && u,
+                BytesSent = sentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
+                BytesReceived = receivedByNic.TryGetValue(n.NicName, out long r) ? r : 0,
+                Direction = options.Direction,
+                Seconds = elapsed,
+                Errors = errs,
+            };
+        }).ToList();
+
+        return new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow.AddSeconds(-elapsed),
+            DurationSeconds = elapsed,
+            Host = options.Host,
+            Port = options.Port,
+            Strategy = options.Strategy.ToString(),
+            Direction = options.Direction,
+            PerNic = perNic,
+        };
+    }
+
+    private static async Task<IPAddress> ResolveAsync(string host, CancellationToken ct)
+    {
+        if (IPAddress.TryParse(host, out var ip)) return ip;
+        IPAddress[] addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        return addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+               ?? addrs.First();
+    }
+}

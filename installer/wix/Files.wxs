@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VELOCIX — product payload harvest (VELO-22, gate G4).
+
+  Harvests the merged framework-dependent publish output (scripts/publish-components.ps1)
+  into %ProgramFiles%\VELOCIX. That merged layout contains ONLY the three shipped executables
+  (multilan.exe, MultiLAN.Service.exe, MultiLAN.Desktop.exe), their shared libraries
+  (MultiLAN.Core.dll, MultiLAN.Presentation.dll), the .NET runtime-config/deps files,
+  appsettings.json and the framework-dependent dependency DLLs — never test assemblies,
+  acceptance scripts (scripts/accept-physical-nics.ps1 etc.) or any driver (design section
+  1.1 / 1.4). The publish step performs that exclusion by construction; this harvest adds
+  two further guards:
+    - MultiLAN.Service.exe  -> authored explicitly in Service.wxs (owns ServiceInstall).
+    - MultiLAN.Desktop.exe  -> authored explicitly in Shortcuts.wxs (owns the shortcut).
+    - *.pdb                 -> debug symbols are never shipped.
+  scripts/inspect-msi.ps1 re-checks the built MSI File table against manifest requiredFiles
+  and against the forbidden patterns, so an accidental inclusion fails CI.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Fragment>
+    <ComponentGroup Id="PayloadComponents" Directory="INSTALLFOLDER">
+      <Files Include="$(var.VelocixPayloadDir)\**">
+        <Exclude Files="$(var.VelocixPayloadDir)\MultiLAN.Service.exe" />
+        <Exclude Files="$(var.VelocixPayloadDir)\MultiLAN.Desktop.exe" />
+        <Exclude Files="$(var.VelocixPayloadDir)\**\*.pdb" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>

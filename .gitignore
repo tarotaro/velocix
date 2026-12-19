@@ -1,0 +1,25 @@
+# .NET build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+*.user
+*.suo
+.vs/
+
+# Test results
+TestResults/
+*.trx
+[Cc]overage*/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local artifacts
+artifacts/
+
+# WiX MSI payload (merged publish output) and built installers (VELO-22)
+installer/wix/publish/
+*.msi
+*.wixpdb

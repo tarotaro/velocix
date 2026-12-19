@@ -1,0 +1,39 @@
+<Project>
+
+  <!--
+    VELOCIX — repository-wide product version single source of truth (VELO-22, gate G4).
+
+    docs/RELEASE_AND_INSTALL.md section 2 requires that the product version is declared
+    once and that every shipped assembly carries it, so installer/release-manifest.json
+    (product.version) and the real assembly versions can be checked for drift by CI
+    (scripts/verify-release-manifest.ps1). Before VELO-22 no csproj set <Version>, so the
+    assemblies shipped the MSBuild default 1.0.0 while the manifest declared 0.1.0 — the
+    drift that section 2.6 documented as an honest boundary. This file closes that gap:
+    every project under the repo inherits the single VelocixProductVersion below, so
+    AssemblyVersion / FileVersion / InformationalVersion all equal the manifest value.
+
+    KEEP THIS IN SYNC WITH installer/release-manifest.json -> product.version.
+    CI fails (scripts/verify-release-manifest.ps1) if the two drift apart.
+
+    Scope note (honest boundary): setting the version is a build-metadata change only. It
+    does NOT make the product "released", "signed" or "installed" — code signing (G1),
+    real-machine service registration (G2), the WFP driver (G3) and the signed public
+    installer remain future gates (docs/RELEASE_AND_INSTALL.md section 8).
+  -->
+  <PropertyGroup>
+    <VelocixProductVersion>0.1.0</VelocixProductVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!--
+      .NET SDK derives AssemblyVersion / FileVersion / InformationalVersion from <Version>
+      when they are not set explicitly, so declaring Version alone keeps all three in sync
+      with the manifest. AssemblyVersion is pinned to the numeric major.minor.patch (no
+      prerelease/build metadata, which an assembly version field cannot carry).
+    -->
+    <Version>$(VelocixProductVersion)</Version>
+    <AssemblyVersion>$(VelocixProductVersion)</AssemblyVersion>
+    <FileVersion>$(VelocixProductVersion)</FileVersion>
+  </PropertyGroup>
+
+</Project>

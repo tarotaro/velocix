@@ -1,0 +1,854 @@
+<#
+.SYNOPSIS
+    VELOCIX — Phase 7 長時間観測 解析ヘルパー（純粋関数のみ・VELO-16）
+
+.DESCRIPTION
+    observe-longrun.ps1 が生成したサンプル（JSONL 1 行 = 1 サンプル）を
+    解析するための OS 中立の純粋関数集。ファイル I/O・ネットワーク・
+    Windows 固有情報を一切行わないため、どの OS でも
+    scripts/tests/Test-VelocixLongRun.ps1 によるロジック検証（合成データ）が可能。
+
+    サンプルスキーマ（observe-longrun.ps1 が書き出す JSONL 行と一致させること）:
+      seq / timestampUtc / ipcOk / ipcError / processAlive /
+      status{state,version,uptimeSeconds,candidateNicCount,accelerationActive,detail} /
+      statistics{totalBytesSent,totalBytesReceived,totalConnections,established,
+                 closed,failed,cancelled,pending,strategy} /
+      nics[]{name,isCandidate,healthState,healthReason} /
+      process{pid,workingSetMB}
+    フィールドは IPC（IpcProtocol / IpcJson = camelCase・文字列 enum）の
+    レスポンス形状をそのまま写像する。
+
+    含まれる関数:
+      - ConvertFrom-LongRunSample       : JSONL 1 行の検証・正規化（異常系は例外）
+      - Get-LongRunEvents               : 隣接サンプルからイベント抽出（状態遷移/
+                                          uptime・統計リセット/IPC gap/健康状態/
+                                          プロセス生死/時刻逆行）
+      - Get-LongRunSummary              : 観測要約（可用性・継続性・メモリ傾向・
+                                          イベント種別カウント）
+      - Get-LongRunThroughputIntervals  : インターバルスループット（無効行は
+                                          Valid=false で残し監査可能にする）
+      - Get-LongRunIntervalStats        : 有効インターバルの平均・中央値・最大
+      - Get-LongRunVerdict              : 判定（PASS/FAIL）+ チェック一覧 + 注記
+      - Measure-ServiceLogEvidence      : サービスコンソールログの既知パターン集計
+
+    二重計上防止の設計原則（docs/BUILD_GUIDE.md セクション 11.5 と対応）:
+      - イベントとデルタは「隣接サンプルペア」からのみ算出する
+        （各遷移はちょうど 1 回だけ記録される）。
+      - 統計リセット / IPC gap を挟むインターバルはスループット統計から
+        除外する（行自体は Valid=false / Note 付きで残し、静かに消さない）。
+      - 要約はインターバル速率の「合計」を出さない（平均・中央値・最大のみ。
+        総バイト数は stats の最初〜最後のデルタであり、連続のときのみ）。
+      - uptime / 統計のリセットは「負のデルタ」ではなくイベントとして記録する。
+
+.NOTES
+    作成: Qwen4-mac (Multica) / 2026-12-17 (VELO-16)
+    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    このファイルは「ドットソースして関数定義のみを使う」ことを前提としており、
+    単独実行しても何も実行しない。
+#>
+
+# ---------------------------------------------------------------------------
+# 内部ヘルパー（先頭が Get-LongRun / ConvertFrom-LongRun のみ公開想定）
+# ---------------------------------------------------------------------------
+
+function Format-LongRunUtc {
+    param([DateTime]$Value)
+    return $Value.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-LongRunMean {
+    param([double[]]$Values)
+    $v = @($Values)
+    if ($v.Count -eq 0) { return $null }
+    return [math]::Round(($v | Measure-Object -Average).Average, 3)
+}
+
+function Get-LongRunMedian {
+    param([double[]]$Values)
+    $v = @($Values | Sort-Object)
+    if ($v.Count -eq 0) { return $null }
+    if ($v.Count % 2 -eq 1) { return [math]::Round($v[[int](($v.Count - 1) / 2)], 3) }
+    return [math]::Round(($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2, 3)
+}
+
+function New-LongRunEvent {
+    # 全イベント共通の形状（Export-Csv の列安定のため全プロパティを必ず持つ）
+    param(
+        [int]$Index,
+        [DateTime]$TimestampUtc,
+        [string]$Type,
+        [string]$Severity,
+        [string]$Detail,
+        [string]$From = '',
+        [string]$To = '',
+        [string]$Nic = '',
+        $DurationSec = $null,
+        [int]$Count = 1,
+        $Explained = $null
+    )
+    return [PSCustomObject]@{
+        Index       = $Index
+        TimestampUtc = (Format-LongRunUtc $TimestampUtc)
+        Type        = $Type
+        Severity    = $Severity
+        Detail      = $Detail
+        From        = $From
+        To          = $To
+        Nic         = $Nic
+        DurationSec = $DurationSec
+        Count       = $Count
+        Explained   = $Explained
+    }
+}
+
+# ---------------------------------------------------------------------------
+# ConvertFrom-LongRunSample: JSONL 1 行の検証・正規化
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    observe-longrun.ps1 の JSONL 1 行を検証し、正規化サンプルへ変換する。
+.DESCRIPTION
+    必須: timestampUtc（解析可能な ISO 8601）。ipcOk=true のときは
+    status.state / status.uptimeSeconds / statistics.totalBytesSent も必須
+    （部分データで判定しない — VelocixAcceptance のパース関数と同じ方針）。
+    ipcOk=false の行は status/statistics を持たなくてよい（IPC 到達失敗の記録）。
+    異常系（空・不正 JSON・必須フィールド欠如・時刻解析失敗）は例外。
+.OUTPUTS
+    正規化サンプル（フラットな PSCustomObject）:
+      Seq / TimestampUtc (DateTime, UTC) / IpcOk / IpcError / ProcessAlive /
+      State / Version / UptimeSeconds / CandidateNicCount / AccelerationActive /
+      Detail / TotalBytesSent / TotalBytesReceived / TotalConnections /
+      Established / Closed / Failed / Cancelled / Pending / Strategy /
+      Nics[] (Name, IsCandidate, HealthState, HealthReason) /
+      WorkingSetMB / Pid
+#>
+function ConvertFrom-LongRunSample {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Json
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Json)) {
+        throw '長時間観測サンプルの JSON が空です。'
+    }
+
+    $obj = $null
+    try { $obj = $Json | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw "サンプル JSON のパースに失敗: $($_.Exception.Message)" }
+
+    if (-not $obj.PSObject.Properties['timestampUtc']) {
+        throw "サンプルに必須プロパティ 'timestampUtc' がありません。"
+    }
+    # タイムスタンプ解析。PowerShell の ConvertFrom-Json は ISO 8601 文字列を
+    # DateTime に自動変換する（'Z' 付き → Kind=Utc・値は UTC / オフセット付き →
+    # Kind=Local・値は正しく変換されたローカル時刻 / ゾーンなし → Unspecified）。
+    # 元のオフセットは失われるため Kind から復元する。文字列のまま残る環境
+    # （変換を行わないパーサー）に備えて TryParse フォールバックも持つ。
+    $tsRaw = $obj.timestampUtc
+    $dto = [DateTimeOffset]::MinValue
+    if ($null -eq $tsRaw) {
+        throw "サンプルの 'timestampUtc' が null です。"
+    }
+    if ($tsRaw -is [DateTime]) {
+        $offset = if ($tsRaw.Kind -eq [DateTimeKind]::Utc) { [TimeSpan]::Zero }
+                  else { [System.TimeZoneInfo]::Local.GetUtcOffset($tsRaw) }
+        $dto = New-Object DateTimeOffset ($tsRaw, $offset)
+    }
+    elseif ($tsRaw -is [string]) {
+        if (-not [DateTimeOffset]::TryParse($tsRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$dto)) {
+            throw "サンプルの 'timestampUtc' を解析できません: '$tsRaw'"
+        }
+    }
+    else {
+        throw "サンプルの 'timestampUtc' が時刻ではありません: $($tsRaw.GetType().Name)"
+    }
+
+    $ipcOk = $false
+    if ($obj.PSObject.Properties['ipcOk']) { $ipcOk = [bool]$obj.ipcOk }
+
+    $ipcError = $null
+    if ($obj.PSObject.Properties['ipcError'] -and $obj.ipcError) { $ipcError = [string]$obj.ipcError }
+
+    $seq = 0
+    if ($obj.PSObject.Properties['seq']) { $seq = [int]$obj.seq }
+
+    $processAlive = $null
+    if ($obj.PSObject.Properties['processAlive'] -and $null -ne $obj.processAlive) {
+        $processAlive = [bool]$obj.processAlive
+    }
+
+    # IPC 失敗行は status/statistics を持たない（正常な形状）。
+    $state = $null; $version = $null; $uptime = $null; $candidateCount = $null
+    $accel = $null; $detail = $null
+    $bytesSent = $null; $bytesRecv = $null; $totalConn = $null
+    $established = $null; $closed = $null; $failed = $null
+    $cancelled = $null; $pending = $null; $strategy = $null
+
+    if ($ipcOk) {
+        if (-not $obj.PSObject.Properties['status'] -or $null -eq $obj.status) {
+            throw 'ipcOk=true のサンプルに status がありません。'
+        }
+        foreach ($required in @('state', 'uptimeSeconds')) {
+            if (-not $obj.status.PSObject.Properties[$required]) {
+                throw "status に必須プロパティ '$required' がありません。"
+            }
+        }
+        if (-not $obj.PSObject.Properties['statistics'] -or $null -eq $obj.statistics) {
+            throw 'ipcOk=true のサンプルに statistics がありません。'
+        }
+        if (-not $obj.statistics.PSObject.Properties['totalBytesSent']) {
+            throw "statistics に必須プロパティ 'totalBytesSent' がありません。"
+        }
+
+        $state = [string]$obj.status.state
+        if ($obj.status.PSObject.Properties['version']) { $version = [string]$obj.status.version }
+        $uptime = [long]$obj.status.uptimeSeconds
+        if ($obj.status.PSObject.Properties['candidateNicCount']) { $candidateCount = [int]$obj.status.candidateNicCount }
+        if ($obj.status.PSObject.Properties['accelerationActive']) { $accel = [bool]$obj.status.accelerationActive }
+        if ($obj.status.PSObject.Properties['detail']) { $detail = [string]$obj.status.detail }
+
+        $bytesSent = [long]$obj.statistics.totalBytesSent
+        if ($obj.statistics.PSObject.Properties['totalBytesReceived']) { $bytesRecv = [long]$obj.statistics.totalBytesReceived }
+        if ($obj.statistics.PSObject.Properties['totalConnections']) { $totalConn = [int]$obj.statistics.totalConnections }
+        if ($obj.statistics.PSObject.Properties['established']) { $established = [int]$obj.statistics.established }
+        if ($obj.statistics.PSObject.Properties['closed']) { $closed = [int]$obj.statistics.closed }
+        if ($obj.statistics.PSObject.Properties['failed']) { $failed = [int]$obj.statistics.failed }
+        if ($obj.statistics.PSObject.Properties['cancelled']) { $cancelled = [int]$obj.statistics.cancelled }
+        if ($obj.statistics.PSObject.Properties['pending']) { $pending = [int]$obj.statistics.pending }
+        if ($obj.statistics.PSObject.Properties['strategy']) { $strategy = [string]$obj.statistics.strategy }
+    }
+
+    # nics（任意。ipcOk=false の行は null になり得る）
+    $nics = @()
+    if ($ipcOk -and $obj.PSObject.Properties['nics'] -and $obj.nics) {
+        foreach ($n in @($obj.nics)) {
+            if (-not $n.PSObject.Properties['name']) {
+                throw 'nics エントリに必須プロパティ name がありません。'
+            }
+            $nics += [PSCustomObject]@{
+                Name         = [string]$n.name
+                IsCandidate  = if ($n.PSObject.Properties['isCandidate']) { [bool]$n.isCandidate } else { $false }
+                HealthState  = if ($n.PSObject.Properties['healthState'] -and $n.healthState) { [string]$n.healthState } else { $null }
+                HealthReason = if ($n.PSObject.Properties['healthReason'] -and $n.healthReason) { [string]$n.healthReason } else { '' }
+            }
+        }
+    }
+
+    # 注: $pid は PowerShell の組み込み読み取り専用変数のため procPid とする。
+    $workingSetMB = $null; $procPid = $null
+    if ($obj.PSObject.Properties['process'] -and $obj.process) {
+        if ($obj.process.PSObject.Properties['workingSetMB'] -and $null -ne $obj.process.workingSetMB) {
+            $workingSetMB = [double]$obj.process.workingSetMB
+        }
+        if ($obj.process.PSObject.Properties['pid'] -and $null -ne $obj.process.pid) {
+            $procPid = [int]$obj.process.pid
+        }
+    }
+
+    return [PSCustomObject]@{
+        Seq                = $seq
+        TimestampUtc       = $dto.UtcDateTime
+        IpcOk              = $ipcOk
+        IpcError           = $ipcError
+        ProcessAlive       = $processAlive
+        State              = $state
+        Version            = $version
+        UptimeSeconds      = $uptime
+        CandidateNicCount  = $candidateCount
+        AccelerationActive = $accel
+        Detail             = $detail
+        TotalBytesSent     = $bytesSent
+        TotalBytesReceived = $bytesRecv
+        TotalConnections   = $totalConn
+        Established        = $established
+        Closed             = $closed
+        Failed             = $failed
+        Cancelled          = $cancelled
+        Pending            = $pending
+        Strategy           = $strategy
+        Nics               = $nics
+        WorkingSetMB       = $workingSetMB
+        Pid                = $procPid
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Get-LongRunEvents: 隣接サンプルペアからのイベント抽出
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    正規化サンプル列から観測イベントを抽出する。
+.DESCRIPTION
+    比較は「隣接サンプルペア」からのみ行う（二重計上防止: 各遷移はちょうど
+    1 回記録される）。IPC 失敗サンプルは状態比較の対象外（gap として記録）し、
+    比較はその前後の正常サンプル間で行う。
+
+    イベント種別:
+      service-state-change — status.state の変化（Error は Severity=Error、
+                              Stopping/Stopped は ExpectRestart なら Info、
+                              さもなくば Warning、それ以外 Info）
+      uptime-reset         — uptimeSeconds の減少（サービスプロセス再起動の
+                              兆候。ExpectRestart なら Info・さもなくば Warning）
+      stats-reset          — totalBytesSent の減少（エンジン再構築または
+                              再起動による統計リセット。同一ペアで
+                              uptime-reset を伴えば Explained=$true）
+      ipc-gap              — 連続する IPC 失敗（1 イベントに集約: Count +
+                              DurationSec）
+      process-gone /       — processAlive の反転（Info/Warning）
+      process-back
+      health-change        — NIC ごとの HealthState 変化（From/To/Nic/理由）
+      nic-added /          — 候補インベントリの増減（先頭サンプルの
+      nic-removed           cold start では emit しない）
+      timestamp-regression — タイムスタンプの逆行（Observability 側の異常、
+                              Severity=Error）
+.PARAMETER Samples
+    ConvertFrom-LongRunSample の戻り値（時系列順）。
+.PARAMETER ExpectRestart
+    再起動シナリオ検証中（observe-longrun -ExpectRestart 相当）:
+    uptime-reset / Stopping・Stopped 状態を予期イベント（Info）として扱う。
+    判定（Get-LongRunVerdict）もこの値を参照する。
+#>
+function Get-LongRunEvents {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowNull()][object[]]$Samples,
+        [switch]$ExpectRestart
+    )
+
+    $events = @()
+    $all = @($Samples)
+
+    $prevRaw = $null        # 直近のサンプル（時刻逆行チェック用・IPC 成否不問）
+    $prevOk = $null         # 直近の IPC 成功サンプル（状態比較用）
+    $prevNicNames = $null   # 直近の IPC 成功サンプルの NIC 名集合
+    $health = @{}           # nic 名 → @{ State; Reason }
+    $lastAlive = $null
+    $gapStart = $null; $gapCount = 0; $gapEndTs = $null; $gapStartIdx = 0; $gapEndIdx = 0
+
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $s = $all[$i]
+
+        # タイムスタンプ逆行（Observability 側の異常）
+        if ($null -ne $prevRaw -and $s.TimestampUtc -lt $prevRaw.TimestampUtc) {
+            $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                -Type 'timestamp-regression' -Severity 'Error' `
+                -Detail ("サンプル時刻が逆行: {0} < {1}" -f `
+                    (Format-LongRunUtc $s.TimestampUtc), (Format-LongRunUtc $prevRaw.TimestampUtc))
+        }
+        $prevRaw = $s
+
+        # プロセス生死反転
+        if ($null -ne $s.ProcessAlive) {
+            if ($null -ne $lastAlive -and [bool]$s.ProcessAlive -ne [bool]$lastAlive) {
+                if (-not $s.ProcessAlive) {
+                    $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                        -Type 'process-gone' -Severity 'Warning' `
+                        -Detail "サービスプロセス (pid $($s.Pid)) が消失"
+                }
+                else {
+                    $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                        -Type 'process-back' -Severity 'Info' `
+                        -Detail "サービスプロセス (pid $($s.Pid)) が観測可能に戻った"
+                }
+            }
+            $lastAlive = [bool]$s.ProcessAlive
+        }
+
+        if (-not $s.IpcOk) {
+            if ($null -eq $gapStart) {
+                $gapStart = $s.TimestampUtc; $gapStartIdx = $i; $gapCount = 0
+            }
+            $gapCount++
+            $gapEndTs = $s.TimestampUtc; $gapEndIdx = $i
+            continue
+        }
+
+        # IPC 成功: 進行中の gap を 1 イベントとして確定。
+        # DurationSec = 初回失敗 → 復旧確認（単発失敗では 0 — 失敗数は Count）。
+        if ($null -ne $gapStart) {
+            $events += New-LongRunEvent -Index $gapEndIdx -TimestampUtc $gapStart `
+                -Type 'ipc-gap' -Severity 'Warning' `
+                -Detail ("IPC 到達失敗 {0} サンプル（初回 {1} 〜 復旧確認 {2}）" -f $gapCount, `
+                    (Format-LongRunUtc $gapStart), (Format-LongRunUtc $s.TimestampUtc)) `
+                -DurationSec ([math]::Round(($s.TimestampUtc - $gapStart).TotalSeconds, 1)) `
+                -Count $gapCount
+            $gapStart = $null
+        }
+
+        # 今サンプルの NIC 名集合（比較と記録の両方で使う）
+        $curNames = @{}
+        foreach ($n in @($s.Nics)) { $curNames[$n.Name] = $true }
+
+        if ($null -ne $prevOk) {
+            # サービス状態遷移
+            if ($s.State -ne $prevOk.State) {
+                $sev = 'Info'
+                if ($s.State -eq 'Error') { $sev = 'Error' }
+                elseif ($s.State -in @('Stopping', 'Stopped')) {
+                    if (-not $ExpectRestart) { $sev = 'Warning' }
+                }
+                $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                    -Type 'service-state-change' -Severity $sev `
+                    -Detail ("サービス状態: {0} → {1}" -f $prevOk.State, $s.State) `
+                    -From ([string]$prevOk.State) -To ([string]$s.State)
+            }
+
+            # uptime リセット（プロセス再起動の兆候）
+            $uptimeReset = ($s.UptimeSeconds -lt $prevOk.UptimeSeconds)
+            if ($uptimeReset) {
+                $sev = if ($ExpectRestart) { 'Info' } else { 'Warning' }
+                $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                    -Type 'uptime-reset' -Severity $sev `
+                    -Detail ("uptime が減少: {0}s → {1}s（サービス再起動の兆候）" -f `
+                        $prevOk.UptimeSeconds, $s.UptimeSeconds) `
+                    -From ([string]$prevOk.UptimeSeconds) -To ([string]$s.UptimeSeconds)
+            }
+
+            # 統計リセット（エンジン再構築 / 再起動。負のデルタにせずイベント化）
+            if ($s.TotalBytesSent -lt $prevOk.TotalBytesSent) {
+                $explained = [bool]$uptimeReset
+                $sev = if ($explained) { 'Info' } else { 'Warning' }
+                $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                    -Type 'stats-reset' -Severity $sev `
+                    -Detail ("総送信バイトが減少: {0} → {1}（{2}）" -f `
+                        $prevOk.TotalBytesSent, $s.TotalBytesSent, `
+                        $(if ($explained) { 'サービス再起動を伴う — 説明可能' } else { '再起動を伴わない — NIC インベントリ変化によるエンジン再構築（既知の挙動）か確認のこと' })) `
+                    -From ([string]$prevOk.TotalBytesSent) -To ([string]$s.TotalBytesSent) `
+                    -Explained $explained
+            }
+
+            # NIC 健康状態の変化（前サンプルの $health と比較）
+            foreach ($n in @($s.Nics)) {
+                if ($health.ContainsKey($n.Name)) {
+                    $old = $health[$n.Name]
+                    if ($old.State -and $n.HealthState -and $old.State -ne $n.HealthState) {
+                        $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                            -Type 'health-change' -Severity 'Info' `
+                            -Detail ("NIC 健康状態: {0} → {1}（理由: {2}）" -f $old.State, $n.HealthState, `
+                                $(if ($n.HealthReason) { $n.HealthReason } else { 'なし' })) `
+                            -From ([string]$old.State) -To ([string]$n.HealthState) -Nic $n.Name
+                    }
+                }
+            }
+
+            # 候補インベントリの増減
+            if ($null -ne $prevNicNames) {
+                foreach ($name in @($curNames.Keys)) {
+                    if (-not $prevNicNames.ContainsKey($name)) {
+                        $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                            -Type 'nic-added' -Severity 'Info' `
+                            -Detail "NIC がインベントリに追加された: $name" -To $name -Nic $name
+                    }
+                }
+                foreach ($name in @($prevNicNames.Keys)) {
+                    if (-not $curNames.ContainsKey($name)) {
+                        $events += New-LongRunEvent -Index $i -TimestampUtc $s.TimestampUtc `
+                            -Type 'nic-removed' -Severity 'Info' `
+                            -Detail "NIC がインベントリから削除された: $name" -From $name -Nic $name
+                        [void]$health.Remove($name)
+                    }
+                }
+            }
+        }
+
+        # NIC 健康状態の追跡を更新する（全 IPC 成功サンプルで行う。比較は
+        # 2 件目以降のみ — 先頭サンプルは cold start の基準であり、そこに
+        # 存在した NIC を nic-added として emit しない）。削除された NIC は
+        # 上の nic-removed で既に $health から除去済み。
+        foreach ($n in @($s.Nics)) {
+            $health[$n.Name] = @{ State = $n.HealthState; Reason = $n.HealthReason }
+        }
+        $prevNicNames = $curNames
+
+        $prevOk = $s
+    }
+
+    # 実行終了時点で進行中の gap も記録（静かに消さない）。
+    # 未復旧 gap の DurationSec = 初回失敗 → 最後の失敗サンプル（復旧未確認）。
+    if ($null -ne $gapStart) {
+        $events += New-LongRunEvent -Index $gapEndIdx -TimestampUtc $gapStart `
+            -Type 'ipc-gap' -Severity 'Warning' `
+            -Detail ("IPC 到達失敗 {0} サンプル（{1} 〜 観測終了）" -f $gapCount, (Format-LongRunUtc $gapStart)) `
+            -DurationSec ([math]::Round(($gapEndTs - $gapStart).TotalSeconds, 1)) `
+            -Count $gapCount
+    }
+
+    return $events
+}
+
+# ---------------------------------------------------------------------------
+# Get-LongRunSummary: 観測要約
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    サンプル列 + イベント列から観測要約を組み立てる。
+.DESCRIPTION
+    すべての値は時点サンプルからの導出値であり、速率の合計は出さない
+    （二重計上防止 — docs/BUILD_GUIDE.md セクション 11.5）。
+    TotalBytesSentDelta は stats-reset が 0 件のときのみ算出
+    （最初〜最後の IPC 成功サンプルのデルタ）。リセットがある場合は $null。
+    サンプル 0 件のときはすべて ゼロ / $null（安全）。
+#>
+function Get-LongRunSummary {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowNull()][object[]]$Samples,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowNull()][object[]]$Events
+    )
+
+    $all = @($Samples)
+    $ok = @($all | Where-Object { $_.IpcOk })
+    $events = @($Events)
+
+    $sampleCount = $all.Count
+    $okCount = $ok.Count
+    $failCount = $sampleCount - $okCount
+    $availability = if ($sampleCount -gt 0) { [math]::Round(100.0 * $okCount / $sampleCount, 2) } else { 0 }
+
+    $firstTs = if ($sampleCount -gt 0) { $all[0].TimestampUtc } else { $null }
+    $lastTs = if ($sampleCount -gt 0) { $all[$sampleCount - 1].TimestampUtc } else { $null }
+    $durationSec = if ($firstTs -and $lastTs) { [math]::Round(($lastTs - $firstTs).TotalSeconds, 1) } else { 0 }
+
+    $statesObserved = @()
+    foreach ($s in $ok) {
+        if ($s.State -and ($statesObserved -notcontains $s.State)) { $statesObserved += $s.State }
+    }
+    $finalState = if ($okCount -gt 0) { [string]$ok[$okCount - 1].State } else { $null }
+
+    $uptimeFirst = if ($okCount -gt 0) { $ok[0].UptimeSeconds } else { $null }
+    $uptimeLast = if ($okCount -gt 0) { $ok[$okCount - 1].UptimeSeconds } else { $null }
+
+    # メモリ傾向（WorkingSetMB を持つサンプルのみ。先頭〜末尾の成長率）
+    $mem = @($all | Where-Object { $null -ne $_.WorkingSetMB })
+    $memFirst = if ($mem.Count -gt 0) { [double]$mem[0].WorkingSetMB } else { $null }
+    $memLast = if ($mem.Count -gt 0) { [double]$mem[$mem.Count - 1].WorkingSetMB } else { $null }
+    $memMin = if ($mem.Count -gt 0) { [math]::Round(($mem | ForEach-Object { [double]$_.WorkingSetMB } | Measure-Object -Minimum).Minimum, 1) } else { $null }
+    $memMax = if ($mem.Count -gt 0) { [math]::Round(($mem | ForEach-Object { [double]$_.WorkingSetMB } | Measure-Object -Maximum).Maximum, 1) } else { $null }
+    $memAvg = if ($mem.Count -gt 0) { [math]::Round(($mem | ForEach-Object { [double]$_.WorkingSetMB } | Measure-Object -Average).Average, 1) } else { $null }
+    $memGrowthPerHour = $null
+    if ($mem.Count -ge 2 -and $durationSec -gt 0) {
+        $memGrowthPerHour = [math]::Round(($memLast - $memFirst) / ($durationSec / 3600.0), 1)
+    }
+
+    $gaps = @($events | Where-Object { $_.Type -eq 'ipc-gap' })
+    $longestGap = if ($gaps.Count -gt 0) {
+        [math]::Round((($gaps | ForEach-Object { [double]$_.DurationSec } | Measure-Object -Maximum).Maximum), 1)
+    }
+    else { $null }
+
+    $errorStateObserved = $false
+    foreach ($s in $ok) { if ($s.State -eq 'Error') { $errorStateObserved = $true } }
+    foreach ($e in $events) {
+        if ($e.Type -eq 'service-state-change' -and $e.To -eq 'Error') { $errorStateObserved = $true }
+    }
+
+    # 最終の健康状態（最後の IPC 成功サンプルから。追跡 NIC のみ）
+    $finalHealth = @()
+    if ($okCount -gt 0) {
+        foreach ($n in @($ok[$okCount - 1].Nics)) {
+            if ($n.HealthState) {
+                $finalHealth += [PSCustomObject]@{
+                    Nic          = $n.Name
+                    HealthState  = $n.HealthState
+                    HealthReason = $n.HealthReason
+                }
+            }
+        }
+        $finalHealth = @($finalHealth | Sort-Object -Property Nic)
+    }
+
+    # 統計の連続性（リセットがないときのみ総デルタを出す）
+    $statsResets = @($events | Where-Object { $_.Type -eq 'stats-reset' })
+    $bytesFirst = if ($okCount -gt 0) { $ok[0].TotalBytesSent } else { $null }
+    $bytesLast = if ($okCount -gt 0) { $ok[$okCount - 1].TotalBytesSent } else { $null }
+    $bytesDelta = if ($okCount -gt 0 -and $statsResets.Count -eq 0) { $bytesLast - $bytesFirst } else { $null }
+
+    # イベント種別カウント（全既知種別を 0 込みで保持 — 出力形状の安定）
+    $knownTypes = @(
+        'service-state-change', 'uptime-reset', 'stats-reset', 'ipc-gap',
+        'process-gone', 'process-back', 'health-change',
+        'nic-added', 'nic-removed', 'timestamp-regression'
+    )
+    $eventCountsDict = [ordered]@{}
+    foreach ($t in $knownTypes) { $eventCountsDict[$t] = 0 }
+    foreach ($e in $events) {
+        # OrderedDictionary は非ジェネリック IDictionary のため .Contains（キー存在）を使う。
+        if ($eventCountsDict.Contains($e.Type)) { $eventCountsDict[$e.Type] = $eventCountsDict[$e.Type] + 1 }
+        else { $eventCountsDict[$e.Type] = 1 }
+    }
+    # OrderedDictionary のままだと PSObject 経由でプロパティ名を列挙できず
+    # テストや呼び出し側での参照が不安定になるため、PSCustomObject に
+    # 変換して安定した形状にする（JSON 出力も通常のプロパティ列になる）。
+    $eventCounts = [PSCustomObject]@{}
+    foreach ($k in $eventCountsDict.Keys) {
+        $eventCounts | Add-Member -MemberType NoteProperty -Name $k -Value $eventCountsDict[$k]
+    }
+
+    return [PSCustomObject]@{
+        SampleCount                 = $sampleCount
+        OkSampleCount               = $okCount
+        FailedSampleCount           = $failCount
+        AvailabilityPercent         = $availability
+        FirstObservedUtc            = if ($firstTs) { Format-LongRunUtc $firstTs } else { $null }
+        LastObservedUtc             = if ($lastTs) { Format-LongRunUtc $lastTs } else { $null }
+        ObservedDurationSec         = $durationSec
+        StatesObserved              = ($statesObserved -join ',')
+        FinalState                  = $finalState
+        UptimeFirstSeconds          = $uptimeFirst
+        UptimeLastSeconds           = $uptimeLast
+        RestartCount                = @($events | Where-Object { $_.Type -eq 'uptime-reset' }).Count
+        StatsResetCount             = $statsResets.Count
+        StatsResetUnexplainedCount  = @($statsResets | Where-Object { $_.Explained -ne $true }).Count
+        IpcGapCount                 = $gaps.Count
+        LongestGapSec               = $longestGap
+        ErrorStateObserved          = $errorStateObserved
+        TimestampRegressionCount    = @($events | Where-Object { $_.Type -eq 'timestamp-regression' }).Count
+        HealthTransitionsCount      = @($events | Where-Object { $_.Type -eq 'health-change' }).Count
+        FinalHealth                 = $finalHealth
+        MemoryWorkingSetFirstMB     = $memFirst
+        MemoryWorkingSetLastMB      = $memLast
+        MemoryWorkingSetMinMB       = $memMin
+        MemoryWorkingSetMaxMB       = $memMax
+        MemoryWorkingSetAvgMB       = $memAvg
+        MemoryGrowthMBPerHour       = $memGrowthPerHour
+        StatsContinuityOk           = ($statsResets.Count -eq 0)
+        TotalBytesSentFirst         = $bytesFirst
+        TotalBytesSentLast          = $bytesLast
+        TotalBytesSentDelta         = $bytesDelta
+        EventCounts                 = $eventCounts
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Get-LongRunThroughputIntervals / Get-LongRunIntervalStats
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    隣接する IPC 成功サンプルペアからインターバルスループット行を組み立てる。
+.DESCRIPTION
+    各ペアにつきちょうど 1 行（二重計上防止: 行数はペア数と一致し、監査可能）。
+    統計リセットを挟む行 / IPC gap を挟む行 / 時刻差 <= 0 の行は
+    Valid=$false + Note 付きで残る（静かに除外しない）。
+    Gbps = BytesDelta x 8 / Seconds / 1e9（アプリレベルの総送信バイトベース）。
+#>
+function Get-LongRunThroughputIntervals {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowNull()][object[]]$Samples
+    )
+
+    $rows = @()
+    $prev = $null
+    $gapPending = $false
+
+    foreach ($s in @($Samples)) {
+        if (-not $s.IpcOk) {
+            if ($null -ne $prev) { $gapPending = $true }
+            continue
+        }
+        if ($null -ne $prev) {
+            $seconds = ($s.TimestampUtc - $prev.TimestampUtc).TotalSeconds
+            $delta = $s.TotalBytesSent - $prev.TotalBytesSent
+            $valid = $true
+            $note = ''
+            if ($delta -lt 0) { $valid = $false; $note = 'stats-reset（統計リセットを挟む — 統計から除外）' }
+            elseif ($gapPending) { $valid = $false; $note = 'IPC gap 挟まる（タイミング不正確 — 統計から除外）' }
+            elseif ($seconds -le 0) { $valid = $false; $note = '時刻差 <= 0（統計から除外）' }
+            $gbps = if ($seconds -gt 0) { [math]::Round($delta * 8 / $seconds / 1e9, 3) } else { 0 }
+            $rows += [PSCustomObject]@{
+                FromUtc    = (Format-LongRunUtc $prev.TimestampUtc)
+                ToUtc      = (Format-LongRunUtc $s.TimestampUtc)
+                Seconds    = [math]::Round($seconds, 1)
+                BytesDelta = $delta
+                Gbps       = $gbps
+                Valid      = $valid
+                Note       = $note
+            }
+        }
+        $prev = $s
+        $gapPending = $false
+    }
+    return $rows
+}
+
+<#
+.SYNOPSIS
+    有効インターバルのみのスループット要約（平均・中央値・最大）。
+.DESCRIPTION
+    合計は出さない（二重計上防止）。無効行数は ExcludedCount として監査可能。
+#>
+function Get-LongRunIntervalStats {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowNull()][object[]]$Intervals
+    )
+
+    $all = @($Intervals)
+    $valid = @($all | Where-Object { $_.Valid })
+    $gbps = @($valid | ForEach-Object { [double]$_.Gbps })
+
+    return [PSCustomObject]@{
+        IntervalCount = $all.Count
+        ValidCount    = $valid.Count
+        ExcludedCount = $all.Count - $valid.Count
+        MeanGbps      = (Get-LongRunMean $gbps)
+        MedianGbps    = (Get-LongRunMedian $gbps)
+        MaxGbps       = if ($gbps.Count -gt 0) { [math]::Round(($gbps | Measure-Object -Maximum).Maximum, 3) } else { $null }
+        Note          = '有効インターバルのみ。無効行は intervals CSV の Valid/Note で監査可能。合計は意図的に出さない（二重計上防止）。'
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Get-LongRunVerdict: 判定
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    観測結果の判定（PASS / FAIL）+ チェック一覧 + 注記を組み立てる。
+.DESCRIPTION
+    FAIL 条件（いずれか）:
+      - IPC 成功サンプルが 0 件（観測自体が成立していない）
+      - IPC 可用性 < MinAvailabilityPercent
+      - サービス Error 状態の観測
+      - 予期しないサービス再起動（uptime-reset かつ ExpectRestart 未指定）
+      - タイムスタンプ逆行
+      - サンプル JSON パースエラー（harness の出力壊れ）
+      - ManagedMode でサービス終了コードが 0 以外（指定された場合のみ）
+    注記（FAIL にしないもの）:
+      - メモリ増加がしきい値超過（GC 影響を含むヒューリスティック — 調査推奨）
+      - 説明のない stats-reset（NIC インベントリ変化によるエンジン再構築は
+        既知の製品挙動。ログエビデンスと突き合わせて判断する）
+      - IPC gap（可用性チェックが評価する。個々の gap は Info/Warning イベント）
+    ※ 判定の性格: 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが
+      当該時間帯に健全だったこと」を示すものであり、5〜24 時間の長時間安定性の
+      証明ではない（実機ゲートは別途 — docs/BUILD_GUIDE.md セクション 11）。
+#>
+function Get-LongRunVerdict {
+   param(
+        # 判定に必要な集計値はすべて Summary（Get-LongRunSummary の戻り値）
+        # に含まれる — イベント列そのものは参照しない。
+        [Parameter(Mandatory = $true)][object]$Summary,
+        [switch]$ExpectRestart,
+        [double]$MinAvailabilityPercent = 99,
+        [double]$MaxMemoryGrowthMBPerHour = 0,
+        [bool]$ManagedMode = $false,
+        $ManagedExitCode = $null,
+        [AllowEmptyCollection()][string[]]$ParseErrors = @()
+    )
+
+    $checks = @()
+    $checks += [PSCustomObject]@{
+        Item   = '有効な観測サンプル（IPC 成功 1 件以上）'
+        Pass   = ($Summary.OkSampleCount -gt 0)
+        Detail = "サンプル $($Summary.SampleCount) 件（成功 $($Summary.OkSampleCount) / 失敗 $($Summary.FailedSampleCount)）"
+    }
+    $gapSecText = if ($null -eq $Summary.LongestGapSec) { 'n/a' } else { "$($Summary.LongestGapSec) s" }
+    $checks += [PSCustomObject]@{
+        Item   = "IPC 可用性 >= $MinAvailabilityPercent %"
+        Pass   = ($Summary.AvailabilityPercent -ge $MinAvailabilityPercent)
+        Detail = "可用性 $($Summary.AvailabilityPercent) % / gap $($Summary.IpcGapCount) 件（最長 $gapSecText）"
+    }
+    $checks += [PSCustomObject]@{
+        Item   = 'サービス Error 状態の未観測'
+        Pass   = (-not $Summary.ErrorStateObserved)
+        Detail = "Error 観測: $($Summary.ErrorStateObserved)"
+    }
+    $checks += [PSCustomObject]@{
+        Item   = '予期しないサービス再起動なし'
+        Pass   = (($Summary.RestartCount -eq 0) -or $ExpectRestart)
+        Detail = "uptime-reset $($Summary.RestartCount) 件$(if ($ExpectRestart) { '（-ExpectRestart: 予期イベント）' })"
+    }
+    $checks += [PSCustomObject]@{
+        Item   = 'サンプルタイムスタンプの単調増加'
+        Pass   = ($Summary.TimestampRegressionCount -eq 0)
+        Detail = "逆行 $($Summary.TimestampRegressionCount) 件"
+    }
+    $checks += [PSCustomObject]@{
+        Item   = 'サンプル JSON パースエラーなし'
+        Pass   = (@($ParseErrors).Count -eq 0)
+        Detail = "パースエラー $(@($ParseErrors).Count) 件"
+    }
+    if ($ManagedMode -and $null -ne $ManagedExitCode) {
+        $checks += [PSCustomObject]@{
+            Item   = 'サービス終了コード 0（観測後の停止）'
+            Pass   = ([int]$ManagedExitCode -eq 0)
+            Detail = "exit $ManagedExitCode"
+        }
+    }
+
+    $failed = @($checks | Where-Object { -not $_.Pass })
+    $verdict = if ($failed.Count -eq 0) { 'PASS' } else { 'FAIL' }
+
+    $notes = @()
+    if ($failed.Count -gt 0) {
+        foreach ($f in $failed) { $notes += "FAIL: $($f.Item) — $($f.Detail)" }
+    }
+    if ($MaxMemoryGrowthMBPerHour -gt 0 -and $null -ne $Summary.MemoryGrowthMBPerHour -and
+        [double]$Summary.MemoryGrowthMBPerHour -gt $MaxMemoryGrowthMBPerHour) {
+        $notes += (" Working set 増加 $($Summary.MemoryGrowthMBPerHour) MB/h がしきい値 $MaxMemoryGrowthMBPerHour MB/h を超過 — " +
+            'リーク調査を推奨（GC 影響を含むヒューリスティックであり、単独での失敗判定には使わない）')
+    }
+    if ($Summary.StatsResetUnexplainedCount -gt 0) {
+        $notes += "説明のない stats-reset $($Summary.StatsResetUnexplainedCount) 件 — NIC インベントリ変化によるエンジン再構築（既知の挙動: 統計はリセットされる）か、ログエビデンス（LogEvidence）と突き合わせて確認のこと"
+    }
+    if ($ExpectRestart -and $Summary.RestartCount -gt 0) {
+        $notes += "再起動 $($Summary.RestartCount) 回は -ExpectRestart により予期イベントとして扱い（Info）た"
+    }
+    $notes += '短時間観測の PASS は「観測パイプラインとサービスライフサイクルが当該時間帯に健全だったこと」を示す。5〜24 時間の長時間安定性・実機 NIC 挙動・帯域合算は別途実機ゲート（docs/BUILD_GUIDE.md セクション 11）が必要。'
+
+    return [PSCustomObject]@{
+        Verdict = $verdict
+        Checks  = $checks
+        Notes   = $notes
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Measure-ServiceLogEvidence: サービスコンソールログの既知パターン集計
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    サービスコンソールログ（observe-longrun が取得）の既知パターンを集計する。
+.DESCRIPTION
+    stats-reset / uptime-reset イベントの裏付け（エンジン再構築・検出失敗・
+    IPC fatal error などのログ行）を突き合わせるための読み取り専用集計。
+    MultiLANServiceHost / EngineSession / IpcServer が出力する英語メッセージに
+    部分一致でマッチする（ログ文言の変更はここで検出漏れになる — 変更時は
+    本関数と docs/BUILD_GUIDE.md セクション 11.5 を更新すること）。
+.OUTPUTS
+    @{ TotalLines; Counts（カテゴリ → 行数）; FirstMatch（カテゴリ → 最初の該当行）}
+#>
+function Measure-ServiceLogEvidence {
+    param(
+        [AllowEmptyCollection()][AllowNull()][string[]]$Lines
+    )
+
+    $l = @($Lines)
+    $patterns = [ordered]@{
+        HostStarted      = 'MultiLAN service host started'
+        HostStopping     = 'MultiLAN service host stopping'
+        HostStopped      = 'MultiLAN service host stopped'
+        InventoryChanged = 'NIC inventory changed'
+        EngineCreated    = 'Engine session created'
+        EngineDisposed   = 'Engine session disposed'
+        EngineInactive   = 'Engine session inactive'
+        DetectionFailed  = 'NIC detection failed'
+        IpcFatalError    = 'Transitioning to Error'
+        RefreshCrash     = 'NIC refresh loop crashed'
+    }
+
+    $counts = [ordered]@{}
+    $first = [ordered]@{}
+    foreach ($k in $patterns.Keys) {
+        $needle = $patterns[$k]
+        $m = @($l | Where-Object { $_.Contains($needle) })
+        $counts[$k] = $m.Count
+        $first[$k] = if ($m.Count -gt 0) { $m[0] } else { $null }
+    }
+
+    return [PSCustomObject]@{
+        TotalLines = $l.Count
+        Counts     = $counts
+        FirstMatch = $first
+    }
+}

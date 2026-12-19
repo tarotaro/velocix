@@ -1,0 +1,62 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+
+  <!--
+    VELOCIX Windows MSI package (VELO-22, gate G4).
+
+    WiX Toolset v5 (pinned): v5 is the last line before the Open Source Maintenance Fee
+    (OSMF) EULA gate introduced in v6/v7 (error WIX7015), so CI restores and builds it
+    unattended with no EULA acceptance step. v5 uses the modern v4 schema namespace.
+
+    Deliberately NOT referenced by MultiLAN.sln: WiX MSI authoring builds only on Windows,
+    while MultiLAN.sln must stay restorable/buildable on macOS/Linux CI. scripts/build.ps1
+    discovers *.csproj / *.sln only, never *.wixproj, so this project is built by its own
+    explicit Windows-CI step (.github/workflows/windows-ci.yml), not by the shared build.
+
+    Boundary (docs/RELEASE_AND_INSTALL.md section 8): this produces an UNSIGNED MSI and the
+    CI never installs it, registers the service, signs anything or touches the network. Code
+    signing (G1), real-machine install / service registration (G2) and the WFP driver (G3)
+    remain future gates. The MSI identity constants below are mirrored from
+    installer/release-manifest.json and scripts/verify-release-manifest.ps1 fails the build
+    if they drift.
+  -->
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <Platform>x64</Platform>
+  </PropertyGroup>
+
+  <!--
+    MSI identity — single source of truth is installer/release-manifest.json. These literals
+    mirror it (product.name, packaging.manufacturer, product.version, packaging.upgradeCode,
+    service.serviceName, service.displayName) and are passed to the WiX preprocessor as
+    $(var.*). scripts/verify-release-manifest.ps1 (Test-PackagingConsistency) enforces the
+    mirror on every CI run.
+  -->
+  <PropertyGroup>
+    <ProductName>VELOCIX Network Accelerator</ProductName>
+    <Manufacturer>VELOCIX</Manufacturer>
+    <ProductVersion>0.1.0</ProductVersion>
+    <UpgradeCode>E48431DA-2EDB-4B2B-9C8E-3145AE3269A2</UpgradeCode>
+    <ServiceName>MultiLAN</ServiceName>
+    <ServiceDisplayName>VELOCIX Network Accelerator Service</ServiceDisplayName>
+
+    <!-- Output MSI name (ProductVersion is defined just above, so it resolves here). -->
+    <OutputName>VELOCIX-$(ProductVersion)-x64</OutputName>
+
+    <!--
+      Merged framework-dependent publish payload produced by scripts/publish-components.ps1.
+      Override on the command line (-p:VelocixPayloadDir=...) to point at a prebuilt layout;
+      defaults to installer/wix/publish next to this project.
+    -->
+    <VelocixPayloadDir Condition="'$(VelocixPayloadDir)' == ''">$(MSBuildThisFileDirectory)publish</VelocixPayloadDir>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <DefineConstants>ProductName=$(ProductName);Manufacturer=$(Manufacturer);ProductVersion=$(ProductVersion);UpgradeCode=$(UpgradeCode);ServiceName=$(ServiceName);ServiceDisplayName=$(ServiceDisplayName);VelocixPayloadDir=$(VelocixPayloadDir)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Util extension: ServiceInstall failure-action recovery (restart). -->
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+</Project>

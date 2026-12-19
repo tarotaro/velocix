@@ -1,0 +1,62 @@
+using MultiLAN.Service.Nics;
+using Xunit;
+
+namespace MultiLAN.Service.Tests;
+
+/// <summary>
+/// Unit tests for the service's NIC inventory: Core's detection/filtering is reused
+/// (not re-implemented) and the change flag drives the engine-session rebuild.
+/// </summary>
+public class NicInventoryMonitorTests
+{
+    [Fact]
+    public void Refresh_ClassifiesCandidatesAndExcludedAdapters()
+    {
+        var source = new MutableAdapterSource();
+        var monitor = new NicInventoryMonitor(source);
+
+        NicInventoryMonitor.RefreshResult result = monitor.Refresh();
+
+        Assert.Equal(3, result.All.Count);
+        Assert.Equal(2, result.Candidates.Count); // ether-a + ether-b
+        Assert.All(result.Candidates, c => Assert.True(c.IsCandidate));
+        Assert.Contains(result.All, a => a.Name == "Tailscale" && !a.IsCandidate && a.IsVirtual);
+        Assert.True(monitor.HasStarted);
+        Assert.Equal(2, monitor.CurrentBindings.Count);
+    }
+
+    [Fact]
+    public void Refresh_DetectsBindingSetChanges()
+    {
+        var source = new MutableAdapterSource();
+        var monitor = new NicInventoryMonitor(source);
+
+        Assert.True(monitor.Refresh().Changed);  // first refresh always counts as changed
+        Assert.False(monitor.Refresh().Changed); // identical inventory: no rebuild
+        Assert.False(monitor.Refresh().Changed);
+
+        source.Remove("ether-b");
+        Assert.True(monitor.Refresh().Changed); // candidate removed: rebuild
+        Assert.Single(monitor.CurrentBindings.Bindings);
+
+        source.AddEthernet("ether-c", "Aquantia 5G", "127.0.0.1", 0);
+        Assert.True(monitor.Refresh().Changed); // candidate added: rebuild
+        Assert.Equal(2, monitor.CurrentBindings.Count);
+    }
+
+    [Fact]
+    public void Bindings_CarryLinkSpeedsPerNic()
+    {
+        var monitor = new NicInventoryMonitor(new MutableAdapterSource());
+        NicInventoryMonitor.RefreshResult result = monitor.Refresh();
+
+        Assert.Equal(2_500_000_000, result.Bindings.LinkSpeeds["ether-a"]);
+        Assert.Equal(2_500_000_000, result.Bindings.LinkSpeeds["ether-b"]);
+    }
+
+    [Fact]
+    public void Constructor_RejectsNullSource()
+    {
+        Assert.Throws<ArgumentNullException>(() => new NicInventoryMonitor(null!));
+    }
+}

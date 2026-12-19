@@ -1,0 +1,204 @@
+{
+  "$comment": "VELOCIX release / distribution manifest (VELO-9, extended VELO-22). Machine-readable SSOT for the distribution layout, pinned configuration defaults, install/uninstall paths, safety invariants and MSI packaging identity. Verified statically by scripts/verify-release-manifest.ps1 (local + Windows CI) and unit-tested by scripts/tests/Test-VelocixReleaseManifest.ps1. The WiX MSI (installer/wix, gate G4) consumes the 'packaging' section; scripts/inspect-msi.ps1 checks the built MSI against it on Windows CI. Design rationale: docs/RELEASE_AND_INSTALL.md. This file is DATA ONLY — nothing in it is executed. The MSI CI builds is UNSIGNED and is never installed by CI (signing = G1, real-machine install/registration = G2).",
+  "manifestVersion": 1,
+  "product": {
+    "name": "VELOCIX Network Accelerator",
+    "internalName": "MultiLAN",
+    "version": "0.1.0",
+    "versioningPolicy": "semver-2.0.0"
+  },
+  "target": {
+    "os": "Windows 11 x64",
+    "runtime": ".NET 10",
+    "deployment": "framework-dependent"
+  },
+  "components": [
+    {
+      "id": "MultiLAN.Desktop",
+      "kind": "gui",
+      "project": "src/MultiLAN.Desktop/MultiLAN.Desktop.csproj",
+      "targetFramework": "net10.0-windows",
+      "assemblyName": "MultiLAN.Desktop",
+      "entryPoint": "MultiLAN.Desktop.exe",
+      "runtime": "Microsoft.WindowsDesktop.App",
+      "osSupport": "windows-only",
+      "requiredFiles": [
+        "MultiLAN.Desktop.exe",
+        "MultiLAN.Desktop.dll",
+        "MultiLAN.Core.dll",
+        "MultiLAN.Presentation.dll",
+        "MultiLAN.Desktop.deps.json",
+        "MultiLAN.Desktop.runtimeconfig.json"
+      ]
+    },
+    {
+      "id": "MultiLAN.Service",
+      "kind": "service",
+      "project": "src/MultiLAN.Service/MultiLAN.Service.csproj",
+      "targetFramework": "net10.0",
+      "assemblyName": "MultiLAN.Service",
+      "entryPoint": "MultiLAN.Service.exe",
+      "runtime": "Microsoft.NETCore.App",
+      "osSupport": "windows-service-or-console",
+      "configFile": "appsettings.json",
+      "requiredFiles": [
+        "MultiLAN.Service.exe",
+        "MultiLAN.Service.dll",
+        "MultiLAN.Core.dll",
+        "appsettings.json",
+        "MultiLAN.Service.deps.json",
+        "MultiLAN.Service.runtimeconfig.json"
+      ]
+    },
+    {
+      "id": "multilan",
+      "kind": "cli",
+      "project": "src/MultiLAN.Cli/MultiLAN.Cli.csproj",
+      "targetFramework": "net10.0",
+      "assemblyName": "multilan",
+      "entryPoint": "multilan.exe",
+      "runtime": "Microsoft.NETCore.App",
+      "osSupport": "cross-platform",
+      "requiredFiles": [
+        "multilan.exe",
+        "multilan.dll",
+        "MultiLAN.Core.dll",
+        "multilan.deps.json",
+        "multilan.runtimeconfig.json"
+      ]
+    }
+  ],
+  "service": {
+    "serviceName": "MultiLAN",
+    "displayName": "VELOCIX Network Accelerator Service",
+    "startMode": "automatic",
+    "runUnder": "LocalService",
+    "recoveryOnFailure": "restart",
+    "registration": "implemented (VELO-22): WiX MSI ServiceInstall/ServiceControl (installer/wix, native Windows Installer tables) + util:ServiceConfig restart recovery. Delayed-auto-start tuning and real-machine registration/start/stop/recovery remain gate G2. Interim manual procedure: sc.exe (docs/BUILD_GUIDE.md section 7.2)",
+    "verifiedOnRealMachine": false
+  },
+  "packaging": {
+    "format": "wix-msi",
+    "wixProject": "installer/wix/MultiLAN.Installer.wixproj",
+    "wixToolsetMajorVersion": 5,
+    "productName": "VELOCIX Network Accelerator",
+    "manufacturer": "VELOCIX",
+    "installScope": "perMachine",
+    "architecture": "x64",
+    "upgradeStrategy": "major-upgrade",
+    "upgradeCode": "E48431DA-2EDB-4B2B-9C8E-3145AE3269A2",
+    "productVersionSource": "Directory.Build.props (VelocixProductVersion) — kept equal to product.version by scripts/verify-release-manifest.ps1",
+    "excludeFromPackage": [
+      "*.pdb",
+      "*Tests.dll",
+      "*.sys",
+      "accept-*.ps1",
+      "test artifacts and acceptance scripts (scripts/, tests/) — outside the product boundary"
+    ],
+    "builtByCi": "static only: Windows CI publishes the merged framework-dependent payload, statically verifies its runtime/x64 prerequisite declarations (scripts/verify-release-prerequisites.ps1 — PASS/FAIL), builds the MSI with WiX 5, inspects its File/ServiceInstall/ServiceControl/Property/LaunchCondition/RegLocator tables (scripts/inspect-msi.ps1), and saves both the payload (velocix-publish-payload) and the unsigned MSI (velocix-msi-unsigned) as artifacts. The reproducible local entry is scripts/build-release.ps1 (VELO-41). CI never installs the MSI, registers the service, signs anything or changes the network.",
+    "runtimePrerequisite": {
+      "$comment": "Install-time .NET runtime presence detection (VELO-48, gate G4 remaining item). The MSI (installer/wix/Package.wxs) authors a native AppSearch/RegistrySearch + Launch condition that BLOCKS install with a clear, user-facing message when no .NET 10 (x64) runtime is detected on the target machine — no silent fallback. It NEVER downloads or auto-installs a runtime (framework-dependent contract — docs/RELEASE_AND_INSTALL.md section 1.2); the message points the user at the official download. Registry marker (the ACTUAL registration format): the .NET installers write the full installed runtime version as ONE string value 'Version' under SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedhost (dotnet/runtime host.wxs, cmpSharedHostVersionRegistry; e.g. '10.0.16'). The per-framework sharedfx keys carry one value per EXACT patch version and have no baseline value, and a bare MSI cannot enumerate value names (custom actions / Burn deliberately avoided), so detection reads sharedhost\\Version and matches the major family with the MSI conditional-statement starts-with (substring) operator '<< \"<major>.\"' (MSI conditions have NO SQL/WQL LIKE / % — those fail ICE03/WIX0204 at build time; the trailing-dot literal \"10.\" also keeps 9.x and 100.x from matching) — which equals the minimum-version contract because framework-dependent apps require the same major and roll forward to any higher minor/patch (Microsoft roll-forward contract). Both the 64-bit and the WOW6432Node registry views are searched (hive location varies — section 3.6). The LaunchCondition message must stay within the MSI 255-character Description column limit (ICE03/WIX1076), enforced statically. Statically verified on any OS by Test-InstallerRuntimeCheck (scripts/verify-release-manifest.ps1) and, on the built MSI, by scripts/inspect-msi.ps1 (LaunchCondition + RegLocator tables incl. message length, Windows-only). Known native-MSI limits — unregistered x-copy installs are not detected; sharedhost\\Version reflects the newest registered major (a newer major alongside 10.x can cause a false stop); per-framework (Desktop vs base) presence is not distinguishable; a stale value after uninstall can allow install and fail at first run with the apphost error — and the REAL on-machine detect/block/allow behaviour are gate G2, never exercised by CI.",
+      "mechanism": "wix-registrysearch-launchcondition",
+      "autoInstallsRuntime": false,
+      "wixFile": "installer/wix/Package.wxs",
+      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64",
+      "versionKey": "sharedhost",
+      "versionValueName": "Version",
+      "minimumVersion": "10.0.0",
+      "matchMode": "major-family",
+      "requiredFrameworks": [
+        {
+          "name": "Microsoft.WindowsDesktop.App",
+          "requiredBy": ["MultiLAN.Desktop"]
+        },
+        {
+          "name": "Microsoft.NETCore.App",
+          "requiredBy": ["MultiLAN.Service", "multilan"]
+        }
+      ],
+      "messageMustMention": [".NET 10", "x64"],
+      "verifiedOnRealMachine": false
+    },
+    "verifiedOnRealMachine": false
+  },
+  "ipc": {
+    "pipeName": "MultiLAN.Ipc.v1",
+    "protocolVersion": 1,
+    "maxRequestBytes": 65536,
+    "maxResponseBytes": 1048576
+  },
+  "configDefaults": {
+    "source": "src/MultiLAN.Service/appsettings.json",
+    "section": "MultiLANService",
+    "values": {
+      "MaxRequestBytes": 65536,
+      "MaxResponseBytes": 1048576,
+      "MaxConcurrentConnections": 8,
+      "ConnectionIdleTimeout": "00:05:00",
+      "NicRefreshInterval": "00:00:30",
+      "AcceptLoopRetryDelay": "00:00:00.500",
+      "MaxAcceptLoopRetries": 5
+    }
+  },
+  "paths": {
+    "installRoot": "%ProgramFiles%\\VELOCIX",
+    "programDataRoot": "%ProgramData%\\VELOCIX",
+    "userLocalRoot": "%LOCALAPPDATA%\\VELOCIX",
+    "startMenuRoot": "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"
+  },
+  "uninstall": {
+    "remove": [
+      "%ProgramFiles%\\VELOCIX",
+      "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\VELOCIX"
+    ],
+    "keep": [
+      "%ProgramData%\\VELOCIX",
+      "%LOCALAPPDATA%\\VELOCIX"
+    ],
+    "keepPolicy": "User data (future machine-wide config/logs under ProgramData, per-user GUI settings under LOCALAPPDATA) survives uninstall by default so a reinstall keeps settings. An explicit opt-in purge is a future MSI option (gate G4) and is NOT implemented. Uninstall never deletes anything outside the declared roots.",
+    "neverTouch": [
+      "Windows network configuration (routes, DNS, IP settings, adapters, firewall rules)",
+      "Tailscale / VPN state and configuration",
+      "Windows security features (Defender, Firewall, Secure Boot, memory integrity / HVCI)",
+      "Any file outside the declared paths roots above"
+    ]
+  },
+  "safety": {
+    "changesNetworkConfiguration": false,
+    "disablesSecurityFeatures": false,
+    "installsDrivers": false,
+    "opensInboundPorts": false,
+    "installRequiresElevation": true,
+    "consoleModeRequiresElevation": false
+  },
+  "futureGates": [
+    {
+      "id": "G1",
+      "name": "code-signing",
+      "description": "Authenticode signing of every shipped binary and the future MSI (certificate procurement + CI signing pipeline; SmartScreen reputation). Requires explicit approval; not performed by this design task.",
+      "status": "not-started",
+      "requiresApproval": true
+    },
+    {
+      "id": "G2",
+      "name": "service-registration-real-machine",
+      "description": "Windows 11 real-machine verification: service registration / start / stop / recovery, Event Log source registration, named-pipe ACL enforcement, GUI<->service live connection. Requires elevation. Procedure: docs/BUILD_GUIDE.md section 7; NOT executed by this task or by CI.",
+      "status": "not-started",
+      "requiresApproval": true
+    },
+    {
+      "id": "G3",
+      "name": "wfp-driver-phase5",
+      "description": "Phase 5 WFP traffic redirection: kernel driver + driver signing (WHQL / attestation) + HVCI/memory-integrity compatibility. Only after the M1 physical-NIC bandwidth gate; explicit approval required. No driver ships in any package defined by this manifest.",
+      "status": "blocked-by-m1-gate",
+      "requiresApproval": true
+    },
+    {
+      "id": "G4",
+      "name": "msi-packaging",
+      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, major-upgrade/rollback) and layout verification: IMPLEMENTED in VELO-22 (installer/wix + scripts/inspect-msi.ps1 + Windows CI build/inspect) consuming this manifest as the distribution SSOT. Release publish pipeline: IMPLEMENTED in VELO-41 (scripts/build-release.ps1 reproducible entry from the same version input + scripts/verify-release-prerequisites.ps1 static runtime/x64/framework-dependent prerequisite PASS/FAIL check + CI payload artifact). Install-time .NET 10 runtime presence detection: IMPLEMENTED in VELO-48 (installer/wix/Package.wxs AppSearch/RegistrySearch + Launch condition keyed on packaging.runtimePrerequisite; reads the registered runtime version from InstalledVersions\\x64\\sharedhost\\Version — the value the .NET installers actually write — and matches the 10.x major family with the MSI starts-with operator '<< \"10.\"' (valid MSI conditional syntax; LIKE / % is not), the framework-dependent minimum-version contract; blocks install with a clear message within the MSI 255-char Description limit when no .NET 10 runtime is detected, never auto-installs or downloads; statically verified by Test-InstallerRuntimeCheck in scripts/verify-release-manifest.ps1 on any OS and by scripts/inspect-msi.ps1 LaunchCondition/RegLocator checks incl. message length on the built MSI on Windows). STILL PENDING under this gate: the signed public installer (needs G1 code-signing + certificate), and real-machine verification — install / service registration / upgrade / uninstall AND the actual on-machine detect-and-block/allow behaviour incl. the documented native-MSI limits (unregistered x-copy installs, newest-major-only sharedhost value, no per-framework distinction) (G2). The VELO-48 work is installer authoring + static verification only; CI never installs the MSI and so never exercises the real detection. The MSI built by CI is UNSIGNED and is never installed by CI.",
+      "status": "in-progress",
+      "requiresApproval": true
+    }
+  ]
+}

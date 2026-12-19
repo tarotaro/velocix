@@ -1,0 +1,199 @@
+using System.Text.Json;
+using MultiLAN.Core.Benchmark;
+using MultiLAN.Core.Detection;
+using MultiLAN.Core.Engine;
+using MultiLAN.Core.Output;
+using Xunit;
+
+namespace MultiLAN.Core.Tests;
+
+public class OutputFormatterTests
+{
+    [Fact]
+    public void AdaptersJson_IsValidAndContainsFields()
+    {
+        var adapters = AdapterFilter.Classify(
+            new[] { TestData.Adapter("Ethernet", "Killer E3100G 2.5 Gigabit Ethernet") }, new AdapterFilterOptions());
+        string json = OutputFormatter.AdaptersToJson(adapters);
+
+        using var doc = JsonDocument.Parse(json); // throws if invalid
+        var first = doc.RootElement[0];
+        Assert.Equal("Ethernet", first.GetProperty("Name").GetString());
+        Assert.True(first.GetProperty("IsCandidate").GetBoolean());
+        Assert.Equal(10, first.GetProperty("IPv4InterfaceIndex").GetInt32());
+    }
+
+    [Fact]
+    public void AdaptersCsv_HasHeaderAndRow()
+    {
+        var adapters = AdapterFilter.Classify(
+            new[] { TestData.Adapter("Ethernet", "Killer E3100G") }, new AdapterFilterOptions());
+        string csv = OutputFormatter.AdaptersToCsv(adapters);
+        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.StartsWith("Name,Description,", lines[0]);
+        Assert.Equal(2, lines.Length);
+        Assert.Contains("Ethernet", lines[1]);
+    }
+
+    [Fact]
+    public void Csv_QuotesFieldsWithCommas()
+    {
+        var adapters = AdapterFilter.Classify(
+            new[] { TestData.Adapter("Ethernet, USB", "Realtek, Gaming 2.5GbE") }, new AdapterFilterOptions());
+        string csv = OutputFormatter.AdaptersToCsv(adapters);
+        Assert.Contains("\"Ethernet, USB\"", csv);
+        Assert.Contains("\"Realtek, Gaming 2.5GbE\"", csv);
+    }
+
+    [Fact]
+    public void BenchmarkJson_ReportsTotalsAndBasis()
+    {
+        var result = new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            DurationSeconds = 10,
+            Host = "192.168.1.50",
+            Port = 5201,
+            Strategy = "RoundRobin",
+            PerNic = new[]
+            {
+                new NicBenchmarkResult { NicName = "A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                    ConnectionsEstablished = 2, BytesSent = 1_000_000, Seconds = 10 },
+                new NicBenchmarkResult { NicName = "B", LocalAddress = "192.168.1.11", InterfaceIndex = 11,
+                    ConnectionsEstablished = 2, BytesSent = 2_000_000, Seconds = 10 },
+            },
+        };
+        string json = OutputFormatter.BenchmarkToJson(result);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(3_000_000, doc.RootElement.GetProperty("Totals").GetProperty("TotalBytesSent").GetInt64());
+        Assert.Contains("pktmon", doc.RootElement.GetProperty("MeasurementBasis").GetString());
+    }
+
+    [Fact]
+    public void BenchmarkJson_Download_ReportsDirectionAndReceivedBytes()
+    {
+        var result = new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            DurationSeconds = 10,
+            Host = "192.168.1.50",
+            Port = 5201,
+            Strategy = "RoundRobin",
+            Direction = BenchmarkDirection.Download,
+            PerNic = new[]
+            {
+                new NicBenchmarkResult { NicName = "A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                    ConnectionsEstablished = 2, BytesReceived = 4_000_000, Direction = BenchmarkDirection.Download, Seconds = 10 },
+            },
+        };
+        string json = OutputFormatter.BenchmarkToJson(result);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("Download", doc.RootElement.GetProperty("Direction").GetString());
+        var totals = doc.RootElement.GetProperty("Totals");
+        Assert.Equal(4_000_000, totals.GetProperty("TotalBytesReceived").GetInt64());
+        Assert.Equal(4_000_000, totals.GetProperty("TotalTransferredBytes").GetInt64());
+        Assert.Equal(0, totals.GetProperty("TotalBytesSent").GetInt64());
+        Assert.Contains("read", doc.RootElement.GetProperty("MeasurementBasis").GetString());
+
+        var nic = doc.RootElement.GetProperty("PerNic")[0];
+        Assert.Equal(4_000_000, nic.GetProperty("BytesReceived").GetInt64());
+        Assert.Equal("Download", nic.GetProperty("Direction").GetString());
+        // MbitsPerSecond is measured from the download bytes in download direction.
+        Assert.True(nic.GetProperty("MbitsPerSecond").GetDouble() > 0);
+    }
+
+    [Fact]
+    public void BenchmarkCsv_HasBackwardCompatibleHeaderPlusDownloadColumns()
+    {
+        var result = new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            DurationSeconds = 10,
+            Host = "192.168.1.50",
+            Port = 5201,
+            Strategy = "RoundRobin",
+            Direction = BenchmarkDirection.Download,
+            PerNic = new[]
+            {
+                new NicBenchmarkResult { NicName = "A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                    ConnectionsEstablished = 2, BytesReceived = 4_000_000, Direction = BenchmarkDirection.Download, Seconds = 10 },
+            },
+        };
+        string csv = OutputFormatter.BenchmarkToCsv(result);
+        // AppendLine emits Environment.NewLine (CRLF on Windows), so strip any trailing CR
+        // after splitting on '\n' to keep the header assertion platform-independent.
+        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.TrimEnd('\r')).ToArray();
+        // Historical columns remain the leading prefix of the header (contract preserved).
+        Assert.StartsWith("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds", lines[0]);
+        Assert.EndsWith("BytesReceived,Direction", lines[0]);
+        Assert.Contains("4000000", lines[1]);
+        Assert.Contains("Download", lines[1]);
+        Assert.Contains("TOTAL", lines[2]);
+        Assert.Contains("Download", lines[2]);
+    }
+
+    private static EngineStatistics SampleEngineStatistics() => new()
+    {
+        GeneratedAtUtc = DateTimeOffset.UtcNow,
+        Strategy = "LeastConnections",
+        TotalConnections = 3,
+        Pending = 0,
+        Established = 1,
+        Closed = 1,
+        Failed = 1,
+        Cancelled = 0,
+        TotalBytesSent = 3_000_000,
+        TotalBytesReceived = 1_500_000,
+        AverageConnectLatency = TimeSpan.FromMilliseconds(12),
+        MaxConnectLatency = TimeSpan.FromMilliseconds(20),
+        PerNic = new[]
+        {
+            new NicStatistics
+            {
+                NicName = "NIC-A", LocalAddress = "192.168.1.10", InterfaceIndex = 10,
+                ConnectionsEstablished = 1, ConnectionsClosed = 1, ConnectionsFailed = 1,
+                ConnectAttempts = 4, BytesSent = 3_000_000, BytesReceived = 1_500_000,
+                AverageConnectLatency = TimeSpan.FromMilliseconds(12),
+                MaxConnectLatency = TimeSpan.FromMilliseconds(20),
+            },
+        },
+        Failures = new[]
+        {
+            new ConnectionFailureInfo { ConnectionId = 2, NicName = "NIC-A", Reason = "SocketException: refused" },
+        },
+    };
+
+    [Fact]
+    public void EngineStatsJson_ReportsTotalsPerNicAndFailures()
+    {
+        string json = OutputFormatter.EngineStatsToJson(SampleEngineStatistics());
+        using var doc = JsonDocument.Parse(json); // throws if invalid
+
+        var totals = doc.RootElement.GetProperty("Totals");
+        Assert.Equal(3, totals.GetProperty("TotalConnections").GetInt32());
+        Assert.Equal(1, totals.GetProperty("Failed").GetInt32());
+        Assert.Equal(3_000_000, totals.GetProperty("TotalBytesSent").GetInt64());
+        Assert.Equal(12, totals.GetProperty("AverageConnectLatencyMs").GetDouble(), 3);
+
+        var nic = doc.RootElement.GetProperty("PerNic")[0];
+        Assert.Equal("NIC-A", nic.GetProperty("NicName").GetString());
+        Assert.Equal(4, nic.GetProperty("ConnectAttempts").GetInt32());
+
+        var failure = doc.RootElement.GetProperty("Failures")[0];
+        Assert.Equal(2, failure.GetProperty("ConnectionId").GetInt32());
+        Assert.Equal("SocketException: refused", failure.GetProperty("Reason").GetString());
+    }
+
+    [Fact]
+    public void EngineStatsCsv_HasHeaderPerNicAndTotalRows()
+    {
+        string csv = OutputFormatter.EngineStatsToCsv(SampleEngineStatistics());
+        string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length); // header + one NIC + TOTAL
+        Assert.StartsWith("NicName,LocalAddress,", lines[0]);
+        Assert.Contains("NIC-A", lines[1]);
+        Assert.Contains("TOTAL", lines[2]);
+        Assert.Contains("3000000", lines[2]);
+    }
+}

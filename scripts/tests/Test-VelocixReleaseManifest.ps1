@@ -1,0 +1,914 @@
+<#
+.SYNOPSIS
+    VELOCIX — lib/VelocixReleaseManifest.ps1 のロジック検証（クロスプラットフォーム・VELO-9）
+
+.DESCRIPTION
+    scripts/lib/VelocixReleaseManifest.ps1 の純粋関数と
+    Test-ReleaseManifest（マニフェスト <-> リポジトリ整合チェック）を、
+    合成フィクスチャで検証するテストハーネス。Windows 固有情報を一切
+    使わないため macOS / Linux の pwsh 7 でも実行でき、CI にも組み込める。
+
+    検証対象:
+      - Test-SemVer                 : SemVer 2.0.0 の受理/拒否
+      - Get-ConstValue              : C# const 値抽出（string / int / 不在）
+      - Get-CSharpProjectInfo       : .csproj プロパティ抽出（正常/欠落/破損）
+      - Test-ReleasePathSafety      : %VAR% ルート配下・".." 禁止・絶対パス禁止
+      - ConvertTo-FlatKeyValues /
+        Compare-ConfigDefaults      : JSON ツリーの平坦化と深比較（正常/差分/欠落/過剰）
+      - Get-MissingPublishFiles     : publish 成果物の必須ファイル照合（大文字小文字忽略）
+      - Get-RuntimeConfigFrameworks : runtimeconfig.json パース（正常/欠落/破損）
+      - Test-ReleaseManifest        : 合成フィクスチャ リポジトリに対する
+                                      正常系 + 各チェックの異常系（35 変異）
+                                      + 実リポジトリ マニフェストの統合スモーク
+      VELO-41 追加:
+      - Get-PeMachineId /
+        Format-PeMachineName        : PE/COFF Machine ヘッダー読取り（合成 PE フィクスチャ・
+                                      正常 3 + 不在/切取/非 PE）
+      - Get-RuntimeConfigFrameworkEntries /
+        Get-TargetRuntimeMajorVersion /
+        Get-SelfContainedRuntimeMarkers: runtimeconfig の name+version エントリ /
+                                      target メジャー抽出 / ランタイム同梱検出
+      - Test-ReleasePrerequisites   : publish 成果物のリリース前提検査
+                                      （正常系 + 変異 10 種 — 合成 publish 出力）
+
+    注意（誠実な報告）:
+       このテストは「検証ロジック」を検証するもので、実 MSI のビルド・
+       インストール・アンインストール・Windows サービス登録・署名・
+       Windows 実機での配布物実行を検証するものではない。
+       それらは docs/RELEASE_AND_INSTALL.md セクション 8 の将来ゲート
+       （G1 署名 / G2 実機サービス登録 / G3 WFP / G4 MSI）が正本。
+       期待値はすべて合成データ由来（実測値ではない）。
+
+.EXAMPLE
+    pwsh -File scripts/tests/Test-VelocixReleaseManifest.ps1
+    pwsh -File scripts/tests/Test-VelocixReleaseManifest.ps1 -Verbose
+
+.NOTES
+    作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-9)
+    実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
+    終了コード: 0 = 全パス / 1 = 失敗あり。
+#>
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot '../lib/VelocixReleaseManifest.ps1')
+
+$script:Pass = 0
+$script:Fail = 0
+
+function Assert-True {
+    param([bool]$Condition, [string]$Name)
+    if ($Condition) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Name)
+    $eq = ($null -eq $Expected -and $null -eq $Actual) -or ($null -ne $Expected -and $null -ne $Actual -and $Expected -eq $Actual)
+    if ($eq) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (期待: '$Expected' / 実際: '$Actual')" -ForegroundColor Red
+    }
+}
+
+function Assert-Throws {
+    param([scriptblock]$Block, [string]$Name)
+    try {
+        & $Block | Out-Null
+        $script:Fail++
+        Write-Host "FAIL: $Name (例外が投げられませんでした)" -ForegroundColor Red
+    }
+    catch {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+}
+
+function Assert-HasErrorFinding {
+    param($Findings, [string]$Check, [string]$Name)
+    $hit = @($Findings | Where-Object { $_.Level -eq 'error' -and $_.Check -eq $Check })
+    Assert-True ($hit.Count -gt 0) $Name
+}
+
+function Assert-NoErrorFindings {
+    param($Findings, [string]$Name)
+    $errors = @($Findings | Where-Object { $_.Level -eq 'error' })
+    if ($errors.Count -eq 0) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (error $($errors.Count) 件: $(($errors | ForEach-Object { "$($_.Check): $($_.Message)" }) -join ' / '))" -ForegroundColor Red
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 合成フィクスチャ リポジトリの構築（一時的なディレクトリに作成）
+# ---------------------------------------------------------------------------
+$script:FixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('velocix-manifest-test-' + $PID + '-' + (Get-Random))
+
+function Write-FixtureFile {
+    param([string]$RelativePath, [string]$Content)
+    $full = Join-Path $script:FixtureRoot ($RelativePath.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+    $dir = Split-Path -Parent $full
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    Set-Content -LiteralPath $full -Value $Content -Encoding UTF8 -NoNewline
+}
+
+function New-FixtureRepo {
+    # 定数抽出は実ソースの既知の位置（src/MultiLAN.Service, src/MultiLAN.Core/Ipc）を
+    # 読むため、フィクスチャもそこに配置する（csproj/appsettings は manifest 駆動で可変）。
+    Write-FixtureFile 'src/MultiLAN.Service/MultiLANServiceOptions.cs' @'
+namespace MultiLAN.Service;
+public sealed class MultiLANServiceOptions
+{
+    public const string DefaultServiceName = "FixtureService";
+}
+'@
+    Write-FixtureFile 'src/MultiLAN.Core/Ipc/IpcProtocol.cs' @'
+namespace MultiLAN.Core.Ipc;
+public static class IpcProtocol
+{
+    public const int Version = 2;
+    public const string DefaultPipeName = "Fixture.Ipc.v2";
+    public const int DefaultMaxRequestBytes = 32 * 1024;
+    public const int DefaultMaxResponseBytes = 512 * 1024;
+}
+'@
+    Write-FixtureFile 'src/Fixture.Service/appsettings.json' @'
+{
+  "FixtureService": {
+    "MaxRequestBytes": 32768,
+    "MaxResponseBytes": 524288,
+    "MaxConcurrentConnections": 4,
+    "NicRefreshInterval": "00:01:00"
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information"
+    }
+  }
+}
+'@
+    Write-FixtureFile 'src/Fixture.Desktop/Fixture.Desktop.csproj' @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>Fixture.Desktop</AssemblyName>
+  </PropertyGroup>
+</Project>
+'@
+    Write-FixtureFile 'src/Fixture.Service/Fixture.Service.csproj' @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Fixture.Service</AssemblyName>
+  </PropertyGroup>
+</Project>
+'@
+    Write-FixtureFile 'src/Fixture.Cli/fixturecli.csproj' @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>fixturecli</AssemblyName>
+  </PropertyGroup>
+</Project>
+'@
+    # VELO-22: 製品バージョン単一ソース + WiX MSI プロジェクト（Test-PackagingConsistency 用）。
+    Write-FixtureFile 'Directory.Build.props' @'
+<Project>
+  <PropertyGroup>
+    <VelocixProductVersion>0.1.0</VelocixProductVersion>
+    <Version>$(VelocixProductVersion)</Version>
+  </PropertyGroup>
+</Project>
+'@
+    Write-FixtureFile 'installer/wix/Fixture.Installer.wixproj' @'
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <Platform>x64</Platform>
+    <ProductName>Fixture Product</ProductName>
+    <Manufacturer>FixtureCorp</Manufacturer>
+    <ProductVersion>0.1.0</ProductVersion>
+    <UpgradeCode>AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE</UpgradeCode>
+    <ServiceName>FixtureService</ServiceName>
+    <ServiceDisplayName>Fixture Service</ServiceDisplayName>
+  </PropertyGroup>
+</Project>
+'@
+    Write-FixtureFile 'installer/wix/Fixture.Package.wxs' @'
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
+           UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
+    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion32" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always32" />
+    </Property>
+    <Launch Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot; OR DOTNETHOSTVERSION32 &lt;&lt; &quot;10.&quot;"
+            Message="Fixture Product requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) and run setup again. Setup will not download or install the runtime." />
+  </Package>
+</Wix>
+'@
+    Write-FixtureFile 'installer/release-manifest.json' $script:FixtureManifestJson
+}
+
+$script:FixtureManifestJson = @'
+{
+  "manifestVersion": 1,
+  "product": {
+    "name": "Fixture Product",
+    "internalName": "Fixture",
+    "version": "0.1.0",
+    "versioningPolicy": "semver-2.0.0"
+  },
+  "target": {
+    "os": "Windows 11 x64",
+    "runtime": ".NET 10",
+    "deployment": "framework-dependent"
+  },
+  "components": [
+    {
+      "id": "Fixture.Desktop",
+      "kind": "gui",
+      "project": "src/Fixture.Desktop/Fixture.Desktop.csproj",
+      "targetFramework": "net10.0-windows",
+      "assemblyName": "Fixture.Desktop",
+      "entryPoint": "Fixture.Desktop.exe",
+      "runtime": "Microsoft.WindowsDesktop.App",
+      "requiredFiles": ["Fixture.Desktop.exe", "Fixture.Desktop.dll"]
+    },
+    {
+      "id": "Fixture.Service",
+      "kind": "service",
+      "project": "src/Fixture.Service/Fixture.Service.csproj",
+      "targetFramework": "net10.0",
+      "assemblyName": "Fixture.Service",
+      "entryPoint": "Fixture.Service.exe",
+      "runtime": "Microsoft.NETCore.App",
+      "requiredFiles": ["Fixture.Service.exe", "appsettings.json"]
+    },
+    {
+      "id": "fixturecli",
+      "kind": "cli",
+      "project": "src/Fixture.Cli/fixturecli.csproj",
+      "targetFramework": "net10.0",
+      "assemblyName": "fixturecli",
+      "entryPoint": "fixturecli.exe",
+      "runtime": "Microsoft.NETCore.App",
+      "requiredFiles": ["fixturecli.exe"]
+    }
+  ],
+  "service": {
+    "serviceName": "FixtureService",
+    "displayName": "Fixture Service",
+    "startMode": "automatic",
+    "runUnder": "LocalService",
+    "recoveryOnFailure": "restart",
+    "verifiedOnRealMachine": false
+  },
+  "ipc": {
+    "pipeName": "Fixture.Ipc.v2",
+    "protocolVersion": 2,
+    "maxRequestBytes": 32768,
+    "maxResponseBytes": 524288
+  },
+  "configDefaults": {
+    "source": "src/Fixture.Service/appsettings.json",
+    "section": "FixtureService",
+    "values": {
+      "MaxRequestBytes": 32768,
+      "MaxResponseBytes": 524288,
+      "MaxConcurrentConnections": 4,
+      "NicRefreshInterval": "00:01:00"
+    }
+  },
+  "packaging": {
+    "format": "wix-msi",
+    "wixProject": "installer/wix/Fixture.Installer.wixproj",
+    "manufacturer": "FixtureCorp",
+    "installScope": "perMachine",
+    "architecture": "x64",
+    "upgradeCode": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+    "runtimePrerequisite": {
+      "mechanism": "wix-registrysearch-launchcondition",
+      "autoInstallsRuntime": false,
+      "wixFile": "installer/wix/Fixture.Package.wxs",
+      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64",
+      "versionKey": "sharedhost",
+      "versionValueName": "Version",
+      "minimumVersion": "10.0.0",
+      "matchMode": "major-family",
+      "requiredFrameworks": [
+        { "name": "Microsoft.WindowsDesktop.App", "requiredBy": ["Fixture.Desktop"] },
+        { "name": "Microsoft.NETCore.App", "requiredBy": ["Fixture.Service", "fixturecli"] }
+      ],
+      "messageMustMention": [".NET 10", "x64"],
+      "verifiedOnRealMachine": false
+    },
+    "verifiedOnRealMachine": false
+  },
+  "paths": {
+    "installRoot": "%ProgramFiles%\\Fixture",
+    "programDataRoot": "%ProgramData%\\Fixture",
+    "userLocalRoot": "%LOCALAPPDATA%\\Fixture",
+    "startMenuRoot": "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"
+  },
+  "uninstall": {
+    "remove": ["%ProgramFiles%\\Fixture"],
+    "keep": ["%ProgramData%\\Fixture"],
+    "keepPolicy": "fixture policy",
+    "neverTouch": ["Windows network configuration"]
+  },
+  "safety": {
+    "changesNetworkConfiguration": false,
+    "disablesSecurityFeatures": false,
+    "installsDrivers": false,
+    "opensInboundPorts": false,
+    "installRequiresElevation": true,
+    "consoleModeRequiresElevation": false
+  },
+  "futureGates": [
+    {
+      "id": "G1",
+      "name": "code-signing",
+      "description": "fixture gate",
+      "status": "not-started",
+      "requiresApproval": true
+    },
+    {
+      "id": "G4",
+      "name": "msi-packaging",
+      "description": "fixture gate",
+      "status": "not-started",
+      "requiresApproval": true
+    }
+  ]
+}
+'@
+
+# 毎回 fresh なパース済みマニフェストを返す（変異テストはコピーを変更する）
+function New-FixtureManifest {
+    return ($script:FixtureManifestJson | ConvertFrom-Json -Depth 32)
+}
+
+try {
+    New-FixtureRepo | Out-Null
+
+    Write-Host '=== lib/VelocixReleaseManifest.ps1 ロジック検証（合成データ）===' -ForegroundColor Cyan
+
+    # -----------------------------------------------------------------------
+    # Test-SemVer
+    # -----------------------------------------------------------------------
+    Assert-True (Test-SemVer '0.1.0') 'SemVer: 0.1.0 受理'
+    Assert-True (Test-SemVer '1.2.3') 'SemVer: 1.2.3 受理'
+    Assert-True (Test-SemVer '1.0.0-alpha') 'SemVer: プレリリース 受理'
+    Assert-True (Test-SemVer '1.0.0-alpha.1') 'SemVer: プレリリース ドット区切り 受理'
+    Assert-True (Test-SemVer '1.0.0-alpha.1.beta.2') 'SemVer: プレリリース 複数識別子 受理'
+    Assert-True (Test-SemVer '1.0.0+build.5') 'SemVer: ビルドメタデータ 受理'
+    Assert-True (Test-SemVer '1.0.0-rc.1+exp.sha.5114f85') 'SemVer: プレリリース+ビルド 受理'
+    Assert-True (-not (Test-SemVer '1.0')) 'SemVer: 2成分 拒否'
+    Assert-True (-not (Test-SemVer '1')) 'SemVer: 1成分 拒否'
+    Assert-True (-not (Test-SemVer '01.0.0')) 'SemVer: 先頭ゼロ 拒否'
+    Assert-True (-not (Test-SemVer '1.0.0.0')) 'SemVer: 4成分 拒否'
+    Assert-True (-not (Test-SemVer 'v1.0.0')) 'SemVer: v プレフィックス 拒否'
+    Assert-True (-not (Test-SemVer '1.0.0-01')) 'SemVer: プレリリース数値先頭ゼロ 拒否'
+    Assert-True (-not (Test-SemVer '1.0.0-alpha..1')) 'SemVer: 空識別子 拒否'
+    Assert-True (-not (Test-SemVer '1.0.0+')) 'SemVer: 空ビルド 拒否'
+    Assert-True (-not (Test-SemVer '')) 'SemVer: 空文字 拒否'
+    Assert-True (-not (Test-SemVer $null)) 'SemVer: null 拒否'
+
+    # -----------------------------------------------------------------------
+    # Get-ConstValue
+    # -----------------------------------------------------------------------
+    $svcOpts = Join-Path $script:FixtureRoot 'src/MultiLAN.Service/MultiLANServiceOptions.cs'
+    $ipcProto = Join-Path $script:FixtureRoot 'src/MultiLAN.Core/Ipc/IpcProtocol.cs'
+    Assert-Equal 'FixtureService' (Get-ConstValue -FilePath $svcOpts -ConstName 'DefaultServiceName') 'ConstValue: string 定数'
+    Assert-Equal 2 (Get-ConstValue -FilePath $ipcProto -ConstName 'Version') 'ConstValue: int 定数'
+    Assert-Equal 'Fixture.Ipc.v2' (Get-ConstValue -FilePath $ipcProto -ConstName 'DefaultPipeName') 'ConstValue: 値にドットを含む string'
+    Assert-Equal $null (Get-ConstValue -FilePath $svcOpts -ConstName 'NotExist') 'ConstValue: 不在の定数名 → null'
+    Assert-Equal $null (Get-ConstValue -FilePath (Join-Path $script:FixtureRoot 'no-such.cs') -ConstName 'DefaultServiceName') 'ConstValue: 不在ファイル → null'
+
+    # -----------------------------------------------------------------------
+    # Get-CSharpProjectInfo
+    # -----------------------------------------------------------------------
+    $desktopCsproj = Join-Path $script:FixtureRoot 'src/Fixture.Desktop/Fixture.Desktop.csproj'
+    $info = Get-CSharpProjectInfo -ProjectPath $desktopCsproj
+    Assert-Equal 'Fixture.Desktop' $info.AssemblyName 'CsprojInfo: AssemblyName'
+    Assert-Equal 'net10.0-windows' $info.TargetFramework 'CsprojInfo: TargetFramework'
+    Assert-Equal 'WinExe' $info.OutputType 'CsprojInfo: OutputType'
+    Assert-Equal $null (Get-CSharpProjectInfo -ProjectPath (Join-Path $script:FixtureRoot 'no-such.csproj')) 'CsprojInfo: 不在ファイル → null'
+    $brokenCsproj = Join-Path $script:FixtureRoot 'src/Fixture.Cli/broken.csproj'
+    Write-FixtureFile 'src/Fixture.Cli/broken.csproj' '<Project><PropertyGroup><AssemblyName>x</AssemblyName>'
+    Assert-Equal $null (Get-CSharpProjectInfo -ProjectPath $brokenCsproj) 'CsprojInfo: 破損 XML → null'
+    Remove-Item -LiteralPath $brokenCsproj -Force
+
+    # -----------------------------------------------------------------------
+    # Test-ReleasePathSafety
+    # -----------------------------------------------------------------------
+    $root = '%ProgramFiles%\VELOCIX'
+    Assert-True (Test-ReleasePathSafety -Path '%ProgramFiles%\VELOCIX' -AllowedRoots @($root)) 'PathSafety: ルート自身'
+    Assert-True (Test-ReleasePathSafety -Path '%ProgramFiles%\VELOCIX\sub' -AllowedRoots @($root)) 'PathSafety: ルート配下'
+    Assert-True (Test-ReleasePathSafety -Path '%ProgramFiles%\VELOCIX\sub\deep' -AllowedRoots @($root)) 'PathSafety: 多階層配下'
+    Assert-True (-not (Test-ReleasePathSafety -Path '%ProgramFiles%\VELOCIXX' -AllowedRoots @($root))) 'PathSafety: 接頭辞だまされ（VELOCIXX）拒否'
+    Assert-True (-not (Test-ReleasePathSafety -Path '%ProgramData%\VELOCIX' -AllowedRoots @($root))) 'PathSafety: 他ルート 拒否'
+    Assert-True (-not (Test-ReleasePathSafety -Path '%ProgramFiles%\..\Windows' -AllowedRoots @($root))) 'PathSafety: .. 拒否'
+    Assert-True (-not (Test-ReleasePathSafety -Path 'C:\Program Files\VELOCIX' -AllowedRoots @($root))) 'PathSafety: Windows 絶対パス 拒否'
+    Assert-True (-not (Test-ReleasePathSafety -Path '/etc/velocix' -AllowedRoots @($root))) 'PathSafety: Unix 絶対パス 拒否'
+    Assert-True (-not (Test-ReleasePathSafety -Path '' -AllowedRoots @($root))) 'PathSafety: 空文字 拒否'
+    Assert-True (-not (Test-ReleasePathSafety -Path '%ProgramFiles%\VELOCIX' -AllowedRoots @())) 'PathSafety: 許可ルート空 拒否'
+    Assert-True (Test-ReleasePathSafety -Path '%ProgramFiles%\VELOCIX\Sub' -AllowedRoots @('%programfiles%\velocix')) 'PathSafety: 大文字小文字を区別しない'
+    Assert-True (Test-ReleasePathSafety -Path '%LocalAppData%\Fixture' -AllowedRoots @('%LOCALAPPDATA%\Fixture', '%ProgramData%\Fixture')) 'PathSafety: 複数ルートのいずれか'
+
+    # -----------------------------------------------------------------------
+    # ConvertTo-FlatKeyValues / Compare-ConfigDefaults
+    # -----------------------------------------------------------------------
+    $jsonA = '{"MaxRequestBytes": 65536, "Nested": {"X": 1, "Y": "s"}, "Arr": [10, 20]}'
+    $a = $jsonA | ConvertFrom-Json -Depth 32
+    $flat = ConvertTo-FlatKeyValues -Object $a
+    Assert-Equal 65536 $flat['MaxRequestBytes'] 'Flat: スカラー'
+    Assert-Equal 1 $flat['Nested.X'] 'Flat: ネスト'
+    Assert-Equal 's' $flat['Nested.Y'] 'Flat: ネスト文字列'
+    Assert-Equal 10 $flat['Arr[0]'] 'Flat: 配列 index'
+    Assert-Equal 20 $flat['Arr[1]'] 'Flat: 配列 index 2'
+
+    $b = $jsonA | ConvertFrom-Json -Depth 32  # 同一内容の別パース
+    Assert-Equal 0 @(Compare-ConfigDefaults -Expected $a -Actual $b).Count 'Compare: 同一 → 差分 0'
+    $c = '{"MaxRequestBytes": 65537, "Nested": {"X": 1, "Y": "s"}, "Arr": [10, 20]}' | ConvertFrom-Json -Depth 32
+    $diffs = @(Compare-ConfigDefaults -Expected $a -Actual $c)
+    Assert-Equal 1 $diffs.Count 'Compare: 値差分 → 1 件'
+    Assert-True ($diffs[0] -match 'MaxRequestBytes') 'Compare: 差分メッセージはキー名を含む'
+    $d = '{"MaxRequestBytes": 65536, "Nested": {"X": 1}, "Arr": [10, 20]}' | ConvertFrom-Json -Depth 32
+    $diffs = @(Compare-ConfigDefaults -Expected $a -Actual $d)
+    Assert-Equal 1 $diffs.Count 'Compare: キー欠落 → 1 件'
+    Assert-True ($diffs[0] -match 'missing in actual') 'Compare: 欠落メッセージ'
+    $e = '{"MaxRequestBytes": 65536, "Nested": {"X": 1, "Y": "s", "Z": 9}, "Arr": [10, 20]}' | ConvertFrom-Json -Depth 32
+    $diffs = @(Compare-ConfigDefaults -Expected $a -Actual $e)
+    Assert-Equal 1 $diffs.Count 'Compare: 過剰キー → 1 件'
+    Assert-True ($diffs[0] -match 'unexpected in actual') 'Compare: 過剰メッセージ'
+    $f = '{"MaxRequestBytes": "65536", "Nested": {"X": 1, "Y": "s"}, "Arr": [10, 20]}' | ConvertFrom-Json -Depth 32
+    Assert-Equal 0 @(Compare-ConfigDefaults -Expected $a -Actual $f).Count 'Compare: 数値/文字列の text 一致は同一視'
+
+    # -----------------------------------------------------------------------
+    # Get-MissingPublishFiles
+    # -----------------------------------------------------------------------
+    $pubDir = Join-Path $script:FixtureRoot 'pub'
+    New-Item -ItemType Directory -Path $pubDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $pubDir 'multilan.exe') -Value 'x' -NoNewline
+    Set-Content -LiteralPath (Join-Path $pubDir 'MULTILAN.DLL') -Value 'x' -NoNewline
+    $missing = @(Get-MissingPublishFiles -RequiredFiles @('multilan.exe', 'multilan.dll', 'appsettings.json') -OutputDir $pubDir)
+    Assert-Equal 1 $missing.Count 'PublishFiles: 存在 2 / 不足 1'
+    Assert-Equal 'appsettings.json' $missing[0] 'PublishFiles: 不足ファイル名'
+    Assert-Equal 0 @(Get-MissingPublishFiles -RequiredFiles @('multilan.exe') -OutputDir $pubDir).Count 'PublishFiles: 大文字小文字を区別しない一致'
+    Assert-Equal 2 @(Get-MissingPublishFiles -RequiredFiles @('a.exe', 'b.json') -OutputDir (Join-Path $script:FixtureRoot 'no-dir')).Count 'PublishFiles: 出力ディレクトリ不在 → 全不足'
+    Assert-Equal 0 @(Get-MissingPublishFiles -RequiredFiles @() -OutputDir $pubDir).Count 'PublishFiles: 必須リスト空 → 不足 0'
+
+    # -----------------------------------------------------------------------
+    # Get-RuntimeConfigFrameworks
+    # -----------------------------------------------------------------------
+    $rcPath = Join-Path $pubDir 'x.runtimeconfig.json'
+    # framework-dependent の実形状: runtimeOptions.framework（単一オブジェクト）
+    Set-Content -LiteralPath $rcPath -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+    $fws = @(Get-RuntimeConfigFrameworks -RuntimeConfigPath $rcPath)
+    Assert-Equal 1 $fws.Count 'RuntimeConfig: framework（単一）1 件'
+    Assert-Equal 'Microsoft.NETCore.App' $fws[0] 'RuntimeConfig: 名前（framework-dependent 形状）'
+    # self-contained / single-file の実形状: runtimeOptions.frameworks（配列）
+    Set-Content -LiteralPath $rcPath -Value '{"runtimeOptions":{"tfm":"net10.0","frameworks":[{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}]}}' -NoNewline
+    $fws = @(Get-RuntimeConfigFrameworks -RuntimeConfigPath $rcPath)
+    Assert-Equal 1 $fws.Count 'RuntimeConfig: frameworks（配列）1 件'
+    Assert-Equal 'Microsoft.WindowsDesktop.App' $fws[0] 'RuntimeConfig: 名前（frameworks 形状）'
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworks -RuntimeConfigPath (Join-Path $pubDir 'no.json')).Count 'RuntimeConfig: 不在 → 空'
+    Set-Content -LiteralPath $rcPath -Value '{broken' -NoNewline
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworks -RuntimeConfigPath $rcPath).Count 'RuntimeConfig: 破損 JSON → 空'
+    Set-Content -LiteralPath $rcPath -Value '{"foo":1}' -NoNewline
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworks -RuntimeConfigPath $rcPath).Count 'RuntimeConfig: runtimeOptions 不在 → 空'
+
+    # -----------------------------------------------------------------------
+    # Read-ReleaseManifestJson
+    # -----------------------------------------------------------------------
+    $realManifestPath = Join-Path $script:FixtureRoot 'installer/release-manifest.json'
+    $fm = Read-ReleaseManifestJson -ManifestPath $realManifestPath
+    Assert-Equal 'Fixture Product' $fm.product.name 'ManifestJson: 読み込み'
+    Assert-Throws { Read-ReleaseManifestJson -ManifestPath (Join-Path $script:FixtureRoot 'no.json') } 'ManifestJson: 不在 → 例外'
+    Set-Content -LiteralPath $rcPath -Value '{broken' -NoNewline
+    Assert-Throws { Read-ReleaseManifestJson -ManifestPath $rcPath } 'ManifestJson: 破損 JSON → 例外'
+
+    # -----------------------------------------------------------------------
+    # Test-ReleaseManifest — 正常系（合成フィクスチャ リポジトリ）
+    # -----------------------------------------------------------------------
+    Write-Host '--- Test-ReleaseManifest: 正常系 + 変異 35 種 ---' -ForegroundColor Cyan
+    $findings = @(Test-ReleaseManifest -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-NoErrorFindings $findings '正常系: error 0（warning も 0 のこと）'
+    Assert-Equal 0 $findings.Count '正常系: 指摘ゼロ'
+
+    # 変異 → 各チェックが error を返すことを確認
+    function Invoke-Mutation {
+        param([scriptblock]$Mutate, [string]$ExpectedCheck, [string]$Name)
+        $m = New-FixtureManifest
+        & $Mutate $m
+        $f = @(Test-ReleaseManifest -Manifest $m -RepoRoot $script:FixtureRoot)
+        Assert-HasErrorFinding $f $ExpectedCheck $Name
+    }
+
+    Invoke-Mutation { param($m) $m.manifestVersion = 2 } 'manifest-version' '変異: manifestVersion サポート外'
+    Invoke-Mutation { param($m) $m.product.version = '1.0' } 'product-version' '変異: version 非 SemVer'
+    Invoke-Mutation { param($m) $m.product.version = '01.0.0' } 'product-version' '変異: version 先頭ゼロ'
+    Invoke-Mutation { param($m) $m.product.name = '' } 'product-name' '変異: product.name 空'
+    Invoke-Mutation { param($m) $m.target.deployment = '' } 'target-declared' '変異: target 宣言欠落'
+    Invoke-Mutation { param($m) $m.components[0].project = 'src/nope/nope.csproj' } 'component:Fixture.Desktop' '変異: プロジェクト不在'
+    Invoke-Mutation { param($m) $m.components[0].assemblyName = 'Wrong.Name' } 'component:Fixture.Desktop' '変異: AssemblyName 不一致'
+    Invoke-Mutation { param($m) $m.components[1].targetFramework = 'net8.0' } 'component:Fixture.Service' '変異: TargetFramework 不一致'
+    Invoke-Mutation { param($m) $m.components[2].entryPoint = 'wrong.exe' } 'component:fixturecli' '変異: entryPoint 不一致'
+    Invoke-Mutation { param($m) $m.components[0].requiredFiles = @() } 'component:Fixture.Desktop' '変異: requiredFiles 空'
+    Invoke-Mutation { param($m) $m.components[0].runtime = '' } 'component:Fixture.Desktop' '変異: runtime 空'
+    Invoke-Mutation { param($m) $m.components[0].kind = 'daemon' } 'component:Fixture.Desktop' '変異: 不正な kind'
+    Invoke-Mutation { param($m) $m.components[0].id = 'Fixture.Service' } 'component-ids' '変異: component.id 重複'
+    Invoke-Mutation { param($m) $m.components = @($m.components[1], $m.components[2]) } 'component-kinds' '変異: gui コンポーネント不在'
+    Invoke-Mutation { param($m) $m.service.serviceName = 'WrongService' } 'service-name' '変異: serviceName コード定数と不一致'
+    Invoke-Mutation { param($m) $m.service.verifiedOnRealMachine = $true } 'service-verified-flag' '変異: 実機検証済みフラグを偽る'
+    Invoke-Mutation { param($m) $m.ipc.pipeName = 'Fixture.Ipc.v3' } 'ipc-constants' '変異: pipeName 不一致'
+    Invoke-Mutation { param($m) $m.ipc.protocolVersion = 3 } 'ipc-constants' '変異: protocolVersion 不一致'
+    Invoke-Mutation { param($m) $m.ipc.maxRequestBytes = 999 } 'ipc-constants' '変異: maxRequestBytes 不一致'
+    Invoke-Mutation { param($m) $m.ipc.maxRequestBytes = 999 } 'ipc-config-consistency' '変異: ipc と configDefaults の不整合'
+    Invoke-Mutation { param($m) $m.configDefaults.values.MaxConcurrentConnections = 5 } 'config-defaults' '変異: configDefaults 値不一致'
+    Invoke-Mutation { param($m) $m.configDefaults.values.NicRefreshInterval = $null } 'config-defaults' '変異: configDefaults キー欠落'
+    Invoke-Mutation { param($m) $m.configDefaults.source = 'src/nope.json' } 'config-defaults' '変異: configDefaults source 不在'
+    Invoke-Mutation { param($m) $m.configDefaults.section = 'NoSuchSection' } 'config-defaults' '変異: configDefaults section 不在'
+    Invoke-Mutation { param($m) $m.paths.installRoot = 'C:\Program Files\Fixture' } 'path-templates' '変異: paths 絶対パス'
+    Invoke-Mutation { param($m) $m.paths.installRoot = '%ProgramFiles%\..\Windows' } 'path-templates' '変異: paths に ..'
+    Invoke-Mutation { param($m) $m.uninstall.remove = @('%ProgramData%\Fixture') } 'uninstall-remove' '変異: 削除範囲がルート外'
+    Invoke-Mutation { param($m) $m.uninstall.keep = @('%ProgramFiles%\Fixture') } 'uninstall-keep' '変異: 保持範囲がルート外'
+    Invoke-Mutation { param($m) $m.uninstall.neverTouch = @() } 'uninstall-never-touch' '変異: neverTouch 空'
+    Invoke-Mutation { param($m) $m.safety.changesNetworkConfiguration = $true } 'safety' '変異: ネットワーク設定変更フラグ'
+    Invoke-Mutation { param($m) $m.safety.installsDrivers = $true } 'safety' '変異: ドライバー導入フラグ'
+    Invoke-Mutation { param($m) $m.safety.installRequiresElevation = $false } 'safety' '変異: インストール権限境界の偽装'
+    Invoke-Mutation { param($m) $m.safety.consoleModeRequiresElevation = $true } 'safety' '変異: consoleModeRequiresElevation true（設計既定 false への pin — 低権限パスの誤宣言）'
+    Invoke-Mutation { param($m) $m.futureGates = @() } 'future-gates' '変異: ゲート宣言なし'
+    Invoke-Mutation { param($m) $m.futureGates[0].requiresApproval = $false } 'future-gates' '変異: ゲート承認必須でなし'
+
+    # ファイル実物の変更による変異（appsettings.json の既定値変更 → 検出）
+    $appSettingsFixture = Join-Path $script:FixtureRoot 'src/Fixture.Service/appsettings.json'
+    $originalAppSettings = Get-Content -LiteralPath $appSettingsFixture -Raw
+    try {
+        Set-Content -LiteralPath $appSettingsFixture -Value ('{ "FixtureService": { "MaxConcurrentConnections": 99, "NicRefreshInterval": "00:01:00" }, "Logging": {} }') -Encoding UTF8 -NoNewline
+        $f = @(Test-ReleaseManifest -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+        Assert-HasErrorFinding $f 'config-defaults' '変異: appsettings 既定値変更 → config-defaults 検出'
+    }
+    finally {
+        Set-Content -LiteralPath $appSettingsFixture -Value $originalAppSettings -Encoding UTF8 -NoNewline
+    }
+    # 復元確認（正常系に戻る）
+    Assert-NoErrorFindings @(Test-ReleaseManifest -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot) '復元後: 正常系に戻る'
+
+    # -----------------------------------------------------------------------
+    # VELO-22: Get-MSBuildProperty / Get-DirectoryBuildPropsVersion
+    # -----------------------------------------------------------------------
+    Write-Host '--- VELO-22: バージョン同期 + WiX MSI 同一性 ---' -ForegroundColor Cyan
+    $fixtureWixProj = Join-Path $script:FixtureRoot 'installer/wix/Fixture.Installer.wixproj'
+    Assert-Equal 'Fixture Product' (Get-MSBuildProperty -ProjectPath $fixtureWixProj -Name 'ProductName') 'MSBuildProperty: ProductName'
+    Assert-Equal 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE' (Get-MSBuildProperty -ProjectPath $fixtureWixProj -Name 'UpgradeCode') 'MSBuildProperty: UpgradeCode'
+    Assert-Equal $null (Get-MSBuildProperty -ProjectPath $fixtureWixProj -Name 'NoSuchProp') 'MSBuildProperty: 未定義プロパティ → null'
+    Assert-Equal $null (Get-MSBuildProperty -ProjectPath (Join-Path $script:FixtureRoot 'no.wixproj') -Name 'ProductName') 'MSBuildProperty: 不在ファイル → null'
+    Write-FixtureFile 'installer/wix/broken.wixproj' '<Project><PropertyGroup><ProductName>x</ProductName>'
+    Assert-Equal $null (Get-MSBuildProperty -ProjectPath (Join-Path $script:FixtureRoot 'installer/wix/broken.wixproj') -Name 'ProductName') 'MSBuildProperty: 破損 XML → null'
+    Remove-Item -LiteralPath (Join-Path $script:FixtureRoot 'installer/wix/broken.wixproj') -Force
+
+    Assert-Equal '0.1.0' (Get-DirectoryBuildPropsVersion -RepoRoot $script:FixtureRoot) 'DirectoryBuildProps: VelocixProductVersion'
+    Assert-Equal $null (Get-DirectoryBuildPropsVersion -RepoRoot (Join-Path $script:FixtureRoot 'no-such-root')) 'DirectoryBuildProps: 不在 → null'
+
+    # -----------------------------------------------------------------------
+    # VELO-22: Test-PackagingConsistency — 正常系 + 変異
+    # -----------------------------------------------------------------------
+    $pkgFindings = @(Test-PackagingConsistency -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-NoErrorFindings $pkgFindings 'Packaging 正常系: error 0'
+
+    function Invoke-PkgMutation {
+        param([scriptblock]$Mutate, [string]$ExpectedCheck, [string]$Name)
+        $m = New-FixtureManifest
+        & $Mutate $m
+        $f = @(Test-PackagingConsistency -Manifest $m -RepoRoot $script:FixtureRoot)
+        Assert-HasErrorFinding $f $ExpectedCheck $Name
+    }
+
+    Invoke-PkgMutation { param($m) $m.product.version = '9.9.9' } 'product-version-sync' '変異: product.version が Directory.Build.props と不一致'
+    Invoke-PkgMutation { param($m) $m.PSObject.Properties.Remove('packaging') } 'packaging' '変異: packaging セクション欠落'
+    Invoke-PkgMutation { param($m) $m.packaging.manufacturer = '' } 'packaging' '変異: packaging.manufacturer 空'
+    Invoke-PkgMutation { param($m) $m.packaging.verifiedOnRealMachine = $true } 'packaging' '変異: packaging 実機検証済みを偽る'
+    Invoke-PkgMutation { param($m) $m.packaging.wixProject = 'installer/wix/nope.wixproj' } 'packaging-wixproj' '変異: wixProject 不在'
+    Invoke-PkgMutation { param($m) $m.packaging.upgradeCode = '00000000-0000-0000-0000-000000000000' } 'wix-identity' '変異: UpgradeCode が wixproj と不一致'
+    Invoke-PkgMutation { param($m) $m.service.displayName = 'Wrong Display' } 'wix-identity' '変異: ServiceDisplayName が wixproj と不一致'
+    Invoke-PkgMutation { param($m) $m.product.name = 'Wrong Name' } 'wix-identity' '変異: ProductName が wixproj と不一致'
+    Invoke-PkgMutation { param($m) $m.packaging.architecture = 'x86' } 'wix-identity' '変異: architecture が wixproj <Platform> と不一致'
+    Invoke-PkgMutation { param($m) $m.packaging.installScope = 'perUser' } 'wix-identity' '変異: installScope が Package Scope と不一致'
+
+    # -----------------------------------------------------------------------
+    # VELO-48: Test-InstallerRuntimeCheck — 正常系 + 変異
+    #   manifest.packaging.runtimePrerequisite ↔ WiX .wxs（RegistrySearch + Launch）の静的整合。
+    # -----------------------------------------------------------------------
+    Write-Host '--- VELO-48: インストール時 .NET ランタイム存在検出の静的検査 ---' -ForegroundColor Cyan
+    $rcFindings = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-NoErrorFindings $rcFindings 'RuntimeCheck 正常系: error 0'
+
+    function Invoke-RcMutation {
+        param([scriptblock]$Mutate, [string]$ExpectedCheck, [string]$Name)
+        $m = New-FixtureManifest
+        & $Mutate $m
+        $f = @(Test-InstallerRuntimeCheck -Manifest $m -RepoRoot $script:FixtureRoot)
+        Assert-HasErrorFinding $f $ExpectedCheck $Name
+    }
+
+    # manifest 側の変異
+    Invoke-RcMutation { param($m) $m.packaging.PSObject.Properties.Remove('runtimePrerequisite') } 'runtime-check:manifest' '変異: runtimePrerequisite 欠落'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.autoInstallsRuntime = $true } 'runtime-check:no-autoinstall' '変異: autoInstallsRuntime=true（自動導入を偽る）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.verifiedOnRealMachine = $true } 'runtime-check:verified-flag' '変異: verifiedOnRealMachine=true（実機検証を偽る）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.PSObject.Properties.Remove('versionValueName') } 'runtime-check:manifest' '変異: versionValueName 欠落（レジストリ値名未宣言）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.minimumVersion = '9.0.0' } 'runtime-check:version' '変異: minimumVersion メジャーが target(.NET 10) と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.matchMode = 'exact-patch' } 'runtime-check:matchmode' '変異: matchMode が major-family 以外'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.versionKey = 'sharedfx' } 'runtime-check:registry' '変異: versionKey が .wxs の RegistrySearch と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.registryBaseKey = 'SOFTWARE\wrong\base' } 'runtime-check:registry' '変異: registryBaseKey が .wxs と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.messageMustMention = @('.NET 10', 'x64', 'ARM64') } 'runtime-check:message' '変異: Launch メッセージに必須文言不足'
+
+    # .wxs 側の変異（Launch 欠落 / 前方一致欠落 / WQL LIKE 構文 / Installed ガード欠落 / メッセージ長超過）。
+    # 検査後は New-FixtureRepo で復元。
+    function Write-FixtureWxsWithLaunches {
+        param([string]$LaunchXml)
+        $body = @'
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
+           UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
+    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
+      <RegistrySearch Id="DotNetHostVersion32" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
+                      Name="Version" Type="raw" Bitness="always32" />
+    </Property>
+__LAUNCHES__
+  </Package>
+</Wix>
+'@
+        Write-FixtureFile 'installer/wix/Fixture.Package.wxs' ($body.Replace('__LAUNCHES__', $LaunchXml))
+    }
+
+    # 検出プロパティを参照する Launch 自体が無い → 未検出時にインストールを停止できない。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="VersionNT64" Message="Fixture Product requires 64-bit Windows." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ランタイム検出プロパティを参照する Launch 条件欠落'
+    New-FixtureRepo | Out-Null
+
+    # Launch はあるが前方一致演算子 << "<major>." のメジャー系列一致が無い → 最小バージョン契約を表現できない。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: Launch 条件に前方一致 << メジャー系列一致なし'
+    New-FixtureRepo | Out-Null
+
+    # SQL/WQL 風 LIKE "<major>%" は MSI 条件式として不正（ビルド時 ICE03/WIX0204 失敗 — package-msi
+    # CI で実測）。検査はこの構文も拒否しなければならない（回帰ロック: 静的 green ≠ MSI 条件文法のvalidity）。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: WQL 風 LIKE 構文（MSI 条件式として不正 — ICE03/WIX0204）'
+    New-FixtureRepo | Out-Null
+
+    # Installed ガード欠落 → アンインストール/メンテナンスまでブロックしうる。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:guard' '変異: Launch 条件に Installed ガードなし'
+    New-FixtureRepo | Out-Null
+
+    # メッセージが 255 文字超過 → MSI LaunchCondition.Description 列制限（ICE03/WIX1076）で切り詰まる。
+    $longMessage = ('Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install the runtime for you. ' * 4).Trim()
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot;" Message="' + $longMessage + '" />')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:message-length' '変異: Launch メッセージが 255 文字超過'
+    New-FixtureRepo | Out-Null
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Get-PeMachineId / Format-PeMachineName（合成 PE フィクスチャ）
+    # -----------------------------------------------------------------------
+    Write-Host '--- VELO-41: PE ヘッダー読取り + リリース前提検査 ---' -ForegroundColor Cyan
+
+    function New-SyntheticPeFile {
+        # 最小の PE/COFF ヘッダーを持つ合成ファイル（MZ + e_lfanew=0x80 + PE 署名 + Machine）。
+        # 実アセンブリではない（メタデータなし）— PE マシン読取りの検査にのみ使う。
+        param([string]$Path, [int]$MachineId)
+        $bytes = New-Object byte[] 256
+        $bytes[0] = 0x4D; $bytes[1] = 0x5A                                              # 'MZ'
+        [System.BitConverter]::GetBytes([uint32]0x80).CopyTo($bytes, 0x3C)              # e_lfanew
+        $bytes[0x80] = 0x50; $bytes[0x81] = 0x45; $bytes[0x82] = 0; $bytes[0x83] = 0    # 'PE\0\0'
+        [System.BitConverter]::GetBytes([uint16]$MachineId).CopyTo($bytes, 0x84)        # Machine
+        $dir = Split-Path -Parent $Path
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllBytes($Path, $bytes)
+    }
+
+    $peDir = Join-Path $script:FixtureRoot 'pe'
+    New-SyntheticPeFile (Join-Path $peDir 'amd64.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $peDir 'i386.dll') 0x014C
+    New-SyntheticPeFile (Join-Path $peDir 'arm64.dll') 0xAA64
+    Assert-Equal 0x8664 (Get-PeMachineId -FilePath (Join-Path $peDir 'amd64.exe')) 'PeMachine: AMD64 (0x8664)'
+    Assert-Equal 0x014C (Get-PeMachineId -FilePath (Join-Path $peDir 'i386.dll')) 'PeMachine: I386 (0x014C)'
+    Assert-Equal 0xAA64 (Get-PeMachineId -FilePath (Join-Path $peDir 'arm64.dll')) 'PeMachine: ARM64 (0xAA64)'
+    Assert-Equal $null (Get-PeMachineId -FilePath (Join-Path $peDir 'no-such.exe')) 'PeMachine: 不在 → null'
+    # e_lfanew がファイル終端を超える（切り捨てファイル）
+    $truncPath = Join-Path $peDir 'trunc.exe'
+    $truncBytes = New-Object byte[] 100
+    $truncBytes[0] = 0x4D; $truncBytes[1] = 0x5A
+    [System.BitConverter]::GetBytes([uint32]0x80).CopyTo($truncBytes, 0x3C)
+    [System.IO.File]::WriteAllBytes($truncPath, $truncBytes)
+    Assert-Equal $null (Get-PeMachineId -FilePath $truncPath) 'PeMachine: e_lfanew 範囲外 → null'
+    # 非 PE ファイル
+    $textPath = Join-Path $peDir 'text.dll'
+    Set-Content -LiteralPath $textPath -Value 'not a PE file at all' -NoNewline
+    Assert-Equal $null (Get-PeMachineId -FilePath $textPath) 'PeMachine: 非 PE → null'
+    Assert-Equal 'AMD64 (x64)' (Format-PeMachineName 0x8664) 'PeMachineName: AMD64'
+    Assert-Equal 'I386 (x86 / AnyCPU)' (Format-PeMachineName 0x014C) 'PeMachineName: I386'
+    Assert-Equal 'ARM64' (Format-PeMachineName 0xAA64) 'PeMachineName: ARM64'
+    Assert-Equal '読取り不可' (Format-PeMachineName $null) 'PeMachineName: null → 読取り不可'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Get-RuntimeConfigFrameworkEntries / Get-TargetRuntimeMajorVersion
+    # -----------------------------------------------------------------------
+    $rcEntriesPath = Join-Path $pubDir 'entries.runtimeconfig.json'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+    $ents = @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath)
+    Assert-Equal 1 $ents.Count 'RcEntries: framework（単一）1 件'
+    Assert-Equal 'Microsoft.NETCore.App' $ents[0].Name 'RcEntries: Name（framework-dependent 形状）'
+    Assert-Equal '10.0.0' $ents[0].Version 'RcEntries: Version'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{"runtimeOptions":{"frameworks":[{"name":"Microsoft.WindowsDesktop.App","version":"10.0.1"},{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}' -NoNewline
+    $ents = @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath)
+    Assert-Equal 2 $ents.Count 'RcEntries: frameworks（配列）2 件'
+    Assert-Equal 'Microsoft.WindowsDesktop.App' $ents[0].Name 'RcEntries: 配列 [0].Name'
+    Assert-Equal '10.0.0' $ents[1].Version 'RcEntries: 配列 [1].Version'
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath (Join-Path $pubDir 'no.json')).Count 'RcEntries: 不在 → 空'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{broken' -NoNewline
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath).Count 'RcEntries: 破損 JSON → 空'
+    Set-Content -LiteralPath $rcEntriesPath -Value '{"foo":1}' -NoNewline
+    Assert-Equal 0 @(Get-RuntimeConfigFrameworkEntries -RuntimeConfigPath $rcEntriesPath).Count 'RcEntries: runtimeOptions 不在 → 空'
+
+    Assert-Equal 10 (Get-TargetRuntimeMajorVersion -TargetRuntime '.NET 10') 'TargetMajor: .NET 10 → 10'
+    Assert-Equal 10 (Get-TargetRuntimeMajorVersion -TargetRuntime '.NET 10.0') 'TargetMajor: .NET 10.0 → 10'
+    Assert-Equal 8 (Get-TargetRuntimeMajorVersion -TargetRuntime '.NET 8') 'TargetMajor: .NET 8 → 8'
+    Assert-Equal $null (Get-TargetRuntimeMajorVersion -TargetRuntime '') 'TargetMajor: 空 → null'
+    Assert-Equal $null (Get-TargetRuntimeMajorVersion -TargetRuntime 'CoreCLR') 'TargetMajor: 数字なし → null'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Get-SelfContainedRuntimeMarkers
+    # -----------------------------------------------------------------------
+    Set-Content -LiteralPath (Join-Path $pubDir 'coreclr.dll') -Value 'x' -NoNewline
+    $marks = @(Get-SelfContainedRuntimeMarkers -OutputDir $pubDir)
+    Assert-Equal 1 $marks.Count 'SelfContainedMarkers: coreclr.dll 検出'
+    Assert-Equal 'coreclr.dll' $marks[0] 'SelfContainedMarkers: 検出名'
+    Remove-Item -LiteralPath (Join-Path $pubDir 'coreclr.dll') -Force
+    Assert-Equal 0 @(Get-SelfContainedRuntimeMarkers -OutputDir $pubDir).Count 'SelfContainedMarkers: クリーンディレクトリ → 0'
+    Assert-Equal 0 @(Get-SelfContainedRuntimeMarkers -OutputDir (Join-Path $script:FixtureRoot 'no-dir')).Count 'SelfContainedMarkers: 不在ディレクトリ → 0'
+
+    # -----------------------------------------------------------------------
+    # VELO-41: Test-ReleasePrerequisites — 正常系 + 変異（合成 publish 出力）
+    # -----------------------------------------------------------------------
+    $mergePub = Join-Path $script:FixtureRoot 'mergepub'
+    New-Item -ItemType Directory -Path $mergePub -Force | Out-Null
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Desktop.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Desktop.dll') 0x8664
+    Set-Content -LiteralPath (Join-Path $mergePub 'Fixture.Desktop.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0-windows","framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' -NoNewline
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Service.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Service.dll') 0x8664
+    Set-Content -LiteralPath (Join-Path $mergePub 'Fixture.Service.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+    Set-Content -LiteralPath (Join-Path $mergePub 'appsettings.json') -Value '{}' -NoNewline
+    New-SyntheticPeFile (Join-Path $mergePub 'fixturecli.exe') 0x8664
+    New-SyntheticPeFile (Join-Path $mergePub 'fixturecli.dll') 0x8664
+    Set-Content -LiteralPath (Join-Path $mergePub 'fixturecli.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+
+    # 正常系: error 0（合成 PE は実アセンブリメタデータを持たないため
+    # prereq:assembly-version は warning のみになることを許容する）。
+    $preFindings = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+    Assert-NoErrorFindings $preFindings 'Prereq 正常系: error 0（合成 PE → アセンブリバージョンは warning 許容）'
+
+    # entryPoint 欠落
+    $desktopExe = Join-Path $mergePub 'Fixture.Desktop.exe'
+    Remove-Item -LiteralPath $desktopExe -Force
+    try {
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:entrypoint:Fixture.Desktop' 'Prereq 変異: entryPoint 欠落'
+    }
+    finally {
+        New-SyntheticPeFile $desktopExe 0x8664
+    }
+
+    # runtimeconfig のバージョンメジャー不一致（9.0.0 vs target .NET 10）
+    $rcDesktop = Join-Path $mergePub 'Fixture.Desktop.runtimeconfig.json'
+    $origRcDesktop = Get-Content -LiteralPath $rcDesktop -Raw
+    try {
+        Set-Content -LiteralPath $rcDesktop -Value '{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.WindowsDesktop.App","version":"9.0.0"}}}' -NoNewline
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:runtime:Fixture.Desktop' 'Prereq 変異: ランタイムバージョンのメジャー不一致'
+    }
+    finally { Set-Content -LiteralPath $rcDesktop -Value $origRcDesktop -NoNewline }
+
+    # 宣言ランタイム名の不一致（Desktop が必要とするのは WindowsDesktop.App）
+    try {
+        Set-Content -LiteralPath $rcDesktop -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:runtime:Fixture.Desktop' 'Prereq 変異: ランタイム名不一致（WindowsDesktop.App 必須）'
+    }
+    finally { Set-Content -LiteralPath $rcDesktop -Value $origRcDesktop -NoNewline }
+
+    # runtimeconfig 破損
+    try {
+        Set-Content -LiteralPath $rcDesktop -Value '{broken' -NoNewline
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:runtimeconfig:Fixture.Desktop' 'Prereq 変異: runtimeconfig 破損'
+    }
+    finally { Set-Content -LiteralPath $rcDesktop -Value $origRcDesktop -NoNewline }
+
+    # entryPoint が ARM64（win-x64 前提に反する）
+    try {
+        New-SyntheticPeFile $desktopExe 0xAA64
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:x64:Fixture.Desktop' 'Prereq 変異: entryPoint ARM64'
+    }
+    finally { New-SyntheticPeFile $desktopExe 0x8664 }
+
+    # 自己完結ランタイムの混入（framework-dependent 宣言と矛盾）
+    Set-Content -LiteralPath (Join-Path $mergePub 'coreclr.dll') -Value 'x' -NoNewline
+    try {
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:framework-dependent' 'Prereq 変異: 自己完結ランタイム混入'
+    }
+    finally { Remove-Item -LiteralPath (Join-Path $mergePub 'coreclr.dll') -Force }
+
+    # manifest 側 target が .NET 9（成果物の 10.0 宣言と不一致 → 検出）
+    $m9 = New-FixtureManifest
+    $m9.target.runtime = '.NET 9'
+    $f = @(Test-ReleasePrerequisites -Manifest $m9 -OutputDir $mergePub)
+    Assert-HasErrorFinding $f 'prereq:runtime:Fixture.Service' 'Prereq 変異: manifest target .NET 9 vs 成果物 10.0'
+
+    # deployment = self-contained → warning（マーカー検査スキップ・error にしない）
+    $msc = New-FixtureManifest
+    $msc.target.deployment = 'self-contained'
+    $f = @(Test-ReleasePrerequisites -Manifest $msc -OutputDir $mergePub)
+    Assert-True (@($f | Where-Object { $_.Level -eq 'warning' -and $_.Check -eq 'prereq:deployment' }).Count -gt 0) 'Prereq 変異: deployment self-contained → warning'
+    Assert-NoErrorFindings $f 'Prereq 変異: deployment self-contained → error なし（マーカー検査スキップ）'
+
+    # 意図しない他アーキテクチャのライブラリ混入（ARM64 dll）
+    $strayDll = Join-Path $mergePub 'Stray.Lib.dll'
+    New-SyntheticPeFile $strayDll 0xAA64
+    try {
+        $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
+        Assert-HasErrorFinding $f 'prereq:architecture' 'Prereq 変異: ARM64 ライブラリ混入'
+    }
+    finally { Remove-Item -LiteralPath $strayDll -Force }
+
+    # 出力ディレクトリ不在 → error（検査対象なし）
+    $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir (Join-Path $script:FixtureRoot 'no-pub'))
+    Assert-HasErrorFinding $f 'prereq:output' 'Prereq 変異: 出力ディレクトリ不在'
+
+    # -----------------------------------------------------------------------
+    # 実リポジトリのマニフェスト against 実リポジトリ（統合スモーク）
+    # -----------------------------------------------------------------------
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+    $realManifest = Read-ReleaseManifestJson -ManifestPath (Join-Path $repoRoot 'installer/release-manifest.json')
+    $realFindings = @(Test-ReleaseManifest -Manifest $realManifest -RepoRoot $repoRoot)
+    Assert-NoErrorFindings $realFindings '実リポジトリ: installer/release-manifest.json が整合（error 0）'
+    $realPkgFindings = @(Test-PackagingConsistency -Manifest $realManifest -RepoRoot $repoRoot)
+    Assert-NoErrorFindings $realPkgFindings '実リポジトリ: packaging/version 同期が整合（error 0）'
+    $realRcFindings = @(Test-InstallerRuntimeCheck -Manifest $realManifest -RepoRoot $repoRoot)
+    Assert-NoErrorFindings $realRcFindings '実リポジトリ: インストール時ランタイム検出の認可が整合（error 0）'
+}
+finally {
+    if (Test-Path -LiteralPath $script:FixtureRoot) {
+        Remove-Item -LiteralPath $script:FixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host ''
+Write-Host ("=== 結果: {0} PASS / {1} FAIL ===" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+if ($script:Fail -gt 0) { exit 1 }
+exit 0

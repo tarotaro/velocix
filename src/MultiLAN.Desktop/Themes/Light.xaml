@@ -1,0 +1,14 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Light theme palette. Keys are referenced via DynamicResource in Themes/Shared.xaml. -->
+  <Color x:Key="WindowBackgroundColor">#FFF4F5F7</Color>
+  <SolidColorBrush x:Key="WindowBackgroundBrush" Color="{DynamicResource WindowBackgroundColor}" />
+  <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#FFFFFFFF" />
+  <SolidColorBrush x:Key="ForegroundBrush" Color="#FF1B1F27" />
+  <SolidColorBrush x:Key="SubtleForegroundBrush" Color="#FF5B6472" />
+  <SolidColorBrush x:Key="AccentBrush" Color="#FF2563EB" />
+  <SolidColorBrush x:Key="BorderBrush" Color="#FFE1E4EA" />
+  <SolidColorBrush x:Key="CandidateBrush" Color="#FF16A34A" />
+  <SolidColorBrush x:Key="ExcludedBrush" Color="#FF9AA3B2" />
+  <SolidColorBrush x:Key="WarnBrush" Color="#FFB45309" />
+</ResourceDictionary>

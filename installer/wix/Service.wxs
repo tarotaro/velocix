@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VELOCIX — Windows service registration (VELO-22, gate G4).
+
+  Implements design section 3.2 declaratively via the native Windows Installer
+  ServiceInstall / ServiceControl tables (no custom action). The one extension used here is
+  util:ServiceConfig for failure-action recovery (manifest service.recoveryOnFailure =
+  "restart"), the canonical WiX mechanism for SCM failure actions.
+
+  Honest boundary: authoring the ServiceInstall/ServiceControl rows is NOT the same as
+  verifying that the service actually registers, starts, stops and recovers on a real
+  Windows 11 machine — that is gate G2 (docs/RELEASE_AND_INSTALL.md section 8). CI builds
+  and statically inspects this table; it never installs the MSI or registers the service.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Fragment>
+    <ComponentGroup Id="ServiceComponents" Directory="INSTALLFOLDER">
+
+      <!--
+        The service executable owns the ServiceInstall/ServiceControl rows, so it is authored
+        as its own component (keyed on the .exe) and excluded from the Files harvest in
+        Files.wxs to avoid a duplicate file component.
+      -->
+      <Component Id="MultiLANServiceExecutable" Bitness="always64" Guid="*">
+        <File Id="MultiLAN.Service.exe"
+              Source="$(var.VelocixPayloadDir)\MultiLAN.Service.exe"
+              KeyPath="yes" />
+
+        <ServiceInstall
+            Id="MultiLANServiceInstall"
+            Name="$(var.ServiceName)"
+            DisplayName="$(var.ServiceDisplayName)"
+            Description="Balances outbound connections across multiple physical NICs for VELOCIX. Local ACL-restricted named-pipe IPC only — no inbound ports, no network reconfiguration, no drivers."
+            Type="ownProcess"
+            Start="auto"
+            ErrorControl="normal"
+            Account="NT AUTHORITY\LocalService"
+            Vital="yes">
+
+          <!--
+            Recovery = restart on the first two failures (60s delay), reset the failure count
+            after one day. Maps to the service control manager failure-action settings.
+            Delayed-auto-start (manifest startMode) is a real-machine tuning item under G2:
+            the native MsiServiceConfig DelayedAutoStart element is documented as unreliable,
+            so MSI v1 installs a standard automatic-start service and leaves delayed-start
+            tuning to G2 hardening (sc config / documented procedure).
+          -->
+          <util:ServiceConfig
+              FirstFailureActionType="restart"
+              SecondFailureActionType="restart"
+              ThirdFailureActionType="none"
+              RestartServiceDelayInSeconds="60"
+              ResetPeriodInDays="1" />
+        </ServiceInstall>
+
+        <!--
+          Start on install, stop on install+uninstall, remove on uninstall. Wait for the SCM
+          to acknowledge each transition.
+        -->
+        <ServiceControl
+            Id="MultiLANServiceControl"
+            Name="$(var.ServiceName)"
+            Start="install"
+            Stop="both"
+            Remove="uninstall"
+            Wait="yes" />
+      </Component>
+
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>

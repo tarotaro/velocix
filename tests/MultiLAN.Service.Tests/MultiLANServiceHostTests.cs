@@ -1,0 +1,385 @@
+using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
+using MultiLAN.Core.Benchmark;
+using MultiLAN.Core.Engine;
+using MultiLAN.Core.Ipc;
+using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.Services.Ipc;
+using MultiLAN.Service.Engine;
+using Xunit;
+
+namespace MultiLAN.Service.Tests;
+
+/// <summary>
+/// Integration tests for the full Phase 4 path: host lifecycle ⇄ supervised IPC server ⇄
+/// the real GUI client (<see cref="IpcServiceConnection"/> over a named pipe), including
+/// real engine traffic through <see cref="ConnectionEngine"/> and a loopback TCP sink.
+///
+/// The tests inject an ACL-free pipe factory on purpose: production ACLs are Windows-only
+/// and enforced on real machines (docs/BUILD_GUIDE.md), not in CI. Pipe names are unique
+/// per test because xunit runs test classes in parallel.
+/// </summary>
+public class MultiLANServiceHostTests
+{
+    private static string UniquePipeName() => $"MultiLAN.Ipc.Tests.{Guid.NewGuid():N}";
+
+    private static Func<NamedPipeServerStream> TestPipeFactory(string pipeName)
+        => () => new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8);
+
+    private static MultiLANServiceOptions TestOptions(string pipeName) => new()
+    {
+        PipeName = pipeName,
+        NicRefreshInterval = TimeSpan.FromHours(1), // deterministic: tests drive RefreshNow()
+        AcceptLoopRetryDelay = TimeSpan.FromMilliseconds(5),
+    };
+
+    private static IpcServiceConnection CreateClient(string pipeName)
+    {
+        var options = new IpcServiceConnectionOptions
+        {
+            PipeName = pipeName,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            RequestTimeout = TimeSpan.FromSeconds(5),
+        };
+        return new IpcServiceConnection(options, new NamedPipeIpcTransport(options));
+    }
+
+    [Fact]
+    public async Task Lifecycle_ConnectReadsStatusNicsStatistics_ThenStopsCleanly()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+        await host.StartAsync();
+        Assert.Equal(IpcServiceState.Running, host.State);
+
+        await using var client = CreateClient(pipeName);
+        await client.ConnectAsync();
+
+        Assert.Equal(ServiceAvailability.Connected, client.Current.Availability);
+        Assert.NotNull(client.Current.Statistics); // engine session exists (2 loopback candidates)
+
+        // NIC inventory: both Ethernet adapters are candidates, Tailscale is excluded as virtual.
+        Assert.NotNull(client.ServiceNicList);
+        IpcNicInfo tailscale = Assert.Single(client.ServiceNicList!, n => n.Name == "Tailscale");
+        Assert.False(tailscale.IsCandidate);
+        Assert.True(tailscale.IsVirtual);
+        Assert.NotEmpty(tailscale.ExclusionReason);
+        Assert.Equal(2, client.ServiceNicList!.Count(n => n.IsCandidate));
+
+        await host.StopAsync();
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
+    [Fact]
+    public async Task Start_Twice_Throws_StopWhenStoppedIsIdempotent()
+    {
+        string pipeName = UniquePipeName();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), pipeFactory: TestPipeFactory(pipeName));
+
+        await host.StartAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync());
+
+        await host.StopAsync();
+        await host.StopAsync(); // idempotent
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
+  [Fact]
+    public async Task Restart_AfterStop_ServesAgainOnAFreshLifetime()
+    {
+        // The host's state machine allows start-from-Stopped (embedders reuse the
+        // instance); the IPC server must not carry a cancelled lifetime token into
+        // the second start — otherwise it would report Running while silently
+        // listening on nothing.
+        string pipeName = UniquePipeName();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), pipeFactory: TestPipeFactory(pipeName));
+
+        await host.StartAsync();
+        await host.StopAsync();
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+
+        await host.StartAsync();
+        Assert.Equal(IpcServiceState.Running, host.State);
+
+        await using var client = CreateClient(pipeName);
+        await client.ConnectAsync();
+        Assert.Equal(ServiceAvailability.Connected, client.Current.Availability);
+
+        await host.StopAsync();
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
+    [Fact]
+    public async Task Start_FailingPipeFactory_FailsFastAndReturnsToStopped()
+    {
+        string pipeName = UniquePipeName();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), pipeFactory: () => throw new UnauthorizedAccessException("ACL denied"));
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => host.StartAsync());
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
+    [Fact]
+    public async Task NicSetChange_RebuildsEngineSession()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        List<int> engineBindingCounts = new();
+        EngineSession.EngineFactory factory = (bindings, linkSpeeds, options) =>
+        {
+            lock (engineBindingCounts) engineBindingCounts.Add(bindings.Count);
+            return new ConnectionEngine(bindings, options, linkSpeeds: linkSpeeds);
+        };
+
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, engineFactory: factory,
+            pipeFactory: TestPipeFactory(pipeName));
+
+        await host.StartAsync();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2 }, engineBindingCounts); // ether-a + ether-b
+
+        source.Remove("ether-b");
+        host.RefreshNow();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2, 1 }, engineBindingCounts);
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task DetectionFailure_KeepsServingPreviousInventory()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync();
+
+        await using var client = CreateClient(pipeName);
+        await ConnectUntilInventoryLoadedAsync(client);
+        int before = client.ServiceNicList!.Count;
+
+        source.FailNextGetAdapters = true;
+        host.RefreshNow(); // enumeration fails: the host must keep the previous inventory
+        source.FailNextGetAdapters = false;
+
+        await client.RefreshAsync();
+        Assert.Equal(ServiceAvailability.Connected, client.Current.Availability);
+        Assert.Equal(before, client.ServiceNicList!.Count);
+
+        await host.StopAsync();
+    }
+
+    /// <summary>
+    /// Connects the client, retrying while the service-side NIC inventory has not loaded.
+    /// ConnectAsync never throws for service-side problems — it maps them onto availability
+    /// snapshots — so a transient pipe timeout under CI load would otherwise leave
+    /// ServiceNicList null and crash the caller with an NRE that masks the real cause
+    /// (main CI run 50338952343, VELO-39). Retrying is what the GUI's polling loop does to
+    /// ride out a momentarily unreachable service; if the inventory never loads, the test
+    /// fails with the snapshot's detail instead of an NRE.
+    /// </summary>
+    private static async Task ConnectUntilInventoryLoadedAsync(IpcServiceConnection client)
+    {
+        const int maxAttempts = 3;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            await client.ConnectAsync();
+            if (client.ServiceNicList is not null) return;
+            if (attempt < maxAttempts) await Task.Delay(TimeSpan.FromMilliseconds(250));
+        }
+        Assert.True(client.ServiceNicList is not null,
+            $"Service never loaded its NIC inventory after {maxAttempts} connect attempts " +
+            $"(availability: {client.Current.Availability}, detail: {client.Current.Detail}).");
+    }
+
+    [Fact]
+    public async Task EndToEnd_StatisticsReflectRealEngineTraffic_ThenServiceStopIsUnavailable()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        ConnectionEngine? engine = null;
+        EngineSession.EngineFactory factory = (bindings, linkSpeeds, options) =>
+            engine = new ConnectionEngine(bindings, options, linkSpeeds: linkSpeeds);
+
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, engineFactory: factory,
+            pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync();
+
+        await using var client = CreateClient(pipeName);
+        await client.ConnectAsync();
+        Assert.NotNull(engine);
+
+        // Real traffic: one engine connection to a loopback TCP sink.
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+        EngineConnection connection = await engine!.OpenAsync(new IPEndPoint(IPAddress.Loopback, sink.Port));
+        byte[] payload = new byte[64 * 1024];
+        Random.Shared.NextBytes(payload);
+        int sent = await connection.SendAsync(payload);
+        Assert.Equal(payload.Length, sent);
+        connection.Close();
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (sink.BytesReceived < payload.Length && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
+        Assert.Equal(payload.Length, sink.BytesReceived);
+
+        // The statistics method must report the engine's real accounting — not fabricated numbers.
+        await client.RefreshAsync();
+        Assert.Equal(ServiceAvailability.Connected, client.Current.Availability);
+        Assert.Equal(payload.Length, client.Current.Statistics!.TotalBytesSent);
+        Assert.True(client.Current.HasLiveStatistics);
+
+        // After the service stops, the GUI maps the next refresh to Unavailable explicitly.
+        await host.StopAsync();
+        await client.RefreshAsync();
+        Assert.Equal(ServiceAvailability.Unavailable, client.Current.Availability);
+        Assert.Null(client.Current.Statistics);
+    }
+
+    [Fact]
+    public async Task AcceptLoopFaults_ExceedingBudget_MoveHostToErrorState()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        int pipeCreations = 0;
+        Func<NamedPipeServerStream> faultingFactory = () =>
+        {
+            if (Interlocked.Increment(ref pipeCreations) == 1)
+                return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8); // first pipe OK
+            throw new IOException("synthetic persistent pipe fault");
+        };
+
+        MultiLANServiceOptions options = new()
+        {
+            PipeName = pipeName,
+            NicRefreshInterval = TimeSpan.FromHours(1),
+            AcceptLoopRetryDelay = TimeSpan.FromMilliseconds(5),
+            MaxAcceptLoopRetries = 2, // give up after 3 consecutive faults
+        };
+
+        await using var host = new MultiLANServiceHost(
+            options, adapterSource: source, pipeFactory: faultingFactory,
+            acceptRetryDelay: () => TimeSpan.FromMilliseconds(5));
+        await host.StartAsync();
+        Assert.Equal(IpcServiceState.Running, host.State);
+
+        // Occupy the first pipe (handler stays alive), so the loop must re-create — and
+        // every re-creation fails, exhausting the retry budget.
+        using var occupier = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
+        using (var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            await occupier.ConnectAsync(connectCts.Token);
+
+        DateTime limit = DateTime.UtcNow.AddSeconds(10);
+        while (host.State != IpcServiceState.Error && DateTime.UtcNow < limit)
+            await Task.Delay(20);
+
+        Assert.Equal(IpcServiceState.Error, host.State);
+        Assert.True(Volatile.Read(ref pipeCreations) > 1); // re-creations were attempted
+
+        await host.StopAsync(); // must still stop cleanly from the Error state
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
+    // ---- NIC health (VELO-15) ----------------------------------------------------------------
+
+    [Fact]
+    public async Task NicList_ReportsHealthState_ForCandidates_NullForUntracked()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync(); // StartAsync seeds the inventory + health tracker
+
+        IpcNicListResult nics = host.BuildNicList();
+
+        IpcNicInfo etherA = Assert.Single(nics.Nics, n => n.Name == "ether-a");
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Available, etherA.HealthState);
+        IpcNicInfo tailscale = Assert.Single(nics.Nics, n => n.Name == "Tailscale");
+        Assert.Null(tailscale.HealthState); // excluded/virtual adapters are not health-tracked
+        Assert.Equal(string.Empty, tailscale.HealthReason);
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task LinkDownAndReaddition_HealthStateSurvivesEngineRebuilds()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        var time = new ManualTimeProvider();
+        List<int> engineBindingCounts = new();
+        EngineSession.EngineFactory factory = (bindings, linkSpeeds, options) =>
+        {
+            lock (engineBindingCounts) engineBindingCounts.Add(bindings.Count);
+            return new ConnectionEngine(bindings, options, linkSpeeds: linkSpeeds);
+        };
+
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, engineFactory: factory,
+            pipeFactory: TestPipeFactory(pipeName), timeProvider: time);
+        await host.StartAsync();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2 }, engineBindingCounts);
+
+        // ether-b link down: the binding set shrinks (engine rebuilt) and the health
+        // tracker stops the NIC — the state must outlive the rebuild.
+        source.SetOperationalStatus("ether-b", System.Net.NetworkInformation.OperationalStatus.Down);
+        host.RefreshNow();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2, 1 }, engineBindingCounts);
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Stopped,
+            HealthOf(host.BuildNicList(), "ether-b"));
+
+        // Link back up: engine rebuilt again, but the NIC stays stopped until the cooldown.
+        source.SetOperationalStatus("ether-b", System.Net.NetworkInformation.OperationalStatus.Up);
+        host.RefreshNow();
+        lock (engineBindingCounts) Assert.Equal(new[] { 2, 1, 2 }, engineBindingCounts);
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Stopped,
+            HealthOf(host.BuildNicList(), "ether-b"));
+
+        // Cooldown elapsed: probe-eligible (rejoin requires a successful connection).
+        time.Advance(TimeSpan.FromSeconds(31));
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Revalidating,
+            HealthOf(host.BuildNicList(), "ether-b"));
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task DetectionFailure_KeepsPreviousHealthState()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync();
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Available,
+            HealthOf(host.BuildNicList(), "ether-a"));
+
+        // Enumeration fails: the host keeps the previous inventory AND the previous
+        // health state — a failed read must not fabricate "everything is down".
+        source.FailNextGetAdapters = true;
+        host.RefreshNow();
+        source.FailNextGetAdapters = false;
+
+        Assert.Equal(MultiLAN.Core.Health.NicHealthState.Available,
+            HealthOf(host.BuildNicList(), "ether-a"));
+
+        await host.StopAsync();
+    }
+
+    private static MultiLAN.Core.Health.NicHealthState? HealthOf(IpcNicListResult nics, string name)
+    {
+        IpcNicInfo nic = Assert.Single(nics.Nics, n => n.Name == name);
+        return nic.HealthState;
+    }
+}

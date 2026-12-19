@@ -1,0 +1,61 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using MultiLAN.Service;
+
+// Phase 4 service host entry point (VELO-7).
+//
+// ONE host logic (MultiLANServiceHost) for both execution modes:
+//   - Windows service (SCM): automatic when the process is started by the Service Control
+//     Manager (unless --console is passed). Registration/startup requires an elevated
+//     prompt and is NOT a CI success condition — see docs/BUILD_GUIDE.md.
+//   - Console (development/testing): any other start, or --console on Windows. Runs the
+//     identical lifecycle with Ctrl+C shutdown.
+//
+// The service never changes Windows network configuration and needs no admin rights for
+// console mode (NIC detection is read-only). No credentials or TLS material is stored.
+
+bool windowsServiceMode =
+    OperatingSystem.IsWindows()
+    && !args.Contains("--console", StringComparer.Ordinal)
+    && WindowsServiceHelpers.IsWindowsService();
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
+
+builder.Services.Configure<MultiLANServiceOptions>(
+    builder.Configuration.GetSection("MultiLANService"));
+
+// Deterministic logging: one console provider everywhere; the Windows event log is added
+// only on Windows (AddEventLog throws PlatformNotSupportedException when registered on
+// other platforms).
+builder.Logging.ClearProviders();
+builder.Logging.AddSimpleConsole(o =>
+{
+    o.SingleLine = true;
+    o.TimestampFormat = "HH:mm:ss.fff ";
+});
+if (OperatingSystem.IsWindows())
+    builder.Logging.AddEventLog();
+
+// Explicit registration: the host's optional seam parameters (adapter source, engine
+// factory, pipe factory) are test/embedding seams, not services — the container must not
+// try to resolve them.
+builder.Services.AddSingleton(sp => new MultiLANServiceHost(
+    sp.GetRequiredService<IOptions<MultiLANServiceOptions>>().Value,
+    sp.GetRequiredService<ILoggerFactory>()));
+builder.Services.AddHostedService(sp => new MultiLANServiceLifetime(
+    sp.GetRequiredService<MultiLANServiceHost>(),
+    sp.GetRequiredService<ILogger<MultiLANServiceLifetime>>(),
+    sp.GetRequiredService<IHostApplicationLifetime>()));
+
+if (windowsServiceMode)
+    builder.Services.AddWindowsService(o => o.ServiceName = MultiLANServiceOptions.DefaultServiceName);
+
+using IHost host = builder.Build();
+
+// RunAsync completes when the host shuts down (Ctrl+C in console mode, SCM stop/shutdown
+// in service mode). Non-zero exit codes for start failures are set by
+// MultiLANServiceLifetime so SCM recovery actions (sc failure) can react to a crash.
+await host.RunAsync();

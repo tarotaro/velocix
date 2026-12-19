@@ -1,0 +1,1193 @@
+# DEVELOPMENT_STATUS
+
+最終更新: 2026-12-19 / Qwen4-mac（VELO-46: 文書同期 — VELO-40/43/44 の WFP 実装を
+Phase 5 状態へ反映: ポリシー seam（VELO-32）・リダイレクト ライフサイクル/保持
+スキャフォールド（VELO-40）・arm plan / 設置可能性プローブ（VELO-43）・FWPM
+ユーザーモード arm/teardown 結線（VELO-44）はコードレベル実装済みでクロスプラットフォーム
+ユニットテスト合格（macOS 実測: Core 299（Wfp 65）/ Wfp.Windows 52・Windows CI main HEAD
+`2ab163b` も同数合格）。ドライバー導入・署名（G1）・実機サービス登録（G2）・live WFP
+登録・実トラフィック誘導・HVCI/Secure Boot 互換は未着手・未検証のまま（G3）—
+VELO-40/43/44 節＋`docs/adr/0012-wfp-redirect-boundary.md` 参照。あわせて
+README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プロジェクト数
+（11 プロジェクト）記述を同期（`docs/BROWSER_PROXY.md` は WFP 記述なし・変更なし）。
+文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
+前回: 2026-12-19 / Qwen4-mac（VELO-42: 文書同期 — VELO-41 以前の古い状態表現
+（README.md / フェーズ表 8 行目 / VELO-22 節の G4 残項目）を実装済み範囲に更新:
+リリース publish パイプライン（`scripts/build-release.ps1`）・ランタイム前提 静的検査
+（`scripts/verify-release-prerequisites.ps1`）・CI 前提検査ステップ + publish ペイロード
+成果物（`velocix-publish-payload`）はコード/CI レベルで実装済み（VELO-41 節＋
+`docs/RELEASE_AND_INSTALL.md` §10 参照）。署名 G1・実機インストール/サービス登録 G2・
+WFP G3・B1〜B8 は未着手のまま。文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・
+署名の変更なし）
+
+## 製品の主軸
+
+現在の主機能は、明示設定したブラウザ・一般TCP通信をローカルプロキシ経由で複数の物理NICへ
+接続単位で分散する機能（VELO-29/31）である。`multilan transfer` / `relay` / `benchmark` /
+`sink` と物理NIC受入スクリプトは、製品の通常利用経路ではなく、NIC分散エンジンとプロキシの
+診断・開発・受入検証用として維持する。単一接続の分割や、回線・相手サーバーの上限を超える
+速度は保証しない。ブラウザの合計帯域向上は宛先依存で、未検証の測定先を成功扱いしない。
+
+## フェーズ進捗
+
+| Phase | 内容 | 状態 |
+|---|---|---|
+| 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
+| 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算受入（upload）PASS**（2026-12-18・VELO-10/26・合算比 1.967x / 2.00x。download 方向は未検証 — 下記 VELO-10 セクション） |
+| 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は未検証 |
+| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
+| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
+| 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
+| 6 | UDP/QUIC | **実現可否・設計のみ（VELO-17、ADR 0009・独立レビュー承認済み・PR #14 マージ済み）**: UDP フロー単位の NIC 固定（`bind`+`IP_UNICAST_IF` を UDP に再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress 保証が弱く、接続マイグレーション相性が未確定、単一コネクションは合算に寄与しないため帯域合算機能としては非採用（検証用 no-op seam のみ）。実装コードはなし。実機検証は未実施（VELO-10 完了後の後続課題 — M6） |
+| 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
+| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1`（バージョン入力整合 → マージ publish → 前提検査 → [Windows] MSI ビルド + 検査）、成果物の .NET ランタイム / Windows x64 前提を PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + publish ペイロード成果物（`velocix-publish-payload`）を追加（下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。**前提検査は静的検査でありターゲットマシンへのランタイムインストール済み証明ではない（G2）。CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
+
+## Phase 1 実装済み（検証済み＝コードレベル）
+
+- 動的アダプター検出（`System.Net.NetworkInformation`）: 名前/IP/ifIndex をハードコードせず、
+  状態・種別・リンク速度・MTU・MAC・ユニキャスト/ゲートウェイ/DNS を取得。
+- 仮想/VPN/トンネル/無線の除外ポリシー（`AdapterFilter`、純粋関数・ユニットテスト可能）。
+  Tailscale/wintun/TAP-Windows/WireGuard/Hyper-V/WSL/VMware/VirtualBox/Docker/Bluetooth/Loopback
+  等を名前・種別で既定除外。無線は既定除外（オプトイン可）。USB NIC を誤除外しない。
+- NIC 指定 TCP（`NicBoundConnector`）: ソース IP への `bind` に加え `IP_UNICAST_IF`
+  （IPv4 はネットワークバイトオーダ）/`IPV6_UNICAST_IF`（IPv6 はホストバイトオーダ）を
+  Connect 前に適用。非対応環境では例外を投げずフォールバック。
+- 接続分散（`ConnectionPlanner`）: RoundRobin / WeightedByLinkSpeed / LeastConnections。
+- ベンチマークエンジン（`MultiNicBenchmark`）+ 自己完結 TCP シンク。
+- JSON/CSV 出力（`OutputFormatter`、RFC4180 クォート）。
+- CLI `list` / `benchmark` / `sink`。
+
+### 検証ログ（この環境 = macOS / .NET 7 SDK）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release` → **34 件すべて合格**。
+  - フィルタ分類、`IP_UNICAST_IF` バイトオーダ、分散プランナー、JSON/CSV、
+    ループバック実データ転送＋集計を網羅。
+- CLI 実行: `list`（実環境のアダプターを検出）、`sink` + `benchmark`（ループバック相当で
+  実データ転送・per-NIC 集計を確認、JSON/CSV 出力）。
+
+> macOS 上では `IP_UNICAST_IF` が拒否されフォールバック（`unicastIF=no`）する。これは想定動作。
+> Windows 実機での送出 NIC 確定確認が受入条件（下記）。
+
+## Phase 2 実装済み（VELO-5・検証済み＝コードレベル）
+
+設計の根拠は `docs/adr/0003-async-connection-engine.md`。
+
+- ユーザーモード非同期接続エンジン（`MultiLAN.Core.Engine`、.NET 非同期ソケット API = Windows 上で IOCP）:
+  - `ConnectionEngine`: Phase 1 の `ConnectionPlanner`（RR/Weighted の決定論的スロット）と
+    `NicBoundConnector`（bind + `IP_UNICAST_IF`、新設 `INicBoundConnector` Seam 経由）を再利用。
+    Least Connections はアクティブ接続数に基づく動的選択。
+  - キャンセル可能な open と接続失敗時のリトライ（`MaxConnectAttempts`、別 NIC 優先・全 NIC 試行後は
+    サイクル・呼び出し側キャンセルは即終了）。確立済み接続の途中 NIC 移動は行わない。
+  - `EngineConnection`: `SendAsync`/`ReceiveAsync`（キャンセル対応、任意の操作タイムアウト）。
+    送受信中のキャンセル/タイムアウトで接続を終端（overlapped 操作後のソケット状態は信頼しない）。
+  - 構造化統計 `ConnectionStatistics`（計画/確立 NIC、開始・終了、送受信バイト、失敗理由、試行回数、
+    接続レイテンシ、`IP_UNICAST_IF` 適用可否）と `ConnectionEngine.Snapshot()` の NIC 単位・合計集計。
+  - CLI `multilan transfer`（エンジン経由の NIC 分散送信 + 統計の表/JSON/CSV 出力）。
+- 付随修正: `MultiNicBenchmark` で所要時間期限が送受信中に cancelled された場合、累積バイト数が
+  破棄されていたバグを修正（finally で記録）。Phase 1 のループバックテストが負荷下で
+  フレークしていた原因（全接続が期限際に中断され `TotalBytesSent=0` になる）。
+- テスト（新規 28 件）: スクリプト化コネクタによる選択（RR/Weighted/LeastConn）・接続失敗時の別 NIC
+  リトライ・タイムアウト・キャンセル（open 前/open 中/送受信中）・統計集計の単体テスト +
+  ループバック実ソケットの転送・エコー往復・受信キャンセル/操作タイムアウトの結合テスト。
+- 独立レビュー（Codex）指摘の修正:
+  - `transfer --bytes N` が指定バイト数を超えて送信していたバグを修正（最終チャンクを残りサイズに
+    制限する `EngineConnection.SendUpToAsync` を追加。1/65535/65536/65537 の境界テスト付き）。
+  - `MultiNicBenchmark` が呼び出し側キャンセルと内部 duration 到達を区別するようにした:
+    外部キャンセルは `OperationCanceledException` を伝播、duration 到達だけを正常な部分結果として扱う。
+  - duration の期限が接続確立にも適用されるようにした（`ConnectAsync` に deadline token をリンク）。
+    接続待ちにより実行時間が duration を超過しない。
+  - `OpenManyAsync` はバッチがキャンセル/失敗した場合に確立済み接続を後始末してから例外を伝播する。
+  - 回帰テスト: Close と送受信中のキャンセル/タイムアウトの競合（close との競合）、OpenManyAsync
+    キャンセル後の後始末、ベンチマークの外部キャンセル伝播・duration 正常終了・ハング接続の期限打ち切り。
+
+### 検証ログ（この環境 = macOS / .NET 10 SDK 10.0.405）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release` → **62 件すべて合格**（Phase 1 の 34 件を含む。
+  レビュー修正後の再検証でも 5 回連続実行で不安定性なし。修正前の
+  `Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback` は origin/main でも
+  5 回中 1 回失敗する既存のフレークだった）。
+- CLI 実行: `list`（実環境のアダプターを検出）、`sink` + `transfer`（実 NIC バインディングで
+  ループバック宛てに実データ転送 + per-NIC 統計・JSON 出力を確認。レビュー修正後は
+  `transfer --bytes 65537` がちょうど 65537 バイト送信されることを JSON で再確認）。
+- Windows CI（windows-latest）での restore/build/test は PR の CI run で確認すること。
+
+> RTT サンプリング（TCP_INFO）は Windows 依存のため未実装。統計のレイテンシは接続レイテンシ
+> （connect 開始〜確立）のみ。エンジンでの送出 NIC 実測・帯域合算は実機受入ゲート（ADR 0002）
+> で検証 — upload 方向は 2026-12-18 に PASS（下記 VELO-10 セクション）、download 方向は未検証。
+
+## Phase 2 プロキシ中継（VELO-11・検証済み＝コードレベル）
+
+設計の根拠は `docs/adr/0005-usermode-proxy-relay.md`。WFP・透過リダイレクト・管理者権限・
+Windows ネットワーク設定変更は対象外。
+
+- `MultiLAN.Core.Net.Proxy`:
+  - `ProxyKind`（`Direct`/`HttpConnect`/`Socks5`）と検証付き `ProxySettings`（プロキシ
+    エンドポイント・ポート範囲・ハンドシェイク応答サイズ上限を構築時に検証、既定は `Direct`）。
+  - `ITcpProxyNegotiator` seam と実装: `HttpConnectProxyNegotiator`（RFC 7231 §4.3.6, no-auth）、
+    `Socks5ProxyNegotiator`（RFC 1928, no-auth のみ、IPv4/IPv6 ターゲット、bound-address 応答を
+    厳密に消費）。応答は上限バイトで打ち切り、HTTP はヘッダ終端でトンネルデータを食わない。
+  - `ProxyConnector`: `INicBoundConnector` の装飾として *プロキシ* へ NIC 固定ソケットで接続し、
+    ハンドシェイクでトンネルへ昇格。NIC 固定（bind + `IP_UNICAST_IF`）とエンジンのリトライ/
+    キャンセル/タイムアウト契約（ADR 0003）を維持。connect + ハンドシェイクを単一デッドライン
+    （`ConnectTimeout`）配下で実行し、タイムアウトを `NicBoundConnector` と同形に正規化。
+  - `ProxyConnectorFactory`: `Direct` では内側コネクタをそのまま返し既存挙動を変えない。
+  - 資格情報非漏えい: 認証は提供せず、407 の `Proxy-Authenticate` チャレンジや SOCKS5 の生応答
+    バイトを例外に含めない。トンネルのペイロード/TLS 平文はハンドシェイク層を通らない。
+- CLI: `multilan transfer --proxy http|socks5 --proxy-host <ip|name> --proxy-port N`
+  （`--proxy-max-handshake` 任意）。フラグ未指定時は直接接続（後方互換、公開 API は追加のみ）。
+- テスト（新規 39 件）: スクリプト化プロキシサーバーによるハンドシェイク単体テスト（正常系・
+  IPv6・407 資格情報非漏えい・malformed/oversized/truncated 応答・SOCKS5 メソッド拒否/REP
+  コード/domain bound-address/バージョン不整合・キャンセル）+ エンジン経由のトンネル往復・
+  ハンドシェイク失敗時のリトライ/ソケット破棄・per-attempt タイムアウト/キャンセル・
+  `ProxySettings` 検証・`Direct` ファクトリ。
+
+### 検証ログ（この環境 = macOS / .NET 11 SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=LatestMajor`）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0、`TreatWarningsAsErrors`）。
+- `dotnet test tests/MultiLAN.Core.Tests` → **101 件すべて合格**（Phase 1/2 既存含む）。
+  `MultiLAN.Presentation.Tests` も 41 件合格。`MultiLAN.Service.Tests` の 7 件は macOS の
+  Unix ドメインソケットパス長上限による名前付きパイプテストの環境依存失敗で、本変更とは無関係。
+- Windows CI（windows-latest）での restore/build/test は PR の CI run で確認すること。実データ
+  往復はループバックのスクリプト化プロキシで検証。実機サービス登録・WFP・物理 NIC 帯域は未検証。
+
+## Phase 3 実装済み（VELO-6・検証済み＝コードレベル）
+
+Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service 接続（Phase 4）と実測表示へ
+拡張できる構造を用意する。WFP・透過リダイレクト・管理者権限・ネットワーク設定変更は対象外。
+
+- プロジェクト構成（いずれも .NET 10）:
+  - `src/MultiLAN.Presentation`（`net10.0`・**WPF 非依存のクロスプラットフォーム ライブラリ**）:
+    MVVM のビューモデル・サービス接続抽象・NIC インベントリ・ローカライズ・表示整形を集約。
+    `INotifyPropertyChanged`/`ICommand` は基本フレームワーク（System.ObjectModel）由来で WPF に
+    依存しないため、ビューモデルと変換ロジックを **どの OS でもユニットテスト可能**。
+  - `src/MultiLAN.Desktop`（`net10.0-windows`・`UseWPF`）: XAML ビュー・テーマ・コンバーター・
+    起動時配線のみの薄い WPF シェル。`EnableWindowsTargeting=true` により非 Windows CI でも
+    **ビルド（参照アセンブリのみ）は可能**だが、**実行は Windows のみ**。
+  - `tests/MultiLAN.Presentation.Tests`（`net10.0`）: ビューモデル/変換の単体テスト（30 件）。
+- ダッシュボード表示項目: サービス状態、高速化の有効状態、物理候補 NIC 数、NIC ごとの
+  **OS 報告リンク速度（実測スループットとは別フィールドで明確に区別）**、接続数、分散方式、
+  NIC 別・合計の転送統計。
+- Core 再利用: NIC 検出/フィルタは `AdapterDiscovery`/`AdapterFilter` を、統計は
+  `ConnectionEngine` の `EngineStatistics`/`NicStatistics` モデルをそのまま利用。GUI 側で
+  NIC 判定や通信実装・統計モデルを複製しない。
+- Service 未実装時の扱い: 既定の `UnavailableServiceConnection` が常に `Unavailable` を返し、
+  GUI は明示的な unavailable 状態（「Windows サービスは未実装（Phase 4）」）を表示する。
+  ライブ統計は「—（サービス未接続）」と表示し、**帯域実測成功とは表示しない**。
+  `MockServiceConnection`/`MockNicInventory`/`DesignDashboardViewModel` によりデザイン時・
+  手動デモ・テストで populated 表示を確認できる（合成サンプルデータであり実測ではない）。
+- 日本語/英語リソース切替（`LocalizationManager`・ランタイム切替で全ラベル即時更新）、
+  ダーク/ライトテーマ切替（`ThemeManager`・DynamicResource で再配色）、高 DPI（app.manifest
+  PerMonitorV2）を用意。
+
+### 検証ログ（この環境 = macOS / .NET 10 SDK 10.0.405）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。WPF（XAML マークアップ
+  コンパイル含む）は `EnableWindowsTargeting` により macOS でもビルド成功（実行は不可）。
+- `dotnet test MultiLAN.sln -c Release` → **92 件すべて合格**（Core 62 + Presentation 30）。
+  Presentation テストは NIC インベントリの Core 再利用・候補数・リンク速度と実測の分離・
+  Service unavailable 状態・モック接続のライブ統計反映・スナップショット更新・言語切替・
+  表示整形を網羅。
+- **未実施（この環境では成功扱いにしない）**: Windows 実機での WPF アプリ実行・描画確認、
+  テーマ/言語/高 DPI の実表示確認、デザイナープレビュー。これらは Windows でのみ検証可能。
+
+## Phase 4 実装済み（VELO-7・検証済み＝コードレベル）
+
+設計の根拠は `docs/adr/0004-service-host-and-ipc.md`。WFP・ドライバ・管理者インストール・
+ネットワーク設定変更は対象外（行っていない）。
+
+- プロジェクト構成（いずれも .NET 10・クロスプラットフォーム）:
+  - `src/MultiLAN.Service`（`net10.0`）: `Microsoft.Extensions.Hosting` ベースのサービスホスト。
+    `Program.cs` の分岐は「Windows かつ SCM 起動かつ `--console` 未指定」のときのみサービス
+    モードで、`MultiLANServiceHost` のライフサイクルロジックはコンソール/SCM 両モードで共通。
+    `AddEventLog`/パイプ ACL は `OperatingSystem.IsWindows()` ガード付き。
+  - `src/MultiLAN.Core/Ipc`: IPC 契約（プロトコル version 1・メソッド・メッセージ・
+    4 バイト LittleEndian 長さ前置 + UTF-8 JSON フレーミング）。サイズ上限は前置部で**本文読み取り前に**判定。
+  - `src/MultiLAN.Presentation/Services/Ipc`: `IpcServiceConnection`
+    （Phase 3 の `IServiceConnection` 抽象そのもの。ビューモデル無変更）+ `IIpcTransport` Seam
+    + `NamedPipeIpcTransport`（リクエストごとに短命接続）。
+  - `tests/MultiLAN.Service.Tests`（`net10.0`）: ホスト/IPC の単体 + 実パイプ経由の結合テスト。
+- ホストのライフサイクル: Starting→Running→Stopping→Stopped（+ IPC 回復予算超過時の Error）。
+  NIC インベントリは Core の `AdapterDiscovery`/`AdapterFilter` を再利用（30 秒周期の再検出で
+  スリープ復帰/NIC ホットプラグを拾う。候補集合変化時のみエンジンセッションを再構築し、
+  **統計はリセット**）。検出失敗は前回インベントリを維持。IPC accept ループは監視され、
+  一過性障害はリトライ、連続 5 回で `Error` 遷移（無限スピンしない）。停止は
+  「accept 停止 → 再検出ループ停止 → エンジン破棄」の順序。ネットワーク設定は一切変更しない。
+- IPC サーバ: 名前パイプ（Windows では ACL 付き: SYSTEM/Administrators FullControl +
+  INTERACTIVE ReadWrite、それ以外は拒否）。同時接続セマフォ（既定 8・超過時バックプレッシャー）、
+  リクエスト 64KB / レスポンス 1MB の上限、アイドル接続タイムアウト、読み取りタイムアウト。
+  サーバ側予期例外は汎用メッセージのみ返却（詳細はログ・ペイロードはログしない）。
+  Unix 上は .NET が同一 API を Unix ドメインソケットで実装するため、開発・テストでも
+  プロセス間の実 IPC が動く（macOS で実測確認）。
+- GUI エラー契約（`IpcServiceConnection` が全失敗を明示的な状態に写像）:
+  サービス未接続→`Unavailable`、権限不足（ACL 拒否）→`Error`（「権限不足」）、
+  不正リクエスト/プロトコル不一致/サービスエラー→`Error`（コード付き）。
+  Desktop の配線は `IpcServiceConnection` + バックグラウンドポーリング（5 秒）に更新。
+  サービス不在でも従来どおり unavailable 表示で動作し、クラッシュしない。
+- **`AccelerationActive` は常に false**: エンジンセッションは存在するが、トラフィック誘導は
+  Phase 5 のため活性化を報告しない（未検証の成功を完成と書かない）。統計はエンジンの実測
+  スナップショットのみ（エンジン不在のときはゼロ充填の「データなし」）。
+- テスト（新規 48 件 + 既存回帰）: フレーミング（上限前置判定・切り詰め・EOF・不正 JSON）、
+  プロセッサの検証/ディスパッチ/エラー非漏洩、オプション検証、NIC インベントリの分類・変化検出、
+  ホストのライフサイクル/エンジン再構築/検出失敗維持/pipeline 障害予算（Error 遷移）、
+  **実パイプ経由の E2E**（status/nics/statistics + ループバック実転送の統計反映 + サービス停止後の
+  Unavailable 遷移）、GUI エラー契約の全分岐（スクリプト化トランスポート）。
+
+### 検証ログ（この環境 = macOS / .NET 10 SDK 10.0.405）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・8 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → **140 件すべて合格**
+  （Core 74 + Presentation 41 + Service 25。Service 結合テストは 3 回連続実行で不安定性なし）。
+- コンソールモード実走行: `MultiLAN.Service --console` で起動 → 実環境の NIC を検出
+  （候補あり）→ エンジンセッション作成 → IPC リッスン → SIGTERM で正常停止
+  （accept 停止 → エンジン破棄の順序をログで確認、終了コード 0）。
+- プロセス間 IPC 実測: サービス（コンソール）と別プロセスの GUI クライアント
+  （`IpcServiceConnection` 既定設定）で `status`/`nics`/`statistics` を往復し、
+  実環境の 50 アダプター分類（候補/除外理由付き）とゼロ統計の受領を確認。
+- **未実施（この環境では成功扱いにしない）**: SCM でのサービス登録・開始/停止/復旧、
+  実 Windows 名前パイプの ACL 強制（非対話ユーザーの拒否）、イベントログ出力、
+  電源イベント（スリープ復帰）時の挙動、Windows 実機での GUI⇄サービス実接続と
+  ライブ統計表示。実機手順は `docs/BUILD_GUIDE.md` 参照。
+
+## VELO-8: 物理 NIC 実機受入ツール（スクリプト・コード変更なし）
+
+Windows 実機での受入ゲート（下記 1–6 項）を**第三者が再現可能な形で実行するための
+PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はなし。
+
+- `scripts/nic-inventory.ps1` — 読み取り専用診断: 全アダプター（物理 + 仮想/VPN/Tailscale）の
+  名前 / ifIndex / IP / リンク速度 / `Get-NetAdapterStatistics` カウンタ（`-SampleIntervalSec`
+  で差分）/ 既定ルート / Tailscale 状態を JSON・CSV 出力。候補判定は
+  `scripts/lib/VelocixAcceptance.ps1`（`verify-bandwidth.ps1` と同じ除外基準）。
+- `scripts/accept-physical-nics.ps1` — CLI 受入測定: `multilan list` / `transfer` と
+  LAN 内生 TCP 受信側（`multilan sink` 等）を組み合わせて、単独 NIC ベースライン
+  （`--nic` 指定・対象外 NIC 静寂検証含む）と複数 NIC 同時（全 NIC 転送成立検証）を
+  `-Runs` 反復し、NIC ごとのカウンタ増分 vs アプリ転送量（既定しきい値 0.9）で
+  **実送出 NIC を確認**。平均・中央値・CoV・合算比を算出し、
+  Tailscale 併存（H3）と停止後復元（H4）を前後比較、判定（PASS/PARTIAL/FAIL）と
+  run/NIC 単位のデータを `artifacts\acceptance\` に JSON・CSV 永続化。
+- `scripts/lib/VelocixAcceptance.ps1` — 両スクリプト共有の純粋関数（OS 中立）。
+- `scripts/tests/Test-VelocixAcceptance.ps1` — 上記ロジックの合成データテスト
+  （macOS / CI でも実行可）。
+- 安全性: 管理者権限・ドライバー・ネットワーク設定変更なし。トラフィックは
+  `-ServerIp`（必須・既定値なし）で指定した受信側へのみ送信。
+- 既知の制限（VELO-12 で解消）: `multilan transfer --nic` の部分一致曖昧性
+  （"Ethernet" vs "Ethernet 2"）は実行前に検出し該当 NIC を BLOCKED（判定 PARTIAL）
+  として記録していた。恒久対策の `--nic-exact`（完全一致 NIC 指定）は VELO-12 で
+  CLI に追加済み — 受入スクリプトはサポートを自動判定し、対応 CLI では
+  `--nic-exact` で単独 NIC を一意に指定する（旧 CLI では従来どおり --nic + BLOCKED
+  フォールバック）。詳細は `docs/BUILD_GUIDE.md` セクション 9 および下記 VELO-12。
+- 受信側の注意: **`iperf3 -s` は `multilan transfer` と非互換**（独自制御プロトコル）。
+  生 TCP シンク（`multilan sink` / `verify-bandwidth.ps1 -Sink`）が必要。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET 10 SDK 10.0.405）
+
+- 全 `scripts/*.ps1`（6 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
+- `tests/Test-VelocixAcceptance.ps1` → **81 項目すべて合格**（統計 / NIC フィルター /
+  `--nic` 曖昧性検出 / JSON パースの正常系・異常系。**合成データ**であり実測ではない）。
+- JSON パーサーの実 CLI クロスチェック: `MultiLAN.Cli` を .NET 10 でビルドし、macOS 上で
+  `list --json`・`sink` + `transfer --json`（loopback）を実行、実出力を
+  `ConvertFrom-AdapterListJson` / `ConvertFrom-TransferStats` で全フィールドの読み取り確認。
+  完了後スナップショットの形状（`Established=0 / Closed=N / Failed=0` — 接続は正常完了で
+  Closed へ遷移）を実出力で確認し、判定ロジックもこの形状で実装（時点値の
+  `Established` だけで成否判定しない）。
+- `dotnet test MultiLAN.sln -c Release` → **141 件すべて合格**
+  （Core 74 + Presentation 41 + Service 26。本 PR はスクリプト・ドキュメントのみで影響なし）。
+- **未実施（この環境では成功扱いにしない）**: 両スクリプトの Windows 実機実行全体
+  （`Get-NetAdapter` 等 Windows 固有情報の取得と物理 NIC を用いた実測）。
+  手順は `docs/BUILD_GUIDE.md` セクション 9。
+  （その後の実機実行状況は下記参照 — `nic-inventory.ps1` は VELO-18 で Windows 実機
+  完走済み、`accept-physical-nics.ps1` は 2026-12-18 に初回実行（総合判定 FAIL）→
+  VELO-20 修正 → 同日再測定で総合判定 PASS（upload 方向・下記 VELO-10 セクション）。）
+
+## VELO-9: リリース パッケージング & インストーラー設計（ドキュメント + manifest + 静的検証・製品コード変更なし）
+
+既存の Core / Desktop / Service / CLI 成果物を、将来の Windows 11 x64 配布へつなげる
+リリース・インストーラー設計。製品コード（`src/`・`tests/`）の変更はなし。
+物理 NIC 実機受入、WFP ドライバー実装、実 MSI ビルド、サービス登録、署名はいずれも実行していない。
+
+- `docs/RELEASE_AND_INSTALL.md` — 設計文書: 配布構成（framework-dependent、
+  `%ProgramFiles%\VELOCIX` レイアウト、配布対象ファイル一覧）、バージョニング方針
+  （SemVer 2.0.0 + IPC プロトコルバージョン + 設定既定値の manifest ピン止め）、
+  サービス登録設計（サービス名 `MultiLAN` / LocalService / automatic-delayed /
+  復旧 restart / 登録機構は MSI ServiceInstall 予定・暫定 sc.exe）、GUI とサービス
+  の起動順序（ハード依存なし・明示的な unavailable/error 契約）、設定・ログの保存場所
+  （ProgramData/LOCALAPPDATA は予定・現状はファイル書き込みなし）、アンインストールの
+  保持／削除範囲（削除は installRoot のみ・ユーザーデータは保持）、アップグレード/
+  ロールバック（統計リセットの明示・バージョン乖離は ProtocolMismatch で明示的失敗）、
+  セキュリティ不変条件、将来ゲート G1–G4（署名 / 実機サービス登録 / WFP / MSI）。
+- `installer/release-manifest.json` — 機械可読 SSOT（配布対象ファイル一覧・設定の初期値・
+  パス・安全フラグ・ゲート）。**データのみ — 実行されるものではない**。
+- `scripts/verify-release-manifest.ps1` + `scripts/lib/VelocixReleaseManifest.ps1` +
+  `scripts/tests/Test-VelocixReleaseManifest.ps1` — 静的検証（読み取り専用）とその
+  ロジックテスト。`-CheckPublishOutput` は win-x64 framework-dependent で publish し、
+  requiredFiles（Desktop 6 / Service 6 / CLI 5）と runtimeconfig のランタイム宣言を実物検証。
+- CI（`windows-ci.yml`）がロジックテスト + 静的検証 + publish 構成検査を実行
+  （`docs/BUILD_GUIDE.md` セクション 10）。
+
+安全性要件は全て充足し、機械検証可能にしてある: ネットワーク設定変更なし・
+セキュリティ機能（Defender/Firewall/Secure Boot/HVCI）無効化なし・ドライバー導入なし・
+インバウンドポートなし（`safety` フラグ + `uninstall.neverTouch` を CI が強制し、
+反転を検出して失敗する）。サービス登録・管理者権限操作・実機ネットワーク変更は未実行。
+
+独立レビュー（Claude / PR #8 HEAD `43fe576`）はブロッカーなしで合格。minor 指摘
+2 件を反映（2026-12-16・再作業コミット）:
+(1) `safety.consoleModeRequiresElevation` を型チェックから設計既定値 `false` への
+pin へ変更（`true` は権限境界の誤宣言として error。変異テスト追加）。
+(2) manifest `product.version = 0.1.0` ↔ 実アセンブリ既定 `1.0.0` の現状不一致を
+`docs/RELEASE_AND_INSTALL.md` §2.6 に明記（CI は SemVer 構文のみ検証で実アセンブリに
+未束縛 — 同期は G4。「0.1.0」は設計上の意思決定値であり実測宣言ではない）。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- 全 `scripts/*.ps1`（9 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
+- `tests/Test-VelocixReleaseManifest.ps1` → **107 項目すべて合格**
+  （検証ロジックの単体 + `Test-ReleaseManifest` の正常系・変異 35 種 +
+  実リポジトリ統合スモーク。**期待値はすべて合成データ由来** — 実測ではない）。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
+- `scripts/verify-release-manifest.ps1 -CheckPublishOutput` → PASS: 3 コンポーネントを
+  win-x64 framework-dependent で publish し、requiredFiles とランタイム宣言を確認。
+  **publish 成果物の形状検証であり、Windows インストールの成功ではない。**
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・8 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → **141 件すべて合格**
+  （Core 74 + Presentation 41 + Service 26。本変更はスクリプト・ドキュメント・
+  manifest のみで影響なし）。注: この Mac には .NET 11 ランタイムのみ存在するため
+  `DOTNET_ROLL_FORWARD=Major` 付きで実行した（CI は .NET 10 SDK のため無関係）。
+- **未実施（この環境では成功扱いにしない）**: manifest `product.version = 0.1.0` ↔
+  実アセンブリ既定 `1.0.0` の同期（csproj `<Version>` 未設定 — G4、§2.6 の現状不一致）、
+  実 MSI のビルド/インストール/アップグレード/アンインストール（G4 — WiX プロジェクト
+  未存在）、SCM サービス登録・イベントログ・実パイプ ACL 強制（G2）、コード署名（G1）、
+  WFP（G3）、Windows 実機での GUI 実行、検証スクリプトの Windows CI runner 上での
+  実行結果（PR の CI run で確認）。
+
+## VELO-12: CLI 完全一致 NIC 指定（`--nic-exact`）+ 受入スクリプト統合
+
+物理 NIC 実機受入（VELO-8 の既知の制限）で単独 NIC を一意に指定できない問題の恒久対策。
+`--nic`（部分一致）は後方互換のためそのまま残す。
+
+- CLI（`src/MultiLAN.Cli`）: `transfer` / `benchmark` に `--nic-exact <name|id|ifIndex>`
+  を追加（`NicSelection.cs`、内部クラス + `InternalsVisibleTo` で単体テスト可能）。
+  - 照合ルール（`--help` および `docs/BUILD_GUIDE.md` に記載）: アダプター名 /
+    アダプター Id（Windows の GUID）/ IPv4 ifIndex（`list --json` の
+    `IPv4InterfaceIndex`・10 進整数のみ・0 は不一致）に対し**完全一致**
+    （部分一致なし・トリムなし・大文字小文字を区別しない OrdinalIgnoreCase）。
+  - **送信前に検証**し、次のいずれも exit 2 で個別エラー終了（トラフィックなし）:
+    不一致（NotFound）/ 複数一致（Ambiguous — 推測で実行しない）/ 候補外
+    アダプター一致（Excluded — 除外理由を表示）/ 候補だが有効 IPv4 なし
+    （NoUsableIPv4）。`--nic` と `--nic-exact` の同時指定も exit 2（排他）。
+  - `--nic`（部分一致・候補名への Contains）は挙動 unchanged。
+- 受入スクリプト（`scripts/accept-physical-nics.ps1`）: `multilan --help` の出力で
+  `--nic-exact` サポートを判定（古い CLI は未知オプションを黙って無視し得るため
+  仮定しない）。対応 CLI では単独 NIC ベースラインを `--nic-exact <name>` で実行し、
+  曖昧性事前チェックも「完全一致する名前が全アダプター中複数個」のケースに
+  切り替え（`list --all --json` の全件名を照合。Id / ifIndex は Windows 上で
+  アダプターごとに一意なため、名前以外の曖昧性は CLI の exit 2 が受け皿）。
+  非対応 CLI では従来どおり `--nic` + 部分一致曖昧性 BLOCKED（判定 PARTIAL）。
+  報告 JSON に `Cli.NicSelectionMode` を追加。
+- `scripts/lib/VelocixAcceptance.ps1`: `Test-NicExactNameAmbiguity` を追加
+  （CLI と同じ `[string]::Equals(OrdinalIgnoreCase)` 判定の純粋関数）。
+- テスト:
+  - 新規 `tests/MultiLAN.Cli.Tests`（ソリューション 9 プロジェクト目）:
+    `NicSelectionTests`（一意解決・名/Id/ifIndex 照合・大文字小文字・部分一致
+    ではないこと・同名曖昧・クロスフィールド衝突・候補外/IPv4 なしの個別結果・
+    `--nic` 後方互換・排他検証）+ `CliExitCodeTests`（ビルド済み `multilan.dll`
+    を起動する終了コード契約: `--help` に `--nic-exact` が含まれること、
+    不一致/排他/値なしの exit 2、旧 `--nic` の既存エラー形状の回帰。
+    **失敗パスと --help のみ — トラフィックは開かない**）。
+  - `scripts/tests/Test-VelocixAcceptance.ps1`: `Test-NicExactNameAmbiguity` の
+    合成データテスト 11 項目追加（部分一致検出との対照を含む）。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0・9 プロジェクト）。
+- `dotnet test MultiLAN.sln -c Release` → **191 件すべて合格**
+  （Core 101 + Presentation 41 + Service 26 + **Cli 23 新規**）。注: この Mac には
+  .NET 11 ランタイムのみ存在するため `DOTNET_ROLL_FORWARD=Major` 付きで実行
+  （CI は .NET 10 SDK のため無関係）。
+- CLI 実行走査（macOS・ループバック・実アダプター名）: `--nic-exact 31`（ifIndex）/
+  `en29`（名）/ `EN29`（大文字違い）は exit 0・対象 1 NIC のみ転送。
+  `lo0`（候補外・loopback）/ 不一致名 / 両フラグ同時指定は送信前に exit 2・
+  個別エラーメッセージを確認。**macOS のループバックであり Windows 実機での
+  NIC バインド（IP_UNICAST_IF）検証ではない。**
+- 全 `scripts/*.ps1`（9 ファイル）の静的パース OK。
+  `tests/Test-VelocixAcceptance.ps1` → **92 項目すべて合格**（81 + 11 新規・合成データ）。
+- **未実施（この環境では成功扱いにしない）**: Windows 11 実機での
+  `accept-physical-nics.ps1` 全体実行（`--nic-exact` 経由の単独 NIC ベースラインと
+  NIC カウンタ検証含む）、Windows 上の GUID（アダプター Id）照合の実データ検証。
+  手順は `docs/BUILD_GUIDE.md` セクション 9。
+
+## VELO-13: ユーザーモード TCP 中継（リッスン側）
+
+Phase 5 の WFP 透過制御が前提とする「OS が誘導したトラフィックをローカルで受けてから
+上流へ再発信する」リッスン側の中継境界を、WFP・透過リダイレクト・管理者権限・Windows
+ネットワーク設定変更なしに先行整備する。発信側（VELO-5 エンジン / VELO-11 フォワード
+プロキシ）とは独立したコンポーネント。設計の根拠は `docs/adr/0006-usermode-tcp-relay-listener.md`。
+
+- `MultiLAN.Core.Net.Relay`:
+  - `TcpRelayOptions`: 構築時検証の不変設定（listen/上流エンドポイント、最大同時接続数、
+    バッファサイズ、接続/アイドルタイムアウト、backlog）。**listen は既定で loopback 限定**、
+    非 loopback アドレスは `allowNonLoopbackListen` を明示しない限り拒否（外部公開を暗黙に
+    有効化しない）。上流ポートは 1..65535、listen ポートは 0 許容（エフェメラル）。
+  - `TcpRelayListener`: listen endpoint で accept し、接続ごとに注入された `ConnectionEngine.OpenAsync`
+    で上流へ接続（NIC 固定 `bind`+`IP_UNICAST_IF`・接続単位分散・リトライ/キャンセル/タイムアウト
+    契約を再利用、エンジン側変更なし・エンジンは中継が破棄しない）。双方向ポンプは**半クローズを
+    尊重**し、片方向 EOF で相手側の送信方向のみ FIN 伝播（上流は新設 `EngineConnection.ShutdownSend()`、
+    client は `Socket.Shutdown(Send)`）して残りを排出、エラー時は共有トークンで両方向中断。
+    上流接続失敗時は受理済みインバウンドソケットを確実に破棄。同時接続数は `SemaphoreSlim` で
+    バックプレッシャ上限管理。アイドルタイムアウトで沈黙接続を終端。`TcpRelayStatistics`
+    （受理数・上流失敗数・アクティブ数・方向別バイト数のみ・ペイロード内容は非記録）。
+- CLI（`src/MultiLAN.Cli`）: 新規サブコマンド `relay --listen-port --upstream-host --upstream-port
+  [--listen-host --max-connections --buffer --connect-timeout --idle-timeout --attempts
+  --strategy --nic/--nic-exact --allow-nonloopback]`。既存コマンドの既定動作は unchanged。
+- テスト（`tests/MultiLAN.Core.Tests/TcpRelayListenerTests.cs`・合成ループバックサーバー）:
+  双方向転送、client 半クローズの上流伝播と応答排出（request-response サーバー）、上流接続失敗時の
+  インバウンドソケット破棄、アイドルタイムアウト終端（client 沈黙・**上流送信ブロック**の両方）、
+  同時接続上限（settling 後 `== cap`）、**上流接続中の dispose で進行中中継タスクを drain**、
+  dispose 時の中断、設定検証（非 loopback 拒否・範囲外値）。
+- 独立レビュー（opencode-mac, PR #11）の指摘を反映:
+  - P2-1: `DisposeAsync` がキャンセル後に進行中の中継タスクを drain（追跡 + `Task.WhenAll` +
+    許容時間）してから `_cts`/`_slots` を破棄。スロット解放も `ObjectDisposedException` ガード。
+    未観測 `ObjectDisposedException`（破棄済み `SemaphoreSlim`）を解消。
+  - P2-2: アイドルタイムアウトを上流送信方向にも per-op 適用（全 4 方向）。ADR 0006 §4 と整合。
+  - P3（非ブロッカー）: CLI 非 loopback 警告のデッドコード修正、`ListenEndPoint` を dispose 後も
+    読めるようバインド済みエンドポイントを保持、`Start()` の bind 失敗時に `_started` を戻す、
+    accept 一過性エラーに短いバックオフ、`DisposeAsync` の二重実行ガードを `Interlocked.Exchange` 化、
+    `TcpRelayOptions.ConnectTimeout` の実際の消費箇所を docstring で明確化。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=LatestMajor` 付き・この Mac は
+  .NET 11 ランタイムのみ）→ Core **114 件合格**（TcpRelayListener 新規・レビュー反映後の
+  P2-1/P2-2 回帰テスト含む）・Cli 23・Presentation 41。Service Tests の 7 件は**この環境固有の失敗**
+  （長い `TMPDIR` パスが Unix ドメインソケットの 104 文字上限を超過し名前付きパイプ生成が失敗。
+  中継の変更とは無関係・既存現象。レビュー担当の短い TMPDIR 環境では Service 26 件も全合格と報告あり）。
+- CLI 実行（macOS・ループバック）: `relay --listen-port … --upstream-host 127.0.0.1 --upstream-port …`
+  を起動し、client → 中継 → 上流 echo の往復（半クローズ FIN 伝播含む）が正しく返ることを確認。
+  既定で loopback 限定・候補 NIC 経由。**macOS のループバックであり Windows 実機の送出 NIC
+  バインド（IP_UNICAST_IF）/ WFP / 物理 NIC 帯域合算は検証していない。**
+
+## VELO-14: Adaptive 帯域分散（ユーザーモード・接続単位）
+
+既存の決定論的 3 方式（RR / Weighted / LeastConnections）を壊さず、ランタイム観測値から
+新規接続の NIC を動的に選ぶ Adaptive 分散方式を opt-in として追加。WFP・ドライバー・管理者権限・
+Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）はスコープ外。設計の根拠は
+`docs/adr/0007-adaptive-bandwidth-balancing.md`。
+
+- `MultiLAN.Core.Balancing`:
+  - `LoadBalancingStrategy.Adaptive` を追加（既存 3 値は不変）。`ConnectionPlanner.Plan` は
+    ランタイム観測を持たない静的バッチプランナーのため、Adaptive はリンク速度プライア
+    （= WeightedByLinkSpeed、バランサのコールドスタート挙動）へ退行し例外を投げない。
+  - `AdaptiveNicBalancer`（ステートフル・スレッドセーフ）: NIC ごとの正規化観測値
+    （headroom=アクティブ/リンク速度重み、直近スループット EWMA、接続レイテンシ EWMA、
+    接続成功率 EWMA）の加重和 [0,1] で新規接続の NIC を選択。振動抑制は EWMA 平滑化
+    （サンプル数ベース・ウォールクロック非依存で決定論的）+ ヒステリシス余白（incumbent を
+    マージン超過まで維持）+ 最小探索枠（一定間隔で最小サンプル NIC を選び回復中 NIC を飢餓させない）。
+    未観測シグナルは中立/楽観プライアで新 NIC を探索。成功率が閾値を下回り十分なサンプルがある
+    NIC は不健全として除外、**全候補不健全なら最小アクティブ（同点は最小インデックス）を
+    決定論的に返し飢餓させない**。全試行済みは全 NIC 巡回。分散判断に資格情報/TLS 平文/ペイロードは
+    不使用（集計メトリクスのみ）。`AdaptiveBalancerOptions` で平滑化係数/ヒステリシス/探索間隔/
+    健全性閾値/重みを調整可、`Snapshot()` で観測値とスコアを診断公開。
+  - `AdaptiveNicScore`: 診断用の per-NIC スナップショット型。
+- `ConnectionEngine`: `Strategy == Adaptive` のとき `AdaptiveNicBalancer` を保持し、
+  `SelectNicForAttempt` が `Select(active, tried)` を呼ぶ。接続確立/失敗・接続レイテンシを
+  `RecordConnectResult`、クローズ時のスループット（総バイト / 存続秒・ペイロード非参照）を
+  `RecordThroughput` でフィードバック。**確立済み接続は NIC 移動しない**（ADR 0003 継承）。
+  `EngineOptions.Strategy` の既定は LeastConnections のまま（既定不変）。公開契約・プロキシ
+  （VELO-11）・中継（VELO-13）は unchanged。
+- CLI（`src/MultiLAN.Cli`）: `transfer` / `relay` に `--strategy adaptive`（別名 `ad`）とヘルプ・
+  注記を追加。静的 `benchmark` コマンドはランタイム観測を持たないため `--strategy adaptive` を
+  exit 2 で拒否（退行を誤ラベルで報告しない。ライブラリ `ConnectionPlanner.Plan` はリンク速度
+  プライアへ退行・テスト済み）。独立レビュー（opencode-mac, PR #12）の non-blocking 指摘 2・4 を反映。
+- テスト（新規 17 件）:
+  - `AdaptiveNicBalancerTests`（単体・合成観測値）: 正規化、EWMA 平滑化（スループット/レイテンシ/
+    成功率）、ヒステリシス（マージン未満は incumbent 維持・超過で切替）、探索（最小サンプル NIC を
+    周期選択）、健全性ゲートと全不調フォールバック、単発失敗で除外しない、欠落値プライア、
+    リンク速度比への収束、tried 除外と全試行時の巡回、決定性、不正引数・非有限/負スループット拒否。
+  - `AdaptiveEngineTests`（結合）: Adaptive での確立と per-NIC 固定、不健全 NIC が新規接続を
+    受けなくなる（故障注入）、ループバック実転送での per-NIC 統計更新。
+  - `ConnectionPlannerTests`: Adaptive の静的プランナー退行（Weighted と同一バッチ）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`）→ Core **131 件合格**
+  （Adaptive 新規 17 件含む）・Cli **24**（benchmark の adaptive 拒否テストを追加）・Presentation 41。
+  Service Tests の 7 件は**この環境固有**（長い `TMPDIR` が Unix ドメインソケット 104 文字上限を
+  超過・名前付きパイプ生成失敗）で Adaptive とは無関係・既存現象。短い `TMPDIR=/tmp/vtst` では
+  Service 26 件も全合格を確認。
+- CLI 実行（macOS・ループバック）: `transfer --host 127.0.0.1 --strategy adaptive --connections 6`
+  が 6 接続を確立し統計を出力することを確認。未知の `--strategy` は exit 2 で拒否。
+- **macOS のループバックであり、Windows 実機の送出 NIC バインド（IP_UNICAST_IF）/ WFP /
+  物理 NIC 帯域合算、および Adaptive の有効性（4.0–4.7Gbps 合算）は検証していない。**
+
+## VELO-15: NIC 健康状態と安全な再参加（ユーザーモード・Service 基盤）
+
+NIC ごとの明示的な健康状態（Available / Degraded / Stopped / Revalidating）を Core の
+ステートマシン `NicHealthTracker` に実装し、Service の周期再検出駆動で更新する。不健全 NIC は
+**新規接続の選択**からのみ除外され、確立済み接続は移動しない（ADR 0003 継承）。WFP・ドライバー・
+管理者権限・Windows ネットワーク設定変更・物理 NIC 実機受入（VELO-10）・実機イベント購読は
+スコープ外。設計の根拠は `docs/adr/0008-nic-health-state-and-rejoin.md`。
+
+- `MultiLAN.Core.Health`（新規）:
+  - `NicHealthState`（4 値）/ `NicHealthOptions`（失敗しきい値 3/5、クールダウン 30s、
+    フラップバックオフ 2.0 倍・上限 10 分。`Validate()` で単調性/上限整合を検証）/
+    `NicHealthObservation`（周期再検出 1 回分の写像値）/ `NicHealthRecord`（診断スナップショット:
+    状態・理由・カウンタ・タイムスタンプのみ。資格情報/TLS 平文/ペイロードは持たない）。
+  - `NicHealthTracker`（スレッドセーフ・`TimeProvider` 注入で決定論）:
+    - 楽観コールドスタート: 初回観測候補は `Available`、未観測 NIC 名は選択可能
+      （VELO-15 前の既定動作を維持）。
+    - 接続失敗の連続回数が degrade 閾値で `Degraded`、stop 閾値で `Stopped`。成功で
+      リセット + `Available` 復帰（Stopped からの成功も再参加の検証になる）。
+    - `Degraded` / `Stopped` はともに対等な非 selectable 状態であり、両方とも
+      `RejoinCooldown` 経過後 `Revalidating` へ時限復帰する（PR #13 レビュー対応:
+      Degraded の恒久除外 dead path を解消 — 一時的失敗のみの NIC もプローブで復帰できる）。
+      Degraded 中の追加失敗はプローブゲートを更新（ヒステリシス）。
+    - リンクダウン / インベントリ削除 → `Stopped`。`Stopped` 遷移時
+      `EarliestProbe = now + cooldown`、経過まで `Revalidating` への遷移なし（周期再検出時の
+      遅延評価のみ・タイマー/イベント購読なし）。再試行が成功 → `Available`、失敗 →
+      クールダウンをバックオフ係数倍（上限まで）エスカレーション → 短いフラップで即時復帰しない。
+    - アドレス/ifIndex 変化 → 旧バインディング無効として即 `Revalidating`（クールダウン待たず
+      試行 1 回で再検証）。同一観測の繰り返しは冪等（クールダウンを延長しない）。
+    - 検出失敗では観測を適用せず前回状態を維持（失敗から「全部ダウン」を捏造しない）。
+- `ConnectionEngine`: 公開コンストラクタにオプトイン `NicHealthTracker? health = null` を追加
+  （既定 null = 変更なし）。選択は「選択可能かつ未試行 → 選択可能（試行済み）→ 全 NIC
+  （フォールバック）」の順で候補を絞り、**全 NIC 除外時は filter なしの決定論的経路そのまま**
+  （飢餓させない）。Adaptive は除外 NIC を tried 集合としてバランサに渡す。接続の
+  成否を `RecordConnectSuccess` / `RecordConnectFailure` にフィードバック。
+- `MultiLAN.Service`:
+  - `NicHealthMonitor`（Nics）: 毎回の `NicInventoryMonitor.RefreshResult`（全アダプタ）を
+    観測値へ写像（候補可否・OS のリンク状態・最初の利用可能 IPv4・ifIndex・除外理由）して
+    トラッカーに適用。検出/フィルタは Core の再実装なし。
+  - `EngineSession` にオプトイン `NicHealthTracker? health = null`（デフォルトファクトリが
+    全再構築エンジンへ同一インスタンスを渡す → エンジン再構築またぎで状態が持続）。
+    `MultiLANServiceOptions.NicHealth`（既定 = トラッカー既定値）、
+    `MultiLANServiceHost` のコンストラクタにテスト用 `TimeProvider` シームを追加。
+  - IPC: `IpcNicInfo` に `HealthState`（`NicHealthState?`・文字列 enum・未追跡アダプタは null）
+    と `HealthReason`（診断用短文）を追加フィールドのみ（プロトコルバージョン 1 据え置き・
+    非破壊: 旧クライアントは未知フィールドを無視、旧サーバー応答は null =「健康情報なし」）。
+- CLI は変更しない（単発プロセスでランタイム横断の健康状態を持たない。ADR 0008 決定 6）。
+- テスト（新規 41 件: Core 33 + Service 8）:
+  - `NicHealthTrackerTests`（単体・注入時計）: 状態遷移・しきい値・クールダウンゲート・
+    プローブの成功/失敗・エスカレーション上限・削除/再追加・アドレス/ifIndex 変化・
+    冪等な繰り返し観測・未観測 NIC の楽観選択・オプション検証・スナップショット・並行使用。
+    さらに **Degraded の非終端性回帰 4 件**（PR #13 レビュー対応: クールダウン経由の
+    Revalidating 復帰と成功による再参加、プローブ失敗によるエスカレーション付き Stopped 化、
+    Degraded 中失敗時のゲート更新、フォールバック成功時のゲート消去と fresh ゲート）。
+  - `HealthEngineTests`（エンジン結合・ScriptedConnector + ループバック実転送）:
+    不健全 NIC の新規接続除外、確立済み接続の非移動、全 NIC 除外時のフォールバック、
+    トラッカーなしの後方互換、Revalidating のプローブ復帰、RR/Adaptive での除外、
+    リンクダウン→再参加のライフサイクル一貫。さらに **Degraded NIC のクールダウン後
+    再プローブ→成功再接収 1 件**（インベントリイベントなしでの復旧経路）。
+  - `NicHealthMonitorTests`（Service 単体）: 観測写像（候補追跡/仮想除外）、削除→Stopped、
+    リンクダウン→クールダウン→再検証、アドレス変化→Revalidating、冪等性。
+  - `MultiLANServiceHostTests`（ホスト結合 +3 件）: IPC `nics` の health 投影（未追跡は null）、
+    エンジン再構築またぎの健康状態持続、検出失敗時の前回状態維持。
+  - `IpcProtocolTests`（+2 件）: health フィールドの直列化ラウンドトリップと旧ペイロードの
+    後方互換デシリアライズ。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`、
+  `TMPDIR=/private/tmp/vtst`）→ Core **164 件合格**（健康状態 新規 33 件含む）・Service **34**
+  （健康監視・ホスト結合 新規 8 件）・Cli **24**・Presentation **41** = 全 263 件。
+  （PR #13 レビューの blocking 指摘 — Degraded の恒久除外 — への修正後に再実行した結果。）
+- **macOS の合成テストであり、Windows 実機でのリンクイベント実検知（ケーブル抜き差しでの
+  OS 報告変化・WM_DEVICECHANGE 相当）、SCM・WFP・物理 NIC 帯域合算は検証していない。**
+  リンク状態の即時検知は周期再検出間隔（既定 30s）粒度で**未検証のまま** — VELO-10 受入の
+  範囲外であり、BUILD_GUIDE セクション 11.3 の実機ゲート B2（NIC フラップ・未実施）で検証する。
+
+## VELO-16: Phase 7 検証計画 + 長時間観測ハーネス（ドキュメント + スクリプト・製品コード変更なし）
+
+Phase 7（`docs/ROADMAP.md`: プロファイリング/リーク/高帯域/長時間 5〜24 時間/再起動/多数接続/
+NIC 切断復旧/Tailscale 実機/Speedtest）の**検証計画・観測仕様・読み取り専用観測ハーネス**を
+追加した。Windows 実機なしで先行できる部分（Tier A）と、後に Windows 11 実機で実施する
+ゲート（Tier B・B1〜B8）を明示的に分離している。帯域合算・M1 ゲート・物理 NIC 受入は
+スコープ外（`docs/VALIDATION_PLAN.md` / `scripts/accept-physical-nics.ps1` が正本）。
+WFP・ドライバー・管理者権限・ネットワーク設定変更は行わない。
+
+- `docs/BUILD_GUIDE.md` セクション 11（新規）: 検証計画（11.1）/ Tier A・Tier B の分離
+  （11.2・11.3）/ ハーネス使い方（11.4）/ 観測仕様 — サンプルスキーマ・イベント種別・
+  二重計上防止規則 R1〜R6・PASS/FAIL 判定（11.5）/ Speedtest 形式検証方針
+  （11.6・sink は iperf3 ではなく生 TCP・公式アプリは参照のみ）/ 検証状況（11.7）。
+  セクション 3 の CI 境界表とセクション 8 の保守メモも更新。
+- `scripts/observe-longrun.ps1`（新規・読み取り専用観測ハーネス）: IPC
+  （status/nics/statistics — Phase 4 の読み取り専用メソッドのみ）を周期サンプリングし、
+  サービス状態遷移・uptime/統計リセット・IPC gap・NIC 健康状態変化・プロセス生死・
+  メモリ傾向をイベント化して JSONL/CSV/JSON に永続化する。managed モード
+  （サービスを自動起動して観測・任意 OS）と attach モード（起動中サービスへ接続・
+  SCM サービスや再起動シナリオ向け・`-ServicePid` でプロセス/メモリ追跡・`-ExpectRestart`）
+  の 2 モード。判定 PASS/FAIL + チェック一覧 + 注記を summary JSON に記録し、
+  終了コード 0/1 を返す。ネットワーク設定変更・トラフィック生成・管理者権限なし。
+- `scripts/lib/VelocixLongRun.ps1`（新規・純粋関数のみ）: サンプル検証
+  （`ConvertFrom-LongRunSample`）/ イベント抽出（`Get-LongRunEvents`）/ 要約
+  （`Get-LongRunSummary`）/ インターバルスループット（`Get-LongRunThroughputIntervals`・
+  `Get-LongRunIntervalStats`）/ 判定（`Get-LongRunVerdict`）/ サービスログ既知パターン集計
+  （`Measure-ServiceLogEvidence`）。OS 中立・ファイル I/O なしのため合成データで
+  全 OS のロジック検証が可能。二重計上防止（隣接ペアのみ・無効行は監査可能に残す・
+  速率の合計を出さない・リセットはイベント化）を設計原則とする。
+- `scripts/tests/Test-VelocixLongRun.ps1`（新規・合成データ 127 項目）: 解析ロジックの
+  検証（サンプル パース異常系・全イベント種別の検出と重複なし記録・gap 集約・
+  cold start・判定条件・注記の性格・ログ集計）。Windows 実機・プロセス・ネットワークを
+  一切使わないため CI に組み込み可能。
+- `.github/workflows/windows-ci.yml`: `Test-VelocixLongRun.ps1` のステップを追加
+  （コメントに「実機の長時間運転・SCM・物理 NIC・Tailscale は検証しない」ことを明記）。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- `pwsh -File scripts/tests/Test-VelocixLongRun.ps1` → **127 項目すべて合格**
+  （合成データによるロジック検証）。
+- `pwsh -File scripts/tests/Test-VelocixAcceptance.ps1` → 92 項目すべて合格（回帰なし）。
+- `dotnet test MultiLAN.sln -c Release`（`DOTNET_ROLL_FORWARD=Major`、
+  `TMPDIR=/private/tmp/vtst`）→ Core **164**・Service **34**・Cli **24**・
+  Presentation **41** = 全 **263 件合格**（回帰なし・製品コード変更なしのため当然の結果）。
+- `scripts/observe-longrun.ps1` の実行走査（macOS・コンソールモード + Unix ドメイン
+  ソケット IPC）:
+  - managed: 25 秒観測 → 5/5 サンプル・IPC 可用性 100%・サービス・ライフサイクル
+    （host started → inventory changed → engine created → 停止 exit 0）をログエビデンスで
+    確認・判定 PASS。
+  - attach（`-ServicePid` 指定）: 15 秒観測 → 3/3 サンプル + プロセス生死/メモリ追跡・
+    判定 PASS。
+  - スモーク中に実バグを検出し修正: IPC レスポンス長さ前置の読み取りで PowerShell の
+    `-shl` が `[byte]` 被演算子だと byte 内でラップされ、256 バイトを超えるレスポンス
+    （nics/statistics）を切り捨てていた（`[int]` 昇格 + 乗算で修正。256 バイト未満の
+    レスポンスでは表れないため既存の IPC 自動テストでは検出不可能だった）。
+- **macOS 上の合成テスト + 実行走査であり、以下は検証していない**: Windows 実機での
+  5〜24 時間の長時間運転・実際の NIC 抜き差し（ケーブル → OS 報告の変化）・SCM での
+  再起動/復旧・実名前パイプ ACL・Tailscale アダプタの実際の挙動・スリープ復帰・
+  帯域合算・Speedtest 形式検証・`observe-longrun.ps1` 自体の Windows 実機実行。
+  これらは `docs/BUILD_GUIDE.md` セクション 11.3 の B1〜B8（**すべて未実施**）であり、
+  Windows 11 実機でのみ実施・判定可能。未実施の項目を成功として扱わない。
+
+## VELO-17: Phase 6 UDP/QUIC 実現可否と設計（ドキュメントのみ・完了）
+
+設計の根拠は `docs/adr/0009-udp-quic-usermode-feasibility.md`。**独立レビュー完了 — 承認**
+（非ブロッカーの小提案 1 件・PR #14 マージ済み）。**実装コードはなし**（フェーズ進捗表の
+Phase 6 行と同一内容の要約）。UDP フロー単位の NIC 固定（`bind` + `IP_UNICAST_IF` の UDP
+再利用）を採用候補として設計。QUIC は `System.Net.Quic` が `LocalEndPoint` のみで egress
+保証が弱く、接続マイグレーションとの相性が未確定なため帯域合算機能としては非採用（検証用
+no-op seam のみ）。WFP・管理者権限・ネットワーク設定変更は対象外。UDP の実機検証は
+未実施（VELO-10 完了後の後続課題 — M6）。
+
+## VELO-18: nic-inventory 統計互換（Windows 実機検証済み・PR #16 マージ済み）
+
+`scripts/nic-inventory.ps1` は `Get-NetAdapterStatistics` が `-InterfaceIndex` を
+サポートしない Windows 11 ホスト差分で `ParameterBindingException` → exit 1 となり停止していた。
+`scripts/lib/VelocixAcceptance.ps1` に `Get-NetAdapterStatisticsPlan`（パラメーター検出による
+セレクター計画: InterfaceIndex > Name > InterfaceDescription・非対応時はカウンタ採取を
+スキップしてインベントリ継続）とアダプター単位のタイムアウト（子ランスペース・既定 10 秒）を
+追加。JSON/CSV スキーマ・NIC 識別・仮想 NIC 除外判定は変更なし。
+
+- **Windows 11 実機で完走検証済み**（Killer E3100G + USB Ethernet + Tailscale 構成・
+  pwsh 7.6.11。統計インスタンスなしのアダプターは診断サマリーに分類。詳細は
+  `docs/BUILD_GUIDE.md` セクション 6.3）。
+- ロジックテスト `scripts/tests/Test-NicInventoryStatistics.ps1` を CI に追加。
+- **注意（計測経路への未結線）**: この互換プランは `accept-physical-nics.ps1` の計測経路
+  （`Get-CounterSnapshot` が `-InterfaceIndex` 直書き）には**未結線**。結線は VELO-20 の
+  対象（VELO-19 レビュー指摘 N1）。
+
+## VELO-10 実機受入（upload）: 初回 FAIL → VELO-19 切り分け → VELO-20 修正 → 再測定 PASS
+
+**総合結論（2026-12-18）**: upload 方向（Windows → 受信側）の実機受入は **PASS** —
+合算比 1.967x（CLI 受入ゲート・5 run）および 2.00x（1 GB/接続再測定・VELO-26）でいずれも
+しきい値 1.8x 以上、両 NIC の実送出は NIC カウンタ（2 系統）+ pktmon の独立証拠で裏付け、
+Tailscale 併存と停止後復元（TCP 再接続 + 既定ルート不変）は PASS。独立レビューが
+生 JSON/CSV の突き合わせと数値の再計算を確認している。
+**この PASS の範囲は upload 方向・CLI 受入ゲート経路（`accept-physical-nics.ps1` +
+`multilan sink` + NIC カウンタ）のみ**。download 方向、正本 `verify-bandwidth.ps1`（iperf3）
+経路、GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間運転（B1〜B8）は
+含まない — 混同しないこと。
+
+**初回実行（2026-12-18・VELO-10・Windows 11 x64 実機）**: ホスト `MURAKUMO`
+（Killer E3100G 2.5GbE「イーサネット 2」ifIndex 26 + USB 2.5GbE「イーサネット 8」
+ifIndex 18 + Tailscale）で、受信側 Mac `192.168.0.161:5201`（`multilan sink`・生 TCP）を
+起動した状態のまま `accept-physical-nics.ps1 -Runs 3 -CheckTailscale` を実行
+（成果物 `acceptance_20261218_022504.json` / per-NIC CSV・VELO-10 に添付）:
+
+- 製品 CLI ビルド・受信側接続・カナリア: 成功。物理 NIC 候補 2 本
+  （製品候補 = 診断候補・CrossCheck 差分空）。
+- Tailscale 併存（H3）: **PASS**。停止後の TCP 再接続・ルート復元（H4）: **PASS**。
+- NIC カウンタ検証: ifIndex 26（Killer）は全 run **PASS**（カウンタ増分 ≈ アプリ転送量 —
+  `bind` + `IP_UNICAST_IF` による送出 NIC ピン留めの実機観測）。ifIndex 18（USB）は
+  `Get-NetAdapterStatistics` が統計オブジェクトを返さず**検証不能（NOT_OBSERVABLE）** —
+  アプリ転送自体は成立し CLI は per-NIC バイト数を報告している。
+- 合算平均 0.480 Gbps / 最速単独 NIC 平均 0.649 Gbps → **合算比 0.74x**
+  （しきい値 1.8x 未達）・合算 CoV 0.0786。**総合判定: FAIL**。
+
+**独立レビュー（VELO-19・完了・コード変更なし）**: この FAIL は**測定方法と判定ロジックの
+欠陥に起因し、製品側の帯域合算失敗を立証しない**:
+
+1. スループットが固定オーバーヘッド支配: `transfer --bytes 8388608`（単独 32 MiB /
+   合算 64 MiB）の Elapsed はプロセス起動 + JIT + 接続確立を含むため、2.5GbE では実転送
+   約 0.1 秒に対し 0.4〜1.2 秒が起動オーバーヘッド。0.74x はこのアーティファクトの
+   値でリンク合算の指標になっておらず、「Aggregate ≥ 1.8x」チェックは**この測定設計では
+   評価不能**。
+2. 判定ロジックが「統計取得不能」と「未送出」を同一視している（送出検証に三値がない）:
+   単独ベースラインが USB NIC の全 run を Verified 必須としており、NOT_OBSERVABLE が
+   単に FAIL 扱い → 総合 FAIL に直結。
+3. 分散機能支持の反証データ: 各 Aggregate run で ifIndex 26 のカウンタ増分 ≈ アプリ合計の
+   半分（残り ~32MB は 2本目への分散と整合）— rr 分散は機能している可能性が高い。
+
+帯域合算の受入 PASS に必要な blocking 項目: **B1** オーバーヘッド非支配方式
+（`benchmark --duration` または GB 級転送）での再測定、**B2** 2本目（USB）NIC の実送出の
+独立証拠（読み取り専用手段）、**B3** 単独ベースラインの Verified / NOT_OBSERVABLE の
+三値分離（NOT_OBSERVABLE を PASS にも FAIL にもしない）。
+
+**修正（VELO-20・完了・PR #18・MURAKUMO 実機検証済み）**:
+
+- **USB NIC 統計ギャップの解消（B2 の手段）**: USB Ethernet には
+  `MSFT_NetAdapterStatisticsData インスタンス自体が存在しない`（3 セレクターとも枯渇 —
+  セレクターフォールバックでは救えない）。恒久フォールバックとして
+  `Win32_PerfRawData_Tcpip_NetworkInterface`（`PerfCounterRaw`）を採用 — 累積バイトは
+  `Get-NetAdapterStatistics` の `SentBytes`/`ReceivedBytes` と cross-check 一致。
+  取得元は `CounterSource` 列として全成果物に記録。VELO-18 の互換プランも計測経路に結線（N1）。
+- **送出検証の三値化（B3）**: PASS / FAIL / NOT_OBSERVABLE に分離。カウンタ取得成功なしは
+  実失敗信号に含めない。`CounterDeltaMB` は取得成功時 0 でなく null。総合判定は
+  PARTIAL（実失敗なし + 取得不能あり）と FAIL を区別。
+- **0.74x の原因分類（B1 の前提）**: `bind` / `IP_UNICAST_IF` 経路は除外（NICごとの正しい
+  ソースバインド・失敗接続 0・if26 のワイヤカウンタ増分 ≈ アプリ転送量）。スクリプトの
+  起動オーバーヘッドは 0.74x をむしろ**過大評価**にしていた。主要因は**受信側律速 —
+  受信 Mac の Wi-Fi 接続による経路全体 約 1.1 Gbps の上限**（再測定で確定）。
+
+**再測定（2026-12-18・受信側を 10GbE 有線 `192.168.0.53` + VELOCIX sink に変更・
+製品コードは不変）**:
+
+- 15 秒 × 3 測定（`multilan benchmark --duration 15`）: 単独 約 2376 / 約 2375 Mbps・
+  **全 NIC 約 4754 Mbps（単独比 約 2.00x）**・per-NIC カウンタ増分（約 4260 / 約 4411 MB）が
+  アプリ転送と整合 — 2 本の物理 NIC に実際に分散。
+- 正式受入スクリプト `accept-physical-nics.ps1 -Runs 5 -CheckTailscale`（8 MB/接続）→
+  **総合判定 PASS**: 合算比 **1.967x**（最速単独 NIC 平均 1.042 Gbps / Aggregate 平均
+  2.05 Gbps・合算効率 0.999）・Aggregate CoV **0.0372**（しきい値 0.10 以下）・単独送出検証
+  **10/10 PASS**（対象外 NIC は静寂）・合算送出検証と分散 **5/5 PASS**・USB NIC の送出を
+  `PerfCounterRaw` で確認・Tailscale 併存（H3）/ 停止後復元（H4）**PASS**。
+  3 run 版も PASS（2.009x・CoV 0.070）。成果物 `velo10_acceptance_PASS_20261218.zip`
+  （VELO-10 に添付）。
+- **1 GB/接続再測定（VELO-26・`main@f76da55`・1 run 約 14.6 秒 — 起動オーバーヘッド
+  1% 未満）**: 単独 2.347 / 2.348 Gbps・全 NIC **4.696 Gbps** → 合算比 **2.00x**
+  （合算効率 1.00）・CoV **0.0004**・送出検証 **15/15 PASS**（NOT_OBSERVABLE 0）・
+  PerNic で両 NIC 各 4 GiB 送出（真の負荷分散）。成果物 `velo26_acceptance_PASS_20261218.zip`。
+  独立レビュー（Claude-mac）が生ログの再計算を確認し **blocking なしで受入可**。
+- **独立品質レビュー（VELO-10）**: 成果物を展開し・**生 JSON/CSV**（要約値ではない）を
+  突き合わせ、改ざん・集計ミスなし。M1 ゲートのコア条件（物理 NIC 2 本・合算比・分散・
+  絶対帯域・Tailscale 併存・復元）は実測で揃うと判断。
+- **pktmon 独立確認（管理者セッション）**: TCP/5201 対象の捕捉で USB Ethernet
+  WFP/TCPIP 層 Tx 約 208.8 MB・Killer E3100G 約 201.6 MB・`PktMon-VELO10.pcapng` 生成。
+  2 本の物理 NIC からの実送出を独立確認（ドロップ表示 12 はアプリ転送失敗ではない）。
+
+**上記 PASS の限界・未実施項目（成功扱いにしない）**:
+
+- **upload 方向のみ**: download 方向（T1d/T2d）の実機検証は未実施 — VELO-35 は
+  測定コード/CLI の提供のみ。
+- **正本スクリプト未実行**: M1 帯域合算の正本は `verify-bandwidth.ps1`（iperf3 ベース・
+  `docs/VALIDATION_PLAN.md` §3.3）。LAN 内 iperf3 サーバー不在のため未実行
+  （VELO-27 の判定は BLOCKED。スクリプト欠陥は PR #23 で修正・独立レビュー承認済み）。
+  数値基準の充足は CLI 受入ゲートによる。
+- **H4 の範囲**: 検証したのは TCP 再接続 + 既定ルート不変。DNS 復元プローブ
+  （`-RestoreProbeDomain`）は未指定、Tailscale アダプタ自体の停止/起動サイクルは
+  未検証（ユーザーモード経路はルートを変更しないため停止後復元は自明に成立）。
+- GUI/Service 実機ゲート（G2）・署名（G1）・WFP（G3）・長時間運転 B1〜B8 —
+  下記「未検証」節参照。
+
+## 実機受入ゲート — 未検証項目の状態（成功扱いにしない）
+
+Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が必須
+（1〜6 項は 2026-12-18 の再測定で upload 方向に実機観測 PASS — 下記参照。
+download 方向・7〜8 項・Service 経路は未検証のまま）:
+
+1. NIC 検出・候補フィルタの正しさ（物理 2 本が候補、仮想/Tailscale が除外）。
+2. `bind` + `IP_UNICAST_IF` による送出 NIC 実測（`Get-NetAdapterStatistics` 増分 / pktmon）。
+3. 単独 NIC を再現可能に上回る合計スループット（同条件を複数回、平均・中央値・CoV を比較）。
+   目標: 十分な上流帯域下で 2.5Gbps×2 の実効 4.0Gbps 以上（理想 4.5–4.7、保証値ではない）。
+4. 外部 TCP 受信側（LAN 内 iperf3 等）での両 NIC 実送受信。
+5. Tailscale 併存時の非干渉、停止後のネットワーク設定復元。
+6. Phase 2 エンジン（`ConnectionEngine`/`transfer`）での送出 NIC 実測（`IP_UNICAST_IF` の
+   実効性は Windows 実機・複数物理 NIC でのみ確認可能。ループバックテストはデータパスのみ検証）。
+7. Phase 3 WPF ダッシュボード（`MultiLAN.Desktop`）の Windows 実機での実行・描画、テーマ/言語/
+   高 DPI の実表示。
+8. Phase 4 サービスの Windows 実機検証: SCM での登録・開始/停止/再起動/復旧（`sc` /
+   サービス管理スナップイン）、実名前パイプ ACL の強制（非対話ユーザー拒否・INTERACTIVE 許可）、
+   イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出による）、
+   GUI⇄サービスの実接続とライブ統計表示。現状はコンソールモード（macOS）と
+   クロスプラットフォームの自動テストのみで、上記はいずれも未検証。
+
+上記 1–4・6 項の受け入れに使うツール（VELO-8）: `scripts/nic-inventory.ps1`（事前診断・
+読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
+検証による単独/複数 NIC 比較）。手順は `docs/BUILD_GUIDE.md` セクション 9。
+ツール自体の Windows 実機実行状況: `nic-inventory.ps1` は完走済み（VELO-18・
+`docs/BUILD_GUIDE.md` セクション 6.3）、`accept-physical-nics.ps1` は初回実行 FAIL
+（0.74x）→ VELO-20 修正 → 同日再測定で**総合判定 PASS**（2026-12-18・VELO-10/26 —
+upload 方向のみ。経緯は上記 VELO-10 セクション参照）。4 項の受信側は iperf3 ではなく
+**生 TCP シンク**（`multilan sink` 等）で充足 — iperf3 ベースの M1 帯域検証の正本は
+`scripts/verify-bandwidth.ps1`（`docs/VALIDATION_PLAN.md` セクション 3.3）だが
+**LAN 内 iperf3 サーバー不在のため未実行**（数値基準の充足は CLI 受入ゲートによる）。
+
+### 各項の観測状態（2026-12-18 初回実行 → 同日再測定）
+
+- **1 項（検出・フィルタの正しさ）**: 実機 **PASS**（受入 run で観測 — 物理候補 2 本・
+  製品候補と診断候補が一致・CrossCheck 差分空）。
+- **2 項 / 6 項（送出 NIC 実測・エンジン送出）**: **PASS** — 両 NIC の 2 系統カウンタ
+  （Killer = `NetAdapterStatistics`・USB = VELO-20 の `PerfCounterRaw` フォールバック）の
+  増分 ≈ アプリ転送量 + pktmon による独立確認。初回実行時は USB が NOT_OBSERVABLE
+  （blocking B2）だった — VELO-20 のフォールバックで解消。
+- **3 項（合計スループット）**: **PASS（upload）** — 合算比 1.967x（CLI 受入ゲート・
+  5 run・CoV 0.0372）および 2.00x / 4.696 Gbps（1 GB/接続・VELO-26・CoV 0.0004）。
+  15 秒測定では目標 4.0〜4.7 Gbps 圏（約 4.75 Gbps）に到達。初回の 0.74x FAIL は
+  受信側 Wi-Fi 律速 + 測定方法のアーティファクト（上記 VELO-10 セクション）。
+  **download 方向は未検証**。
+- **4 項（両 NIC 実送受信）**: **PASS（upload）** — 両 NIC でアプリ転送成立 +
+  カウンタ/pktmon 裏付け。受信側は生 TCP シンク（iperf3 ではない）。正本 iperf3 経路は
+  未検証（LAN 内サーバー不在）。
+- **5 項（Tailscale 併存・停止後復元）**: 実機 **PASS**（CLI 経路・`-CheckTailscale`・
+  H3/H4 — TCP 再接続 + 既定ルート不変。DNS プローブと Tailscale 自体の停止/起動は
+  含まない）。Service 経路のゲート（BUILD_GUIDE セクション 11.3 の B4/B5）は未実施。
+- **7 項 / 8 項（WPF GUI・Service SCM 等）**: 未実施 — 未検証のまま。
+
+## 既知の制約 / TODO
+
+- ターゲットフレームワークは .NET 10 LTS（`net10.0`、ADR 0001）。
+- 送受信（ダウンロード方向）測定は VELO-35 で追加済み（CLI `benchmark --direction down` +
+  `source` サブコマンド・独立レビュー VELO-36 完了・PR #31 マージ済み）。実機での download
+  実効帯域・カウンタ整合・Tailscale 共存は未検証（M1 実機ゲート）。
+- IPv6 経路は実装はあるが Phase 1 では IPv4 を主検証。IPv6 の送出確定は実機個別検証。
+- アプリ転送量ベースの測定であり NIC カウンタ/パケットキャプチャ検証は実機ゲートに委ねる —
+  upload 方向は VELO-10/26 受入で検証済み（2 系統カウンタ + pktmon）、download 方向は未実施。
+- 統計のレイテンシは接続レイテンシのみ。RTT（TCP_INFO）サンプリングは未実装（Windows 依存、後続フェーズ）。
+- エンジンは TCP クライアント側のみ。発信側フォワードプロキシ（VELO-11）に加え、リッスン側
+  TCP 中継（VELO-13、`TcpRelayListener`）を追加。認証・TLS 終端・プロトコル解釈・UDP は未着手。
+- 障害検知: Adaptive 分散方式（VELO-14）は接続成功率ベースで不健全 NIC を新規接続から
+  自動除外（全不調時は安全フォールバック）。NIC 健康状態（VELO-15）は Service 経路で
+  OS のリンク状態・インベントリ差分を周期再検出（既定 30s）駆動で拾い、新規接続の選択から
+  不健全 NIC を除外する（確立済み接続は移動しない、全不調時は安全フォールバック）。
+  ただしイベント購読による**即時**検知は未実装（周期再検出間隔の粒度）、CLI 単発経路には
+  健康管理がない。
+- Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
+  スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
+  （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込みメソッド（設定変更等）は持たない。
+- 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
+  （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
+  検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
+- Phase 5 WFP: managed ポリシー seam / リダイレクトスキャフォールド / arm plan /
+  FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み（VELO-32/40/43/44・
+  ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、**実トラフィックは一切
+  誘導しない**。ドライバー導入・署名（G1）・live WFP 登録・実トラフィック誘導・
+  HVCI/Secure Boot 互換はすべて未検証（G3）。coordinator は Service ホスト/CLI にも
+  未結線（呼び出し側なし・下記 VELO-40/43/44 節）。
+
+## VELO-22: WiX MSI パッケージング & リリース検証（コード + CI の検査可能な実装）
+
+VELO-9 の設計（`docs/RELEASE_AND_INSTALL.md`）と `installer/release-manifest.json` を正本として、
+未実装だった WiX MSI パッケージング（ゲート G4）をコードと CI の検査可能な形で実装した。
+物理 NIC 帯域合算（VELO-10）および WFP（G3）とは独立。**未検証の実機インストールや署名は
+成功扱いにしていない。**
+
+実装:
+
+- `installer/wix/`（WiX v5・宣言的）: `Package.wxs`（`Package`/メジャーアップグレード/
+  ネイティブロールバック/64bit ガード）、`Service.wxs`（`ServiceInstall`/`ServiceControl` +
+  `util:ServiceConfig` 失敗時 restart）、`Shortcuts.wxs`（advertised Start Menu ショートカット +
+  アンインストール時フォルダー削除・レジストリ値不要）、`Files.wxs`（マージ publish をハーベスト・
+  Service/Desktop exe と `*.pdb` を除外）、`MultiLAN.Installer.wixproj`（WiX 5 固定 = OSMF EULA
+  ゲート回避）、`README.md`。カスタムアクションは失敗時復旧の 1 系統のみ、他はネイティブ
+  Windows Installer テーブル。
+- `Directory.Build.props`（リポジトリ ルート）: 製品バージョン単一ソース `VelocixProductVersion=0.1.0`。
+  全アセンブリの `Version`/`AssemblyVersion`/`FileVersion` を manifest `product.version` に束縛
+  （かつての 1.0.0 ドリフトを解消）。
+- `scripts/publish-components.ps1`: 3 コンポーネントを win-x64 framework-dependent で単一ディレクトリへ
+  マージ publish（MSI ペイロード・`*.pdb` 除外・`requiredFiles` 充足を確認）。
+- `scripts/inspect-msi.ps1`（Windows 専用）: ビルド済み MSI を読み取り専用で開き、File /
+  ServiceInstall / ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）を manifest と
+  突き合わせ、テスト DLL/ドライバー/受入スクリプトの混入を禁止パターンで検出。**インストールしない**。
+- `scripts/lib/VelocixReleaseManifest.ps1`: `Get-MSBuildProperty` / `Get-DirectoryBuildPropsVersion` /
+  `Test-PackagingConsistency` を追加（バージョン同期 + `.wixproj` ↔ manifest の MSI 同一性検証）。
+- `installer/release-manifest.json`: `packaging` セクション（format/wixProject/manufacturer/
+  upgradeCode/installScope/architecture 等）を追加、`service.startMode` を `automatic` に、
+  `service.registration` を実装済みに更新、G4 を in-progress に更新。
+- `.github/workflows/windows-ci.yml`: マージ publish → WiX で MSI ビルド → `inspect-msi.ps1` →
+  未署名 MSI を成果物保存、のステップを追加。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- 全 `scripts/*.ps1`（11 ファイル）静的パース OK。全 `installer/wix/*.wxs` + `*.wixproj` +
+  `Directory.Build.props` が XML well-formed（`xmllint`）。
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **124 項目すべて合格**（既存 107 + VELO-22 の
+  `Get-MSBuildProperty`/`Get-DirectoryBuildPropsVersion`/`Test-PackagingConsistency` 正常系・変異）。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
+- `scripts/verify-release-manifest.ps1 -CheckPublishOutput` → PASS: publish 成果物の requiredFiles +
+  ランタイム宣言 + **実アセンブリバージョン = 0.1.0**（同期の実測確認）。
+- `scripts/publish-components.ps1` → マージ publish 46 ファイル、`*.pdb` なし、テスト DLL/
+  ドライバー/受入スクリプトの混入なし。
+- `dotnet test MultiLAN.sln -c Release` → 全パス（`Directory.Build.props` 追加後も回帰なし）。
+- **未実施（成功扱いにしない）**: 実 MSI のビルドは Windows 専用（WiX の MSI 生成は macOS で
+  「未定義動作」）。この環境では WiX は XML well-formed + スキーマに基づくレビューまで。
+  **MSI 実ビルドと `inspect-msi.ps1` のテーブル検査は Windows CI runner（PR の CI run）が正本。**
+  実機インストール/サービス実登録・開始/停止/復旧（G2）、コード署名（G1）、WFP（G3）は未実施。
+
+### VELO-22 Windows CI 確認（独立レビュー指摘 MAJOR-1 のクローズ）
+
+独立レビュー（Qwen4-mac）で、初回 CI run が `build-test` 内の既存 flaky テスト（VELO-23）で
+停止し新規 MSI ステップが未実行だった点を受け、MSI パッケージングを独立ジョブ `package-msi` へ
+分離（テストゲートは不変）。Windows CI（run 50169494913 / commit `34f595a`）で `package-msi` が
+**全ステップ成功**:
+
+- `verify-release-manifest.ps1`（静的・バージョン同期・WiX 同一性）PASS。
+- マージ publish PASS。
+- **Build WiX MSI**（WiX 5）成功 → `VELOCIX-0.1.0-x64.msi`。
+- **inspect-msi.ps1** PASS（error 0 / warning 0）: File 46 ファイル・ServiceInstall /
+  ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）の manifest 整合。
+- 未署名成果物 `velocix-msi-unsigned`（≈940 KB）生成。
+
+これで「再現可能な WiX MSI ビルド定義と CI 検査が存在し、実際に成功実行された」ことが確認できた。
+G4 は引き続き in-progress。当時残っていた項目のうち、リリース publish パイプラインと
+ランタイム前提の静的検査は VELO-41 で実装済み（`scripts/build-release.ps1` +
+`scripts/verify-release-prerequisites.ps1` + CI 前提検査ステップ /
+`velocix-publish-payload` 成果物 — 下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。
+G4 の残はコード署名（G1）・実機インストール/サービス登録（G2）・インストーラー UX での
+インストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の静的検査）。
+build-test の flaky テストは VELO-23 で追跡（本変更と無関係・テストゲートは緩和していない）。
+
+## VELO-29: ブラウザ・一般通信向けローカルプロキシ（ユーザーモード段階・Windows 実機で分散確認）
+
+- 設計: `docs/adr/0010-local-browser-proxy.md`。利用手順と実機記録: `docs/BROWSER_PROXY.md`。
+- 実装: `src/MultiLAN.Core/Net/Proxy/Server/`（`LocalProxyServer` / `DestinationPolicy` /
+  `ProxyRequestReader` / `WindowsRouteInspector` / `LocalProxyOptions`）、CLI `multilan proxy`、
+  検証スクリプト `scripts/verify-browser-proxy.ps1`。
+- テスト: `tests/MultiLAN.Core.Tests/LocalProxyServerTests.cs`（56 件追加、Core 合計 220 件合格）。
+- Windows 11 実機（2026-12-18）: curl / Chrome / Edge の HTTPS が非復号で動作し、新規接続が 2 NIC に
+  分散（Chrome 16/16、Edge 17/18、8 並列ダウンロードで NIC 受信カウンターが約 50/50）。LAN・Tailscale・
+  IPv6 は direct。強制終了・再起動後の復帰と、システムプロキシ / 既定ルート / DNS 不変を確認。
+- **未検証（成功扱いにしない）**: 合計帯域の向上（Vultr 東京宛ては全モード約 1 Gbps で測定先律速）、
+  NIC 切断時の実機挙動、GUI/Service 統合、システムプロキシ自動設定、WFP 透過制御、UDP/QUIC、IPv6 の NIC 固定、
+  NIC の IP 変更への動的追従、エンジン接続統計の長時間メモリ増加。
+
+## VELO-30: ブラウザプロキシ フェーズ2 ハードニングと受入ギャップの分離（コード + テスト）
+
+VELO-29 レビューで残ったギャップを、コードで解消できる項目と Windows 実機依存項目に分離。詳細は
+`docs/BROWSER_PROXY.md` §5、設計は ADR 0010（VELO-30 追記）。
+
+- IPv6 安全フォールバックを**明示化**: `DestinationPolicyOptions.AccelerateIPv6`（既定 false）で、IPv6 宛先は
+  バインド有無・ルート判定に関わらず Direct（理由 `ipv6-not-accelerated`）。IPv6 バインド混入時の誤固定を防ぐ
+  多層防御。IPv6 の NIC 固定実測は後続。
+- NIC の IP 変更・再接続の**フェイルセーフを確定**: バインド失効 NIC でも新規接続はエンジンの NIC 横断リトライで
+  健全 NIC へフェイルオーバー、全滅時は `fallback-direct`、確立済み接続は不動。新 IP の動的取り込みは再起動要（境界）。
+- GUI/Service 統合は**監査**: 現状プロキシは CLI 専用、Service はプロキシ通信を駆動せず、IPC は読み取り専用。
+  システムプロキシ/既定ルート/DNS/アダプターを変更する API を呼ぶ箇所は無い（不変条件は維持）。常駐導線の実装は
+  IPC 書き込み追加と UI・ユーザー承認フローを要する後続独立作業として本 PR 対象外。
+- テスト: `LocalProxyServerTests` / `DestinationPolicyTests` に 5 件追加（IPv6 ゲート×3、NIC フェイルオーバー、
+  停止時ポート解放）。Core 合計 225 件合格（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため
+  `DOTNET_ROLL_FORWARD=Major`）。
+- **BLOCKED（Windows 実機・2.5Gbps 超受信側・物理 NIC 抜去が必要）**: ①物理 NIC 抜去/再接続中の通信継続、
+  ②2.5Gbps 超の合算スループット実証。手順・成果物形式（`artifacts/velo30/*.json`）は `docs/BROWSER_PROXY.md`
+  §5.4 に定義。未実施を成功扱いしない。
+
+## VELO-31: GUI / Windows Service からのプロキシ有効化（IPC 書き込み経路・UI・停止時復旧）
+
+設計は ADR 0011、利用手順と実機記録は `docs/BROWSER_PROXY.md` §6。
+
+- IPC v1 への追加的拡張: `proxy.status` / `proxy.start`（`userConsent: true` 必須、ポート 1024..65535）/
+  `proxy.stop`、`IpcRequest.Params`、エラー `ConsentRequired` / `InvalidParams` / `OperationFailed`。
+  旧サービスは `UnknownMethod` → GUI はトグル無効化（後方互換）。書き込みは監査ログ（ペイロード非記録）。
+- Service: `ProxyController` がセッションエンジン上で `LocalProxyServer` をホスト（プロキシ通信がエンジン統計＝
+  ダッシュボードの NIC 別/合計表示に統合）。有効化は永続化しない。エンジン再構築時は同一ポートで再待受、
+  候補 NIC ゼロで `WaitingForNics`（ポート閉）、再待受失敗で `Faulted`、いずれも NIC 再検出ごとに自動再試行。
+  停止・サービス停止でポート即解放。
+- GUI: ローカルプロキシカード（状態・待受・カウンター・利用ヒント）、有効化は確認ダイアログ必須（既定「いいえ」）、
+  停止は確認なし、失敗は文言表示（例外にしない）。日英対応。
+- **不具合修正（既存・VELO-7 由来）**: パイプ ACL が INTERACTIVE に ReadData|WriteData しか与えず、非昇格 GUI
+  ユーザーが常に `Access denied` だった。`ReadWrite | Synchronize` に修正（`CreateNewInstance` は不付与）。
+  Windows 専用回帰テスト `PipeAclTests`（修正前に失敗を再現・修正後に合格）。
+- 不変条件維持: システムプロキシ・既定ルート・DNS・アダプター設定は変更しない（`systemProxyModified` 常に false、
+  実機で WinINET/WinHTTP 不変を確認）。待受は loopback 専用。IPv6 は `AccelerateIPv6`=false のまま Direct。
+- テスト: 全 359 件合格（Core 228 / Service 53 / Presentation 54 / Cli 24、Windows 11・.NET SDK 10.0.405）。
+  追加: プロトコル 3、書き込み検証 14、サービス結合（実パイプ・実 SOCKS5 トラフィック・再構築・ポート解放・
+  ポート占有）4、ACL 回帰 1、IPC クライアント 5、ビューモデル 8。
+- Windows 11 実機（2026-12-18・非昇格）: 実サービス + 実 GUI（UI Automation 操作）で有効化→待受→2 NIC 分散
+  （8 並列で 4/4、各約 80 MB）→停止→ポート解放を確認（`docs/BROWSER_PROXY.md` §6.3）。
+- **未検証（成功扱いにしない）**: SCM 登録（LocalSystem）での実行、物理 NIC 抜去中の自動再待受（合成 NIC の
+  結合テストのみ）、2.5Gbps 超の合算スループット（VELO-30 §5.4 BLOCKED のまま）、GUI からのポート変更（未実装）。
+
+## VELO-35: download 方向の受入測定（コード + テスト・双方向ユーザーモード測定）
+
+受入測定を upload 方向だけでなく download 方向にも拡張し、実機ゲート前に再現可能な双方向評価を可能にした。
+既存のユーザーモード測定エンジン（`MultiNicBenchmark`）・CLI・`sink` 実装を再利用し、受信側の生 TCP 送出
+ピアを追加する形で実装。既存契約は不変。
+
+- Core: `BenchmarkDirection {Upload, Download}` を追加。`BenchmarkOptions.Direction`（既定 Upload）、
+  `NicBenchmarkResult.BytesReceived` / `Direction` / `TransferredBytes`、`BenchmarkResult.TotalBytesReceived` /
+  `TotalTransferredBytes` / `Direction` を追加。`MbitsPerSecond` は測定方向のバイト（upload=送信、
+  download=受信）から算出。`MeasurementBasis` は方向に応じて「bytes written / read」を表記（いずれも
+  NIC カウンタ／pktmon 裏付けは Windows 実機で保留のまま）。
+- Core: `TcpSource`（`TcpSink` の download 版）を追加。接続を受理しクライアントが切断するまでバイトを
+  ストリームし、送出バイトを集計する。
+- Engine: download 方向は接続確立後にソケットから読み取り受信バイトを集計（接続ごとに独立の読み取り
+  バッファ）。NIC 固定・複数 NIC 分散・duration デッドライン（接続確立も含めて打ち切り）・呼び出し側
+  キャンセルの伝播・per-NIC 統計集計は upload と共通で不変。
+- CLI: `benchmark --direction up|down`（既定 up）と `source [--port N] [--bind <ip>] [--buffer BYTES]`
+  サブコマンドを追加。JSON は per-NIC に `BytesReceived` / `Direction`・総計に `TotalBytesReceived` /
+  `TotalTransferredBytes`・トップレベル `Direction` を追加（既存 `BytesSent` / `TotalBytesSent` は不変）。
+  CSV は末尾に `BytesReceived,Direction` 列を追加（先頭列順は不変）。無効な `--direction` は実行前に
+  exit 2。
+- 再現可能な測定手順は `docs/VALIDATION_PLAN.md` §3.1（クロスプラットフォーム CLI 双方向測定）に記載。
+  起動オーバーヘッドを帯域判定に含めないため十分な duration／転送量を要求。
+
+### 検証ログ（この環境 = macOS / .NET 11 SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet build MultiLAN.sln -c Debug`: 成功（0 警告 / 0 エラー）。
+- ユニット／ループバック結合テスト: Core 258 / Cli 26 / Presentation 54 合格。追加: download ループバック
+  （`Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback`）、`TcpSource` ストリーム、
+  OutputFormatter の download JSON/CSV（後方互換ヘッダー確認）、CLI の `--direction` 不正値 exit 2 と
+  `--help` の download/source 記載。
+- Service.Tests は macOS の Unix ドメインソケットのパス長制限（長い一時ディレクトリ）で 14 件が環境要因で
+  失敗。本変更は Service プロジェクトに触れておらず、名前付きパイプが実在する Windows CI では対象外。
+- CLI スモーク（loopback）: `source` + `benchmark --direction down --json` で per-NIC `BytesReceived` 集計を
+  確認。`sink` + `benchmark --csv`（upload）で先頭列不変＋末尾新列を確認。
+- **未検証（成功扱いにしない）**: Windows 物理 NIC での download 実効帯域・合算速度・送受信 NIC カウンタ
+  整合・Tailscale 共存は M1 実機ゲートとして未実施。アプリレベル受信バイトは NIC カウンタ裏付けなしに
+  成功扱いしない。実機操作・ネットワーク設定変更・ドライバー導入は本作業の対象外。
+- 独立レビュー（VELO-36）: 完了 — 初回レビュー（対象 `9b5e63a`）で blocker 2 件
+  （direction 検証が NIC 探索より後・CSV ヘッダーテストの CRLF 依存）を指摘、修正コミット
+  `5a7b51c` で両 blocker の修正を確認・Windows CI 成功を確認し再レビューで解消。
+  PR #31 マージ済み（`8e7c3dc`）。実機 download ゲートは上記どおり未検証のまま。
+
+## VELO-41: リリース publish パイプライン + ランタイム前提 静的検査（コード + CI）
+
+実装の詳細と検証ログの正本は `docs/RELEASE_AND_INSTALL.md` §0/8/9/10、
+`docs/BUILD_GUIDE.md` セクション 10。物理 NIC 帯域合算（VELO-10）および WFP（G3）とは独立。
+**未検証の実機インストールや署名は成功扱いにしていない。**
+
+実装（コード/CI レベル）:
+
+- `scripts/build-release.ps1` — リリース成果物の再現可能な共通入口。
+  [1/4] バージョン入力整合（manifest ↔ `Directory.Build.props` ↔ `.wixproj` — 乖離なら
+  成果物生成前に失敗）→ [2/4] マージ publish（`publish-components.ps1`）→
+  [3/4] ランタイム前提 静的検査 → [4/4]（`-BuildMsi`・Windows のみ）MSI ビルド +
+  `inspect-msi.ps1`。インストール・署名はしない。
+- `scripts/verify-release-prerequisites.ps1` + `scripts/lib/VelocixReleaseManifest.ps1`
+  （`Get-PeMachineId` / `Format-PeMachineName` / `Get-RuntimeConfigFrameworkEntries` /
+  `Get-TargetRuntimeMajorVersion` / `Get-SelfContainedRuntimeMarkers` /
+  `Test-ReleasePrerequisites`）— マージ publish 成果物の runtimeconfig.json .NET 10
+  ランタイム宣言 / PE マシン AMD64（Windows x64 前提）/ framework-dependent 契約
+  （ランタイム本体非同梱）/ アセンブリバージョン = `product.version` を明示的な
+  PASS/FAIL で検査。静的（PE ヘッダーとメタデータのみを読み、ファイル本体は実行しない）・
+  任意 OS。**ターゲットマシンへのランタイムインストール済み・インストール成功の証明では
+  ない（G2）。**
+- `.github/workflows/windows-ci.yml`（`package-msi` ジョブ）— MSI ビルドより前の前提検査
+  ステップ（fail fast）+ publish ペイロード成果物保存（`velocix-publish-payload`）を追加。
+  未署名 MSI 成果物（`velocix-msi-unsigned`）の保存は VELO-22 から維持。
+- `installer/release-manifest.json` — `packaging.builtByCi` と `futureGates` G4 の説明を
+  更新（publish パイプラインは実装済み。残は署名付きインストーラー G1・実機検証 G2・
+  インストーラー UX のインストール時ランタイム存在検出）。
+- 前提検査ロジックの単体テスト +42（合成 PE フィクスチャ + 前提変異 10 種 —
+  `scripts/tests/Test-VelocixReleaseManifest.ps1`、合計 166 項目）。
+
+### 検証ログ（2026-12-19・VELO-42 文書同期時の再確認・macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
+
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **166 項目すべて合格**。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0 — 回帰なし）。
+- `scripts/build-release.ps1` フェーズ 1–3 の PASS と失敗経路（publish 出力不在 →
+  exit 2 / runtimeconfig 変異 → FAIL（[NG] 行に check 名と実値）/ `-BuildMsi` を macOS で
+  指定 → exit 2）は VELO-41 実施時の実測（`docs/RELEASE_AND_INSTALL.md` §10）。
+- **これらは「再現可能な成果物生成 + 静的検査」の合格であり、Windows 実機でのインストール
+  成功・署名ではない。** VELO-41 の前提検査ステップと `velocix-publish-payload` 成果物の
+  CI（Windows runner）実行結果は該当 PR の CI run を正本とする。
+
+### 未実施（成功扱いにしない）
+
+- 実 MSI のビルド + `inspect-msi.ps1` のテーブル検査は **Windows 専用**（Windows CI runner
+  が正本 — macOS では「MSI ビルド成功」と報告しない）。
+- インストーラー UX でのインストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の
+  静的検査であり、インストール時の実ランタイム存在検出ではない — G4 の残）。
+- コード署名（G1）、実機インストール/サービス登録・開始/停止/復旧（G2）、WFP（G3）。
+
+## VELO-40/43/44: WFP リダイレクトスキャフォールド・arm plan・FWPM ユーザーモード arm/teardown 結線（コード + テスト・Windows 実機検証なし）
+
+設計境界の正本は `docs/adr/0012-wfp-redirect-boundary.md`（Accepted・VELO-44 まで更新済み）。
+この 3 issue は Phase 5 の WFP 透過リダイレクトを **managed コードレベル** で実装した:
+ポリシー seam（VELO-32）→ リダイレクト ライフサイクル/保持スキャフォールド
+（VELO-40・PR #35）→ arm plan + 設置可能性プローブ（VELO-43・PR #38）→ FWPM
+ユーザーモード arm/teardown 結線（VELO-44・PR #39）。**WFP オジェクトは一切登録せず、
+フィルターは一切インストールせず、実トラフィックも一切誘導しない** — 純粋ロジック/契約
+テストのみで、Service ホスト/CLI にも未結線（呼び出し側なし）である。
+
+実装（コード/テスト レベル）:
+
+- `src/MultiLAN.Core/Wfp/`（クロスプラットフォーム・VELO-32/40）:
+  - `WfpRedirectPolicy` — 明示的に設定されたターゲットプロセスパスのみがリダイレクト
+    対象になり得る。loopback/プロキシ自身/DNS/DHCP/ARP/IPv6近隣探索/LAN/VPN・
+    Tailscale はバイパス。IPv6 は既定バイパス。非 TCP は常にバイパス。
+  - `WfpRedirectCoordinator` — サービス側単一エントリ。分類 → リダイレクト時の元宛先保持 →
+    契約バージョン付き `WfpRedirectRequest`（フロー固有 `FlowId`）構築 → ドライバー応用の
+    適用。応答は**そのフローが発行した要求と FlowId が相関し、accepted・非 fail-open・
+    バージョン一致**の場合のみリダイレクトとして尊重（不一致/未知の応答は無視）。
+  - `WfpFlowRedirectTable` + `WfpFlowKey` — バウンデッド・TTL 失効・スレッドセーフの
+    元宛先保持（元 5-tuple キー）。不明/期限切れ/追放済みキーは `null`（fail open）。
+  - `WfpRedirectSession` — Stopped/Active/Faulted/StopFailed 状態機械。fail-open は
+    `Stopped`/`Faulted` のみ（フィルター未設置）。arm 失敗は teardown 成功時のみ
+    `Faulted`。teardown 自体が失敗なら `StopFailed`（フィルター残存の可能性・再 arm 拒否・
+    `Stop` は `WfpRedirectStopException`）。
+- `src/MultiLAN.Wfp.Windows/`（`net10.0-windows`・`EnableWindowsTargeting` で非 Windows
+  CI でもビルド可・VELO-40/43/44）:
+  - `WindowsWfpRedirectEngine` — 明確にマークされた Windows ゲート。`Start` は期待条件下で
+    決して投げず fail-open（本番環境では設置可能性プローブで停止するため `Active` に
+    ならない — arm 経路は latent）。
+  - `WfpObjectIdentity` + `WfpArmPlan` / `WfpArmPlanBuilder`（VELO-43）— 永続アイデンティティ
+    と**静的契約検査**: プロバイダ/サブレイヤ/アクティブファミリーの ALE connect-redirect
+    callout/ターゲットプロセスごとのフィルター（`FWPM_CONDITION_ALE_APP_ID`）を計画し、
+    契約バージョン不一致・redirect オプション欠落・不正アドレス/ポート・ターゲットパス
+    不正・IPv6 未有効時の IPv6 endpoint を機械可読な理由で拒否。IPv4 redirect は V4 のみ
+    arm（IPv6 既定バイパスはポリシーと一致）。
+  - `WfpInstallability` / `IWfpEnvironment`（VELO-43）— **設置可能性プローブ**（何もしない・
+    投げない・機械可読な理由）。本番 `WfpEnvironment` は全ビルドで
+    `IsCalloutRegistered == false`（署名付き `.sys`/callout を生成・署名・インストールしない —
+    G3）。
+  - `Interop/`（VELO-44）— `IWfpFwpmEngine` / `IWfpFwpmSession` seam + 本番
+    `FwpmNativeEngine` / `FwpmNativeSession` + `WfpNativeMethods`（**実 WFP 呼び出しを宣言する
+    唯一の場所**）。動的セッション（`FWPM_SESSION_FLAG_DYNAMIC`・ハンドルクローズ/プロセス
+    終了で自動削除 = fail open）、単一 WFP トランザクションで
+    プロバイダ → サブレイヤ → callout → フィルター → commit、いずれかの失敗は abort +
+    セッションクローズ（**部分集合が live に残らない**）。`FwpmGetAppIdFromFileName0` による
+    app-id blob の lifetime 管理。FWPM エラーは fail-open 理由
+    （`wfp-access-denied` / `wfp-object-exists` / `wfp-callout-not-found` /
+    `wfp-unsupported-platform` / `wfp-arm-failed:<op>:0x<code>`）に分類。`Stop` は
+    再入可能・失敗時ハンドル保持で `StopFailed`（teardown 未確認を fail-open と誤認しない）。
+- `tests/MultiLAN.Wfp.Windows.Tests/`（新規・VELO-43/44）: arm plan の構築/検証、
+  設置可能性プローブ（注入 fake 環境）、エンジンの fail-open/トランザクション/teardown
+  契約（recording fake）、`WfpNativeConstantsTests`（FWPM レイヤ/条件 GUID・action 定数・
+  64bit マーシャリング構造体サイズを Windows SDK 値に pin — **ソース定数の SDK
+  クロスチェックであり、live 動作の証明ではない**）。P/Invoke なし・実 WFP 登録なしの
+  ため任意 OS + Windows CI で実行可能。
+- ソリューションは **11 プロジェクト（ソース 6 + テスト 5）** になった。
+  `MultiLAN.Wfp.Windows` を参照するのはテストプロジェクトのみ — Service/CLI/Desktop の
+  配布コンポーネントに含まれず、MSI ペイロードも不変（`installer/release-manifest.json` /
+  `scripts/publish-components.ps1` に Wfp の記載なし）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101, net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`）
+
+- `dotnet test tests/MultiLAN.Core.Tests -c Release` → **299 件すべて合格**
+  （うち Wfp 65 件: `--filter FullyQualifiedName~Wfp` — ポリシー/coordinator/フロー
+  テーブル/セッション）。
+- `dotnet test tests/MultiLAN.Wfp.Windows.Tests -c Release` → **52 件すべて合格**
+  （arm plan / 設置可能性 / エンジン fail-open / SDK 定数 cross-check）。
+- Windows CI（`build-test` ジョブ・windows-latest）: VELO-44 マージコミット `2ab163b`
+  （main HEAD）の run が **success** — Core 299 / Wfp.Windows 52 / Service 53 すべて
+  合格（macOS 実測と同数）。参考: VELO-43 コミット `d63d619` の run は既存の flaky
+  Service 結合テスト（VELO-23 追跡・`GuiEnable_ProxyCarriesTraffic...`）1 件で failure
+  だったが、WFP テスト（当時 34 件）は合格しており、VELO-44 の run（全 52 件）で
+  success。
+- **これらは純粋ロジック/契約テストの合格であり、Windows 実機検証でもドライバー/署名/
+  WFP 登録の成功証明でもない。**
+
+### 未実施（成功扱いにしない）
+
+- **ドライバー導入と署名（G1）**: `.sys`/callout はいずれも生成・署名・インストール
+  されていない。本番環境は `IsCalloutRegistered == false` を報告するため、arm 経路は
+  実ホストでは到達しない（latent）。
+- **live WFP 登録、トランザクションロールバック、動的セッション teardown、ALE redirect
+  state、実トラフィック挙動（G3）**: 署名付き callout を登録した実 Windows 11
+  ハードウェアでのみ検証可能。ソース定数の SDK 一致は live 動作を証明しない。
+- **HVCI/メモリ整合性・Secure Boot 互換**: 未実施。
+- **プロキシ受領接続 ↔ `WfpFlowKey` の相関と元宛先への dial**（ADR 0012 検証計画
+  項目 2）: 未実装。coordinator は Service ホスト/CLI にも未結線。
+- 実 MSI インストール/サービス登録（G2）、download 方向の実機検証、正本 iperf3 経路
+  （`scripts/verify-bandwidth.ps1`・LAN 内 iperf3 サーバー不在）、長時間運転 B1〜B8、
+  GUI 描画/高 DPI は従来どおり未検証 — 本節の実装はこれらのいずれも充足しない。

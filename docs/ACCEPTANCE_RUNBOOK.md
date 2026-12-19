@@ -1,16 +1,559 @@
-# VELOCIX Windows実機受入ランブック
+# VELOCIX Windows 実機受入ゲート runbook（残存ゲート統合版）
 
-この文書は、コード・CI検証と、Windows 11 x64実機でしか確認できない受入ゲートを分離するための正本手順です。未実施の項目は成功扱いせず、`PASS` / `PARTIAL` / `FAIL` / `BLOCKED` を証跡付きで記録します。
+作成: Qwen4-mac (Multica) / 2026-12-19 (VELO-47)
+位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
+ブラウザプロキシ残項目、B1〜B8）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
+各ゲートの定量基準・設計の正本は既存文書（下表）にあり、本文書は「実行順序・前提・コマンド・
+権限・物理操作・エビデンス保存先・判定」を一貫させる。**本文書と正本文書が食い違った場合は
+正本文書を優先し、その食い違いを issue に記録すること。**
 
-## 安全条件
+| 内容 | 正本 |
+|---|---|
+| M1 ゲートの定量基準（9 条件）・テストマトリクス T1〜T7 | `docs/VALIDATION_PLAN.md` §3.2/§3.3 |
+| 物理 NIC 受入（CLI 受入経路・upload PASS の範囲） | `docs/BUILD_GUIDE.md` §9、`DEVELOPMENT_STATUS.md` VELO-10 節 |
+| Service/インストーラー設計・ゲート G1〜G4 定義 | `docs/RELEASE_AND_INSTALL.md` §3/§8/§10、`installer/release-manifest.json` |
+| サービス登録の手動手順（`sc.exe`） | `docs/BUILD_GUIDE.md` §7.2 |
+| 長時間運転ゲート B1〜B8・観測仕様 | `docs/BUILD_GUIDE.md` §11.3/§11.4/§11.5 |
+| ブラウザプロキシの残受入項目（NIC 抜去・合算実証） | `docs/BROWSER_PROXY.md` §5.4/§6.3 |
+| 実機受入ゲート 1〜8 の状態一覧 | `DEVELOPMENT_STATUS.md`「実機受入ゲート — 未検証項目の状態」 |
 
-- Windowsの既定ルート、DNS、システムプロキシ、Firewall、ドライバーを変更しない。
-- 管理者権限、MSIインストール、サービス登録、物理ケーブル操作、NIC無効化は、明示承認がある場合だけ実施する。
-- 正式署名のないドライバーを本番Windowsへ導入しない。
-- 測定先の許可、転送量、実行回数を事前に確認し、公開サーバーへ大量通信を行わない。
-- 各ゲートの生ログ、JSON/CSV、コマンド、環境情報を `artifacts/` に保存する。
+## 0. スコープと現状（誠実な報告 — 未検証を成功と書かない）
 
-## 現在の判定
+### 0.1 統合対象（本 runbook がカバーする残存ゲート — **すべて未実施**）
+
+| ゲート | 内容 | 現状 | 手順 |
+|---|---|---|---|
+| G2 | 実機インストール / サービス登録（MSI、SCM 登録・開始/停止/復旧、イベントログ、パイプ ACL、GUI⇄サービス実接続） | **未実施** | §2 |
+| M1 download | download 方向の実機検証（CLI 経路 + 正本 iperf3 `-Reverse` 経路） | **未実施**（upload PASS の範囲外） | §3 |
+| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **未実施**（LAN 内 iperf3 サーバー不在で VELO-27 時点 BLOCKED） | §4 |
+| ブラウザプロキシ残項目 | 物理 NIC 抜去中の通信継続、2.5Gbps 超の合算実証、SCM サービス経由のプロキシ経路 | **未実施 / BLOCKED**（適切な測定先未確保） | §5 |
+| B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施** | §6 |
+
+### 0.2 実施済み・本 runbook の対象外（混同しない）
+
+- **upload 方向の CLI 受入ゲート PASS**（2026-12-18・VELO-10/26・`accept-physical-nics.ps1` +
+  `multilan sink` + NIC カウンタ + pktmon）: 合算比 1.967x（5 run）/ 2.00x（1 GB/接続）、
+  CoV 0.0372 / 0.0004。**この PASS の範囲は upload 方向・CLI 受入経路のみ**（経緯と限界は
+  `DEVELOPMENT_STATUS.md` VELO-10 節が正本）。
+- ツール側の修正（VELO-18 カウンタ互換、VELO-20 `PerfCounterRaw` フォールバック + 三値判定、
+  VELO-27 判定修正）は実施済み。ただし **M1 正本ゲート（iperf3 経路）自体は未実行**。
+- CI の MSI ビルド + 静的検査（VELO-22/41）は実施済み。**インストールの成功ではない**。
+
+### 0.3 混同禁止の 3 つの分離
+
+1. **upload PASS ≠ download 検証済み。** download 方向（T1d/T2d）の実効帯域・カウンタ整合・
+   Tailscale 共存は未検証（§3）。アプリレベルの受信バイトは NIC カウンタ/pktmon の裏付けなしに
+   成功扱いしない（`docs/VALIDATION_PLAN.md` §5）。
+2. **CLI 受入経路 ≠ 正本 iperf3 経路。** upload PASS は `accept-physical-nics.ps1`（製品 CLI +
+   生 TCP シンク）経路による。M1 帯域合算の**正本**は `verify-bandwidth.ps1`（iperf3 ベース・
+   `docs/VALIDATION_PLAN.md` §3.3）であり未実行（§4）。iperf3 は `multilan transfer` /
+   `multilan benchmark` の生 TCP フレーミングと制御プロトコルが互換ではなく、受信側に
+   iperf3 を使えない（`docs/BUILD_GUIDE.md` §9.1 の注記）。受信側に使うのは**生 TCP シンク**
+   （`multilan sink` / `multilan source` / `verify-bandwidth.ps1 -Sink`）。
+3. **Service/GUI 経路（G2・B1〜B8）≠ WFP live 検証（G3）。** G2/B ゲートはユーザーモードの
+   サービスのライフサイクルと GUI 接続の検証であり、WFP の live 登録・実トラフィック誘導は
+   **何も検証しない**。WFP（G3）はドライバー導入・署名（G1）を前提にした別ゲート（§8）であり、
+   本 runbook のいずれかの手順を実施しても G3 は progress しない。
+
+### 0.4 名前衝突に注意（B1〜B3）
+
+`DEVELOPMENT_STATUS.md` の VELO-10/19 節にある「blocking 項目 B1/B2/B3」は**帯域合算受入の
+測定手法の欠陥項目**（オーバーヘッド支配・USB NIC カウンタ不能・三値判定欠如）で、
+VELO-20 で解消済みの歴史的項目。本 runbook の **B1〜B8 は `docs/BUILD_GUIDE.md` §11.3 の
+長時間運転 Windows 実機ゲート**であり、別のもの。混同しないこと。
+
+### 0.5 本文書自体の検証状況（2026-12-19・macOS 上での静的検証のみ）
+
+- 本文書は macOS 上で作成。**Windows 実機で実行していない** — §1〜§6 の手順そのものは
+  実機で未検証であり、初回実行時はスクリプトの調整点（アダプター除外パターン、iperf3 パス、
+  `-Sink` のファイアウォール例外など）が出得る（`docs/VALIDATION_PLAN.md` §5）。
+- 実施した検証: 参照スクリプト・文書ファイルの存在、Markdown リンクの整合、
+  記載コマンドの引数が各スクリプトの `param` ブロックと一致することの照合、
+  変更が `docs/` 配下に限定されることの確認。**「手順が実機で動くこと」は検証していない。**
+
+## 1. 共通前提（全ゲート）
+
+### 1.1 環境
+
+| 項目 | 要件 |
+|---|---|
+| 測定側マシン | Windows 11 x64 実機、物理 NIC 2 本以上（Up・IPv4 あり）。参考構成（MURAKUMO）: Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale |
+| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3） |
+| .NET | .NET 10 SDK（`multilan` / サービスのビルドに使用）。既ビルド成果物を使う場合は `-CliPath` / `-SkipBuild` 等で指定 |
+| 受信側（§3/§4/§5 で使用） | LAN 内で到達可能なマシン。**M1 は LAN 内 10GbE サーバー必須**（`docs/VALIDATION_PLAN.md` §0）。upload 測定では生 TCP シンク（`multilan sink`）、download 測定では生 TCP ソース（`multilan source`） |
+| Tailscale | Up 状態で実行（H3 併存検証・`-CheckTailscale` 使用時）。TAP-Windows / Wi-Fi は既定除外のままでよい |
+| 測定先ルール | トラフィックは明示指定した受信側/URL のみへ送信。第三者 Speedtest 等への自動大量通信はしない（Speedtest 公式アプリ/ブラウザはユーザー向け参照のみ — §6 B7） |
+| セーフティ | どのゲートも Windows ネットワーク設定（ルート/DNS/プロキシ/アダプター/ファイアウォール）を**変更しない**。スクリプトは読み取り + 明示宛先のトラフィック生成のみ |
+
+### 1.2 ビルド（測定側・初回のみ）
+
+```powershell
+cd <リポジトリ ルート>
+.\scripts\build.ps1                      # restore/build/test（Release）。終了コード 0 = 成功
+# CLI の実体: src\MultiLAN.Cli\bin\Release\net10.0\multilan.exe
+# サービス exe（G2 の手動登録用・§2 参照）:
+dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
+```
+
+### 1.3 権限・物理操作一覧（ゲート別）
+
+| ゲート | 管理者権限 | 物理操作 | 備考 |
+|---|---|---|---|
+| G2（§2） | **必須**（MSI インストール・SCM・イベントログ） | 不要 | テストマシンでのみ実施。CI の MSI は**未署名**（G1 未実施） |
+| M1 download（§3） | 不要 | 不要 | 受信側の起動は受信側マシンで |
+| M1 iperf3（§4） | 不要 | 不要 | iperf3 サーバー側でのみサーバー準備 |
+| ブラウザプロキシ（§5） | 不要 | **項目 1 のみ NIC ケーブル抜去・再接続** | アダプター無効化（設定変更）はしない |
+| B1（§6） | 観測は不要 | 不要 | サービスは G2 または BUILD_GUIDE §7.2 手順で登録済みであること |
+| B2（§6） | 不要 | **NIC ケーブル抜き差し**（各 NIC 3〜5 回） | |
+| B3（§6） | **必須**（`sc stop/start`・強制終了） | 不要 | |
+| B4（§6） | 不要 | 不要 | トラフィックは `multilan transfer`（§4 の環境と組み合わせ） |
+| B5（§6） | **必須**（サービス停止・削除） | 不要 | |
+| B6（§6） | 不要 | 不要 | |
+| B7（§6） | 不要 | 不要 | 定量判定は §3/§4 の M1 が正本 |
+| B8（§6） | 不要 | **スリープ → 復帰操作** | |
+| pktmon（任意の独立確認） | **必須** | 不要 | VELO-10 と同じ任意確認手段 |
+
+### 1.4 推奨実行順序
+
+1. **G2（§2）** — サービスを SCM に登録する。B3/B5 は登録済みサービスが前提、B1/B2 等は
+   G2 で登録したサービスに attach して実行する方が自然。
+2. **B1〜B8（§6）** — サービス登録済み状態で実施。B1 は 5〜24 時間と長時間なので
+   夜間スケジュールを推奨。観測中に**同じマシンでの大容量転送を行わない**（カウンタ/IPC 観測の
+   汚染を避ける）。B4/B6 だけは明示的にトラフィックを流すゲート。
+3. **M1 download（§3）→ M1 iperf3（§4）** — LAN 内受信側（10GbE サーバー）が必要。
+   定量測定は直列で実行する（他トラフィックが CoV と送出検証を壊す）。
+4. **ブラウザプロキシ残項目（§5）** — 項目 2 は 2.5Gbps 超を配信できる許可済み測定先の確保が
+   前提（未確保なら BLOCKED のまま）。
+
+各ゲート完了時は §7 の報告ルール（`DEVELOPMENT_STATUS.md` 更新 + エビデンス添付）に従う。
+
+## 2. G2 — 実機インストール / サービス登録ゲート
+
+設計の正本: `docs/RELEASE_AND_INSTALL.md` §3/§8（G2 行）。手動登録手順: `docs/BUILD_GUIDE.md` §7.2。
+**CI は MSI をビルドして静的検査するのみで、インストールもサービス登録もしない** — 本ゲートが
+実機での初回検証。
+
+### 2.1 前提条件
+
+- Windows 11 x64 実機 + **管理者権限**（UAC 昇格セッション）。
+- **未署名 MSI**（`VELOCIX-<version>-x64.msi`）の入手:
+  - CI `package-msi` ジョブの成果物 `velocix-msi-unsigned`（`docs/BUILD_GUIDE.md` §10.2）、または
+  - Windows 開発マシンで `pwsh -File scripts/build-release.ps1 -BuildMsi`（.NET 10 SDK + WiX 5 必要）。
+  - 未署名のため SmartScreen / 警告ダイアログが出ることは想定内。**「署名済みインストーラー
+    の検証」ではない**（G1 未実施 — §8）。インストールは承認の得られたテストマシンでのみ実施。
+- .NET 10 **ランタイム**（framework-dependent のためターゲットマシンに必要 — G2 で実物確認する
+  対象そのもの。静的な前提検査 `verify-release-prerequisites.ps1` はインストール済み証明ではない）。
+- GUI 確認用に `MultiLAN.Desktop.exe`（MSI ペイロード同梱 or ビルド成果物）。
+- パイプ ACL 確認用に**非昇格・非管理者の通常ユーザーセッション**（G2-c）。
+
+### 2.2 手順
+
+```powershell
+# --- G2-a: MSI インストール / レイアウト / サービス自動登録 -------------------
+New-Item -ItemType Directory -Force artifacts\g2 | Out-Null
+msiexec /i VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\install.log
+# 確認:
+Get-Service MultiLAN                      # Status=Running, StartType=Automatic
+sc.exe qfailure MultiLAN                  # 復旧: 1/2 回目 failure で restart・60 秒遅延・1 日リセット
+Get-ChildItem "C:\Program Files\VELOCIX"  # manifest requiredFiles のレイアウト（Desktop/Service/CLI）
+# Start Menu ショートカット（VELOCIX）が存在する
+# アップグレード: 新バージョン MSI を同じ手順でインストール → サービス停止→ファイル置換→開始
+#   （GUI は Unavailable → 自動再接続を観察）。アンインストール:
+msiexec /x VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\uninstall.log
+# 確認: サービス登録消滅 / %ProgramFiles%\VELOCIX 削除 / ショートカット削除。
+#   %ProgramData%\VELOCIX は保持（現状書き込みを行わないため不在でも正常 — RELEASE_AND_INSTALL §5）
+
+# --- G2-b: SCM ライフサイクル（再インストール後） ------------------------------
+sc.exe start MultiLAN ; sc.exe stop MultiLAN     # Graceful 停止/開始（終了コード 0）
+Stop-Process -Name MultiLAN.Service -Force       # クラッシュ想定 → SCM 復旧（~60 秒）で自動再起動
+Start-Sleep 90 ; Get-Service MultiLAN            # Running に復帰
+sc.exe config MultiLAN start= delayed-auto       # 遅延起動のハードニング（MSI v1 は standard auto。
+                                                 #   RELEASE_AND_INSTALL §3.2 の手順どおり調整し記録）
+# イベントログ: サービス出力が Application ログが出るか + ソースのレジストリ登録有無を確認
+Get-WinEvent -LogName Application -MaxEvents 50 | Where-Object ProviderName -match 'MultiLAN|VELOCIX'
+Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\MultiLAN'
+#   ※ ソース自動登録の有無は G2 の実機確認項目（RELEASE_AND_INSTALL §3.3）。未登録なら
+#     手動登録手順を記録する
+# （推奨）マシン再起動 → サービスの自動開始と GUI の自動再接続を確認
+
+# --- G2-c: 名前パイプ ACL の強制（ADR 0004 §8 / ADR 0011 §6） ------------------
+# 非昇格・非管理者の通常ユーザーセッションで GUI/クライアントを起動 → 接続拒否
+#   （GUI は「権限不足」= Error を明示表示。Access denied）
+# INTERACTIVE の管理者ユーザーの非昇格プロセス → 接続成功（ReadWrite|Synchronize）
+#   （VELO-31 で修正済みの ACL。回帰テスト PipeAclTests は CI 済み — 実 ACL 強制の
+#     実機確認が本項）
+
+# --- G2-d: GUI ⇄ サービス実接続 ----------------------------------------------
+# MultiLAN.Desktop.exe を起動 → 5 秒ポーリングで接続 → ライブ統計（NIC 一覧/状態）表示
+# サービス停止中 → GUI が Unavailable 表示（クラッシュしない）→ サービス開始 → 自動再接続
+# （任意）新旧バージョン混在 → ProtocolMismatch を明示（嘘データを出ない — RELEASE_AND_INSTALL §3.4）
+```
+
+### 2.3 エビデンス保存先
+
+`artifacts/g2/`（リポジトリルート配下・gitignore 済み）:
+
+- `install.log` / `uninstall.log`（`msiexec /L*v`）
+- `Get-Service` / `sc qfailure` 等のコマンドトランスクリプト（`Start-Transcript` /
+  `Tee-Object` で保存）
+- イベントログのエクスポート（`wevtutil epl Application artifacts\g2\application.evtx` 等）
+- GUI のスクリーンショット（接続時 / Unavailable 時 / 権限不足時）
+- インストールレイアウトの一覧（`Get-ChildItem` 出力）
+
+完了後、成果物一式を zip 化して issue に添付し、`DEVELOPMENT_STATUS.md` の検証ログを更新する（§7）。
+
+### 2.4 判定（PASS / PARTIAL / FAIL）
+
+| 判定 | 基準 |
+|---|---|
+| PASS | G2-a〜d すべてが期待どおり（インストール/アップグレード/アンインストール、登録・開始/停止/復旧、イベントログ、ACL 強制、GUI 再接続）。遅延起動の調整結果も記録済み |
+| PARTIAL | 主要項目は確認できたが、一部サブ項目を環境で実施不能（例: 第二ユーザーセッションが用意できない → ACL 拒否側未確認）。**理由を明記し、PASS にしない** |
+| FAIL | 期待に反する挙動（サービス未登録/未開始、復旧しない、ACL が反転、GUI クラッシュ、ネットワーク設定の変更の観測） |
+
+### 2.5 現状
+
+**未実施。** スリープ復帰時の NIC 再検出は manifest の G2 記述にあるが、実測は **B8（§6）**
+で実施する（二重計上しない — G2 の報告からは B8 を参照する）。
+
+## 3. M1 download — download 方向の実機ゲート
+
+正本: `docs/VALIDATION_PLAN.md`（T1d/T2d・§3.3 の定量ゲートを download 方向に適用）。
+**upload PASS（§0.2）は本ゲートを充足しない。** 検証対象: download 方向の実効帯域・合算速度・
+**受信 NIC カウンタ整合**・Tailscale 共存・停止後復元。
+
+### 3.1 前提条件
+
+- §1.1 の共通前提 + **LAN 内受信側**（10GbE サーバー推奨・許可済み）。
+- 受信側で download peer を起動（**受信側マシンで**・常駐）:
+
+```powershell
+# 受信側（CLI 経路用）:
+multilan source --port 5201
+# 受信側（正本 iperf3 経路用）: iperf3 サーバーは -R 逆方向で受ける（§4.1 参照）
+```
+
+- 管理者権限不要・物理操作不要。
+
+### 3.2 手順（CLI 製品経路 — VELO-35 `benchmark --direction down`）
+
+```powershell
+New-Item -ItemType Directory -Force artifacts\m1-download | Out-Null
+
+# 0. 事前診断（読み取り専用・初回必須 — BUILD_GUIDE §9.2 と同じ）
+.\scripts\nic-inventory.ps1 -SampleIntervalSec 10
+#    → 候補 NIC が 2 本未満なら中断してアダプター状態を確認
+
+# 1. 単独 NIC ベースライン（T1d・各 NIC・5 回・30 秒）
+multilan benchmark --host <受信側IP> --port 5201 --direction down `
+  --nic-exact <NIC名|ifIndex> --connections 4 --duration 30 --json |
+  Tee-Object artifacts\m1-download\down_single_<NIC>_run1.json
+#    （run2..run5 を繰り返す。--duration は接続確立 + ランプアップを含む — 短すぎると
+#     起動オーバーヘッドが実効レートを押し下げる: VALIDATION_PLAN §3.1）
+
+# 2. 全 NIC 同時（T2d・5 回・30 秒）
+multilan benchmark --host <受信側IP> --port 5201 --direction down `
+  --connections 8 --duration 30 --json |
+  Tee-Object artifacts\m1-download\down_agg_run1.json
+
+# 3. 各 run 前後の NIC カウンタのスナップショット（送出ではなく**受信**を検証する）
+Get-NetAdapterStatistics | Select-Object Name, ReceivedBytes, SentBytes |
+  Tee-Object artifacts\m1-download\counters_run1_before.csv
+#    USB NIC 等に統計インスタンスが無い場合は PerfCounterRaw フォールバック
+#    （Win32_PerfRawData_Tcpip_NetworkInterface の BytesReceived）。
+#    オブザーバビリティ診断: .\scripts\diagnose-nic-statistics.ps1 -OutputDir artifacts\m1-download
+
+# 4. Tailscale 併存（T5・H3）: Tailscale Up のまま 1–2 を再実行 + tailscale status/ping 確認
+# 5. 停止後復元（H4）: 既定ルート (0.0.0.0/0) の前後比較 + 受信側 TCP 再接続
+```
+
+### 3.3 手順（正本 iperf3 経路 — `-Reverse`）
+
+```powershell
+# T1d/T2d（定量ゲート判定込み・詳細は §4）:
+.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode Both -Reverse -Runs 5
+# → -Reverse は iperf3 -R で実行し**受信カウンタ**を検証する（F6）。MultiConn は upload
+#   のみのため -Reverse と併用しない（スクリプトが警告して無視する）。
+```
+
+### 3.4 判定（PASS / PARTIAL / FAIL）
+
+`docs/VALIDATION_PLAN.md` §3.3 の 9 条件を download 方向に適用する:
+
+1. 物理 NIC の検出・分類が正しい（`-ListOnly` / `nic-inventory.ps1` で確認）。
+2. NIC 指定の独立 TCP 接続が確立する。
+3. 複数 NIC 同時通信が成立する（T2d）。
+4. **対象 NIC の受信カウンタ増分 >= 0.9 x アプリ受信バイト数**（download では
+   `ReceivedBytes` 側）。Single モードでは対象外 NIC が静寂
+   （<= max(1 MB, 対象転送量 x 0.5%)）。カウンタ取得成功なしは **NOT_OBSERVABLE**
+   （PASS にも FAIL にもしない・三値判定 — VELO-20）。
+5. Aggregate 平均 >= 1.8 x **最速単独 NIC** 平均（合算効率も併記）。
+6. 5 回反復の CoV <= 0.10。
+7. Tailscale 非干渉（T5）。
+8. 停止後の正常復元（H4）。
+9. **アプリレベルの受信バイトのみで成功扱いしない**（カウンタ/pktmon 裏付け必須）。
+
+| 判定 | 基準 |
+|---|---|
+| PASS | 1–9 すべて充足（NOT_OBSERVABLE 0 件） |
+| PARTIAL | 測定は完了したが実失敗信号がなく NOT_OBSERVABLE あり / 比較が不完全。**PASS にしない** |
+| FAIL | 定量条件未達 / 受信検証失敗 / Tailscale・復元失敗 |
+
+### 3.5 現状
+
+**未実施。** VELO-35/36 は測定コード（CLI `--direction down` + `source`）と macOS 上の
+ユニット/ループバックテストのみ。Windows 物理 NIC での実測はない。
+
+## 4. M1 iperf3 — 正本定量ゲート（`verify-bandwidth.ps1`）
+
+正本: `docs/VALIDATION_PLAN.md` §3.3（M1 ゲート 9 条件）+ §3.2（テストマトリクス）。
+**未実行**（LAN 内 iperf3 サーバー不在 — VELO-27 時点 BLOCKED。スクリプト欠陥は VELO-27 で
+修正・独立レビュー済み）。CLI 受入経路（§0.2 の upload PASS）の**代替ではない**。
+
+### 4.1 前提条件
+
+- **LAN 内 10GbE サーバー必須**（同一サブネット/同一ルーターでの合算測定は上流が単一 WAN
+  になるため不可 — VALIDATION_PLAN §0）。結果は「リンク合算の実証」であり「インターネット速度が
+  倍になる」実証ではないと報告に明記する。
+- 受信側（サーバー側）準備 — **NIC 数ぶん**の iperf3 サーバーを別ポートで起動
+  （標準 iperf3 サーバーは同時に 1 テストしか受け付けない — VELO-27 で実機確認済み）:
+
+```powershell
+# サーバー側:
+iperf3 -s -p 5201
+iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort + i に接続）
+# MultiConn 用シンク（iperf3 とは別ポート・生 TCP）:
+.\verify-bandwidth.ps1 -Sink -ListenPort 5301
+#   ※ ファイアウォール例外が必要。MultiConn は iperf3 サーバーと別ポートのシンクを向く
+#     （同一ポート共有は 2 本目が失敗する — VELO-27 で実機確認）。
+```
+
+- 測定側: iperf3 クライアント（PATH 上または `-Iperf3Path` でフルパス指定）。本スクリプトは
+  iperf3 を直接使用するため製品 CLI のビルドは不要。初回調整点: iperf3 パス・
+  アダプター除外パターン（`docs/VALIDATION_PLAN.md` §5）。
+- 管理者権限不要・物理操作不要。
+
+### 4.2 手順
+
+```powershell
+# 0. 初回必須: NIC 検出・候補判定のみ（トラフィックなし・安全）
+.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -ListOnly
+#    → Killer E3100G と USB 2.5GbE が候補に入ることを確認してから次へ進む（F5）
+
+# 1. T1: 単独 NIC ベースライン（upload・5 回）
+.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode Single -ParallelStreams 4 -DurationSec 30 -Runs 5
+
+# 2. T2: 全 NIC 同時 + 定量ゲート判定（Single + Aggregate を一括実行）
+.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode Both -ParallelStreams 4 -DurationSec 30 -Runs 5
+
+# 3. T2b: 単一宛先への接続単位分散（M1 ゲート必須 — F2。Sink のポートを指定する）
+.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn -ServerPort 5301 -ConnectionsPerNic 4 -Runs 3
+
+# 4. T1d/T2d: download 方向（§3.3 の判定基準）
+.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode Both -Reverse -Runs 5
+
+# 5. T5: Tailscale Up 状態で 1–3 を再実行（H3）
+# 6. 任意: T3 接続数スキャン / T4 長時間 5 分 / T6 NIC 抜・再挿入 / T7 スリープ復帰（B8 とも関連）
+```
+
+### 4.3 エビデンス保存先
+
+`artifacts\`（スクリプト既定の `-OutputDir`）:
+
+- `velocix-verify_<stamp>.json` / `.csv` — 定量ゲート判定 (F3)・チェック一覧・数値・
+  実行パラメータ・候補 NIC（N2）
+- `velocix-verify_pernic_<stamp>.csv` — NIC ごとのカウンタ増分・比・Verified（三値）
+- `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
+
+### 4.4 判定（PASS / PARTIAL / FAIL）
+
+**M1 ゲート 9 条件（VALIDATION_PLAN §3.3）をすべて満たすこと**:
+
+1. 物理 NIC の検出・分類が正しい（仮想/VPN 除外・対象 2 本が候補）。
+2. NIC 指定の独立 TCP 接続が確立。
+3. 複数 NIC 同時通信が成立（T2）。
+4. **T2b: 同一宛先への複数接続が NIC ごとに分散**され、全 NIC のカウンタで実送受信が確認できる（H2b）。
+5. Aggregate 平均 >= 1.8 x 最速単独 NIC 平均（合算効率併記・3 NIC 以上は ideal ratio ~NIC 数）。
+6. 5 回反復の CoV <= 0.10。
+7. 全テストで送出（download は受信）検証合格（>= 0.9 x アプリ転送量・対象外 NIC 静寂・三値判定）。
+8. Tailscale 非干渉（T5）。
+9. 停止後の正常復元（H4）。
+
+スクリプト末尾の「定量ゲート判定 (F3)」出力と Verified 列を併せて評価する:
+
+| 判定 | 基準 |
+|---|---|
+| PASS | 9 条件充足 + 送出検証 FAIL 0 件 + NOT_OBSERVABLE 0 件 |
+| PARTIAL | 測定は完了したが実失敗信号がなく NOT_OBSERVABLE あり / 候補 1 本のみ等の比較不完全。**PASS にしない** |
+| FAIL | 定量条件未達 / 送出（受信）検証失敗 / H3・H4 失敗 |
+
+帯域合算が実証できない場合は VALIDATION_PLAN §4 の切り分け順序に従い、**WFP ドライバに進まない**。
+
+### 4.5 現状
+
+**未実施**（BLOCKED — 適切な LAN 内測定先の確保が先）。上流帯域に依存しない相対条件（5–7）が
+ゲート判定の正本。最終目標（4.0〜4.7 Gbps）は保証値ではない。
+
+## 5. ブラウザプロキシ 残受入ゲート
+
+正本: `docs/BROWSER_PROXY.md` §5.4（BLOCKED 項目の手順・成果物形式）+ §6.3（未検証項）。
+分散動作・HTTPS 非復号・LAN/Tailscale/IPv6 direct・停止後復帰・Windows 設定不変は
+**実機確認済み**（BROWSER_PROXY §3/§6.3 の記録）。残は以下 — **すべて未実施**。
+
+### 5.0 共通前提
+
+- 2 NIC（Up・同一 LAN）+ Tailscale 稼働 + `multilan proxy`（CLI 経路）または
+  GUI 有効化（Service 経路 — §5.3）。
+- 測定先: 項目 2 は **2.5Gbps を超えて配信できる・利用許可のある測定先**
+  （LAN 内 10GbE サーバーまたは上限の高い自前サーバー）が必須。未確保なら項目 2 は BLOCKED のまま。
+- NIC カウンタは `Win32_PerfRawData_Tcpip_NetworkInterface` を使用
+  （`Get-NetAdapterStatistics` は USB NIC で値を返さず Killer でも遅延するため不使用 —
+  `verify-browser-proxy.ps1` の実装と BROWSER_PROXY §3 の記述が一致）。
+- 管理者権限不要・物理操作は項目 1 のみ。
+
+### 5.1 項目 1: 物理 NIC 抜去・再接続中の通信継続（物理操作あり）
+
+```powershell
+# 1. プロキシ起動（2 NIC・ログ有効）:
+New-Item -ItemType Directory -Force artifacts/velo30 | Out-Null
+multilan proxy --port 18080 --log artifacts/velo30/proxy.jsonl --stats-interval 2
+# 2. ダウンロードを継続させつつ（BROWSER_PROXY §5.4 の手順）:
+.\scripts\verify-browser-proxy.ps1 -Url "<許可された大容量ファイルURL>" -Connections 8 -Repeat 3 -OutDir artifacts/velo30
+#    実行中に片方の NIC の LAN ケーブルを**物理的に抜く**（アダプター無効化=設定変更はしない）
+#    → ~10 秒後に再接続
+```
+
+期待: 既存接続は壊れても、新規接続が健全 NIC（または `fallback-direct`）に追従し、
+ダウンロードは継続。抜去中の判定が `accelerated(健全NIC)` / `fallback-direct` に寄り、
+再接続後に 2 NIC 分散へ戻る。
+
+**エビデンス**: `artifacts/velo30/nic-detach.json`（再計算可能な JSON — 手動作成。
+BROWSER_PROXY §5.4 項目 1 の形式）: 各フェーズ（抜去前 / 抜去中 / 再接続後）の開始・終了時刻、
+`proxy.jsonl` 由来の route 別件数・NIC 別接続数、`Win32_PerfRawData_Tcpip_NetworkInterface`
+の NIC 別受信バイト増分、ダウンロード成否・所要時間。あわせて `proxy.jsonl` を保存。
+
+**判定**: PASS = 上の期待どおり（継続 + 健全 NIC 追従 + 分散復帰）。FAIL = ダウンロードが
+継続/復旧しない、または Windows 設定の変更が観測される。PARTIAL = フェーズの観測が不完全
+（理由明記）。
+
+### 5.2 項目 2: 2.5Gbps 超の合算スループット（高速化の実証）
+
+```powershell
+# プロキシを 2 本起動（2 NIC + 単一 NIC 固定ベースライン。direct はプロキシなしで計測）:
+multilan proxy --port 18080 --log artifacts/velo30/proxy2.jsonl
+multilan proxy --port 18081 --nic-exact <単一NICのifIndex> --log artifacts/velo30/proxy1.jsonl
+# BROWSER_PROXY §4 の再現手順。-OutDir は Velo-30 の成果物パスに統一する
+#   （スクリプト既定は artifacts/velo29 だが、BROWSER_PROXY §5.4 の計画パスに合わせるため明示）:
+.\scripts\verify-browser-proxy.ps1 -Url "<許可された大容量ファイルURL>" -Connections 8 -Repeat 3 `
+  -SingleNicProxyPort 18081 -OutDir artifacts/velo30
+```
+
+**エビデンス**: `artifacts/velo30/verify-browser-proxy.json`（スクリプト出力 — 各回の
+NIC 別カウンター増分・合算比・Windows 設定の前後比較 `SettingsUnchanged`）+ 2 本の
+`proxy*.jsonl`。
+
+**判定**: 合算 ≳ 単一 NIC 上限（2.5GbE 実効）を超えれば **PASS**（NIC カウンタ裏付け必須）。
+律速が相手/経路側なら **FAIL(環境要因)** として根拠を明記 — **成功扱いしない**。
+現状判定は **BLOCKED**（適切な測定先未確保）。参考: Vultr 東京宛てでは分散は確認済みだが
+合計速度の向上は未確認（BROWSER_PROXY §3）。
+
+### 5.3 項目 3: SCM 登録サービス（G2 登録済み）経由のプロキシ経路
+
+BROWSER_PROXY §6.3 の未検証項。§2（G2）で登録した SCM サービス上で実施:
+
+```powershell
+# 1. GUI（非昇格ユーザー）で「ローカルプロキシ」カード → 有効化 → 確認ダイアログ「はい」
+#    → 127.0.0.1:18080 のみ LISTEN（netstat -ano で確認）
+# 2. curl（socks5h:// / HTTP CONNECT）で HTTPS 200 + 8 並列 x 20 MB で 2 NIC 分散と
+#    エンジン統計（IPC statistics / GUI NIC 表）への反映を確認
+# 3. 「プロキシを停止」→ ポート即解放・プロキシ経由 curl 失敗（exit 7）→ 再有効化成功
+# 4. サービス停止 → プロキシも解放される
+# 5. WinINET ProxyEnable=0 / WinHTTP「直接アクセス」で不変を確認（前回の実機記録と同じ）
+```
+
+**エビデンス**: `artifacts/g2/proxy-scm/`（netstat 出力・curl 結果・GUI スクリーンショット・
+サービス側監査ログの `proxy.start -> ok` / `proxy.stop -> ok` 該当行）。
+**判定**: §2.4 と同じ PASS/PARTIAL/FAIL。物理 NIC 抜去中の自動再待受は §5.1 の手順を
+Service 経路で繰り返して確認する（ロジックは合成 NIC 結合テスト済み・実機未検証）。
+
+## 6. B1〜B8 — 長時間運転 Windows 実機ゲート
+
+正本: `docs/BUILD_GUIDE.md` §11.3（シナリオ表）/ §11.4（ハーネス）/ §11.5（観測仕様・判定）。
+**すべて未実施**。前提: SCM 登録済みサービス（§2 の G2 または BUILD_GUIDE §7.2 の手動登録）、
+.NET 10 ランタイム、pwsh 7 推奨。
+
+共通事項:
+
+- 観測ハーネス: `scripts/observe-longrun.ps1`（attach モード・読み取り専用 IPC 3 メソッドのみ）。
+- 共通エビデンス: `artifacts/longrun/` — `longrun_samples_<stamp>.jsonl` /
+  `longrun_events_<stamp>.csv` / `longrun_intervals_<stamp>.csv` / `longrun_summary_<stamp>.json`
+  （attach モードではサービスログは成果物に含まれない — **サービス側ログは別に保存**:
+  イベントログのエクスポート）。
+- 共通判定: ハーネスの終了コード（0 = PASS / 1 = FAIL）+ summary JSON の Checks/Notes +
+  各シナリオの期待証拠（下表）。**短時間 PASS は長時間安定性の証明ではない**（BUILD_GUIDE §11.1）。
+- 各 B ゲート完了後: `artifacts/longrun/` の一式 + サービスログを issue に添付し、
+  `DEVELOPMENT_STATUS.md` を更新。
+
+```powershell
+# 基本形（B1〜B8 共通・attach モード）:
+.\scripts\observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec <秒>
+```
+
+| # | シナリオ | 実行コマンド / 操作 | 期待証拠・判定 | 物理操作 |
+|---|---|---|---|---|
+| B1 | 長時間運転 5〜24 時間 | `-DurationSec 18000`（8h）または `86400`（24h）。別ターミナルで観測 + サービスログ保存 | summary: 可用性 >= 99%、Error 状態なし、予期しない再起動なし。メモリ傾向は報告のみ（リーク absence の証明ではない） | なし |
+| B2 | NIC フラップ / 再参加 | 観測中にケーブル抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態確認 | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`stats-reset` がエンジン再構築として説明可能、`uptime-reset` なし | **あり**（ケーブル） |
+| B3 | サービス再起動 / 復旧 | 観測中に別ターミナル（管理者）で `sc stop MultiLAN; sc start MultiLAN`（`-ExpectRestart` 併用）。追加で `Stop-Process -Name MultiLAN.Service -Force` → SCM 復旧（`sc qfailure` の設定）での自動再起動も確認 | `uptime-reset` / `ipc-gap` / `process-gone`→`process-back` イベントと復旧、再起動後の `Running` 復帰、Graceful 停止（`sc stop`）の exit 0 | なし（管理者操作） |
+| B4 | Tailscale 併存 | Tailscale 起動状態で観測 + `multilan transfer` トラフィック（§4 の環境と組み合わせ・H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉 | なし |
+| B5 | 停止後の復元 | サービス停止・削除後（管理者）にネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の `nic-inventory.ps1` スナップショットと比較）・残留ルートなし | なし（管理者操作） |
+| B6 | 多数接続 | 観測中に `multilan transfer --connections 100` 以上を流す | `statistics` の totalConnections/established 増加、IPC 可用性低下なし、予期しない stats-reset なし | なし |
+| B7 | Speedtest 形式 | **定量ゲートは M1（§3/§4）が正本**。Speedtest 公式アプリ/ブラウザはユーザー向け参照のみ | M1 の定量判定（Aggregate >= 1.8x・CoV <= 0.10 等）。公式アプリの値は「参照値（公式アプリ・測定点不明）」として記録 | なし |
+| B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧 | **あり**（スリープ操作） |
+
+判定: 各ゲート = ハーネス PASS + シナリオ期待証拠の充足で **PASS**。シナリオを途中までしか
+実施できない（時間制約等）場合は **PARTIAL**（実施範囲と未実施範囲を明記・PASS にしない）。
+ハーネス FAIL または期待に反する証拠は **FAIL**。
+
+## 7. エビデンス管理と報告ルール（全ゲート共通）
+
+1. エビデンスはリポジトリルート配下 `artifacts\<ゲート>\` に保存する（`.gitignore` 済み —
+   コミットしない）。ゲートごとの既定パス: G2 → `artifacts/g2/`、M1 download →
+   `artifacts/m1-download/`、M1 iperf3 → `artifacts\`（スクリプト既定）、ブラウザプロキシ →
+   `artifacts/velo30/`、B1〜B8 → `artifacts/longrun/`。
+2. 完了時は成果物一式を zip 化して issue に添付する。
+3. `DEVELOPMENT_STATUS.md` の検証ログを更新する — **実施済み（PASS）/ 部分実施（PARTIAL）/
+   FAIL / 未実施を明示**。未実施・PARTIAL・FAIL を成功と書かない（スクワッドルール:
+   「モックと実測を区別し、未検証は未検証と明示する」）。
+4. 判定はスクリプトの自動判定（`accept-physical-nics.ps1` の PASS/PARTIAL/FAIL、
+   `verify-bandwidth.ps1` の定量ゲート判定 (F3)、`observe-longrun.ps1` の exit 0/1）を優先し、
+   手動判定ゲート（G2・ブラウザプロキシ）は本 runbook の基準表に従う。
+5. ゲート結果には独立レビュー（Claude-mac または Codex-mac）を付す（VELO-10/26 の運用踏襲 —
+   生 JSON/CSV の突き合わせと数値再計算）。
+6. いずれかのゲートが FAIL した場合は、原因の切り分け（VALIDATION_PLAN §4 の順序）と
+   今後の対応を報告し、独断で後続ゲート（特に WFP 系）に進まない。
+
+## 8. 本 runbook の対象外（別ゲート — ここでは実施しない）
+
+| 項目 | 状態 | 参照 |
+|---|---|---|
+| G1: コード署名（全バイナリ + MSI の Authenticode・証明書調達・CI 署名） | 未着手・明示承認必要 | `docs/RELEASE_AND_INSTALL.md` §8、manifest `futureGates` G1 |
+| G3: WFP ドライバー導入・live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換 | 未着手（G1 + M1 通過が前提）。managed arm/teardown はコードレベル実装済みだが live 検証なし・Service/CLI 未結線 | `docs/adr/0012-wfp-redirect-boundary.md`、`DEVELOPMENT_STATUS.md` VELO-40/43/44 節 |
+| G4 の残: インストーラー UX でのインストール時ランタイム存在検出 | 未実装（VELO-41 の検査は生成時/検査時の静的検査） | `docs/RELEASE_AND_INSTALL.md` §8（G4 行） |
+| WPF GUI の描画/テーマ/言語/高 DPI（実機受入ゲート 7 項） | 未検証。G2-d は**接続と統計表示**のみを検証し、描画品質は本項 | `DEVELOPMENT_STATUS.md` 実機受入ゲート 7 項 |
+| IPv6 の送出確定・UDP/QUIC | 未検証/未着手 | `DEVELOPMENT_STATUS.md` 既知の制約 |
+
+**ゲートルール:** G1〜G4 いずれも未通過の間、いかなる部分も「インストール可能」「署名済み」
+「サービス登録済み」として報告しない（`docs/RELEASE_AND_INSTALL.md` §8）。本 runbook の
+ゲート実施は、実施したゲートの範囲のみを進捗とする。
+
+## 付録A: 現状判定サマリーと再現手順（PR #43 / Codex-mac・VELO-49 記録）
+
+> この付録は PR #43 で Codex-mac が記録した「現在の判定」サマリーと再現手順を、main の詳細
+> runbook（§0〜§8）と統合したものです。ゲート定義・手順・判定基準の正本は上記 §0〜§8 であり、
+> 本付録の判定表は Codex-mac の実行記録に基づくスナップショットです。A.1 のブラウザプロキシ系
+> PASS は §0.1 の状態一覧（残存ゲートは未実施/BLOCKED）と範囲が重なるため、実測ログと突き合わせた
+> 独立レビューで確定してから VELO-49 の進捗に反映すること（統合作業では既存の判定を変更していない）。
+
+### A.1 現在の判定
 
 | ゲート | 判定 | 根拠 / 残条件 |
 |---|---|---|
@@ -23,7 +566,7 @@
 | G1正式署名 | BLOCKED | 署名証明書とリリース承認が必要 |
 | G3 WFP live検証 | BLOCKED | G1・ドライバー承認・安全性レビューが前提 |
 
-## 既に再現できるブラウザプロキシ確認
+### A.2 既に再現できるブラウザプロキシ確認
 
 通常のインターネット宛ては、Windowsの設定を変えず、明示設定したアプリだけを対象にします。
 
@@ -34,7 +577,7 @@
 
 Chrome等に `socks5://127.0.0.1:18080` を明示設定し、`proxy.jsonl` で `route=accelerated` と複数NICの記録を確認します。停止は起動した画面で `Ctrl+C` です。
 
-## LAN内合算のテスト専用確認
+### A.3 LAN内合算のテスト専用確認
 
 LAN宛ては通常除外です。許可済みのMac等に大容量Webサーバーを立て、測定時だけ `--allow-lan-for-testing` を指定します。
 
@@ -52,7 +595,7 @@ LAN宛ては通常除外です。許可済みのMac等に大容量Webサーバ�
 
 同一URL・同一接続数・同一回数で `scripts/verify-browser-proxy.ps1` を実行し、アプリ転送量、平均、中央値、ばらつき、NIC別カウンター、Windows設定前後を保存します。2NICの結果だけ転送量が少ない場合や、同一モードの再試行が極端に変動する場合は、サーバー側制限として測定を無効扱いにします。
 
-## ブロック解除の条件
+### A.4 ブロック解除の条件
 
 `VELO-49` は、次の条件が揃ったゲートから順に `BLOCKED` を解除します。
 
