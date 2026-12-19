@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Health;
+using MultiLAN.Core.Ipc;
 using MultiLAN.Presentation.Formatting;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Mvvm;
@@ -9,15 +11,25 @@ namespace MultiLAN.Presentation.ViewModels;
 
 /// <summary>
 /// One NIC row on the dashboard: identity + OS-reported link speed (from the NIC inventory)
-/// and, when the service is connected, the live per-NIC transfer statistics. The OS-reported
-/// link speed and the measured throughput are surfaced as separate fields so the UI never
-/// conflates a reported capability with a measured result.
+/// and, when the service is connected, the live per-NIC transfer statistics and the
+/// service-side health state (VELO-56: link down / cooldown / rejoin are visible per row).
+/// The OS-reported link speed and the measured throughput are surfaced as separate fields so
+/// the UI never conflates a reported capability with a measured result.
+///
+/// VELO-56 also gives candidate rows a selection checkbox for the service's NIC selection
+/// (which NICs <b>new</b> connections may use). The checkbox is a draft the user applies with
+/// an explicit action; the service's reported selection — not the draft — is the truth, and
+/// the row is re-synced from it whenever the dashboard receives a newer snapshot.
 /// </summary>
 public sealed class NicRowViewModel : ObservableObject, IDisposable
 {
     private readonly ILocalizer _loc;
     private readonly PropertyChangedEventHandler _locHandler;
     private NicStatistics? _stats;
+    private IpcNicInfo? _serviceNic;
+    private bool _canEditSelection;
+    private bool _isChecked;
+    private bool _suppressCheckedChanged;
 
     public NicRowViewModel(NicDisplay nic, ILocalizer localizer)
     {
@@ -36,6 +48,9 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     public string Address => string.IsNullOrEmpty(Nic.Address) ? "—" : Nic.Address;
     public bool IsCandidate => Nic.IsCandidate;
 
+    /// <summary>True for wireless (802.11) adapters — displayed, still excluded by default policy.</summary>
+    public bool IsWireless => Nic.IsWireless;
+
     /// <summary>OS-reported link speed, or a localized "unknown" when the OS did not report one.</summary>
     public string ReportedLinkSpeedText
         => DisplayFormat.LinkSpeedBitsPerSecondOrNull(Nic.ReportedLinkSpeedBitsPerSecond)
@@ -52,9 +67,39 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     {
         get
         {
-            if (Nic.IsCandidate) return _loc.Get("Nic.Candidate");
-            if (Nic.IsVirtual) return _loc.Get("Nic.Virtual");
-            return _loc.Get("Nic.Excluded");
+            if (!Nic.IsCandidate)
+                return Nic.IsVirtual ? _loc.Get("Nic.Virtual") : _loc.Get("Nic.Excluded");
+
+            // VELO-56: the service's health tracker decides eligibility for NEW connections;
+            // surface it per row so a disconnected/cooled-down NIC is not shown as a plain
+            // "candidate". Null health = the service does not track this NIC (no information),
+            // never "unhealthy".
+            return _serviceNic?.HealthState switch
+            {
+                NicHealthState.Stopped => _loc.Get("Nic.Health.Stopped"),
+                NicHealthState.Revalidating => _loc.Get("Nic.Health.Revalidating"),
+                NicHealthState.Degraded => _loc.Get("Nic.Health.Degraded"),
+                _ => _loc.Get("Nic.Candidate"),
+            };
+        }
+    }
+
+    /// <summary>
+    /// Diagnostic sub-line: the exclusion reason for excluded adapters, or the service's
+    /// health reason for candidates the tracker flagged; empty when there is nothing to say.
+    /// Raw service/Core diagnostics are shown as-is (English) — they are diagnostics, not UI copy.
+    /// </summary>
+    public string StatusDetailText
+    {
+        get
+        {
+            if (!Nic.IsCandidate)
+                return Nic.ExclusionReason.Length > 0
+                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.ExclusionReason"), Nic.ExclusionReason)
+                    : string.Empty;
+            return _serviceNic is { } n && n.HealthReason.Length > 0
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.HealthReason"), n.HealthReason)
+                : string.Empty;
         }
     }
 
@@ -71,7 +116,46 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
 
     public bool HasLiveStatistics => _stats is not null;
 
-    /// <summary>Applies (or clears) the live per-NIC statistics and refreshes the derived text.</summary>
+    // ---- NIC selection (VELO-56) ----------------------------------------------------------------
+
+    /// <summary>
+    /// True when the selection checkbox is interactive: the row is a candidate NIC and the
+    /// dashboard has a connected service that reports/accepts a selection and is not busy.
+    /// </summary>
+    public bool CanEditSelection
+    {
+        get => _canEditSelection;
+        set
+        {
+            if (SetProperty(ref _canEditSelection, value))
+                OnPropertyChanged(nameof(SelectionCheckBoxEnabled));
+        }
+    }
+
+    /// <summary>Checkbox bound value: IsEnabled = this AND the row is a candidate NIC.</summary>
+    public bool SelectionCheckBoxEnabled => _canEditSelection && Nic.IsCandidate;
+
+    /// <summary>
+    /// The draft selection state (bound two-way). User edits raise <see cref="CheckedChangeListener"/>
+    /// so the dashboard can track unapplied changes; service-driven re-syncs do not.
+    /// </summary>
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set
+        {
+            if (!SetProperty(ref _isChecked, value)) return;
+            if (!_suppressCheckedChanged)
+                CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>Raised when the user changes the draft checkbox (not on service re-sync).</summary>
+    public event EventHandler? CheckedChanged;
+
+    /// <summary>
+    /// Applies (or clears) the live per-NIC statistics and refreshes the derived text.
+    /// </summary>
     public void UpdateStatistics(NicStatistics? stats)
     {
         _stats = stats;
@@ -81,11 +165,36 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasLiveStatistics));
     }
 
+    /// <summary>
+    /// Merges the service-side NIC view (health state/reason, VELO-56) into the row; null
+    /// clears it (e.g. the NIC disappeared from the service's inventory or the service
+    /// disconnected). Never treats "no information" as unhealthy.
+    /// </summary>
+    public void UpdateServiceNic(IpcNicInfo? serviceNic)
+    {
+        if (ReferenceEquals(_serviceNic, serviceNic)) return;
+        _serviceNic = serviceNic;
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(StatusDetailText));
+    }
+
+    /// <summary>
+    /// Re-syncs the draft checkbox from the service's reported selection WITHOUT raising
+    /// <see cref="CheckedChanged"/> (a re-sync is not a user edit).
+    /// </summary>
+    public void SetCheckedFromService(bool isChecked)
+    {
+        _suppressCheckedChanged = true;
+        try { IsChecked = isChecked; }
+        finally { _suppressCheckedChanged = false; }
+    }
+
     private void RaiseLocalizedTextChanged()
     {
         OnPropertyChanged(nameof(ReportedLinkSpeedText));
         OnPropertyChanged(nameof(MeasuredThroughputText));
         OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(StatusDetailText));
         OnPropertyChanged(nameof(SentText));
         OnPropertyChanged(nameof(ReceivedText));
         OnPropertyChanged(nameof(Address));

@@ -19,6 +19,13 @@ namespace MultiLAN.Presentation.ViewModels;
 /// localized, honest UI state: it never claims the feature changed a Windows setting it could not,
 /// surfaces drift and restore-retry explicitly, and always shows the out-of-scope boundary
 /// (QUIC/HTTP3, UDP, non-proxy apps, TLS) so the user is not misled about what acceleration covers.
+///
+/// VELO-56 (review M1): enabling additionally requires the VELOCIX local proxy to be listening
+/// (<see cref="IsLocalProxyRunning"/>). Pointing Chrome/Edge at a loopback proxy that is not
+/// running would break their connectivity, so the enable action is gated — and if the proxy
+/// stops while acceleration is managed, the UI warns explicitly instead of silently leaving
+/// the browser pointed at a dead endpoint. Stopping/restoring is never gated (it can only
+/// re-establish connectivity).
 /// </summary>
 public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
 {
@@ -26,6 +33,7 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
     private readonly ILocalizer _loc;
     private readonly Func<string> _proxyEndpointProvider;
     private readonly Func<string, string, bool>? _confirm;
+    private readonly Func<bool>? _isLocalProxyRunning;
     private readonly Action<Action> _dispatch;
     private readonly PropertyChangedEventHandler _locHandler;
 
@@ -41,18 +49,27 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
     /// Asks the user to consent to enabling acceleration: (title, message) → true when agreed.
     /// Null = no way to ask, so enabling is refused (consent is never assumed).
     /// </param>
+    /// <param name="isLocalProxyRunning">
+    /// VELO-56 gate (review M1): true when the VELOCIX local proxy is listening, so the endpoint
+    /// the Windows proxy would point at actually accepts connections. Null = no gate wired (the
+    /// legacy behaviour: enabling depends on consent alone). While the gate is closed, enabling is
+    /// refused and <see cref="GateBlockedText"/> explains why; while acceleration is managed and
+    /// the gate closes, <see cref="GateWarningText"/> warns that browsers will fail to connect.
+    /// </param>
     /// <param name="dispatch">Marshals status refreshes onto the UI thread; defaults to inline (for tests).</param>
     public BrowserAccelerationViewModel(
         ISystemProxyControl control,
         ILocalizer localizer,
         Func<string> proxyEndpointProvider,
         Func<string, string, bool>? confirm = null,
+        Func<bool>? isLocalProxyRunning = null,
         Action<Action>? dispatch = null)
     {
         _control = control ?? throw new ArgumentNullException(nameof(control));
         _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _proxyEndpointProvider = proxyEndpointProvider ?? throw new ArgumentNullException(nameof(proxyEndpointProvider));
         _confirm = confirm;
+        _isLocalProxyRunning = isLocalProxyRunning;
         _dispatch = dispatch ?? (action => action());
 
         EnableCommand = new RelayCommand(() => _ = EnableAsync(), () => CanEnable);
@@ -98,11 +115,39 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Can enable: supported, not busy, and not already managing.</summary>
-    public bool CanEnable => IsSupported && !_isBusy && !_status.ManagedByVelocix;
+    /// <summary>
+    /// VELO-56 gate (review M1): true when the VELOCIX local proxy is listening (or no gate is
+    /// wired). Enabling while this is false would point the browsers at a dead endpoint.
+    /// </summary>
+    public bool IsLocalProxyRunning => _isLocalProxyRunning?.Invoke() ?? true;
 
-    /// <summary>Can stop/restore: supported, not busy, and currently managing.</summary>
+    /// <summary>
+    /// Can enable: supported, not busy, not already managing, and the local proxy is listening
+    /// (VELO-56 M1 gate — never point the browsers at a proxy that is not running).
+    /// </summary>
+    public bool CanEnable => IsSupported && !_isBusy && !_status.ManagedByVelocix && IsLocalProxyRunning;
+
+    /// <summary>
+    /// Can stop/restore: supported, not busy, and currently managing. Deliberately NOT gated on
+    /// the local proxy — restoring can only re-establish the user's original connectivity.
+    /// </summary>
     public bool CanDisable => IsSupported && !_isBusy && _status.ManagedByVelocix;
+
+    /// <summary>
+    /// Why enabling is currently blocked by the proxy gate (localized), or empty when the gate
+    /// is open / the feature is unsupported / acceleration is already managed.
+    /// </summary>
+    public string GateBlockedText => IsSupported && !IsManaged && !IsLocalProxyRunning
+        ? _loc.Get("BrowserAccel.GateBlocked")
+        : string.Empty;
+
+    /// <summary>
+    /// VELO-56 warning shown while acceleration is managed but the local proxy is not listening:
+    /// browsers pointed at the loopback proxy will fail to connect until it runs again.
+    /// </summary>
+    public string GateWarningText => IsSupported && IsManaged && !IsLocalProxyRunning
+        ? _loc.Get("BrowserAccel.GateWarning")
+        : string.Empty;
 
     public string Title => _loc.Get("BrowserAccel.Title");
     public string Description => _loc.Get("BrowserAccel.Description");
@@ -152,12 +197,28 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// VELO-56: the dashboard calls this on every service snapshot — the local-proxy gate
+    /// (<see cref="IsLocalProxyRunning"/>) may have changed without the system-proxy status
+    /// changing, so re-evaluate the gate-dependent state and command availability. Never throws.
+    /// </summary>
+    public void NotifyServiceStateChanged() => RaiseStatusChanged();
+
+    /// <summary>
     /// Enables acceleration: asks for consent (explaining scope), then applies. Declining, or
     /// having no way to ask, changes nothing. Never throws.
     /// </summary>
     public async Task EnableAsync()
     {
-        if (!CanEnable) return;
+        if (!IsSupported || _isBusy || _status.ManagedByVelocix) return;
+
+        // VELO-56 review M1: re-check the proxy gate at execution time and say why — the local
+        // proxy may have stopped between the button becoming enabled and the click being
+        // processed, and enabling against a dead endpoint would break browser connectivity.
+        if (!IsLocalProxyRunning)
+        {
+            Message = _loc.Get("BrowserAccel.GateBlocked");
+            return;
+        }
 
         string endpoint = _proxyEndpointProvider();
         if (string.IsNullOrWhiteSpace(endpoint))
@@ -260,8 +321,11 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsManaged));
         OnPropertyChanged(nameof(IsDrifted));
+        OnPropertyChanged(nameof(IsLocalProxyRunning));
         OnPropertyChanged(nameof(CanEnable));
         OnPropertyChanged(nameof(CanDisable));
+        OnPropertyChanged(nameof(GateBlockedText));
+        OnPropertyChanged(nameof(GateWarningText));
         OnPropertyChanged(nameof(StateText));
         OnPropertyChanged(nameof(AppliedServerText));
         OnPropertyChanged(nameof(CapturedAtText));
@@ -289,6 +353,8 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CapturedAtText));
         OnPropertyChanged(nameof(DiagnosticsText));
         OnPropertyChanged(nameof(OutOfScopeText));
+        OnPropertyChanged(nameof(GateBlockedText));
+        OnPropertyChanged(nameof(GateWarningText));
     }
 
     public void Dispose() => _loc.PropertyChanged -= _locHandler;

@@ -34,6 +34,23 @@ public sealed class ServiceSnapshot
     /// </summary>
     public bool ProxyControlSupported { get; init; }
 
+    /// <summary>
+    /// The service's NIC selection for new connections (VELO-56); null when unknown — the
+    /// service is not connected, or it is older than this field (its <c>nics</c> response
+    /// carries no selection). Null never means "automatic": the GUI disables the selection
+    /// controls instead of implying a mode the service does not report.
+    /// </summary>
+    public IpcNicSelection? NicSelection { get; init; }
+
+    /// <summary>
+    /// The service-side NIC view from the last successful <c>nics</c> response (VELO-56):
+    /// per-NIC health state and the candidate classification as the SERVICE sees them.
+    /// Null when unavailable. The dashboard's row list stays the local inventory; this is
+    /// merged in per row so disconnect/recovery (link down, cooldown, rejoin) is visible
+    /// without the GUI re-implementing detection.
+    /// </summary>
+    public IReadOnlyList<IpcNicInfo>? ServiceNics { get; init; }
+
     public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>True when live statistics are present and can be shown as real data.</summary>

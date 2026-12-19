@@ -19,6 +19,13 @@ public sealed class NicDisplay
     public string ExclusionReason { get; init; } = string.Empty;
     public bool IsVirtual { get; init; }
 
+    /// <summary>
+    /// True for wireless (802.11) physical adapters (VELO-56 display). Wireless adapters stay
+    /// excluded from candidates by default (Core's filter policy — the GUI does not change
+    /// classification); this flag only lets the list label them honestly as Wi-Fi.
+    /// </summary>
+    public bool IsWireless { get; init; }
+
     /// <summary>OS-reported link speed in bits/second; -1 when unknown. NOT a measured value.</summary>
     public long ReportedLinkSpeedBitsPerSecond { get; init; } = -1;
 
@@ -36,6 +43,7 @@ public sealed class NicDisplay
             IsCandidate = info.IsCandidate,
             ExclusionReason = info.ExclusionReason,
             IsVirtual = info.IsVirtual,
+            IsWireless = info.Descriptor.InterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211,
             ReportedLinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
             Address = FirstRoutableAddress(info),
         };

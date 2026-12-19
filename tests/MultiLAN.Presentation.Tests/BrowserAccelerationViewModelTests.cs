@@ -19,12 +19,13 @@ public sealed class BrowserAccelerationViewModelTests
     private static (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) New(
         WinInetProxySettings? initial = null,
         Func<string, string, bool>? confirm = null,
-        AppLanguage language = AppLanguage.Japanese)
+        AppLanguage language = AppLanguage.Japanese,
+        Func<bool>? isLocalProxyRunning = null)
     {
         var store = new InMemorySystemProxyStore(initial ?? WinInetProxySettings.Direct);
         var control = new SystemProxyManagerControl(new SystemProxyManager(store, store));
         var loc = new LocalizationManager(language);
-        var vm = new BrowserAccelerationViewModel(control, loc, () => Endpoint, confirm ?? ((_, _) => true));
+        var vm = new BrowserAccelerationViewModel(control, loc, () => Endpoint, confirm ?? ((_, _) => true), isLocalProxyRunning);
         return (vm, store);
     }
 
@@ -166,5 +167,86 @@ public sealed class BrowserAccelerationViewModelTests
         Assert.Equal(LocalizationManager.Get(AppLanguage.Japanese, "BrowserAccel.State.On"), vm.StateText);
         loc.Language = AppLanguage.English;
         Assert.Equal(LocalizationManager.Get(AppLanguage.English, "BrowserAccel.State.On"), vm.StateText);
+    }
+
+    // ---- VELO-56 review M1: the local-proxy gate ------------------------------------------
+
+    [Fact]
+    public void GateClosed_CannotEnable_AndExplainsWhy()
+    {
+        (BrowserAccelerationViewModel vm, _) = New(isLocalProxyRunning: () => false);
+
+        Assert.False(vm.IsLocalProxyRunning);
+        Assert.False(vm.CanEnable);
+        Assert.Equal(LocalizationManager.Get(AppLanguage.Japanese, "BrowserAccel.GateBlocked"), vm.GateBlockedText);
+        Assert.Equal(string.Empty, vm.GateWarningText); // not managed yet: no warning, just the block
+    }
+
+    [Fact]
+    public async Task GateClosed_EnableAsync_WritesNothing()
+    {
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(isLocalProxyRunning: () => false);
+
+        await vm.EnableAsync(); // CanEnable is false: the command is inert
+
+        Assert.False(vm.IsManaged);
+        Assert.Equal(0, store.WriteCount);
+    }
+
+    [Fact]
+    public async Task GateClosesBetweenCheckAndClick_EnableAsync_RefusesAtExecutionTime()
+    {
+        bool running = true;
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(isLocalProxyRunning: () => running);
+        Assert.True(vm.CanEnable);
+
+        running = false; // the local proxy stopped after the button became enabled
+        await vm.EnableAsync();
+
+        Assert.False(vm.IsManaged);
+        Assert.Equal(0, store.WriteCount);
+        Assert.Equal(LocalizationManager.Get(AppLanguage.Japanese, "BrowserAccel.GateBlocked"), vm.Message);
+    }
+
+    [Fact]
+    public async Task GateClosedWhileManaged_WarnsExplicitly_ButStillAllowsRestore()
+    {
+        bool running = true;
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(isLocalProxyRunning: () => running);
+        await vm.EnableAsync();
+        Assert.True(vm.IsManaged);
+
+        running = false;
+        vm.NotifyServiceStateChanged(); // dashboard snapshot: proxy stopped underneath us
+
+        Assert.True(vm.CanDisable); // restoring can only re-establish connectivity: never gated
+        Assert.Equal(string.Empty, vm.GateBlockedText);
+        Assert.Equal(LocalizationManager.Get(AppLanguage.Japanese, "BrowserAccel.GateWarning"), vm.GateWarningText);
+
+        await vm.DisableAsync(); // still possible while the gate is closed
+        Assert.False(vm.IsManaged);
+        Assert.Equal(string.Empty, vm.GateWarningText);
+    }
+
+    [Fact]
+    public void NoGateWired_LegacyBehaviour_EnableDependsOnConsentOnly()
+    {
+        (BrowserAccelerationViewModel vm, _) = New(); // isLocalProxyRunning: null
+
+        Assert.True(vm.IsLocalProxyRunning);
+        Assert.True(vm.CanEnable);
+        Assert.Equal(string.Empty, vm.GateBlockedText);
+    }
+
+    [Fact]
+    public void GateText_FollowsLanguage()
+    {
+        (BrowserAccelerationViewModel vm, _) = New(isLocalProxyRunning: () => false);
+        Assert.Contains("ローカルプロキシ", vm.GateBlockedText);
+
+        var store = new InMemorySystemProxyStore(WinInetProxySettings.Direct);
+        var control = new SystemProxyManagerControl(new SystemProxyManager(store, store));
+        var vmEn = new BrowserAccelerationViewModel(control, new LocalizationManager(AppLanguage.English), () => Endpoint, (_, _) => true, () => false);
+        Assert.Contains("local proxy", vmEn.GateBlockedText);
     }
 }

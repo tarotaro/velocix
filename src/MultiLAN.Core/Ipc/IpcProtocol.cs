@@ -12,7 +12,8 @@ namespace MultiLAN.Core.Ipc;
 /// Unix — the very same API also works for cross-process development and loopback testing
 /// on macOS/Linux. Every message is one length-prefixed (4-byte, little-endian) UTF-8 JSON
 /// frame in each direction. Phase 4 defined the read-only methods (status, NIC inventory,
-/// connection statistics); VELO-31 added consent-gated proxy enable/disable (docs/adr/0011).
+/// connection statistics); VELO-31 added consent-gated proxy enable/disable (docs/adr/0011);
+/// VELO-56 added the consent-gated NIC selection write method (<c>nics.select</c>).
 /// No credentials and no TLS material are ever carried or stored.
 /// </summary>
 public static class IpcProtocol
@@ -45,9 +46,10 @@ public static class IpcProtocol
 
 /// <summary>
 /// The RPC methods of the IPC contract (exact, case-sensitive names): the Phase 4 read-only
-/// methods plus the VELO-31 proxy-control methods (docs/adr/0011). The proxy methods are an
-/// additive extension of protocol version 1 — an older service answers them with
-/// <see cref="IpcErrorCode.UnknownMethod"/>, which the GUI maps to "proxy control not supported".
+/// methods, the VELO-31 proxy-control methods (docs/adr/0011) and the VELO-56 NIC-selection
+/// method. The write methods are additive extensions of protocol version 1 — an older service
+/// answers them with <see cref="IpcErrorCode.UnknownMethod"/>, which the GUI maps to "this
+/// service version does not support &lt;feature&gt;".
 /// </summary>
 public static class IpcMethods
 {
@@ -72,14 +74,23 @@ public static class IpcMethods
     /// <summary>Write: disable the local proxy and release its port (idempotent).</summary>
     public const string ProxyStop = "proxy.stop";
 
+    /// <summary>
+    /// Write: set the NIC selection for new connections (VELO-56). An empty/omitted
+    /// <see cref="IpcNicSelectParams.NicNames"/> selects automatic mode (every candidate
+    /// NIC); a non-empty list selects exactly those candidate NICs. Requires
+    /// <see cref="IpcNicSelectParams.UserConsent"/>. Changes no Windows setting and never
+    /// migrates established connections — the selection only shapes <b>new</b> connections.
+    /// </summary>
+    public const string NicsSelect = "nics.select";
+
     private static readonly HashSet<string> KnownNames = new(StringComparer.Ordinal)
     {
-        Status, Nics, Statistics, ProxyStatus, ProxyStart, ProxyStop,
+        Status, Nics, Statistics, ProxyStatus, ProxyStart, ProxyStop, NicsSelect,
     };
 
     private static readonly HashSet<string> WriteNames = new(StringComparer.Ordinal)
     {
-        ProxyStart, ProxyStop,
+        ProxyStart, ProxyStop, NicsSelect,
     };
 
     /// <summary>True when <paramref name="method"/> is a known method name (ordinal match).</summary>

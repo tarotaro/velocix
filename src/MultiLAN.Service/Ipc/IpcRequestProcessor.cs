@@ -4,23 +4,27 @@ using Microsoft.Extensions.Logging;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.Server;
+using MultiLAN.Service.Nics;
 using MultiLAN.Service.Proxy;
 
 namespace MultiLAN.Service.Ipc;
 
 /// <summary>
 /// Validates and dispatches one parsed <see cref="IpcRequest"/>: the Phase 4 read-only
-/// methods (status / nics / statistics) and the VELO-31 proxy-control methods
-/// (proxy.status / proxy.start / proxy.stop, docs/adr/0011). Pure logic — no transport — so
-/// validation and error mapping are unit-testable without pipes.
+/// methods (status / nics / statistics), the VELO-31 proxy-control methods
+/// (proxy.status / proxy.start / proxy.stop, docs/adr/0011) and the VELO-56 NIC-selection
+/// method (nics.select). Pure logic — no transport — so validation and error mapping are
+/// unit-testable without pipes.
 ///
 /// Security posture: only known methods exist, the protocol version is gated strictly,
 /// provider exceptions are logged with detail but reported to the client as a generic
 /// <see cref="IpcErrorCode.InternalError"/>, and request payloads are never logged (the
 /// protocol carries no credentials). Write methods are audit-logged (method, outcome and the
-/// validated port only) and <c>proxy.start</c> requires the explicit
-/// <see cref="IpcProxyStartParams.UserConsent"/> flag; the only state they can change is
-/// whether the loopback-only proxy listens — never a Windows setting.
+/// validated port only) and <c>proxy.start</c> / <c>nics.select</c> require the explicit
+/// <see cref="IpcProxyStartParams.UserConsent"/> / <see cref="IpcNicSelectParams.UserConsent"/>
+/// flag; the only state they can change is whether the loopback-only proxy listens and which
+/// candidate NICs <b>new</b> connections may use — never a Windows setting, and established
+/// connections are never migrated.
 /// </summary>
 public sealed class IpcRequestProcessor
 {
@@ -28,20 +32,27 @@ public sealed class IpcRequestProcessor
     private readonly Func<IpcNicListResult> _nics;
     private readonly Func<EngineStatistics> _statistics;
     private readonly IProxyControl? _proxy;
+    private readonly INicSelectionControl? _nicSelection;
     private readonly ILogger _logger;
 
     /// <summary>Lowest proxy port accepted over IPC (privileged ports are refused).</summary>
     public const int MinProxyPort = 1024;
 
+    /// <summary>Most NIC names one <c>nics.select</c> request may carry (sanity bound; real hosts have far fewer).</summary>
+    public const int MaxSelectedNics = 64;
+
     /// <param name="proxy">Proxy control (VELO-31); null = the proxy methods answer <see cref="IpcErrorCode.UnknownMethod"/>.</param>
+    /// <param name="nicSelection">NIC-selection control (VELO-56); null = <c>nics.select</c> answers <see cref="IpcErrorCode.UnknownMethod"/>.</param>
     public IpcRequestProcessor(
         Func<IpcStatusResult> status,
         Func<IpcNicListResult> nics,
         Func<EngineStatistics> statistics,
         ILogger logger,
-        IProxyControl? proxy = null)
+        IProxyControl? proxy = null,
+        INicSelectionControl? nicSelection = null)
     {
         _proxy = proxy;
+        _nicSelection = nicSelection;
         _status = status ?? throw new ArgumentNullException(nameof(status));
         _nics = nics ?? throw new ArgumentNullException(nameof(nics));
         _statistics = statistics ?? throw new ArgumentNullException(nameof(statistics));
@@ -72,12 +83,16 @@ public sealed class IpcRequestProcessor
             return IpcResponse.Failure(id, IpcErrorCode.InvalidRequest, "Request method is required.");
 
         bool isProxyMethod = request.Method is IpcMethods.ProxyStatus or IpcMethods.ProxyStart or IpcMethods.ProxyStop;
-        if (!IpcMethods.IsKnown(request.Method) || (isProxyMethod && _proxy is null))
+        if (!IpcMethods.IsKnown(request.Method)
+            || (isProxyMethod && _proxy is null)
+            || (request.Method == IpcMethods.NicsSelect && _nicSelection is null))
         {
             _logger.LogWarning("Rejected request {RequestId}: unknown method '{Method}'", id, request.Method);
+            string supported = "status, nics, statistics";
+            if (_proxy is not null) supported += ", proxy.status, proxy.start, proxy.stop";
+            if (_nicSelection is not null) supported += ", nics.select";
             return IpcResponse.Failure(id, IpcErrorCode.UnknownMethod,
-                $"Unknown method '{request.Method}'. Supported: status, nics, statistics" +
-                (_proxy is null ? "." : ", proxy.status, proxy.start, proxy.stop."));
+                $"Unknown method '{request.Method}'. Supported: {supported}.");
         }
 
         Stopwatch sw = Stopwatch.StartNew();
@@ -91,6 +106,7 @@ public sealed class IpcRequestProcessor
                 IpcMethods.ProxyStatus => IpcResponse.Success(id, _proxy!.GetStatus()),
                 IpcMethods.ProxyStart => await ProxyStartAsync(request, cancellationToken).ConfigureAwait(false),
                 IpcMethods.ProxyStop => IpcResponse.Success(id, await _proxy!.StopAsync(cancellationToken).ConfigureAwait(false)),
+                IpcMethods.NicsSelect => await NicSelectAsync(request, cancellationToken).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("unreachable — IsKnown already filtered"),
             };
             if (IpcMethods.IsWrite(request.Method))
@@ -105,6 +121,13 @@ public sealed class IpcRequestProcessor
         {
             _logger.LogWarning("Audit: write request {RequestId} {Method} -> OperationFailed: {Reason}", id, request.Method, ex.Message);
             return IpcResponse.Failure(id, IpcErrorCode.OperationFailed, ex.Message);
+        }
+        catch (NicSelectionRejectedException ex)
+        {
+            // Well-formed request, but it named NICs that are not current candidates: a
+            // parameter problem (the message lists only NIC names — no secrets), nothing changed.
+            _logger.LogWarning("Audit: write request {RequestId} {Method} -> InvalidParams: {Reason}", id, request.Method, ex.Message);
+            return IpcResponse.Failure(id, IpcErrorCode.InvalidParams, ex.Message);
         }
         catch (Exception ex)
         {
@@ -143,5 +166,38 @@ public sealed class IpcRequestProcessor
         _logger.LogInformation("Audit: proxy.start requested by request {RequestId} (loopback port {Port}, user consent given)",
             request.Id, port);
         return IpcResponse.Success(request.Id, await _proxy!.StartAsync(port, cancellationToken).ConfigureAwait(false));
+    }
+
+    private async Task<IpcResponse> NicSelectAsync(IpcRequest request, CancellationToken cancellationToken)
+    {
+        IpcNicSelectParams parameters;
+        try
+        {
+            parameters = request.Params is { ValueKind: JsonValueKind.Object } p
+                ? p.Deserialize<IpcNicSelectParams>(IpcJson.Options) ?? new IpcNicSelectParams()
+                : new IpcNicSelectParams();
+        }
+        catch (JsonException)
+        {
+            return IpcResponse.Failure(request.Id, IpcErrorCode.InvalidParams, "nics.select parameters are malformed.");
+        }
+
+        if (!parameters.UserConsent)
+        {
+            _logger.LogWarning("Audit: write request {RequestId} nics.select rejected: no user consent", request.Id);
+            return IpcResponse.Failure(request.Id, IpcErrorCode.ConsentRequired,
+                "Changing the NIC selection requires explicit user confirmation (userConsent: true).");
+        }
+
+        if (parameters.NicNames is { Count: > MaxSelectedNics })
+        {
+            return IpcResponse.Failure(request.Id, IpcErrorCode.InvalidParams,
+                $"nics.select accepts at most {MaxSelectedNics} NIC names.");
+        }
+
+        int requested = parameters.NicNames?.Count ?? 0;
+        _logger.LogInformation("Audit: nics.select requested by request {RequestId} ({Description}, user consent given)",
+            request.Id, requested == 0 ? "automatic mode" : $"{requested} NIC name(s)");
+        return IpcResponse.Success(request.Id, await _nicSelection!.SelectAsync(parameters, cancellationToken).ConfigureAwait(false));
     }
 }

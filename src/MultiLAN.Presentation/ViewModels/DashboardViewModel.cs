@@ -30,12 +30,21 @@ public class DashboardViewModel : ObservableObject, IDisposable
     private readonly PropertyChangedEventHandler _locHandler;
 
     private readonly IProxyControlConnection? _proxyControl;
+    private readonly INicSelectionConnection? _nicSelection;
     private readonly Func<string, string, bool>? _confirm;
 
     private ServiceSnapshot _snapshot;
     private int _candidateNicCount;
     private bool _isProxyBusy;
     private string _proxyMessage = string.Empty;
+
+    // VELO-56 NIC-selection draft state: the row checkboxes are a draft the user applies with
+    // an explicit action; the service's reported selection (via snapshots) is the truth and
+    // re-syncs the draft whenever there are no unapplied edits (or connectivity/support changed).
+    private bool _selectionDirty;
+    private bool _isSelectionBusy;
+    private string _selectionMessage = string.Empty;
+    private bool _hadSelectionSupport;
 
     /// <param name="dispatch">
     /// Marshals snapshot-driven updates onto the UI thread. Defaults to running inline (the
@@ -54,6 +63,11 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// supported (non-Windows, or no store wired) — the view hides the section rather than
     /// showing a control that cannot work.
     /// </param>
+    /// <param name="nicSelection">
+    /// NIC-selection write channel (VELO-56); null = use <paramref name="service"/> when it
+    /// implements <see cref="INicSelectionConnection"/>, otherwise the selection controls stay
+    /// disabled (an older service reports no selection and the GUI never implies one).
+    /// </param>
     public DashboardViewModel(
         INicInventory inventory,
         IServiceConnection service,
@@ -61,7 +75,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
         Action<Action>? dispatch = null,
         IProxyControlConnection? proxyControl = null,
         Func<string, string, bool>? confirm = null,
-        BrowserAccelerationViewModel? browserAcceleration = null)
+        BrowserAccelerationViewModel? browserAcceleration = null,
+        INicSelectionConnection? nicSelection = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
@@ -72,8 +87,11 @@ public class DashboardViewModel : ObservableObject, IDisposable
         Nics = new ObservableCollection<NicRowViewModel>();
         RefreshCommand = new RelayCommand(Refresh);
         _proxyControl = proxyControl ?? service as IProxyControlConnection;
+        _nicSelection = nicSelection ?? service as INicSelectionConnection;
         _confirm = confirm;
         ToggleProxyCommand = new RelayCommand(() => _ = ToggleProxyAsync(), () => CanToggleProxy);
+        ApplyNicSelectionCommand = new RelayCommand(() => _ = ApplyNicSelectionAsync(), () => CanApplyNicSelection);
+        UseAutoNicSelectionCommand = new RelayCommand(() => _ = ApplyAutoNicSelectionAsync(), () => CanUseAutoNicSelection);
 
         _snapshot = _service.Current;
         _service.SnapshotChanged += OnServiceSnapshotChanged;
@@ -97,6 +115,15 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     /// <summary>Enables (after confirmation) or disables the service-hosted local proxy.</summary>
     public RelayCommand ToggleProxyCommand { get; }
+
+    /// <summary>
+    /// Applies the drafted NIC selection (the checked candidate rows) to the service (VELO-56).
+    /// Only shapes <b>new</b> connections; established connections are never migrated.
+    /// </summary>
+    public RelayCommand ApplyNicSelectionCommand { get; }
+
+    /// <summary>Returns the service to automatic NIC selection (every candidate NIC) (VELO-56).</summary>
+    public RelayCommand UseAutoNicSelectionCommand { get; }
 
     // ---- Service / acceleration state -------------------------------------------------
 
@@ -264,6 +291,207 @@ public class DashboardViewModel : ObservableObject, IDisposable
         }
     }
 
+    // ---- NIC selection (VELO-56) -------------------------------------------------------------
+
+    /// <summary>
+    /// True when the connected service reports a NIC selection and this connection can send
+    /// one: the controls are enabled only then — an older service (no selection in its
+    /// <c>nics</c> response) never gets selection UI that implies a mode it does not have.
+    /// </summary>
+    public bool HasNicSelectionSupport => _snapshot.NicSelection is not null && _nicSelection is not null;
+
+    /// <summary>The service's currently reported selection, or null (unknown/not supported).</summary>
+    public IpcNicSelection? NicSelection => _snapshot.NicSelection;
+
+    /// <summary>Localized one-line state of the service's selection (automatic / explicit + names).</summary>
+    public string NicSelectionStateText
+    {
+        get
+        {
+            if (!HasNicSelectionSupport) return string.Empty;
+            return _snapshot.NicSelection!.Mode == IpcNicSelectionMode.Auto
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.Selection.StateAuto"), CandidateNicCount)
+                : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.Selection.StateExplicit"),
+                    string.Join(", ", _snapshot.NicSelection.Names));
+        }
+    }
+
+    /// <summary>
+    /// Warning about selected NICs that are not currently usable (disconnected/removed/no
+    /// usable IPv4) — they stay selected and rejoin automatically; empty when nothing to warn.
+    /// </summary>
+    public string NicSelectionWarning
+    {
+        get
+        {
+            if (_snapshot.NicSelection is not { Mode: IpcNicSelectionMode.Explicit } sel) return string.Empty;
+            if (sel.ActiveNames.Count == 0)
+                return _loc.Get("Nic.Selection.NoneActiveWarning");
+            if (sel.UnavailableNames.Count > 0)
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.Selection.UnavailableWarning"),
+                    string.Join(", ", sel.UnavailableNames));
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Localized hint shown when the service is connected but does not report a NIC selection
+    /// (older service); empty otherwise. The GUI never implies a selection mode the service
+    /// does not have.
+    /// </summary>
+    public string NicSelectionUnsupportedText
+        => IsServiceConnected && !HasNicSelectionSupport ? _loc.Get("Nic.Selection.Unsupported") : string.Empty;
+
+    /// <summary>True when the draft checkboxes differ from the service's reported selection.</summary>
+    public bool HasPendingSelectionChange => _selectionDirty;
+
+    /// <summary>Result of the last selection command (error reason, or empty).</summary>
+    public string NicSelectionMessage
+    {
+        get => _selectionMessage;
+        private set => SetProperty(ref _selectionMessage, value);
+    }
+
+    public bool IsSelectionBusy
+    {
+        get => _isSelectionBusy;
+        private set
+        {
+            if (SetProperty(ref _isSelectionBusy, value))
+                RaiseSelectionChanged();
+        }
+    }
+
+    /// <summary>Can apply the draft: supported, idle, unapplied edits exist, and ≥1 NIC is checked.</summary>
+    public bool CanApplyNicSelection =>
+        HasNicSelectionSupport && !_isSelectionBusy && _selectionDirty && SelectedCandidateCount >= 1;
+
+    /// <summary>Can return to automatic mode: supported, idle, and not already (cleanly) automatic.</summary>
+    public bool CanUseAutoNicSelection =>
+        HasNicSelectionSupport
+        && !_isSelectionBusy
+        && (_snapshot.NicSelection?.Mode != IpcNicSelectionMode.Auto || _selectionDirty);
+
+    private int SelectedCandidateCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (NicRowViewModel row in Nics)
+                if (row.IsCandidate && row.IsChecked) count++;
+            return count;
+        }
+    }
+
+    /// <summary>
+    /// Applies the drafted selection (checked candidate NICs) to the service. Never throws;
+    /// failures surface in <see cref="NicSelectionMessage"/> and the draft is kept for retry.
+    /// </summary>
+    public async Task ApplyNicSelectionAsync()
+    {
+        if (!CanApplyNicSelection || _nicSelection is null) return;
+
+        var names = new List<string>();
+        foreach (NicRowViewModel row in Nics)
+            if (row.IsCandidate && row.IsChecked) names.Add(row.Name);
+
+        if (names.Count == 0)
+        {
+            NicSelectionMessage = _loc.Get("Nic.Selection.ApplyBlocked");
+            return;
+        }
+
+        await RunSelectionCommandAsync(() => _nicSelection.SelectNicsAsync(names));
+    }
+
+    /// <summary>Returns the service to automatic selection (every candidate NIC). Never throws.</summary>
+    public async Task ApplyAutoNicSelectionAsync()
+    {
+        if (!CanUseAutoNicSelection || _nicSelection is null) return;
+        await RunSelectionCommandAsync(() => _nicSelection.SelectNicsAsync(Array.Empty<string>()));
+    }
+
+    private async Task RunSelectionCommandAsync(Func<Task<NicSelectionCommandResult>> send)
+    {
+        IsSelectionBusy = true;
+        NicSelectionMessage = string.Empty;
+        try
+        {
+            NicSelectionCommandResult result = await send();
+            // On success, re-sync the rows from the newest snapshot: the service's confirmed
+            // selection is the truth now, so the draft flag must not block that re-sync.
+            if (result.Success)
+            {
+                _selectionDirty = false;
+                SyncSelectionRowsFromSnapshot();
+            }
+            NicSelectionMessage = result.Success
+                ? string.Empty
+                : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.Selection.CommandFailed"), result.Error);
+        }
+        catch (Exception ex)
+        {
+            NicSelectionMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                _loc.Get("Nic.Selection.CommandFailed"), ex.Message);
+        }
+        finally
+        {
+            IsSelectionBusy = false;
+        }
+    }
+
+    private void OnRowSelectionCheckedChanged(object? sender, EventArgs e)
+    {
+        _selectionDirty = true;
+        RaiseSelectionChanged();
+    }
+
+    /// <summary>
+    /// Re-syncs the row checkboxes from the service's reported selection — but only when there
+    /// are no unapplied user edits, or when selection support/connectivity just changed (a
+    /// stale draft must not survive a service restart back into automatic mode).
+    /// </summary>
+    private void SyncSelectionRowsFromSnapshot()
+    {
+        bool support = HasNicSelectionSupport;
+        if (support && (!_selectionDirty || !_hadSelectionSupport))
+        {
+            IpcNicSelection selection = _snapshot.NicSelection!;
+            foreach (NicRowViewModel row in Nics)
+            {
+                bool checkedState = selection.Mode == IpcNicSelectionMode.Auto
+                    ? row.IsCandidate
+                    : row.IsCandidate && ContainsName(selection.Names, row.Name);
+                row.SetCheckedFromService(checkedState);
+            }
+            _selectionDirty = false;
+        }
+        _hadSelectionSupport = support;
+    }
+
+    private static bool ContainsName(IReadOnlyList<string> names, string name)
+    {
+        foreach (string n in names)
+            if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private void RaiseSelectionChanged()
+    {
+        bool canEdit = HasNicSelectionSupport && !_isSelectionBusy;
+        foreach (NicRowViewModel row in Nics)
+            row.CanEditSelection = canEdit;
+
+        OnPropertyChanged(nameof(HasNicSelectionSupport));
+        OnPropertyChanged(nameof(NicSelectionStateText));
+        OnPropertyChanged(nameof(NicSelectionWarning));
+        OnPropertyChanged(nameof(HasPendingSelectionChange));
+        OnPropertyChanged(nameof(CanApplyNicSelection));
+        OnPropertyChanged(nameof(CanUseAutoNicSelection));
+        ApplyNicSelectionCommand.RaiseCanExecuteChanged();
+        UseAutoNicSelectionCommand.RaiseCanExecuteChanged();
+    }
+
     // ---- Behaviour --------------------------------------------------------------------
 
     /// <summary>Reloads the NIC inventory and re-applies the current service snapshot.</summary>
@@ -275,9 +503,16 @@ public class DashboardViewModel : ObservableObject, IDisposable
             old.Dispose();
         Nics.Clear();
         foreach (NicDisplay nic in all)
-            Nics.Add(new NicRowViewModel(nic, _loc));
+        {
+            var row = new NicRowViewModel(nic, _loc);
+            row.CheckedChanged += OnRowSelectionCheckedChanged;
+            Nics.Add(row);
+        }
 
         CandidateNicCount = all.Count(n => n.IsCandidate);
+        // The rows were just rebuilt: any draft edits referenced the old row objects, so the
+        // draft is dropped and the fresh rows sync from the service's reported selection.
+        _selectionDirty = false;
         ApplySnapshot(_snapshot);
         OnPropertyChanged(nameof(HasNics));
     }
@@ -293,10 +528,29 @@ public class DashboardViewModel : ObservableObject, IDisposable
             ? stats.PerNic.ToDictionary(n => n.NicName, StringComparer.Ordinal)
             : new Dictionary<string, NicStatistics>(StringComparer.Ordinal);
 
+        // Service-side NIC view (VELO-56): per-NIC health (link down / cooldown / rejoin) so
+        // disconnect/recovery is visible per row; null when the service does not report it.
+        IReadOnlyList<IpcNicInfo>? serviceNics = snapshot.ServiceNics;
         foreach (NicRowViewModel row in Nics)
+        {
             row.UpdateStatistics(byNic.TryGetValue(row.Name, out NicStatistics? s) ? s : null);
+            row.UpdateServiceNic(serviceNics is null ? null : FindServiceNic(serviceNics, row.Name));
+        }
+
+        // Re-sync the selection draft checkboxes from the service's reported selection (no-op
+        // while the user has unapplied edits) and re-evaluate the browser-acceleration gate.
+        SyncSelectionRowsFromSnapshot();
+        BrowserAcceleration?.NotifyServiceStateChanged();
 
         RaiseSnapshotDrivenChanged();
+    }
+
+    private static IpcNicInfo? FindServiceNic(IReadOnlyList<IpcNicInfo> nics, string name)
+    {
+        foreach (IpcNicInfo nic in nics)
+            if (string.Equals(nic.Name, name, StringComparison.OrdinalIgnoreCase))
+                return nic;
+        return null;
     }
 
     private void RaiseSnapshotDrivenChanged()
@@ -312,6 +566,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
         RaiseProxyChanged();
+        RaiseSelectionChanged();
     }
 
     private void RaiseProxyChanged()
@@ -338,6 +593,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TotalReceivedText));
         OnPropertyChanged(nameof(MeasuredDisclaimer));
         RaiseProxyChanged();
+        RaiseSelectionChanged();
     }
 
     public void Dispose()

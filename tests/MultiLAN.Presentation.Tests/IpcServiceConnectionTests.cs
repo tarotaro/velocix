@@ -229,22 +229,24 @@ public class IpcServiceConnectionTests
     }
 
     [Fact]
-    public async Task Refresh_WhenNicsAlreadyLoaded_OnlyFetchesStatusAndStatistics()
+    public async Task Refresh_RefetchesNicList_SoHealthAndSelectionStayLive()
     {
+        // VELO-56: the NIC list carries per-NIC health (disconnect/recovery) and the current
+        // NIC selection, so every refresh re-fetches it — a cached list would freeze both.
         var transport = new FakeTransport()
             .EnqueueOk(RunningStatus())
             .EnqueueOk(NicList())
             .EnqueueOk(SampleStats())
-            // Second round: NIC list must NOT be requested again.
             .EnqueueOk(RunningStatus())
+            .EnqueueOk(NicList())
             .EnqueueOk(SampleStats(99));
         await using var connection = new IpcServiceConnection(transport: transport);
 
         await connection.ConnectAsync();
         await connection.RefreshAsync();
 
-        Assert.Equal(5, transport.Requests.Count);
-        Assert.Equal(new[] { "status", "nics", "statistics", "status", "statistics" },
+        Assert.Equal(6, transport.Requests.Count);
+        Assert.Equal(new[] { "status", "nics", "statistics", "status", "nics", "statistics" },
             transport.Requests.Select(r => r.Method));
         Assert.Equal(99, connection.Current.Statistics!.TotalBytesSent);
     }

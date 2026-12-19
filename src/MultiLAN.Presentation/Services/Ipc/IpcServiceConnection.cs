@@ -26,7 +26,7 @@ namespace MultiLAN.Presentation.Services.Ipc;
 /// which is what makes the background polling loop safe. Statistics come from the service's
 /// real <see cref="EngineStatistics"/> — the GUI never computes or invents transfer numbers.
 /// </summary>
-public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, IAsyncDisposable
+public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAsyncDisposable
 {
     private readonly IpcServiceConnectionOptions _options;
     private readonly IIpcTransport _transport;
@@ -82,7 +82,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
 
             _serviceNicList = nics.Nics;
-            Push(Connected(status, statistics, proxy, proxySupported));
+            Push(Connected(status, statistics, proxy, proxySupported, nics));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -106,15 +106,17 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         try
         {
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
-            if (_serviceNicList is null)
-            {
-                IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
-                _serviceNicList = nics.Nics;
-            }
+
+            // VELO-56: re-fetch the NIC list on every refresh (it is a cheap local read on
+            // the service), so per-NIC health — link down, cooldown, rejoin — and the current
+            // NIC selection reach the dashboard without a reconnect.
+            IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
+            _serviceNicList = nics.Nics;
+
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
 
-            Push(Connected(status, statistics, proxy, proxySupported));
+            Push(Connected(status, statistics, proxy, proxySupported, nics));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -247,6 +249,54 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         return result;
     }
 
+    // ---- NIC selection (VELO-56) ----------------------------------------------------------------
+
+    /// <summary>
+    /// Asks the service to select the given candidate NICs (empty = automatic). Sends
+    /// <c>userConsent: true</c>, so call this only after the user explicitly applied a
+    /// selection. Never throws for service-side problems; on success a fresh snapshot (with
+    /// the new selection) is pushed.
+    /// </summary>
+    public Task<NicSelectionCommandResult> SelectNicsAsync(IReadOnlyList<string> nicNames, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(nicNames);
+        return NicSelectionCommandAsync(new IpcNicSelectParams { NicNames = nicNames.Count == 0 ? null : nicNames, UserConsent = true }, cancellationToken);
+    }
+
+    private async Task<NicSelectionCommandResult> NicSelectionCommandAsync(IpcNicSelectParams parameters, CancellationToken cancellationToken)
+    {
+        if (_disposed) return NicSelectionCommandResult.Fail("The service connection is closed.");
+
+        NicSelectionCommandResult result;
+        try
+        {
+            IpcNicSelection selection = await RequestAsync<IpcNicSelection>(IpcMethods.NicsSelect, cancellationToken, parameters).ConfigureAwait(false);
+            result = NicSelectionCommandResult.Ok(selection);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (IpcServiceException ex)
+        {
+            result = NicSelectionCommandResult.Fail(ex.Code == IpcErrorCode.UnknownMethod
+                ? "This service version does not support NIC selection."
+                : $"{ex.Code}: {ex.Message}", ex.Code);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            result = NicSelectionCommandResult.Fail("Access denied: insufficient permissions for the service pipe.");
+        }
+        catch (Exception ex)
+        {
+            result = NicSelectionCommandResult.Fail($"Service unreachable: {ex.Message}");
+        }
+
+        // Reflect the new state (or the failure) in the dashboard right away.
+        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
     /// <summary>
     /// Fetches proxy.status; an older service (UnknownMethod) yields (null, false) instead of
     /// failing the whole refresh. Any other failure propagates like the other reads.
@@ -264,7 +314,8 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     }
 
     private static ServiceSnapshot Connected(
-        IpcStatusResult status, EngineStatistics statistics, IpcProxyStatusResult? proxy, bool proxySupported) => new()
+        IpcStatusResult status, EngineStatistics statistics, IpcProxyStatusResult? proxy, bool proxySupported,
+        IpcNicListResult nics) => new()
     {
         Availability = ServiceAvailability.Connected,
         IsAccelerationActive = status.AccelerationActive,
@@ -272,6 +323,10 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         Statistics = statistics,
         Proxy = proxy,
         ProxyControlSupported = proxySupported,
+        // VELO-56: null on services older than the selection field — the GUI then disables the
+        // selection controls rather than implying a mode the service does not report.
+        NicSelection = nics.Selection,
+        ServiceNics = nics.Nics,
     };
 
     // ---- request helpers ------------------------------------------------------------------
