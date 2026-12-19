@@ -495,6 +495,182 @@ function Test-PackagingConsistency {
 }
 
 # ---------------------------------------------------------------------------
+# Test-InstallerRuntimeCheck — インストール時 .NET ランタイム存在検出の静的検証（VELO-48）
+# ---------------------------------------------------------------------------
+function Test-InstallerRuntimeCheck {
+    <#
+        戻り値: 指摘の配列（PSCustomObject @{ Level; Check; Message }）— 他の Test-* と同じ形。
+        installer/release-manifest.json の packaging.runtimePrerequisite（SSOT）と、WiX の
+        .wxs 認可（AppSearch/RegistrySearch + Launch 条件）の静的整合を検証する（VELO-48 /
+        ゲート G4 残項目）。docs/RELEASE_AND_INSTALL.md セクション 3.6。
+
+          runtime-check:manifest     : packaging.runtimePrerequisite の存在と基本フィールド。
+          runtime-check:no-autoinstall: autoInstallsRuntime=false（ランタイム自動導入は禁止）。
+          runtime-check:verified-flag : verifiedOnRealMachine=true にできない（実機検出は G2）。
+          runtime-check:version       : 各 framework の minimumVersion メジャー = target.runtime メジャー。
+          runtime-check:wix           : .wxs の所在。
+          runtime-check:registry:<fw>  : framework ごとに baseKey\<fw> を Name=minimumVersion で
+                                         読む RegistrySearch が存在する（64/32 どちらの Bitness でも可）。
+          runtime-check:launch:<fw>    : その検出プロパティを参照する Launch 条件が存在する。
+          runtime-check:message:<fw>   : その Launch メッセージが messageMustMention を全て含む
+                                         （明確な利用者向けエラー — 沈黙フォールバックしない）。
+          runtime-check:guard:<fw>     : その Launch 条件が 'Installed' ガードを持つ
+                                         （新規インストールのみをブロックし、アンインストール/
+                                         メンテナンスはブロックしない）。
+
+        これは「manifest と WiX 認可の静的整合」であり、Windows 実機での実際の検出/ブロック/
+        許可の動作ではない（ゲート G2 — docs/RELEASE_AND_INSTALL.md セクション 8）。ファイルは
+        読み取りのみ。実 MSI のテーブル検査は scripts/inspect-msi.ps1（Windows 専用）が別途行う。
+    #>
+    param(
+        [Parameter(Mandatory)]$Manifest,
+        [Parameter(Mandatory)][string]$RepoRoot
+    )
+
+    $findings = New-Object System.Collections.ArrayList
+    function Add-RFinding {
+        param([string]$Level, [string]$Check, [string]$Message)
+        [void]$findings.Add([pscustomobject]@{ Level = $Level; Check = $Check; Message = $Message })
+    }
+
+    $pkg = $Manifest.packaging
+    $rp = if ($null -ne $pkg) { $pkg.runtimePrerequisite } else { $null }
+    if ($null -eq $rp) {
+        Add-RFinding 'error' 'runtime-check:manifest' 'manifest.packaging.runtimePrerequisite がありません（インストール時 .NET ランタイム存在検出の SSOT が必要 — VELO-48）'
+        return $findings
+    }
+
+    # ランタイム自動導入は設計で禁止（framework-dependent 契約 — セクション 1.2）。
+    if ([bool]$rp.autoInstallsRuntime) {
+        Add-RFinding 'error' 'runtime-check:no-autoinstall' 'runtimePrerequisite.autoInstallsRuntime は false でなければなりません（インストーラーはランタイムを自動導入/ダウンロードしない）'
+    }
+    # 実機検出動作は未検証を主張しない（service/packaging と同じ契約）。
+    if ([bool]$rp.verifiedOnRealMachine) {
+        Add-RFinding 'error' 'runtime-check:verified-flag' 'runtimePrerequisite.verifiedOnRealMachine は true にできない（実機での検出/ブロック/許可の検証はゲート G2）'
+    }
+
+    $frameworks = @($rp.frameworks)
+    if ($frameworks.Count -eq 0) {
+        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.frameworks が空（検出対象の共有フレームワークを宣言する必要あり）'
+        return $findings
+    }
+
+    $baseKey = ([string]$rp.registryBaseKey).Trim()
+    if ([string]::IsNullOrWhiteSpace($baseKey)) {
+        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.registryBaseKey は必須（RegistrySearch の検証に使用）'
+        return $findings
+    }
+    $mentionTokens = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+
+    # framework の minimumVersion メジャー = target.runtime メジャー。
+    $targetMajor = Get-TargetRuntimeMajorVersion -TargetRuntime ([string]$Manifest.target.runtime)
+    foreach ($fw in $frameworks) {
+        $fwMajorMatch = [regex]::Match([string]$fw.minimumVersion, '^\s*(\d+)')
+        if (-not $fwMajorMatch.Success) {
+            Add-RFinding 'error' 'runtime-check:version' "framework '$($fw.name)' の minimumVersion からメジャーを解釈できません: '$($fw.minimumVersion)'"
+        }
+        elseif ($null -ne $targetMajor -and [int]$fwMajorMatch.Groups[1].Value -ne $targetMajor) {
+            Add-RFinding 'error' 'runtime-check:version' "framework '$($fw.name)' の minimumVersion メジャー ($($fwMajorMatch.Groups[1].Value)) が target.runtime メジャー (.NET $targetMajor) と一致しません"
+        }
+    }
+
+    # --- .wxs の所在 ------------------------------------------------------------
+    $wixProjRel = if ($null -ne $pkg) { [string]$pkg.wixProject } else { '' }
+    if ([string]::IsNullOrWhiteSpace($wixProjRel)) {
+        Add-RFinding 'error' 'runtime-check:wix' 'packaging.wixProject が未宣言で .wxs の所在を特定できません'
+        return $findings
+    }
+    $wixProjPath = Join-Path $RepoRoot ($wixProjRel.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+    $wixDir = Split-Path -Parent $wixProjPath
+    if (-not (Test-Path -LiteralPath $wixDir -PathType Container)) {
+        Add-RFinding 'error' 'runtime-check:wix' "WiX ディレクトリが存在しません: $wixDir"
+        return $findings
+    }
+    $wxsFiles = @(Get-ChildItem -LiteralPath $wixDir -Filter '*.wxs' -File -ErrorAction SilentlyContinue)
+    if ($wxsFiles.Count -eq 0) {
+        Add-RFinding 'error' 'runtime-check:wix' "WiX ディレクトリに .wxs がありません: $wixDir"
+        return $findings
+    }
+    $allText = (($wxsFiles | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n")
+
+    # --- Property(Id) -> ネストした RegistrySearch(Key/Name) を収集 ----------------
+    $propSearches = @{}
+    foreach ($m in [regex]::Matches($allText, '(?s)<Property\b[^>]*?\bId\s*=\s*"([^"]+)"[^>]*?>(.*?)</Property>')) {
+        $propId = $m.Groups[1].Value
+        $inner = $m.Groups[2].Value
+        foreach ($rs in [regex]::Matches($inner, '(?s)<RegistrySearch\b(.*?)/?>')) {
+            $attrs = $rs.Groups[1].Value
+            $keyM = [regex]::Match($attrs, 'Key\s*=\s*"([^"]*)"')
+            $nameM = [regex]::Match($attrs, 'Name\s*=\s*"([^"]*)"')
+            if (-not $keyM.Success) { continue }
+            if (-not $propSearches.ContainsKey($propId)) { $propSearches[$propId] = @() }
+            $propSearches[$propId] += @{ Key = $keyM.Groups[1].Value; Name = $(if ($nameM.Success) { $nameM.Groups[1].Value } else { '' }) }
+        }
+    }
+
+    # --- Launch 条件（self-closing / open-tag の両形）---------------------------
+    $launches = @()
+    foreach ($m in [regex]::Matches($allText, '(?s)<Launch\b(.*?)/?>')) {
+        $attrs = $m.Groups[1].Value
+        $condM = [regex]::Match($attrs, 'Condition\s*=\s*"([^"]*)"')
+        $msgM = [regex]::Match($attrs, 'Message\s*=\s*"([^"]*)"')
+        if (-not $condM.Success) { continue }
+        $launches += @{ Condition = $condM.Groups[1].Value; Message = $(if ($msgM.Success) { $msgM.Groups[1].Value } else { '' }) }
+    }
+
+    foreach ($fw in $frameworks) {
+        $fwName = [string]$fw.name
+        $minVer = [string]$fw.minimumVersion
+        # baseKey\<fwName> を Name=minVer で読む RegistrySearch を持つ Property を特定。
+        $expectedKeyPattern = '^' + [regex]::Escape($baseKey) + '[\\/]' + [regex]::Escape($fwName) + '$'
+        $matchIds = @()
+        foreach ($propId in $propSearches.Keys) {
+            foreach ($s in $propSearches[$propId]) {
+                if (($s.Key -imatch $expectedKeyPattern) -and ($s.Name -eq $minVer)) {
+                    $matchIds += $propId
+                    break
+                }
+            }
+        }
+        $matchIds = @($matchIds | Select-Object -Unique)
+        if ($matchIds.Count -eq 0) {
+            Add-RFinding 'error' "runtime-check:registry:$fwName" "共有フレームワーク '$fwName' を baseKey '$baseKey' 配下で Name='$minVer' として読む RegistrySearch が .wxs にありません"
+            continue
+        }
+
+        # 検出プロパティを参照する Launch 条件を特定。
+        $launchHit = $null
+        foreach ($lx in $launches) {
+            foreach ($id in $matchIds) {
+                if ($lx.Condition -match ('\b' + [regex]::Escape($id) + '\b')) { $launchHit = $lx; break }
+            }
+            if ($null -ne $launchHit) { break }
+        }
+        if ($null -eq $launchHit) {
+            Add-RFinding 'error' "runtime-check:launch:$fwName" "'$fwName' の検出プロパティ ($($matchIds -join ', ')) を参照する <Launch> 条件が .wxs にありません（未検出時にインストールを停止できない）"
+            continue
+        }
+
+        # 明確な利用者向けメッセージ（messageMustMention を全て含む）。
+        foreach ($token in $mentionTokens) {
+            if ($launchHit.Message -notmatch [regex]::Escape([string]$token)) {
+                Add-RFinding 'error' "runtime-check:message:$fwName" "'$fwName' の Launch メッセージに必須文言 '$token' が含まれていません（messageMustMention）"
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($launchHit.Message)) {
+            Add-RFinding 'error' "runtime-check:message:$fwName" "'$fwName' の Launch メッセージが空です（未検出時の明確なエラー文言が必要）"
+        }
+
+        # 新規インストールのみをブロックするガード（アンインストール/メンテナンスは通す）。
+        if ($launchHit.Condition -notmatch '\bInstalled\b') {
+            Add-RFinding 'error' "runtime-check:guard:$fwName" "'$fwName' の Launch 条件に 'Installed' ガードがありません（アンインストール/メンテナンスまでブロックしうる）"
+        }
+    }
+
+    return $findings
+}
+
+# ---------------------------------------------------------------------------
 # Get-PeMachineId — PE/COFF Machine フィールドの読取り（VELO-41）
 # ---------------------------------------------------------------------------
 function Get-PeMachineId {

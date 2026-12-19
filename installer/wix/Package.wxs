@@ -38,11 +38,82 @@
     <MediaTemplate EmbedCab="yes" />
 
     <!--
-      64-bit Windows only: the payload is win-x64 framework-dependent .NET 10. (The .NET 10
-      runtime presence check itself is a G4 installer-UX refinement; this guard only prevents
-      installing the x64 payload on a 32-bit OS.)
+      64-bit Windows only: the payload is win-x64 framework-dependent .NET 10. This guard
+      prevents installing the x64 payload on a 32-bit OS; the required .NET 10 runtime
+      presence itself is detected by the launch conditions below.
     -->
     <Launch Condition="VersionNT64" Message="[ProductName] requires 64-bit Windows." />
+
+    <!--
+      Install-time .NET 10 runtime prerequisite detection (VELO-48, gate G4 remaining item).
+
+      SSOT: installer/release-manifest.json -> packaging.runtimePrerequisite. The payload is
+      framework-dependent (design section 1.2), so the target machine must already carry the
+      required .NET 10 shared frameworks. These native AppSearch/RegistrySearch properties plus
+      Launch conditions make a missing runtime a CLEAR, EARLY STOP with an actionable message —
+      never a silent fallback and never an auto-download/auto-install of the runtime (the message
+      points the user at the official download instead).
+
+      What is detected: the baseline "10.0.0" value the .NET 10 runtime installer writes under
+        SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\<framework>
+      for each required shared framework. The hive location varies between the native 64-bit view
+      and the WOW6432Node (32-bit) view across machines/installers, so BOTH views are searched
+      (Bitness always64 / always32) and OR-ed. A non-empty value => the family is present.
+
+        - Microsoft.WindowsDesktop.App : required by the WPF GUI (MultiLAN.Desktop). Installing the
+          .NET Desktop Runtime also provides Microsoft.NETCore.App, so this is the superset check.
+        - Microsoft.NETCore.App         : required by the service + CLI (MultiLAN.Service, multilan).
+
+      The "Installed OR ..." guard means the gate applies to a fresh install only — it never blocks
+      maintenance/uninstall of an already-installed product.
+
+      Honest boundary: this is installer AUTHORING + static verification (Test-InstallerRuntimeCheck
+      in scripts/verify-release-manifest.ps1 on any OS; LaunchCondition/RegLocator tables in
+      scripts/inspect-msi.ps1 on the built MSI on Windows). A bare MSI cannot enumerate arbitrary
+      patch value names without a custom action or a Burn bundle (both deliberately avoided — custom
+      actions are minimized and WiX is pinned to v5 for unattended CI), so exact patch roll-forward
+      matching AND the REAL on-machine detect/block/allow behaviour are gate G2 (never run by CI).
+    -->
+    <Property Id="DOTNETWINDOWSDESKTOPAPPX64" Secure="yes">
+      <RegistrySearch Id="DotNetWindowsDesktopAppX64"
+                      Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
+                      Name="10.0.0"
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETWINDOWSDESKTOPAPPX86" Secure="yes">
+      <RegistrySearch Id="DotNetWindowsDesktopAppX86"
+                      Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
+                      Name="10.0.0"
+                      Type="raw"
+                      Bitness="always32" />
+    </Property>
+    <Property Id="DOTNETNETCOREAPPX64" Secure="yes">
+      <RegistrySearch Id="DotNetNetCoreAppX64"
+                      Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
+                      Name="10.0.0"
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETNETCOREAPPX86" Secure="yes">
+      <RegistrySearch Id="DotNetNetCoreAppX86"
+                      Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
+                      Name="10.0.0"
+                      Type="raw"
+                      Bitness="always32" />
+    </Property>
+
+    <Launch
+        Condition="Installed OR DOTNETWINDOWSDESKTOPAPPX64 OR DOTNETWINDOWSDESKTOPAPPX86"
+        Message="[ProductName] requires the Microsoft .NET 10 Desktop Runtime (x64), which was not detected on this computer. Install the .NET 10 Desktop Runtime (x64) from https://dotnet.microsoft.com/download/dotnet/10.0 and run this installer again. Setup will not download or install the runtime for you." />
+
+    <Launch
+        Condition="Installed OR DOTNETNETCOREAPPX64 OR DOTNETNETCOREAPPX86"
+        Message="[ProductName] requires the Microsoft .NET 10 Runtime (x64) for its service and CLI, which was not detected on this computer. Install the .NET 10 Desktop Runtime (x64), which includes it, from https://dotnet.microsoft.com/download/dotnet/10.0 and run this installer again. Setup will not download or install the runtime for you." />
 
     <Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1">
       <ComponentGroupRef Id="PayloadComponents" />

@@ -185,6 +185,8 @@ jobs:
 
       # 5. 静的レイアウト検査 — ビルド済み MSI の File / ServiceInstall / ServiceControl /
       #    Property（ProductCode/UpgradeCode/ProductVersion）テーブルを manifest と突き合わせる。
+      #    VELO-48: さらに LaunchCondition / RegLocator（インストール時 .NET 10 ランタイム存在検出）を
+      #    manifest.packaging.runtimePrerequisite と突き合わせる。実機での検出動作は検査しない（G2）。
       # 注意（成功条件の境界）: ここでビルドするのは UNSIGNED な MSI であり、CI はそれを
       #   インストールしない・サービスを登録しない・署名しない・ネットワークを変更しない。
       #   実機インストール/サービス登録/アップグレード/アンインストールの検証は G2、

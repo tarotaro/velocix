@@ -16,20 +16,51 @@ VELOCIX Network Accelerator の Windows MSI 定義（WiX Toolset v5・宣言的�
 - アンインストール時の Start Menu フォルダー削除（`Shortcuts.wxs`、宣言的 `RemoveFolder`）。
 - 全ユーザー Start Menu ショートカット（advertised = コンポーネントのキーパスは実行ファイル自身。
   追加のレジストリ値不要）。
+- **インストール時の .NET 10 ランタイム存在検出（VELO-48・`Package.wxs`）**: ネイティブ
+  `AppSearch`/`RegistrySearch` + `Launch` 条件で、対象ランタイム（`Microsoft.WindowsDesktop.App` /
+  `Microsoft.NETCore.App` @ 10.x）が未検出ならインストールを**明確なエラーメッセージで停止**する
+  （沈黙フォールバックしない）。**ランタイムの自動ダウンロード／自動インストールは行わない**
+  （公式配布先を案内するのみ）。SSOT は `release-manifest.json` の `packaging.runtimePrerequisite`。
 
 **実装しない / 成功扱いにしないもの（将来ゲート — `docs/RELEASE_AND_INSTALL.md` セクション 8）:**
 
 - コード署名（G1）。このプロジェクトが生成する MSI は **未署名**。
 - Windows 実機でのインストール・サービス登録 / 開始 / 停止 / 復旧・アップグレード・
-  アンインストールの検証（G2）。CI も本手順も **インストールは行わない**。
+  アンインストールの検証（G2）、および**実機でのランタイム検出の実動作**（検出 → 停止/許可、
+  パッチ ロールフォワードの厳密一致 — G2）。CI も本手順も **インストールは行わない**。
 - WFP ドライバー（G3）。いかなる `.sys` も収録しない。
 - ネットワーク設定・レジストリ（サービス登録を除く）・セキュリティ機能への変更。
 
 ## カスタムアクションの最小化
 
-ファイル配置・サービス登録 / 制御・ショートカット・メジャーアップグレード・ロールバックは
-すべてネイティブ Windows Installer テーブルで宣言している。拡張カスタムアクションは
+ファイル配置・サービス登録 / 制御・ショートカット・メジャーアップグレード・ロールバック・
+**ランタイム存在検出**はすべてネイティブ Windows Installer テーブル（`AppSearch` /
+`RegLocator` / `LaunchCondition`）で宣言している。拡張カスタムアクションは
 **失敗時復旧（`util:ServiceConfig`）の 1 系統のみ**。
+
+## インストール時 .NET ランタイム存在検出（VELO-48・ゲート G4 残項目）
+
+framework-dependent 配布のため、対象マシンに .NET 10 共有フレームワークが存在することを
+インストール時に確認する。`Package.wxs` が各フレームワークについて
+
+```text
+HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\<framework>  の値 "10.0.0"
+```
+
+を `RegistrySearch` で読み（64bit ビューと WOW6432Node ビューの両方を探索。ハイブ位置が
+環境で異なるため）、未検出なら `Launch` 条件でインストールを停止する。
+
+- `Microsoft.WindowsDesktop.App`（WPF GUI 用。Desktop ランタイム導入で `Microsoft.NETCore.App`
+  も入るため上位集合）/ `Microsoft.NETCore.App`（Service + CLI 用）の 2 系統を検査。
+- メッセージは「.NET 10 (x64) を入れて再実行」「**Setup はランタイムをダウンロード/インストール
+  しない**」を明示（沈黙フォールバックしない）。
+- `Installed OR ...` ガードにより、新規インストールのみをブロック（アンインストール/メンテナンスは通す）。
+
+**誠実な境界:** これはインストーラー**認可 + 静的検査**である。素の MSI は（カスタムアクション /
+Burn バンドルなしに）任意のパッチ値名を列挙できないため、パッチ ロールフォワードの厳密一致
+および**実機での実際の検出/ブロック/許可の動作は G2**（CI では一切実行しない）。認可の静的整合は
+`scripts/verify-release-manifest.ps1`（`Test-InstallerRuntimeCheck`・任意 OS）と、ビルド済み MSI の
+`RegLocator` / `LaunchCondition` を検査する `scripts/inspect-msi.ps1`（Windows 専用）が担う。
 
 ## WiX のバージョン（v5 固定）
 
@@ -80,7 +111,8 @@ pwsh -File scripts/inspect-msi.ps1
 | `scripts/verify-release-manifest.ps1` | 任意 OS（読み取り専用） | manifest ↔ リポジトリ・`Directory.Build.props`・`.wixproj` の静的整合 |
 | `scripts/verify-release-manifest.ps1 -CheckPublishOutput` | 任意 OS（win-x64 publish） | publish 成果物の `requiredFiles` + アセンブリバージョン |
 | `dotnet build MultiLAN.Installer.wixproj` | **Windows のみ** | 再現可能な MSI ビルド |
-| `scripts/inspect-msi.ps1` | **Windows のみ** | ビルド済み MSI の File / ServiceInstall / ServiceControl / Property テーブル検査 |
+| `scripts/inspect-msi.ps1` | **Windows のみ** | ビルド済み MSI の File / ServiceInstall / ServiceControl / Property / LaunchCondition / RegLocator テーブル検査 |
+| `scripts/verify-release-manifest.ps1`（`Test-InstallerRuntimeCheck`） | 任意 OS（読み取り専用） | `Package.wxs` のランタイム検出認可 ↔ manifest `packaging.runtimePrerequisite` の静的整合 |
 
 CI の成功は「MSI の再現可能なビルドとレイアウト/サービス登録表の静的整合」であって、
 Windows 実機でのインストール成功・サービス実登録・署名ではない。

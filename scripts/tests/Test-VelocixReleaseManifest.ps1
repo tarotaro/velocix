@@ -219,7 +219,32 @@ public static class IpcProtocol
     Write-FixtureFile 'installer/wix/Fixture.Package.wxs' @'
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
-           UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes" />
+           UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
+    <Property Id="DOTNETWINDOWSDESKTOPAPPX64" Secure="yes">
+      <RegistrySearch Id="DotNetWindowsDesktopAppX64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
+                      Name="10.0.0" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETWINDOWSDESKTOPAPPX86" Secure="yes">
+      <RegistrySearch Id="DotNetWindowsDesktopAppX86" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
+                      Name="10.0.0" Type="raw" Bitness="always32" />
+    </Property>
+    <Property Id="DOTNETNETCOREAPPX64" Secure="yes">
+      <RegistrySearch Id="DotNetNetCoreAppX64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
+                      Name="10.0.0" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETNETCOREAPPX86" Secure="yes">
+      <RegistrySearch Id="DotNetNetCoreAppX86" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
+                      Name="10.0.0" Type="raw" Bitness="always32" />
+    </Property>
+    <Launch Condition="Installed OR DOTNETWINDOWSDESKTOPAPPX64 OR DOTNETWINDOWSDESKTOPAPPX86"
+            Message="Fixture Product requires the Microsoft .NET 10 Desktop Runtime (x64), which was not detected. Install it and run setup again. Setup will not download or install the runtime for you." />
+    <Launch Condition="Installed OR DOTNETNETCOREAPPX64 OR DOTNETNETCOREAPPX86"
+            Message="Fixture Product requires the Microsoft .NET 10 Runtime (x64), which was not detected. Install it and run setup again. Setup will not download or install the runtime for you." />
+  </Package>
 </Wix>
 '@
     Write-FixtureFile 'installer/release-manifest.json' $script:FixtureManifestJson
@@ -302,6 +327,18 @@ $script:FixtureManifestJson = @'
     "installScope": "perMachine",
     "architecture": "x64",
     "upgradeCode": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+    "runtimePrerequisite": {
+      "mechanism": "wix-registrysearch-launchcondition",
+      "autoInstallsRuntime": false,
+      "wixFile": "installer/wix/Fixture.Package.wxs",
+      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx",
+      "frameworks": [
+        { "name": "Microsoft.WindowsDesktop.App", "minimumVersion": "10.0.0", "requiredBy": ["Fixture.Desktop"] },
+        { "name": "Microsoft.NETCore.App", "minimumVersion": "10.0.0", "requiredBy": ["Fixture.Service", "fixturecli"] }
+      ],
+      "messageMustMention": [".NET 10", "x64"],
+      "verifiedOnRealMachine": false
+    },
     "verifiedOnRealMachine": false
   },
   "paths": {
@@ -598,6 +635,71 @@ try {
     Invoke-PkgMutation { param($m) $m.packaging.installScope = 'perUser' } 'wix-identity' '変異: installScope が Package Scope と不一致'
 
     # -----------------------------------------------------------------------
+    # VELO-48: Test-InstallerRuntimeCheck — 正常系 + 変異
+    #   manifest.packaging.runtimePrerequisite ↔ WiX .wxs（RegistrySearch + Launch）の静的整合。
+    # -----------------------------------------------------------------------
+    Write-Host '--- VELO-48: インストール時 .NET ランタイム存在検出の静的検査 ---' -ForegroundColor Cyan
+    $rcFindings = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-NoErrorFindings $rcFindings 'RuntimeCheck 正常系: error 0'
+
+    function Invoke-RcMutation {
+        param([scriptblock]$Mutate, [string]$ExpectedCheck, [string]$Name)
+        $m = New-FixtureManifest
+        & $Mutate $m
+        $f = @(Test-InstallerRuntimeCheck -Manifest $m -RepoRoot $script:FixtureRoot)
+        Assert-HasErrorFinding $f $ExpectedCheck $Name
+    }
+
+    # manifest 側の変異
+    Invoke-RcMutation { param($m) $m.packaging.PSObject.Properties.Remove('runtimePrerequisite') } 'runtime-check:manifest' '変異: runtimePrerequisite 欠落'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.autoInstallsRuntime = $true } 'runtime-check:no-autoinstall' '変異: autoInstallsRuntime=true（自動導入を偽る）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.verifiedOnRealMachine = $true } 'runtime-check:verified-flag' '変異: verifiedOnRealMachine=true（実機検証を偽る）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.frameworks[0].minimumVersion = '9.0.0' } 'runtime-check:version' '変異: minimumVersion メジャーが target(.NET 10) と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.frameworks[0].name = 'Microsoft.AspNetCore.App' } 'runtime-check:registry:Microsoft.AspNetCore.App' '変異: .wxs に無い framework'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.frameworks[0].minimumVersion = '10.0.5' } 'runtime-check:registry:Microsoft.WindowsDesktop.App' '変異: .wxs に無いバージョン値'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.registryBaseKey = 'SOFTWARE\wrong\base' } 'runtime-check:registry:Microsoft.WindowsDesktop.App' '変異: registryBaseKey が .wxs と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.messageMustMention = @('.NET 10', 'x64', 'ARM64') } 'runtime-check:message:Microsoft.WindowsDesktop.App' '変異: Launch メッセージに必須文言不足'
+
+    # .wxs 側の変異（Launch 欠落 / Installed ガード欠落）。検査後は New-FixtureRepo で復元。
+    function Write-FixtureWxsWithLaunches {
+        param([string]$LaunchXml)
+        $body = @'
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
+           UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
+    <Property Id="DOTNETWINDOWSDESKTOPAPPX64" Secure="yes">
+      <RegistrySearch Id="DotNetWindowsDesktopAppX64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
+                      Name="10.0.0" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="DOTNETNETCOREAPPX64" Secure="yes">
+      <RegistrySearch Id="DotNetNetCoreAppX64" Root="HKLM"
+                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App"
+                      Name="10.0.0" Type="raw" Bitness="always64" />
+    </Property>
+__LAUNCHES__
+  </Package>
+</Wix>
+'@
+        Write-FixtureFile 'installer/wix/Fixture.Package.wxs' ($body.Replace('__LAUNCHES__', $LaunchXml))
+    }
+
+    # WindowsDesktop の Launch を欠落（NETCore のみ存在）→ 未検出時に停止できない。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETNETCOREAPPX64" Message="Needs the Microsoft .NET 10 Runtime (x64). Setup will not download it." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:launch:Microsoft.WindowsDesktop.App' '変異: WindowsDesktop の Launch 条件欠落'
+    New-FixtureRepo | Out-Null
+
+    # Installed ガード欠落 → アンインストール/メンテナンスまでブロックしうる。
+    Write-FixtureWxsWithLaunches @'
+    <Launch Condition="DOTNETWINDOWSDESKTOPAPPX64" Message="Needs the Microsoft .NET 10 Desktop Runtime (x64). Setup will not download it." />
+    <Launch Condition="Installed OR DOTNETNETCOREAPPX64" Message="Needs the Microsoft .NET 10 Runtime (x64). Setup will not download it." />
+'@
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:guard:Microsoft.WindowsDesktop.App' '変異: Launch 条件に Installed ガードなし'
+    New-FixtureRepo | Out-Null
+
+    # -----------------------------------------------------------------------
     # VELO-41: Get-PeMachineId / Format-PeMachineName（合成 PE フィクスチャ）
     # -----------------------------------------------------------------------
     Write-Host '--- VELO-41: PE ヘッダー読取り + リリース前提検査 ---' -ForegroundColor Cyan
@@ -786,6 +888,8 @@ try {
     Assert-NoErrorFindings $realFindings '実リポジトリ: installer/release-manifest.json が整合（error 0）'
     $realPkgFindings = @(Test-PackagingConsistency -Manifest $realManifest -RepoRoot $repoRoot)
     Assert-NoErrorFindings $realPkgFindings '実リポジトリ: packaging/version 同期が整合（error 0）'
+    $realRcFindings = @(Test-InstallerRuntimeCheck -Manifest $realManifest -RepoRoot $repoRoot)
+    Assert-NoErrorFindings $realRcFindings '実リポジトリ: インストール時ランタイム検出の認可が整合（error 0）'
 }
 finally {
     if (Test-Path -LiteralPath $script:FixtureRoot) {

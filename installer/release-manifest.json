@@ -95,7 +95,28 @@
       "accept-*.ps1",
       "test artifacts and acceptance scripts (scripts/, tests/) — outside the product boundary"
     ],
-    "builtByCi": "static only: Windows CI publishes the merged framework-dependent payload, statically verifies its runtime/x64 prerequisite declarations (scripts/verify-release-prerequisites.ps1 — PASS/FAIL), builds the MSI with WiX 5, inspects its File/ServiceInstall/ServiceControl/Property tables (scripts/inspect-msi.ps1), and saves both the payload (velocix-publish-payload) and the unsigned MSI (velocix-msi-unsigned) as artifacts. The reproducible local entry is scripts/build-release.ps1 (VELO-41). CI never installs the MSI, registers the service, signs anything or changes the network.",
+    "builtByCi": "static only: Windows CI publishes the merged framework-dependent payload, statically verifies its runtime/x64 prerequisite declarations (scripts/verify-release-prerequisites.ps1 — PASS/FAIL), builds the MSI with WiX 5, inspects its File/ServiceInstall/ServiceControl/Property/LaunchCondition/RegLocator tables (scripts/inspect-msi.ps1), and saves both the payload (velocix-publish-payload) and the unsigned MSI (velocix-msi-unsigned) as artifacts. The reproducible local entry is scripts/build-release.ps1 (VELO-41). CI never installs the MSI, registers the service, signs anything or changes the network.",
+    "runtimePrerequisite": {
+      "$comment": "Install-time .NET runtime presence detection (VELO-48, gate G4 remaining item). The MSI (installer/wix/Package.wxs) authors a native AppSearch/RegistrySearch + Launch condition that BLOCKS install with a clear, user-facing message when a required .NET 10 shared framework is not detected on the target machine — no silent fallback. It NEVER downloads or auto-installs a runtime (framework-dependent contract — docs/RELEASE_AND_INSTALL.md section 1.2); the message points the user at the official download. The registry marker searched is the baseline '{major}.0.0' value that the .NET {major} runtime installer writes under the sharedfx key; both the 64-bit and the WOW6432Node registry views are searched (hive location varies — see section 3.6). Statically verified on any OS by Test-InstallerRuntimeCheck (scripts/verify-release-manifest.ps1) and, on the built MSI, by scripts/inspect-msi.ps1 (LaunchCondition + RegLocator tables, Windows-only). Exact patch roll-forward matching (a bare MSI cannot enumerate value names without a custom action / Burn bundle, both deliberately avoided) and the REAL on-machine detect/block/allow behaviour are gate G2 — never exercised by CI.",
+      "mechanism": "wix-registrysearch-launchcondition",
+      "autoInstallsRuntime": false,
+      "wixFile": "installer/wix/Package.wxs",
+      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx",
+      "frameworks": [
+        {
+          "name": "Microsoft.WindowsDesktop.App",
+          "minimumVersion": "10.0.0",
+          "requiredBy": ["MultiLAN.Desktop"]
+        },
+        {
+          "name": "Microsoft.NETCore.App",
+          "minimumVersion": "10.0.0",
+          "requiredBy": ["MultiLAN.Service", "multilan"]
+        }
+      ],
+      "messageMustMention": [".NET 10", "x64"],
+      "verifiedOnRealMachine": false
+    },
     "verifiedOnRealMachine": false
   },
   "ipc": {
@@ -173,7 +194,7 @@
     {
       "id": "G4",
       "name": "msi-packaging",
-      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, major-upgrade/rollback) and layout verification: IMPLEMENTED in VELO-22 (installer/wix + scripts/inspect-msi.ps1 + Windows CI build/inspect) consuming this manifest as the distribution SSOT. Release publish pipeline: IMPLEMENTED in VELO-41 (scripts/build-release.ps1 reproducible entry from the same version input + scripts/verify-release-prerequisites.ps1 static runtime/x64/framework-dependent prerequisite PASS/FAIL check + CI payload artifact). STILL PENDING under this gate: the signed public installer (needs G1 code-signing + certificate), real-machine install / service registration / upgrade / uninstall verification (G2), and a .NET 10 runtime-presence check in the installer UX at install time (the VELO-41 check is a generation/inspection-time static check of the artifact's declarations — not an install-time presence check on the target machine). The MSI built by CI is UNSIGNED and is never installed by CI.",
+      "description": "WiX MSI implementation (ServiceInstall/ServiceControl, major-upgrade/rollback) and layout verification: IMPLEMENTED in VELO-22 (installer/wix + scripts/inspect-msi.ps1 + Windows CI build/inspect) consuming this manifest as the distribution SSOT. Release publish pipeline: IMPLEMENTED in VELO-41 (scripts/build-release.ps1 reproducible entry from the same version input + scripts/verify-release-prerequisites.ps1 static runtime/x64/framework-dependent prerequisite PASS/FAIL check + CI payload artifact). Install-time .NET 10 runtime presence detection: IMPLEMENTED in VELO-48 (installer/wix/Package.wxs AppSearch/RegistrySearch + Launch conditions keyed on packaging.runtimePrerequisite; blocks install with a clear message when the runtime is absent, never auto-installs or downloads; statically verified by Test-InstallerRuntimeCheck in scripts/verify-release-manifest.ps1 on any OS and by scripts/inspect-msi.ps1 LaunchCondition/RegLocator checks on the built MSI on Windows). STILL PENDING under this gate: the signed public installer (needs G1 code-signing + certificate), and real-machine verification — install / service registration / upgrade / uninstall AND the actual on-machine runtime detect-and-block/allow behaviour, including exact patch roll-forward matching (G2). The VELO-48 work is installer authoring + static verification only; CI never installs the MSI and so never exercises the real detection. The MSI built by CI is UNSIGNED and is never installed by CI.",
       "status": "in-progress",
       "requiresApproval": true
     }
