@@ -20,8 +20,8 @@ VELOCIX Network Accelerator の Windows MSI 定義（WiX Toolset v5・宣言的�
   `AppSearch`/`RegistrySearch` + `Launch` 条件で、.NET 10（x64）ランタイムが未検出なら
   インストールを**明確なエラーメッセージで停止**する（沈黙フォールバックしない）。検出キーは実
   インストーラーの登録形式そのもの — `InstalledVersions\x64\sharedhost` の `Version` 値
-  （導入済みランタイムの完全バージョン文字列）+ `LIKE "10.%"` のメジャー系列一致
-  （= framework-dependent の最小バージョン契約）。**ランタイムの自動ダウンロード／自動インストール
+  （導入済みランタイムの完全バージョン文字列）+ MSI 条件式の前方一致（substring）演算子
+  `<< "10."` によるメジャー系列一致（= framework-dependent の最小バージョン契約）。**ランタイムの自動ダウンロード／自動インストール
   は行わない**（公式配布先を案内するのみ）。SSOT は `release-manifest.json` の
   `packaging.runtimePrerequisite`。
 
@@ -60,9 +60,12 @@ HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost  の値 "Version"
   `sharedfx\<framework>` 配下は「正確なパッチバージョン 1 つにつき 1 値」（値名 = `10.0.16` 等）で
   ベースライン値 `10.0.0` は存在せず、素の MSI は値名列挙できない（カスタムアクション / Burn
   バンドルは方針どおり不使用）。
-- **最小バージョン契約**: `Launch` 条件は `LIKE "10.%"` のメジャー系列一致。framework-dependent
-  アプリは同一メジャーを要求し下位マイナー/パッチへロールフォワードする（Microsoft のロールフォ
-  ワード契約）ため、これは「minimum 10.0.0 充足」と一致する。
+- **最小バージョン契約**: `Launch` 条件は MSI 条件式の前方一致（substring）演算子
+  `<< "<major>."`（左の文字列が右で始まる）によるメジャー系列一致。末尾ドット付きのため
+  9.x / 100.x を誤受理しない。SQL/WQL の `LIKE "%"` は MSI 条件式に存在せず、使うとビルド時
+  ICE03/WIX0204 失敗となる（package-msi CI で実測）。framework-dependent アプリは同一メジャー
+  を要求し下位マイナー/パッチへロールフォワードする（Microsoft のロールフォワード契約）ため、
+  これは「minimum 10.0.0 充足」と一致する。
 - 製品が必要とするフレームワーク（`Microsoft.WindowsDesktop.App` = WPF GUI、`Microsoft.NETCore.App`
   = Service + CLI）は manifest `requiredFrameworks` に documentation として宣言する。ネイティブ検査
   では区別できないため、公式 .NET 10 **Desktop** Runtime のダウンロード案内でカバーする

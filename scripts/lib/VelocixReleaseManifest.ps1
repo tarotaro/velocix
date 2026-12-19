@@ -509,9 +509,10 @@ function Test-InstallerRuntimeCheck {
         baseKey\<versionKey> の <versionValueName>（例: ...\x64\sharedhost の "Version" =
         "10.0.16"）に書く。sharedfx\<framework> 配下は「正確なパッチバージョン 1 つにつき
         1 値」でベースライン値は存在せず、素の MSI は値名列挙できない（カスタムアクション/
-        Burn は方針どおり不使用）ため、Launch 条件は LIKE '<major>.%' のメジャー系列一致で
-        最小バージョン契約（同一メジャー + 下位マイナー/パッチへのロールフォワード）を
-        表現する。
+        Burn は方針どおり不使用）ため、Launch 条件は MSI 条件式の前方一致（substring）演算子
+        << "<major>." のメジャー系列一致で最小バージョン契約（同一メジャー + 下位マイナー/
+        パッチへのロールフォワード）を表現する。MSI 条件式に SQL/WQL の LIKE / % は存在しない
+        （使うとビルド時 WIX0204/ICE03 失敗 — 実ゲートは Windows CI の MSI ビルド）。
 
           runtime-check:manifest        : packaging.runtimePrerequisite の存在と必須フィールド
                                           （registryBaseKey / versionKey / versionValueName /
@@ -526,8 +527,9 @@ function Test-InstallerRuntimeCheck {
                                           RegistrySearch が存在する（64/32 どちらの Bitness でも可 —
                                           両ビュー OR 探索が設計意図）。
           runtime-check:launch          : その検出プロパティを参照する Launch 条件が存在する。
-          runtime-check:version-match   : その Launch 条件に LIKE '<major>.%' のメジャー系列一致が
-                                          存在する（最小バージョン契約）。
+          runtime-check:version-match   : その Launch 条件に前方一致演算子 << "<major>." のメジャー
+                                          系列一致が存在する（最小バージョン契約。MSI 条件式に
+                                          LIKE / % は無い — 使えば ICE03/WIX0204）。
           runtime-check:message         : その Launch メッセージが messageMustMention を全て含む
                                           （明確な利用者向けエラー — 沈黙フォールバックしない）。
           runtime-check:message-length  : メッセージが 255 文字以内（MSI
@@ -590,14 +592,14 @@ function Test-InstallerRuntimeCheck {
     }
     $mentionTokens = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
 
-    # matchMode: メジャー系列一致（LIKE '<major>.%'）のみ。他モードは本検査が支持しない。
+    # matchMode: メジャー系列一致（前方一致演算子 << "<major>."）のみ。他モードは本検査が支持しない。
     $matchMode = ([string]$rp.matchMode).Trim()
     if ($matchMode -ne 'major-family') {
-        Add-RFinding 'error' 'runtime-check:matchmode' "runtimePrerequisite.matchMode は 'major-family' でなければなりません（現在: '$matchMode'）— メジャー系列 LIKE 一致が現在の実装・検査が支持する唯一のモード"
+        Add-RFinding 'error' 'runtime-check:matchmode' "runtimePrerequisite.matchMode は 'major-family' でなければなりません（現在: '$matchMode'）— メジャー系列の前方一致が現在の実装・検査が支持する唯一のモード"
         return $findings
     }
 
-    # minimumVersion メジャー = target.runtime メジャー（LIKE の系列トークンにも使用）。
+    # minimumVersion メジャー = target.runtime メジャー（前方一致の系列トークンにも使用）。
     $minVer = ([string]$rp.minimumVersion).Trim()
     $minVerMajor = [regex]::Match($minVer, '^\s*(\d+)')
     if (-not $minVerMajor.Success) {
@@ -686,13 +688,17 @@ function Test-InstallerRuntimeCheck {
         return $findings
     }
 
-    # メジャー系列一致（最小バージョン契約）: LIKE "<major>.%" — .wxs 生テキストでは引用符が
-    # &quot;（または &#34;）エスケープされる。framework-dependent アプリは同一メジャーを要求し
-    # 下位マイナー/パッチへロールフォワードするため、これ equals「minimumVersion 充足」。
-    $likeRegex = '(?i)\bLIKE\s*(?:&quot;|&#34;|")' + $familyMajor + '\.%(?:&quot;|&#34;|")'
-    if ($launchHit.Condition -notmatch $likeRegex) {
-        $likeExpected = 'LIKE "' + $familyMajor + '.%"'
-        Add-RFinding 'error' 'runtime-check:version-match' "Launch 条件に $likeExpected のメジャー系列一致がありません（最小バージョン契約 — 同一メジャー + 下位マイナー/パッチへのロールフォワード）: '$($launchHit.Condition)'"
+    # メジャー系列一致（最小バージョン契約）: MSI 条件式の前方一致（substring）演算子
+    # << "<major>."（左の文字列が右で始まる）。MSI 条件式に SQL/WQL の LIKE / % は存在しない
+    # （使うとビルド時 WIX0204/ICE03 失敗 — 実ゲートは Windows CI の MSI ビルド）。末尾ドット
+    # 付き "<major>." は 9.x（"9."）や 100.x（"100"）の誤受理を防ぐ。.wxs 生テキストでは
+    # < と " が &lt; / &quot; にエスケープされ、ビルド済み MSI の LaunchCondition テーブルには
+    # << と " がそのまま格納される — 両形式を受けける。framework-dependent アプリは同一メジャー
+    # を要求し下位マイナー/パッチへロールフォワードするため、これ equals「minimumVersion 充足」。
+    $startsWithRegex = '(?i)(?:&lt;&lt;|<<)\s*(?:&quot;|&#34;|")' + $familyMajor + '\.(?:&quot;|&#34;|")'
+    if ($launchHit.Condition -notmatch $startsWithRegex) {
+        $startsWithExpected = '<< "' + $familyMajor + '."'
+        Add-RFinding 'error' 'runtime-check:version-match' "Launch 条件に $startsWithExpected の前方一致（MSI substring 演算子）がありません（最小バージョン契約 — 同一メジャー + 下位マイナー/パッチへのロールフォワード。MSI 条件式に LIKE / % は無い）: '$($launchHit.Condition)'"
     }
 
     # 明確な利用者向けメッセージ（messageMustMention を全て含む + 255 文字以内）。

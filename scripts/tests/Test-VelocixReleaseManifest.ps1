@@ -230,7 +230,7 @@ public static class IpcProtocol
                       Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
                       Name="Version" Type="raw" Bitness="always32" />
     </Property>
-    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot; OR DOTNETHOSTVERSION32 LIKE &quot;10.%&quot;"
+    <Launch Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot; OR DOTNETHOSTVERSION32 &lt;&lt; &quot;10.&quot;"
             Message="Fixture Product requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) and run setup again. Setup will not download or install the runtime." />
   </Package>
 </Wix>
@@ -653,7 +653,7 @@ try {
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.registryBaseKey = 'SOFTWARE\wrong\base' } 'runtime-check:registry' '変異: registryBaseKey が .wxs と不一致'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.messageMustMention = @('.NET 10', 'x64', 'ARM64') } 'runtime-check:message' '変異: Launch メッセージに必須文言不足'
 
-    # .wxs 側の変異（Launch 欠落 / LIKE 欠落 / Installed ガード欠落 / メッセージ長超過）。
+    # .wxs 側の変異（Launch 欠落 / 前方一致欠落 / WQL LIKE 構文 / Installed ガード欠落 / メッセージ長超過）。
     # 検査後は New-FixtureRepo で復元。
     function Write-FixtureWxsWithLaunches {
         param([string]$LaunchXml)
@@ -684,21 +684,28 @@ __LAUNCHES__
     Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ランタイム検出プロパティを参照する Launch 条件欠落'
     New-FixtureRepo | Out-Null
 
-    # Launch はあるが LIKE "<major>.%" のメジャー系列一致が無い → 最小バージョン契約を表現できない。
+    # Launch はあるが前方一致演算子 << "<major>." のメジャー系列一致が無い → 最小バージョン契約を表現できない。
     Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
-    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: Launch 条件に LIKE メジャー系列一致なし'
+    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: Launch 条件に前方一致 << メジャー系列一致なし'
+    New-FixtureRepo | Out-Null
+
+    # SQL/WQL 風 LIKE "<major>%" は MSI 条件式として不正（ビルド時 ICE03/WIX0204 失敗 — package-msi
+    # CI で実測）。検査はこの構文も拒否しなければならない（回帰ロック: 静的 green ≠ MSI 条件文法のvalidity）。
+    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: WQL 風 LIKE 構文（MSI 条件式として不正 — ICE03/WIX0204）'
     New-FixtureRepo | Out-Null
 
     # Installed ガード欠落 → アンインストール/メンテナンスまでブロックしうる。
-    Write-FixtureWxsWithLaunches '    <Launch Condition="DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    Write-FixtureWxsWithLaunches '    <Launch Condition="DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
     Assert-HasErrorFinding $f 'runtime-check:guard' '変異: Launch 条件に Installed ガードなし'
     New-FixtureRepo | Out-Null
 
     # メッセージが 255 文字超過 → MSI LaunchCondition.Description 列制限（ICE03/WIX1076）で切り詰まる。
     $longMessage = ('Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install the runtime for you. ' * 4).Trim()
-    Write-FixtureWxsWithLaunches ('    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="' + $longMessage + '" />')
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot;" Message="' + $longMessage + '" />')
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
     Assert-HasErrorFinding $f 'runtime-check:message-length' '変異: Launch メッセージが 255 文字超過'
     New-FixtureRepo | Out-Null

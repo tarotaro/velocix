@@ -68,10 +68,15 @@
 
       Minimum-version contract: framework-dependent apps require the SAME major version and roll
       forward to any higher minor/patch (Microsoft's documented roll-forward contract), so
-      "registered version LIKE '10.%'" is exactly "minimum 10.0.0 satisfied" — any 10.x patch
-      qualifies, and a machine with only 8.x/9.x/11.x is stopped. The InstalledVersions hive is
-      the redirected 32-bit view by design, but hive location varies across machines/installers,
-      so BOTH views are searched (Bitness always64 / always32) and OR-ed.
+      'registered version starts with "10."' is exactly "minimum 10.0.0 satisfied" — any 10.x
+      patch qualifies, and a machine with only 8.x/9.x/11.x is stopped. The starts-with test uses
+      the MSI CONDITIONAL-STATEMENT substring operator '<<' (left string starts with right
+      string; MSI conditions have NO SQL/WQL LIKE / % — those fail ICE03/WIX0204 at build) and
+      the trailing-dot literal "10." so 9.x ("9.") and 100.x ("100") cannot match. A nonexistent
+      property evaluates as the empty string, so a machine without any registered .NET fails the
+      test. The InstalledVersions hive is the redirected 32-bit view by design, but hive location
+      varies across machines/installers, so BOTH views are searched (Bitness always64 /
+      always32) and OR-ed.
 
       The "Installed OR ..." guard means the gate applies to a fresh install only — it never blocks
       maintenance/uninstall of an already-installed product. The message stays within the MSI
@@ -111,7 +116,7 @@
     </Property>
 
     <Launch
-        Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot; OR DOTNETHOSTVERSION32 LIKE &quot;10.%&quot;"
+        Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot; OR DOTNETHOSTVERSION32 &lt;&lt; &quot;10.&quot;"
         Message="[ProductName] requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) at https://dotnet.microsoft.com/download/dotnet/10.0 and run setup again. Setup will not download or install the runtime." />
 
     <Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1">

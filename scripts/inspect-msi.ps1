@@ -27,7 +27,8 @@
       - LaunchCondition / RegLocator テーブル（インストール時 .NET ランタイム存在検出・VELO-48）:
           * RegLocator に baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
             完全バージョン）で読むエントリが存在（実インストーラーの登録形式 — sharedhost 等）
-          * LaunchCondition に LIKE "<major>.%" のメジャー系列一致条件が存在（最小バージョン契約）
+          * LaunchCondition に前方一致演算子 << "<major>." のメジャー系列一致条件が存在
+            （最小バージョン契約。MSI 条件式に LIKE / % は無い — ICE03/WIX0204）
           * LaunchCondition に messageMustMention を全て含む検出メッセージ行が存在し、かつその
             Description が 255 文字以内（MSI 列制限 — ICE03/WIX1076）
             （未検出時にインストールを明確なエラーで停止する条件）
@@ -324,7 +325,7 @@ try {
 
         # LaunchCondition: messageMustMention を全て含む検出メッセージ行が存在し、かつ
         #   a) メッセージが 255 文字以内（MSI LaunchCondition.Description 列制限 — ICE03/WIX1076）
-        #   b) 条件に LIKE "<major>.%" のメジャー系列一致がある（最小バージョン契約）。
+        #   b) 条件に前方一致演算子 << "<major>." のメジャー系列一致がある（最小バージョン契約）。
         if (-not (Test-MsiTableExists -Database $db -Table 'LaunchCondition')) {
             Add-Finding 'error' 'msi-runtime-check' 'LaunchCondition テーブルがありません（未検出時にインストールを停止する条件が無い）'
         }
@@ -346,9 +347,11 @@ try {
                         Add-Finding 'error' 'msi-runtime-check' "LaunchCondition のメッセージが 255 文字を超えています（$($desc.Length) 文字）— MSI Description 列制限（ICE03/WIX1076）で切り詰まり、利用者向けエラーが欠けうる"
                     }
                     if ($rpMajor.Success) {
-                        $likePattern = 'LIKE\s*"' + $rpMajor.Groups[1].Value + '\.%'
-                        if (([string]$row[0]) -notmatch $likePattern) {
-                            Add-Finding 'error' 'msi-runtime-check' ("LaunchCondition に LIKE '$($rpMajor.Groups[1].Value).%' のメジャー系列一致がありません（最小バージョン契約）: '$([string]$row[0])'")
+                        # MSI 条件式の前方一致（substring）演算子 << "<major>."（LIKE / % は
+                        # MSI 条件式に存在しない — 使えばビルド時 ICE03/WIX0204 失敗）。
+                        $startsWithPattern = '<<\s*"' + $rpMajor.Groups[1].Value + '\."'
+                        if (([string]$row[0]) -notmatch $startsWithPattern) {
+                            Add-Finding 'error' 'msi-runtime-check' ("LaunchCondition に '$($rpMajor.Groups[1].Value).' の前方一致（MSI substring 演算子 <<）がありません（最小バージョン契約）: '$([string]$row[0])'")
                         }
                     }
                 }
