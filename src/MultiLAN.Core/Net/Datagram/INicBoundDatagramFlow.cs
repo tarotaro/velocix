@@ -41,6 +41,16 @@ public interface INicBoundDatagramFlow : IDisposable
     /// read. A positive <paramref name="timeout"/> acts as the idle timeout: expiry fails
     /// with <see cref="TimeoutException"/> and terminates the flow; caller cancellation
     /// throws <see cref="OperationCanceledException"/> and terminates the flow.
+    ///
+    /// <para>A return of 0 is a valid empty datagram, <b>not</b> end-of-stream — UDP has no
+    /// half-close, so (unlike TCP) callers must not treat 0 as a peer shutdown.</para>
+    ///
+    /// <para><paramref name="buffer"/> must be large enough for a whole datagram (up to
+    /// 65 507 bytes for IPv4 / 65 535 for IPv6). A datagram larger than the buffer is a
+    /// platform-divergent case: Windows raises <c>WSAEMSGSIZE</c> (surfaced here as a flow
+    /// failure), while Unix silently truncates — so the loopback tests cannot cover it and
+    /// this boundary is a Windows real-machine concern (ADR 0009). Size the buffer to the
+    /// maximum datagram to stay within the shared contract.</para>
     /// </summary>
     ValueTask<int> ReceiveAsync(
         Memory<byte> buffer, TimeSpan? timeout = null, CancellationToken cancellationToken = default);
