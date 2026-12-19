@@ -93,6 +93,14 @@ public sealed class WinInetSystemProxyStore : ISystemProxyStore
                     throw new SystemProxyStoreException($"InternetQueryOption failed (Win32 {err}).");
                 }
 
+                // The call can return success while individual options fail (dwOptionError). A
+                // partial read must not be captured as the "original" settings, so treat any
+                // per-option error as a read failure rather than silently using a half-populated
+                // snapshot.
+                int queryOptionError = Marshal.PtrToStructure<INTERNET_PER_CONN_OPTION_LIST>(listPtr).dwOptionError;
+                if (queryOptionError != 0)
+                    throw new SystemProxyStoreException($"InternetQueryOption reported a per-option error (Win32 {queryOptionError}).");
+
                 int flags = Marshal.ReadInt32(optionsPtr, 0 * optionSize + valueOffset);
                 string proxyServer = ReadAndFreeString(optionsPtr, 1 * optionSize + valueOffset);
                 string proxyBypass = ReadAndFreeString(optionsPtr, 2 * optionSize + valueOffset);
@@ -160,6 +168,13 @@ public sealed class WinInetSystemProxyStore : ISystemProxyStore
                 Marshal.StructureToPtr(list, listPtr, false);
                 if (!InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, listPtr, size))
                     throw new SystemProxyStoreException($"InternetSetOption(PER_CONNECTION_OPTION) failed (Win32 {Marshal.GetLastWin32Error()}).");
+
+                // A per-option write failure (dwOptionError) means the change only partially
+                // landed; surface it so the manager reports a failure and keeps the backup for
+                // restore rather than treating a half-applied write as success.
+                int setOptionError = Marshal.PtrToStructure<INTERNET_PER_CONN_OPTION_LIST>(listPtr).dwOptionError;
+                if (setOptionError != 0)
+                    throw new SystemProxyStoreException($"InternetSetOption(PER_CONNECTION_OPTION) reported a per-option error (Win32 {setOptionError}).");
 
                 // Notify running apps so new connections observe the change (no browser flag needed).
                 InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);

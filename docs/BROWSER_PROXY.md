@@ -271,12 +271,18 @@ WinINET プロキシを読み書きし、`INTERNET_OPTION_SETTINGS_CHANGED` + `R
 `Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings` を best-effort で参照。
 `netsh`・route・DNS・アダプター・Firewall の呼び出しは**無い**。
 
-**正直な境界**: この P/Invoke は参照アセンブリでビルドは通る（macOS CI 含む）が、**Windows 実機での
-動作は未検証**。これが VELO-54 の実機受入の残項目。
+**正直な境界**: この P/Invoke は参照アセンブリでビルドは通り（Windows CI でのコンパイル＋macOS ローカル
+ビルドで確認。CI は `windows-ci.yml` のみで macOS CI は存在しない）、**Windows 実機での動作は未検証**。
+これが VELO-54 / VELO-56 の実機受入の残項目（§7.5）。
+
+> VELO-56 で `dwOptionError`（オプション単位の部分失敗）を Read/Write 双方で検査し、部分失敗を
+> `SystemProxyStoreException` として表面化するよう強化した（独立レビュー VELO-55 の H1-3 対応）。フラグ
+> 正規化のラウンドトリップ（H1-1）と `GlobalFree`（H1-2）は実機検証項目として残る（§7.5）。
 
 ### 7.3 検証済み（OS 非依存ユニットテスト）
 
-`tests/MultiLAN.Core.Tests/SystemProxyManagerTests.cs`・`JsonFileSystemProxyBackupStoreTests.cs`:
+`tests/MultiLAN.Core.Tests/SystemProxyManagerTests.cs`・`JsonFileSystemProxyBackupStoreTests.cs`・
+`tests/MultiLAN.Presentation.Tests/BrowserAccelerationViewModelTests.cs`:
 
 - 同意なし／unavailable／組織ポリシーでは**何も変更しない**。
 - クリーンな direct 環境で、**退避→VELOCIX プロキシ適用**（退避は変更前の値＝元設定）。
@@ -288,13 +294,53 @@ WinINET プロキシを読み書きし、`INTERNET_OPTION_SETTINGS_CHANGED` + `R
 - クラッシュ復旧: 永続化バックアップを別インスタンスが拾って復元。
 - バックアップ JSON の全フィールド往復・原子的置換・壊れファイルの非throw。
 
-### 7.4 残作業（この PR 対象外・未検証）
+### 7.4 VELO-56 で実装したユーザー導線（GUI／トレイ／復元フック）
 
-1. GUI カード「ブラウザ高速化を有効化」＋**日本語同意ダイアログ**（対象範囲・変更内容・停止時復元の明示、
-   既定は「いいえ」）と `SystemProxyManager` の結線（`MultiLAN.Desktop`、WPF）。
-2. **タスクトレイ常駐**（状態表示・高速化の有効/停止・元の設定を復元・診断ログ）。
-3. **複数 NIC 選択 UI**（チェックボックスでの 1本/複数/自動、Wi-Fi の明示オプトイン、抜去/切断/電波低下の
-   監視と新規接続候補からの自動除外・復帰）。
-4. アプリ終了・サービス停止・**アンインストール時の確実な復元**（インストーラ連携）。
-5. **Windows 実機受入**: 通常起動 Chrome/Edge がオプションなしでプロキシ経由になること、既存プロキシ/PAC/
-   組織ポリシー競合、再起動・サービス停止・アンインストール後の**完全一致復元**、NIC 別カウンターでの分散確認。
+- **GUI カード「ブラウザ高速化を有効化」**（`MultiLAN.Desktop/Views/DashboardView.xaml`、
+  `MultiLAN.Presentation/ViewModels/BrowserAccelerationViewModel.cs`）:
+  - 明示同意ダイアログ（既定「いいえ」、対象範囲・変更内容・停止時復元・対象外を日本語/英語で明示）。
+  - 状態表示（有効/無効/ドリフト/利用不可）、適用中エンドポイント、退避日時、現在の WinINET 設定の診断表示。
+  - 停止＝元設定への復元、復元が検証できないときの**再試行導線**（`NeedsRestoreRetry`）。
+  - 適用の**再読込検証**（反映されなければ `VerifyFailed` として正直に報告し、成功扱いにしない。独立レビュー
+    VELO-55 の M2 対応）。
+  - 競合（既存プロキシ/PAC/auto-detect/組織ポリシー）は上書きせず停止し、現在値を表示。
+  - **日英ローカライズ**（Core 側の固定日本語メッセージに依存せず、アウトカムを UI 層でローカライズ。L4 対応）。
+  - すべて `ISystemProxyControl` seam 越しで、OS 非依存のユニットテスト
+    （`tests/MultiLAN.Presentation.Tests/BrowserAccelerationViewModelTests.cs`）で検証。
+- **タスクトレイ常駐**（`MultiLAN.Desktop/Tray/VelocixTrayIcon.cs`）: ウィンドウを閉じてもトレイに常駐し
+  高速化を維持。メニューは「ウィンドウを開く／ブラウザ高速化を停止して元に戻す／終了」。終了時のみ実アプリ
+  終了。
+- **アプリ終了時の復元フック**（`MultiLAN.Desktop/App.xaml.cs` `OnExit`）: 終了時に管理中であれば同期的に
+  `Restore()` を呼び、停止済み loopback プロキシへブラウザが向いたまま残らないようにする。
+- **安全性の強化（VELO-55 独立レビュー対応、`MultiLAN.Core`）**:
+  - `SystemProxyManager` の「never throws」契約を厳密化。バックアップストア I/O（Save/Load/Clear）と
+    `GetStatus` の live read を try/catch し、例外ではなく結果へマップ（M1）。バックアップを永続化できない
+    場合は**プロキシを変更しない**（復元不能な変更を禁止）。
+  - `Apply` に再読込検証を追加（M2）。`JsonFileSystemProxyBackupStore` は未知スキーマを破損扱い（L1）。
+
+### 7.5 残作業（この PR 対象外・未検証）
+
+1. **複数 NIC 明示/自動選択 UI と結線**: 候補 NIC のチェックボックス（1本/複数/自動）、Wi-Fi の明示オプトイン、
+   切断/復旧時の新規接続候補の更新。表示（一覧・状態・リンク速度・IP・送受信量・候補分類・VPN/Tailscale/
+   仮想の既定除外）と Core 側の per-connection 分散（`AdaptiveNicBalancer`）・インベントリ監視
+   （`NicInventoryMonitor`/`NicHealthMonitor`）は既存。残るのは GUI での明示選択を service/engine のバインド
+   構築 seam（CLI `NicSelection` 相当）へ IPC で渡す配線で、実機サービス稼働が前提のため実機検証とあわせて
+   後続作業とする。
+2. **サービス停止・アンインストール時の確実な復元**（インストーラ連携。アプリ終了フックは本 PR で実装済み）。
+3. **Windows 実機受入**（§7.6 の受入手順）。
+
+### 7.6 Windows 実機受入手順（成功扱いにしない — VELO-56 で未実施）
+
+`docs/ACCEPTANCE_RUNBOOK.md` の「VELO-54/56 ブラウザ高速化」節に証跡フォーマットを追加した。受入は実機で
+以下を記録する:
+
+1. **通常起動 Chrome/Edge**: 高速化 ON で起動オプションなしに新規接続がプロキシ経由になること。OFF/停止で
+   直結へ戻ること。
+2. **既存プロキシ/PAC/組織ポリシー競合**: 競合検出で上書きせず停止し、現在値を表示すること。強制プロキシ/
+   強制 direct/変更禁止/WPAD × HKCU/HKLM の実測マトリクス（レビュー M3）。
+3. **フラグ正規化ラウンドトリップ（H1-1）**: direct→VELOCIX→restore で `Restore` が完全一致検証を通ること。
+4. **プロセス健全性（H1-2）**: 連続 Apply/Restore 後にクラッシュしないこと（必要なら PageHeap 併用）。
+5. **再起動・サービス停止・アンインストール後の完全一致復元**と証跡。
+6. **トレイ常駐/最小化/復元**の実機動作、終了時復元。
+7. **NIC 切断/復旧**時に新規接続候補が更新されること、NIC 別カウンターでの分散確認。
+8. **非昇格ユーザー**での書き込み成功と、誤った HKCU を書かないこと。

@@ -39,6 +39,13 @@ public enum SystemProxyApplyOutcome
 
     /// <summary>The change could not be completed; the manager rolled back to leave the original intact.</summary>
     Failed,
+
+    /// <summary>
+    /// The write returned success but a re-read did not confirm the VELOCIX proxy actually took
+    /// effect (e.g. a policy or the OS silently refused it). The backup is kept so the user can
+    /// restore, and the GUI reports the live configuration rather than claiming success.
+    /// </summary>
+    VerifyFailed,
 }
 
 /// <summary>The outcome category of <see cref="SystemProxyManager.Restore"/>.</summary>
@@ -77,6 +84,9 @@ public sealed record SystemProxyApplyResult(
     string Message)
 {
     public bool Succeeded => Outcome is SystemProxyApplyOutcome.Applied or SystemProxyApplyOutcome.AlreadyApplied;
+
+    /// <summary>True when the apply did not verifiably take effect and the GUI should offer a stop/restore + retry.</summary>
+    public bool NeedsRetry => Outcome is SystemProxyApplyOutcome.VerifyFailed;
 }
 
 /// <summary>Result of <see cref="SystemProxyManager.Restore"/>. Never throws; failures are reported here.</summary>

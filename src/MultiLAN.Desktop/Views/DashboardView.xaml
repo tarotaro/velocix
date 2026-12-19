@@ -11,6 +11,7 @@
              Background="{DynamicResource WindowBackgroundBrush}">
   <UserControl.Resources>
     <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVis" />
+    <BooleanToVisibilityConverter x:Key="BoolToVis" />
   </UserControl.Resources>
 
   <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
@@ -63,6 +64,38 @@
           <TextBlock Text="{Binding ProxyDetailText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
           <TextBlock Text="{Binding ProxyMessage}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
           <TextBlock Text="{Binding ProxyUsageHint}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+        </StackPanel>
+      </Border>
+
+      <!-- Browser acceleration (VELO-56): Windows per-user WinINET proxy integration.
+           Consent-gated; backs up + restores the original config; shown only where supported. -->
+      <Border Style="{StaticResource CardStyle}"
+              Visibility="{Binding HasBrowserAcceleration, Converter={StaticResource BoolToVis}}">
+        <StackPanel DataContext="{Binding BrowserAcceleration}">
+          <TextBlock Text="{Binding Title}" Style="{StaticResource SectionHeaderText}" />
+          <TextBlock Text="{Binding Description}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,0,0,8" />
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="{Binding StateText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding AppliedServerText}" Style="{StaticResource SubtleText}" Margin="0,4,0,0" />
+              <TextBlock Text="{Binding CapturedAtText}" Style="{StaticResource SubtleText}" Margin="0,2,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Padding="16,6" MinWidth="150" Margin="0,0,8,0"
+                      Command="{Binding EnableCommand}" Content="{Binding EnableText}"
+                      Visibility="{Binding CanDisable, Converter={StaticResource InverseBoolToVis}}" />
+              <Button Padding="16,6" MinWidth="150"
+                      Command="{Binding DisableCommand}" Content="{Binding DisableText}"
+                      Visibility="{Binding CanDisable, Converter={StaticResource BoolToVis}}" />
+            </StackPanel>
+          </Grid>
+          <TextBlock Text="{Binding Message}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
+          <TextBlock Text="{Binding DiagnosticsText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+          <TextBlock Text="{Binding OutOfScopeText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
         </StackPanel>
       </Border>
 

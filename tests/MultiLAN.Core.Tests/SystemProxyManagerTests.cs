@@ -335,4 +335,104 @@ public class SystemProxyManagerTests
         (SystemProxyManager mgr, _) = New();
         Assert.Throws<ArgumentException>(() => mgr.Apply("   ", userConsent: true));
     }
+
+    // ---- honest apply verification (VELO-56, review M2) --------------------------------------
+
+    [Fact]
+    public void Apply_WhenWriteSilentlyDoesNotTake_ReportsVerifyFailedAndKeepsBackup()
+    {
+        (SystemProxyManager mgr, InMemorySystemProxyStore store) = New(WinInetProxySettings.Direct);
+        // The OS accepts the write (no throw) but the proxy never actually changes.
+        store.StickyValue = WinInetProxySettings.Direct;
+
+        SystemProxyApplyResult r = mgr.Apply(VelocixProxy, userConsent: true);
+
+        Assert.Equal(SystemProxyApplyOutcome.VerifyFailed, r.Outcome);
+        Assert.True(r.NeedsRetry);
+        Assert.False(r.Succeeded);
+        // Backup is kept so the user can stop/restore even though we are in an unknown state.
+        Assert.NotNull(store.Load());
+    }
+
+    [Fact]
+    public void Apply_ReAssert_WhenWriteSilentlyDoesNotTake_ReportsVerifyFailed()
+    {
+        (SystemProxyManager mgr, InMemorySystemProxyStore store) = New(WinInetProxySettings.Direct);
+        mgr.Apply(VelocixProxy, userConsent: true);
+        // Now managed; freeze the live value so re-asserting a new endpoint cannot take effect.
+        store.StickyValue = store.Current;
+
+        SystemProxyApplyResult r = mgr.Apply("127.0.0.1:19090", userConsent: true);
+
+        Assert.Equal(SystemProxyApplyOutcome.VerifyFailed, r.Outcome);
+        Assert.NotNull(store.Load());
+    }
+
+    [Fact]
+    public void Apply_IgnoresNormalisedNonEssentialBits_StillReportsApplied()
+    {
+        (SystemProxyManager mgr, InMemorySystemProxyStore store) = New(WinInetProxySettings.Direct);
+        // Simulate WinINET normalising the DIRECT bit back on: proxy + endpoint are correct,
+        // only the non-essential DirectConnection flag differs from what VELOCIX wrote.
+        store.StickyValue = WinInetProxySettings.VelocixProxy(VelocixProxy, SystemProxyManager.DefaultBypass) with { DirectConnection = true };
+
+        SystemProxyApplyResult r = mgr.Apply(VelocixProxy, userConsent: true);
+
+        Assert.Equal(SystemProxyApplyOutcome.Applied, r.Outcome);
+    }
+
+    // ---- never-throws contract under store/backup I/O failure (VELO-56, review M1) -----------
+
+    [Fact]
+    public void GetStatus_WhenLiveReadThrows_DoesNotThrowAndReportsUnknownCurrent()
+    {
+        var backup = new InMemorySystemProxyStore(WinInetProxySettings.Direct);
+        var mgr = new SystemProxyManager(new ReadThrowingStore(), backup);
+
+        SystemProxyStatus s = mgr.GetStatus();
+
+        Assert.True(s.Available);
+        Assert.Null(s.Current);
+        Assert.False(s.Drifted);
+    }
+
+    [Fact]
+    public void Apply_WhenBackupCannotBePersisted_ChangesNothing()
+    {
+        var store = new InMemorySystemProxyStore(WinInetProxySettings.Direct);
+        var mgr = new SystemProxyManager(store, new ThrowingBackupStore());
+
+        SystemProxyApplyResult r = mgr.Apply(VelocixProxy, userConsent: true);
+
+        Assert.Equal(SystemProxyApplyOutcome.Failed, r.Outcome);
+        Assert.Equal(0, store.WriteCount);                       // nothing written without a recoverable backup
+        Assert.Equal(WinInetProxySettings.Direct, store.Current);
+    }
+
+    [Fact]
+    public void Restore_WhenBackupLoadThrows_ReportsFailedWithoutOverwriting()
+    {
+        var store = new InMemorySystemProxyStore(WinInetProxySettings.Direct);
+        var mgr = new SystemProxyManager(store, new ThrowingBackupStore());
+
+        SystemProxyRestoreResult r = mgr.Restore();
+
+        Assert.Equal(SystemProxyRestoreOutcome.Failed, r.Outcome);
+        Assert.Equal(0, store.WriteCount);
+    }
+
+    private sealed class ReadThrowingStore : ISystemProxyStore
+    {
+        public bool IsAvailable => true;
+        public bool IsManagedByPolicy => false;
+        public WinInetProxySettings Read() => throw new SystemProxyStoreException("simulated read failure");
+        public void Write(WinInetProxySettings settings) => throw new SystemProxyStoreException("unused");
+    }
+
+    private sealed class ThrowingBackupStore : ISystemProxyBackupStore
+    {
+        public SystemProxyBackup? Load() => throw new IOException("simulated backup load failure");
+        public void Save(SystemProxyBackup backup) => throw new IOException("simulated backup save failure");
+        public void Clear() => throw new IOException("simulated backup clear failure");
+    }
 }
