@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using MultiLAN.Core.Ipc;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
@@ -72,6 +73,38 @@ public sealed class DashboardViewModelTests
         Assert.True(row.HasLiveStatistics);
         Assert.Equal(4, row.ConnectionsEstablished);
         Assert.Equal("700.00 MB", row.SentText); // 734_003_200 bytes
+    }
+
+    [Fact]
+    public void DirectProxyBytes_AreIncludedInDashboardTotals()
+    {
+        var service = new MockServiceConnection();
+        ServiceSnapshot sample = service.Current;
+        service.Push(new ServiceSnapshot
+        {
+            Availability = ServiceAvailability.Connected,
+            IsAccelerationActive = true,
+            Detail = sample.Detail,
+            Statistics = sample.Statistics,
+            ProxyControlSupported = true,
+            Proxy = new IpcProxyStatusResult
+            {
+                State = IpcProxyState.Running,
+                Enabled = true,
+                Port = 18080,
+                DirectBytesUp = 4 * 1024 * 1024,
+                DirectBytesDown = 8 * 1024 * 1024,
+            },
+        });
+
+        using var vm = Build(service);
+
+        Assert.Equal(
+            MultiLAN.Presentation.Formatting.DisplayFormat.Bytes(sample.Statistics!.TotalBytesSent + 4 * 1024 * 1024),
+            vm.TotalSentText);
+        Assert.Equal(
+            MultiLAN.Presentation.Formatting.DisplayFormat.Bytes(sample.Statistics.TotalBytesReceived + 8 * 1024 * 1024),
+            vm.TotalReceivedText);
     }
 
     [Fact]

@@ -133,6 +133,8 @@ public sealed class ProxyController : IProxyControl, IAsyncDisposable
             FallbackToDirect = s?.FallbackToDirect ?? 0,
             Rejected = s?.Rejected ?? 0,
             Failed = s?.Failed ?? 0,
+            DirectBytesUp = s?.DirectBytesUp ?? 0,
+            DirectBytesDown = s?.DirectBytesDown ?? 0,
             PerNic = s is null
                 ? Array.Empty<IpcProxyNicInfo>()
                 : s.PerNic.Select(n => new IpcProxyNicInfo

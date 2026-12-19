@@ -253,6 +253,9 @@ public class LocalProxyServerTests
         Assert.Equal("direct", rec.Route);
         Assert.Null(rec.Nic);
         Assert.Equal(0, engine.Snapshot().TotalConnections);
+        LocalProxyStatistics statistics = proxy.Snapshot();
+        Assert.Equal(4096, statistics.DirectBytesUp);
+        Assert.Equal(4096, statistics.DirectBytesDown);
     }
 
     [Fact]
