@@ -544,3 +544,65 @@ Service 経路で繰り返して確認する（ロジックは合成 NIC 結合�
 **ゲートルール:** G1〜G4 いずれも未通過の間、いかなる部分も「インストール可能」「署名済み」
 「サービス登録済み」として報告しない（`docs/RELEASE_AND_INSTALL.md` §8）。本 runbook の
 ゲート実施は、実施したゲートの範囲のみを進捗とする。
+
+## 付録A: 現状判定サマリーと再現手順（PR #43 / Codex-mac・VELO-49 記録）
+
+> この付録は PR #43 で Codex-mac が記録した「現在の判定」サマリーと再現手順を、main の詳細
+> runbook（§0〜§8）と統合したものです。ゲート定義・手順・判定基準の正本は上記 §0〜§8 であり、
+> 本付録の判定表は Codex-mac の実行記録に基づくスナップショットです。A.1 のブラウザプロキシ系
+> PASS は §0.1 の状態一覧（残存ゲートは未実施/BLOCKED）と範囲が重なるため、実測ログと突き合わせた
+> 独立レビューで確定してから VELO-49 の進捗に反映すること（統合作業では既存の判定を変更していない）。
+
+### A.1 現在の判定
+
+| ゲート | 判定 | 根拠 / 残条件 |
+|---|---|---|
+| ブラウザプロキシのTCP分散 | PASS | Chrome/Edge/curlで2NIC分散を確認済み |
+| LAN内Webサーバーの2NIC合算 | PASS | 2NIC平均4,630.0Mbps、1NIC平均2,347.4Mbps、3回、比率1.97x |
+| インターネット宛て合算 | PARTIAL | 宛先サーバー・経路の上限を分離できる安定した測定先が未確保 |
+| G2 MSI/SCM/イベントログ/再接続 | BLOCKED | Windows実機での承認済みインストール操作が必要 |
+| M1 download正本iperf3 | BLOCKED | LAN内10GbE受信側と正本測定環境が必要 |
+| B1〜B8 長時間/NICフラップ/復旧等 | BLOCKED | Windows実機、時間、必要に応じた物理操作が必要 |
+| G1正式署名 | BLOCKED | 署名証明書とリリース承認が必要 |
+| G3 WFP live検証 | BLOCKED | G1・ドライバー承認・安全性レビューが前提 |
+
+### A.2 既に再現できるブラウザプロキシ確認
+
+通常のインターネット宛ては、Windowsの設定を変えず、明示設定したアプリだけを対象にします。
+
+```powershell
+& ".\src\MultiLAN.Cli\bin\Release\net10.0\multilan.exe" `
+  proxy --port 18080 --log proxy.jsonl --stats-interval 5
+```
+
+Chrome等に `socks5://127.0.0.1:18080` を明示設定し、`proxy.jsonl` で `route=accelerated` と複数NICの記録を確認します。停止は起動した画面で `Ctrl+C` です。
+
+### A.3 LAN内合算のテスト専用確認
+
+LAN宛ては通常除外です。許可済みのMac等に大容量Webサーバーを立て、測定時だけ `--allow-lan-for-testing` を指定します。
+
+```powershell
+& ".\src\MultiLAN.Cli\bin\Release\net10.0\multilan.exe" `
+  proxy --port 18080 --allow-lan-for-testing --log proxy.jsonl
+```
+
+単一NICの比較プロキシは、対象NICのifIndexを指定して別ポートで起動します。
+
+```powershell
+& ".\src\MultiLAN.Cli\bin\Release\net10.0\multilan.exe" `
+  proxy --port 18081 --nic-exact <ifIndex> --allow-lan-for-testing --log proxy-single.jsonl
+```
+
+同一URL・同一接続数・同一回数で `scripts/verify-browser-proxy.ps1` を実行し、アプリ転送量、平均、中央値、ばらつき、NIC別カウンター、Windows設定前後を保存します。2NICの結果だけ転送量が少ない場合や、同一モードの再試行が極端に変動する場合は、サーバー側制限として測定を無効扱いにします。
+
+### A.4 ブロック解除の条件
+
+`VELO-49` は、次の条件が揃ったゲートから順に `BLOCKED` を解除します。
+
+1. 承認済みWindows 11 x64実機と物理NIC 2本以上を確保する。
+2. M1用にLAN内10GbE受信側と測定ポートを確保する。
+3. G2を実施する場合だけ、MSI・SCM・イベントログ・GUI再接続の操作承認を得る。
+4. B1〜B8は、長時間運転やスリープ・NICフラップを実施できる時間帯と復旧手順を確保する。
+5. G1/G3は、署名・ドライバー承認・安全性レビューが完了するまで実施しない。
+
+環境が揃わない項目は、解除予定日を推測せず、必要条件とともに `BLOCKED` のまま記録します。
