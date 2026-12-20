@@ -161,6 +161,11 @@ function Invoke-MsiQuery {
         $rows += , $row
     }
     # 単一行のアンラップ防止（呼び出し側は常に配列を前提）。
+    # NOTE: このイディオムのため、関数呼び出しを直接パイプ（Invoke-MsiQuery ... | Where-Object 等）
+    # してはいけない — パイプには「全行の配列」が単一オブジェクトとして渡り、$_ に行ではなく
+    # テーブル全体が入ってフィルタが壊れる（VELOCIX CI の "Package + inspect MSI" 失敗の
+    # 原因 — VELO-68 / VELO-67 レビュー後の是正）。必ず変数を受けてからパイプすること
+    # （本ファイルの他の全呼出側と同じ規律）。
     return , $rows
 }
 
@@ -367,8 +372,10 @@ try {
             Add-Finding 'error' 'msi-runtime-check' 'CustomAction テーブルがありません（Netfx 拡張の .NET 互換性検査 CA が収録されていない）'
         }
         else {
-            $caRows = @(Invoke-MsiQuery -Database $db -Query 'SELECT `Action`,`Target` FROM `CustomAction`' -Columns 2 |
-                Where-Object { $_[0] -ceq $caId })
+            # 変数を受けてからパイプする（Invoke-MsiQuery の直接パイプは行フィルタを壊す —
+            # 関数定義の NOTE 参照 / VELO-68 CI 是正）。
+            $caTable = Invoke-MsiQuery -Database $db -Query 'SELECT `Action`,`Target` FROM `CustomAction`' -Columns 2
+            $caRows = @($caTable | Where-Object { $_[0] -ceq $caId })
             if ($caRows.Count -eq 0) {
                 Add-Finding 'error' 'msi-runtime-check' "CustomAction に '$caId' がありません（Netfx 拡張の .NET 互換性検査 CA が収録されていない）"
             }
@@ -380,8 +387,10 @@ try {
             Add-Finding 'error' 'msi-runtime-check' 'Binary テーブルがありません（CA 本体 DLL / NetCoreCheck.exe が収録されていない）'
         }
         else {
-            $binNames = @(Invoke-MsiQuery -Database $db -Query 'SELECT `Name` FROM `Binary`' -Columns 1 |
-                ForEach-Object { [string]$_[0] })
+            # 変数を受けてからパイプする（Invoke-MsiQuery の直接パイプは行フィルタを壊す —
+            # 関数定義の NOTE 参照 / VELO-68 CI 是正）。
+            $binTable = Invoke-MsiQuery -Database $db -Query 'SELECT `Name` FROM `Binary`' -Columns 1
+            $binNames = @($binTable | ForEach-Object { [string]$_[0] })
             foreach ($reqBin in @('Wix4NetFxCA_X64', ('Wix4NetCheck_' + $rpPlatform.ToLowerInvariant()))) {
                 $binHit = @($binNames | Where-Object { $_ -ceq $reqBin })
                 if ($binHit.Count -eq 0) {
