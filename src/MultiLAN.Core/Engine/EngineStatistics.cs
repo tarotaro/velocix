@@ -22,6 +22,14 @@ public sealed class NicStatistics
 
     public TimeSpan? AverageConnectLatency { get; init; }
     public TimeSpan? MaxConnectLatency { get; init; }
+
+    /// <summary>
+    /// Number of connect-latency samples behind <see cref="AverageConnectLatency"/>
+    /// (VELO-60). Exposed so an <see cref="EngineStatisticsAccumulator"/> can merge
+    /// averages across engine rebuilds exactly instead of guessing weights. Additive
+    /// field: older readers ignore it, and 0 means "no samples / not reported".
+    /// </summary>
+    public int ConnectLatencySamples { get; init; }
 }
 
 /// <summary>Aggregate snapshot of every connection a <see cref="ConnectionEngine"/> recorded.</summary>
@@ -48,6 +56,13 @@ public sealed class EngineStatistics
     public TimeSpan? AverageConnectLatency { get; init; }
 
     public TimeSpan? MaxConnectLatency { get; init; }
+
+    /// <summary>
+    /// Number of connect-latency samples behind <see cref="AverageConnectLatency"/>
+    /// (VELO-60). Additive field for exact cross-engine average merging
+    /// (<see cref="EngineStatisticsAccumulator"/>); 0 means "no samples / not reported".
+    /// </summary>
+    public int ConnectLatencySamples { get; init; }
 
     /// <summary>Failed/cancelled connections with their reasons, for reporting.</summary>
     public required IReadOnlyList<ConnectionFailureInfo> Failures { get; init; }

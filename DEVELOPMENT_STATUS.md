@@ -1,6 +1,16 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-20 / Qwen4-win（VELO-58: ブラウザ高速化 Windows 実機受入ゲート実施 —
+最終更新: 2026-12-20 / Qwen4-mac（VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの
+統計保持 — `MultiLAN.Core.Detection` に `INicChangeSignal`/`SystemNicChangeSignal`（通知のみ・
+状態なし・ユーザーモード `NetworkChange.NetworkAddressChanged`・管理者権限/ドライバー/設定変更なし）
+を追加し、ホストはオプトイン購読で全通知を即時再検出へ変換（バースト集約・全トリガー直列化・
+周期再検出はフォールバックとして恒存）。`EngineStatisticsAccumulator` がエンジン再構築またぎに
+累積統計（バイト・試行・失敗詳細・レイテンシはサンプル数加重・失敗 ID はセッション全域リマップ）
+を保持し、ライブゲージ（established/pending）は current engine だけを反映。`EngineStatistics`
+への `ConnectLatencySamples` 追加は非破壊（IPC プロトコルバージョンは据え置き）。ADR 0015。
+macOS で全 641 件合格（新規 32 件・合成信号/手動クロックによる決定論検証 —
+**Windows 実機での OS イベント実発火・即時検知の実測は未検証**）。下記 VELO-60 節参照。）
+直前更新: 2026-12-20 / Qwen4-win（VELO-58: ブラウザ高速化 Windows 実機受入ゲート実施 —
 Windows 11 実機（非管理者・build 26300）で PR #50 コードをネイティブビルド + テスト 570 件合格
 （PR #50 CI と一致）。実機確認: WinINET P/Invoke 読み取り（`Read()`・dwOptionError・GlobalFree 経路）、
 競合検出（WPAD 自動検出競合 → 拒否・設定不変・バックアップ非作成・ハーネス + GUI 両経路）、
@@ -68,7 +78,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算受入（upload）PASS**（2026-12-18・VELO-10/26・合算比 1.967x / 2.00x。download 方向は未検証 — 下記 VELO-10 セクション） |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は未検証 |
 | 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
-| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
+| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。イベント駆動の即時再検出（`INicChangeSignal`/`SystemNicChangeSignal`・通知のみ・周期再検出はフォールバック）とエンジン再構築またぎの統計保持（`EngineStatisticsAccumulator`・ライブゲージのみ current engine）を追加（VELO-60、ADR 0015）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **UDP フロー NIC 固定 seam 実装済み（コードレベル・VELO-51、ADR 0013）/ QUIC 非採用維持（VELO-17、ADR 0009）**: ADR 0009 分割 #1 として `MultiLAN.Core.Net.Datagram` に `INicBoundDatagramBinder`/`NicBoundDatagramFlow`（`Socket(Dgram,Udp)` を `bind`+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`+`connect` で 1 ソケット=1 フローに固定）、`DatagramFlowStatistics`（方向別バイト/データグラム数・ペイロード非参照）、共通 NIC 選択 API（`NicBinding.FromAdapter`/IPv6 対応・リンクローカル除外）を追加。キャンセル/タイムアウトは ADR 0003 契約を踏襲（timeout→`TimeoutException`、caller cancel→`OperationCanceledException`）。純粋ロジック+ループバック契約テストで macOS 実測合格。既存 TCP エンジン/CLI は無改変。QUIC は `System.Net.Quic` の egress 保証が弱く合算に寄与しないため実装せず非採用のまま（ADR 0009）。`IP_UNICAST_IF`(UDP) の egress 実効性は実機未検証（VELO-10 ゲート — M6・ADR 0009 U1）。**UDP フロー分散配線（分割 #2）+ ユーザーモード UDP relay 入口 実装済み（コードレベル・VELO-52、ADR 0014）**: `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`（RR/WRR/LeastConn をフロー逐次適用・Adaptive は weighted 縮退・空 NIC は fail-safe）、`MultiLAN.Core.Net.Relay` に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・クライアント 5-tuple ごとに NIC 固定上流フローを開き双方向中継・フローは生涯 1 NIC 固定で不移動・アイドルスイープ回収・`MaxConcurrentFlows` 上限・NIC bind 失敗 fail-safe・ペイロード非参照）、CLI `relay-udp`（`--nic`/`--nic-exact`/`--strategy`/loopback 既定/`--allow-nonloopback`/`--listen6`）を追加。listen と upstream のアドレスファミリは独立（IPv4/IPv6 混在可）。loopback echo 契約テストで macOS 実測合格（IPv4/IPv6 往復・NIC 別フロー分散・上限拒否・アイドル回収・bind 失敗 fail-safe・clean dispose）。QUIC は `relay-udp` 対象外・非実装のまま（ADR 0009 決定 2 維持、起動時に明記）。QUIC spike（分割 #3）/WFP 由来 UDP relay（分割 #4 本来版・U4）は後続 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
@@ -243,9 +253,12 @@ Windows 11 向け WPF ダッシュボードの最小基盤。後続の Service �
 - ホストのライフサイクル: Starting→Running→Stopping→Stopped（+ IPC 回復予算超過時の Error）。
   NIC インベントリは Core の `AdapterDiscovery`/`AdapterFilter` を再利用（30 秒周期の再検出で
   スリープ復帰/NIC ホットプラグを拾う。候補集合変化時のみエンジンセッションを再構築し、
-  **統計はリセット**）。検出失敗は前回インベントリを維持。IPC accept ループは監視され、
+  **統計はリセット**※）。検出失敗は前回インベントリを維持。IPC accept ループは監視され、
   一過性障害はリトライ、連続 5 回で `Error` 遷移（無限スピンしない）。停止は
   「accept 停止 → 再検出ループ停止 → エンジン破棄」の順序。ネットワーク設定は一切変更しない。
+   ※ VELO-60 以降: 再検出トリガーにイベント駆動（`INicChangeSignal`・即時）が追加され、
+   再構築またぎの統計はリセットではなく累積保持（`EngineStatisticsAccumulator`・ADR 0015・
+   下記 VELO-60 節）。
 - IPC サーバ: 名前パイプ（Windows では ACL 付き: SYSTEM/Administrators FullControl +
   INTERACTIVE ReadWrite、それ以外は拒否）。同時接続セマフォ（既定 8・超過時バックプレッシャー）、
   リクエスト 64KB / レスポンス 1MB の上限、アイドル接続タイムアウト、読み取りタイムアウト。
@@ -1328,3 +1341,53 @@ Qwen4-mac: Approve）→ 新 MSI で項目 7 を実機確認、という経緯�
   再起動時の復元・トレイメニュー/Exit/復帰の実操作（Win11 トレイ UIA 非公開）・
   複数 NIC 明示/自動選択 UI とその engine/IPC 結線（未実装）。詳細は
   `docs/BROWSER_PROXY.md` §7.5-7.6・`docs/ACCEPTANCE_RUNBOOK.md` 付録C。
+
+## VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの統計保持（コード + テスト）
+
+設計の根拠は `docs/adr/0015-event-driven-redetection-and-statistics-preservation.md`。
+WFP・ドライバー・管理者権限・Windows ネットワーク設定変更・物理 NIC 実機操作は対象外。
+
+- **イベント駆動の即時再検出（変更信号 seam）**:
+  - `MultiLAN.Core.Detection` に `INicChangeSignal`（`event EventHandler? Changed` のみ・
+    **通知のみで状態なし**）と実装 `SystemNicChangeSignal` を追加。後者は .NET の
+    `NetworkChange.NetworkAddressChanged`（ユーザーモード・管理者権限不要・ドライバー不要・
+    Windows 設定変更なし）を包み、購読/解除の仕組みは注入可能な seam（テストは合成ハンドラ）。
+  - 「通知のみ・状態なし」であるため、重複/バーストは 1 回の再検出へ畳み込まれ、順序逆転や
+    陳腐化通知は無害（真実の源は常に最新の検出結果）、フラップ減衰は ADR 0008 の健康
+    トラッカーが周期観測と同一経路で担う（イベント経路はフラップ判定をバイパスしない）。
+  - `MultiLANServiceHost` にオプトイン構築引数 `INicChangeSignal? nicChangeSignal = null`
+    （null = 周期のみ = 旧挙動・後方互換）を追加。`StartAsync` で購読、`StopCoreAsync` で
+    refresh ループ/プロキシ/エンジン破棄より前に解除。通知は集約ドレインタスクへ
+    （pending/active フラグを同一ロック下で扱い lost wakeup を構造的に排除）。**すべての
+    refresh トリガー（起動・周期・手動・イベント）は `_refreshGate` で直列化**され、
+    「リフレッシュゲート → プロキシゲート」の順序一方通行でデッドロックなし。ハンドラは
+    例外を投げず、停止後の通知は破棄。周期再検出はフォールバックとして恒存（OS イベントは
+    損失なしを保証しないため）。`Program.cs` は `SystemNicChangeSignal` を DI シングルトン登録。
+- **エンジン再構築またぎの統計保持**:
+  - `MultiLAN.Core.Engine` に `EngineStatisticsAccumulator` を追加。`EngineSession` が所有し、
+    破棄されるエンジンインスタンスあたり正確 1 回（`DisposeEngineLocked` 内・`DisposeAsync` の後）
+    `Capture` し、`Snapshot()` で `Merge`（純粋・二重加算なし）。
+  - **保持（累積・加算的）**: NIC ごとの試行回数・closed/failed/cancelled・送受信バイト、
+    レイテンシサンプル（個数/合計/最大 — 平均の平均ではなくサンプル数加重で正確統合）、
+    失敗詳細（接続 ID はセッション全域へリマップし世代をまたいで衝突せず・`MaxCarriedFailures`
+    =512 で直近保持に上限）。**明示的リセット**: ライブゲージ `Pending`/`Established` は
+    current engine だけを記述（破棄エンジンの「確立済み」を復活させない）。候補集合から外れた
+    NIC の行は最終既知 ID 付きで current の後に表示され、復帰すれば current の値が勝つ。
+  - `EngineStatistics` に追加フィールド `ConnectLatencySamples`（int・0=未報告・非破壊・
+    IPC プロトコルバージョン据え置き）。`statistics` 応答は既存配線経由で自動的に統合済み統計を運ぶ。
+- **テスト（新規 32 件・OS 非依存・合成データ）**: accumulator 単体 13、`SystemNicChangeSignal`
+  単体 4、`EngineSession` 統計保持 7（実ループバックエンジン＋実ソケット転送）、ホスト イベント
+  経路 8（即時反映・バースト集約・フラップ減衰・停止後破棄・検出失敗維持・再起動再購読・
+  手動 refresh 共存・IPC 経由の統計保持 E2E）。
+
+### 検証ログ（この環境 = macOS / .NET SDK 11.0.101）
+
+- `dotnet build MultiLAN.sln -c Release` → 成功（警告 0 / エラー 0）。
+- `dotnet test MultiLAN.sln -c Release` → **全 641 件合格**（Core 389 + Service 90 +
+  Presentation 83 + Cli 27 + Wfp.Windows 52。新規 32 件を含む）。net10.0 ランタイム不在のため
+  `DOTNET_ROLL_FORWARD=Major` 付きで実行（CI は .NET 10 SDK のため無関係）。新規の
+  ホスト/セクション統計テストは 5 回連続実行で不安定性なし。
+- **未実施（この環境では成功扱いにしない）**: Windows 11 実機での OS イベント実発火
+  （ケーブル抜き差し・NIC ホットプラグで `NetworkChange.NetworkAddressChanged` が実際に発火し
+  即時検出に届くこと）・実機での即時検知レイテンシ計測・SCM でのサービス登録・物理 NIC 帯域。
+  実機での確認は VELO-10 ゲート（`docs/ACCEPTANCE_RUNBOOK.md`）の項目として残す。

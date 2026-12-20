@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using MultiLAN.Core.Detection;
 using MultiLAN.Service;
 
 // Phase 4 service host entry point (VELO-7).
@@ -39,12 +40,18 @@ builder.Logging.AddSimpleConsole(o =>
 if (OperatingSystem.IsWindows())
     builder.Logging.AddEventLog();
 
+// VELO-60: the production NIC change-signal source (user-mode NetworkChange notification;
+// no admin rights, no drivers, no Windows setting changes). Registered as a singleton so
+// the container disposes it (OS unsubscribe) at shutdown; the host only subscribes/unsubscribes.
+builder.Services.AddSingleton<SystemNicChangeSignal>();
+
 // Explicit registration: the host's optional seam parameters (adapter source, engine
 // factory, pipe factory) are test/embedding seams, not services — the container must not
 // try to resolve them.
 builder.Services.AddSingleton(sp => new MultiLANServiceHost(
     sp.GetRequiredService<IOptions<MultiLANServiceOptions>>().Value,
-    sp.GetRequiredService<ILoggerFactory>()));
+    sp.GetRequiredService<ILoggerFactory>(),
+    nicChangeSignal: sp.GetRequiredService<SystemNicChangeSignal>()));
 builder.Services.AddHostedService(sp => new MultiLANServiceLifetime(
     sp.GetRequiredService<MultiLANServiceHost>(),
     sp.GetRequiredService<ILogger<MultiLANServiceLifetime>>(),

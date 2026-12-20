@@ -34,6 +34,18 @@ namespace MultiLAN.Service;
 /// connections are never migrated and the IPC <c>nics</c> response reports the per-NIC
 /// state (docs/adr/0008).
 ///
+/// Event-driven re-detection (VELO-60, docs/adr/0015): when an <see cref="INicChangeSignal"/>
+/// is injected (production wires <see cref="SystemNicChangeSignal"/>), its notifications
+/// trigger an immediate re-detection through the very same refresh path as the periodic
+/// loop — NIC adds/removes and link changes reach the health tracker and the engine
+/// session without waiting for the next tick. Notifications are triggers only (no state):
+/// bursts coalesce into one refresh, stale/out-of-order notifications are harmless
+/// because the fresh detection is the source of truth, flap damping stays with the health
+/// tracker, and notifications after stop are dropped. The periodic refresh remains the
+/// fallback for changes an OS event source coalesces or misses. All refresh triggers
+/// (start, periodic, manual, event) are serialised, so detection/observation/rebuild never
+/// interleave across threads.
+///
 /// Local proxy (VELO-31, docs/adr/0011): a <see cref="ProxyController"/> hosts the loopback-only
 /// browser proxy on the engine session's engine. It is disabled after every start and is
 /// enabled/disabled only through the consent-gated IPC write methods; engine rebuilds restart
@@ -56,10 +68,28 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     private readonly IpcServer _ipcServer;
     private readonly NicSelectionPolicy _selection = new();
     private readonly Stopwatch _uptime = new();
+    private readonly INicChangeSignal? _changeSignal; // VELO-60; owned by the creator, never disposed here
 
     private volatile IpcServiceState _state = IpcServiceState.Stopped;
     private CancellationTokenSource? _refreshLoopCts;
     private Task? _refreshLoop;
+
+    // Serialises every refresh trigger (start path, periodic loop, manual RefreshNow,
+    // VELO-60 change-signal path): detection, health observation and engine rebuild must
+    // not interleave across threads. Nobody holding this lock waits on anything the other
+    // lock holders wait on (the proxy gate is only ever acquired underneath it), so the
+    // ordering cannot deadlock.
+    private readonly object _refreshGate = new();
+
+    // VELO-60 change-signal path: notifications set _eventRefreshPending; one drain task
+    // turns pending notifications into refreshes (a burst coalesces into as few refreshes
+    // as the timing allows). Both fields are guarded by _eventPathLock; the flag/check/
+    // set sequence under that single lock is what makes a lost wakeup impossible.
+    private readonly object _eventPathLock = new();
+    private bool _eventRefreshPending;
+    private bool _eventPathActive;
+    private bool _eventPathStopped = true; // inactive until the first StartAsync
+    private Task? _eventDrainTask;
 
     /// <param name="options">Host/IPC configuration; null = defaults. Validated here.</param>
     /// <param name="loggerFactory">Logging; null = no-op logger.</param>
@@ -70,6 +100,12 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// <param name="acceptRetryDelay">Accept-loop retry delay seam; null = <see cref="MultiLANServiceOptions.AcceptLoopRetryDelay"/>.</param>
     /// <param name="timeProvider">Clock seam for the NIC health tracker (VELO-15); null = system time. Tests inject a manual clock to verify cooldowns deterministically.</param>
     /// <param name="proxyPolicyFactory">Local proxy destination-policy seam (VELO-31); null = production policy (built-in exclusions + Windows route check). Loopback tests disable the built-in exclusions.</param>
+    /// <param name="nicChangeSignal">
+    /// Event-driven re-detection seam (VELO-60): when set, the host subscribes while
+    /// running and turns every notification into an immediate refresh (coalesced). The
+    /// host never disposes an injected signal — its creator owns it. Null (default) =
+    /// periodic-only re-detection, exactly the pre-VELO-60 behaviour.
+    /// </param>
     public MultiLANServiceHost(
         MultiLANServiceOptions? options = null,
         ILoggerFactory? loggerFactory = null,
@@ -79,7 +115,8 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         Func<NamedPipeServerStream>? pipeFactory = null,
         Func<TimeSpan>? acceptRetryDelay = null,
         TimeProvider? timeProvider = null,
-        ProxyController.PolicyFactory? proxyPolicyFactory = null)
+        ProxyController.PolicyFactory? proxyPolicyFactory = null,
+        INicChangeSignal? nicChangeSignal = null)
     {
         _options = (options ?? new MultiLANServiceOptions()).Validate();
         ILoggerFactory factories = loggerFactory ?? NullLoggerFactory.Instance;
@@ -87,6 +124,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 
         _monitor = new NicInventoryMonitor(
             adapterSource ?? new SystemNetworkAdapterSource(), adapterFilterOptions);
+        _changeSignal = nicChangeSignal;
 
         // One health tracker for the host's whole lifetime: it survives engine-session
         // rebuilds (inventory changes) and is shared with every engine it creates, so
@@ -131,6 +169,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         {
             RefreshNow(); // first detection; also seeds the engine session
             StartRefreshLoop();
+            SubscribeChangeSignal(); // VELO-60: immediate re-detection while running
 
             await _ipcServer.StartAsync(cancellationToken);
             SetState(IpcServiceState.Running);
@@ -188,14 +227,122 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     {
         _logger.LogInformation("MultiLAN service host stopping from state {State}", fromState ?? _state);
 
-        // Order matters: stop accepting first, then the refresh loop, then the proxy (releases
-        // its port and stops using the engine), then the engine.
+        // Order matters: stop accepting first, then the change-signal path (VELO-60: no
+        // event-triggered refresh may still be running before the engine goes away), then
+        // the refresh loop, then the proxy (releases its port and stops using the engine),
+        // then the engine.
         await _ipcServer.StopAsync(cancellationToken);
+        StopChangeSignalPath();
         StopRefreshLoop();
         await _proxy.StopAsync(CancellationToken.None);
         await _engineSession.DisposeAsync();
 
         _logger.LogInformation("MultiLAN service host stopped (no Windows network configuration was changed)");
+    }
+
+    // ---- NIC change-signal path (VELO-60) ------------------------------------------------
+
+    /// <summary>
+    /// Subscribes the coalescing event path while the host runs. Idempotent per start;
+    /// the matching unsubscribe happens in <see cref="StopChangeSignalPath"/>.
+    /// </summary>
+    private void SubscribeChangeSignal()
+    {
+        if (_changeSignal is null) return;
+        lock (_eventPathLock)
+        {
+            _eventPathStopped = false;
+            _changeSignal.Changed += OnNicChangeSignal;
+        }
+    }
+
+    /// <summary>
+    /// Unsubscribes and waits (bounded, like the refresh loop) for an in-flight
+    /// event-triggered refresh to finish, so no refresh can touch the engine session
+    /// after it is disposed. Notifications that arrive after this point are dropped by
+    /// the handler — they must never resurrect a stopped host's work.
+    /// </summary>
+    private void StopChangeSignalPath()
+    {
+        Task? drain;
+        lock (_eventPathLock)
+        {
+            _eventPathStopped = true;
+            drain = _eventDrainTask;
+            _eventDrainTask = null;
+            if (_changeSignal is not null)
+            {
+                try { _changeSignal.Changed -= OnNicChangeSignal; }
+                catch (Exception ex) { _logger.LogWarning(ex, "Unsubscribing from the NIC change signal failed"); }
+            }
+        }
+
+        if (drain is null) return;
+        try
+        {
+            drain.Wait(TimeSpan.FromSeconds(5));
+        }
+        catch (AggregateException)
+        {
+            // The drain swallows its own exceptions; anything here is a stop-race artifact.
+        }
+    }
+
+    /// <summary>
+    /// The <see cref="INicChangeSignal.Changed"/> handler: marks a refresh pending and
+    /// starts the drain task if none is running. Never throws (a faulty notification path
+    /// must not take down the OS event source — the periodic refresh is the fallback) and
+    /// drops notifications after stop.
+    /// </summary>
+    private void OnNicChangeSignal(object? sender, EventArgs eventArgs)
+    {
+        try
+        {
+            lock (_eventPathLock)
+            {
+                if (_eventPathStopped) return; // notification after stop: dropped
+                _eventRefreshPending = true;
+                if (_eventPathActive) return; // the drain task will pick the notification up
+                _eventPathActive = true;
+                _eventDrainTask = Task.Run(DrainEventRefreshesAsync);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "NIC change-signal handling failed; the periodic refresh remains the fallback");
+        }
+    }
+
+    /// <summary>
+    /// Turns pending notifications into refreshes until none is pending (a burst of
+    /// notifications collapses into as few refreshes as the timing allows — the observed
+    /// inventory is idempotent, so extra refreshes would only cost detection time).
+    /// Refreshes run through the shared gate, serialised with periodic/manual triggers.
+    /// </summary>
+    private async Task DrainEventRefreshesAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                lock (_eventPathLock)
+                {
+                    if (_eventPathStopped || !_eventRefreshPending)
+                    {
+                        _eventPathActive = false;
+                        return;
+                    }
+                    _eventRefreshPending = false;
+                }
+
+                TryRefresh("event"); // never throws (TryRefresh contains its failures)
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_eventPathLock) _eventPathActive = false;
+            _logger.LogError(ex, "NIC change-signal refresh drain crashed; the periodic refresh remains the fallback");
+        }
     }
 
     // ---- NIC refresh -------------------------------------------------------------------
@@ -244,45 +391,56 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 
     private void TryRefresh(string trigger)
     {
-        try
+        // VELO-60: every trigger (start, periodic, manual, change-signal) serialises here.
+        // The body blocks on the proxy gate for rebuilds; nothing that holds the proxy gate
+        // ever waits for this lock, so the ordering cannot deadlock.
+        lock (_refreshGate)
         {
-            NicInventoryMonitor.RefreshResult result = _monitor.Refresh();
-
-            // Feed the health tracker on every successful refresh (even when the binding
-            // set is unchanged — link state and address/identifier changes are applied
-            // here). On detection failure below, no observations are applied and the
-            // previous health state is kept: nothing is fabricated from a failed read.
-            _healthMonitor.Observe(result);
-
-            if (result.Changed)
+            try
             {
-                // The proxy stops using the old engine before it is disposed and resumes on
-                // the same port with the new one (VELO-31). Refresh runs on the start path or
-                // the refresh-loop thread (no synchronization context), so blocking is safe.
-                //
-                // VELO-56: the engine is rebuilt from the NIC-selection-filtered binding set,
-                // so a disconnected/removed NIC drops out of new-connection candidates and a
-                // returning selected NIC rejoins automatically (automatic mode is unaffected —
-                // the filter is the identity there).
-                NicSet effective = _selection.Apply(result.Bindings);
-                _proxy.RunEngineRebuildAsync(
-                    () => _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds))
-                    .GetAwaiter().GetResult();
-                _logger.LogInformation(
-                    "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode}), engine rebuilt",
-                    trigger, result.Candidates.Count, effective.Count, _selection.Mode);
+                NicInventoryMonitor.RefreshResult result = _monitor.Refresh();
+
+                // Feed the health tracker on every successful refresh (even when the binding
+                // set is unchanged — link state and address/identifier changes are applied
+                // here). On detection failure below, no observations are applied and the
+                // previous health state is kept: nothing is fabricated from a failed read.
+                _healthMonitor.Observe(result);
+
+                if (result.Changed)
+                {
+                    // The proxy stops using the old engine before it is disposed and resumes on
+                    // the same port with the new one (VELO-31). Refresh runs on the start path,
+                    // the refresh-loop thread or the change-signal drain (no synchronization
+                    // context), so blocking is safe.
+                    //
+                    // VELO-56: the engine is rebuilt from the NIC-selection-filtered binding set,
+                    // so a disconnected/removed NIC drops out of new-connection candidates and a
+                    // returning selected NIC rejoins automatically (automatic mode is unaffected —
+                    // the filter is the identity there).
+                    //
+                    // VELO-60: the disposed engine generation's cumulative statistics are
+                    // captured by the session, so the rebuild does not reset the reported
+                    // totals (docs/adr/0015).
+                    NicSet effective = _selection.Apply(result.Bindings);
+                    _proxy.RunEngineRebuildAsync(
+                        () => _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds))
+                        .GetAwaiter().GetResult();
+                    _logger.LogInformation(
+                        "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode}), engine rebuilt",
+                        trigger, result.Candidates.Count, effective.Count, _selection.Mode);
+                }
+                else
+                {
+                    // Enabled-but-not-listening (WaitingForNics / Faulted) is retried every refresh.
+                    _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
+                }
             }
-            else
+            catch (Exception ex)
             {
-                // Enabled-but-not-listening (WaitingForNics / Faulted) is retried every refresh.
-                _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
+                // Keep serving the previous inventory; detection failures are transient
+                // (adapter enumeration can fail while a NIC is re-registering).
+                _logger.LogError(ex, "NIC detection failed ({Trigger}); keeping the previous inventory", trigger);
             }
-        }
-        catch (Exception ex)
-        {
-            // Keep serving the previous inventory; detection failures are transient
-            // (adapter enumeration can fail while a NIC is re-registering).
-            _logger.LogError(ex, "NIC detection failed ({Trigger}); keeping the previous inventory", trigger);
         }
     }
 
