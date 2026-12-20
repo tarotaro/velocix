@@ -290,9 +290,11 @@ function ConvertFrom-LongRunSample {
                               さもなくば Warning、それ以外 Info）
       uptime-reset         — uptimeSeconds の減少（サービスプロセス再起動の
                               兆候。ExpectRestart なら Info・さもなくば Warning）
-      stats-reset          — totalBytesSent の減少（エンジン再構築または
-                              再起動による統計リセット。同一ペアで
-                              uptime-reset を伴えば Explained=$true）
+      stats-reset          — totalBytesSent の減少。VELO-60 以降（ADR 0015）は
+                              エンジン再構築またぎに統計が累積保持されるため、
+                              再起動を伴うリセットが主経路（再構築単独の減少は
+                              回帰の疑い）。同一ペアで uptime-reset を伴えば
+                              Explained=$true
       ipc-gap              — 連続する IPC 失敗（1 イベントに集約: Count +
                               DurationSec）
       process-gone /       — processAlive の反転（Info/Warning）
@@ -715,8 +717,8 @@ function Get-LongRunIntervalStats {
       - ManagedMode でサービス終了コードが 0 以外（指定された場合のみ）
     注記（FAIL にしないもの）:
       - メモリ増加がしきい値超過（GC 影響を含むヒューリスティック — 調査推奨）
-      - 説明のない stats-reset（NIC インベントリ変化によるエンジン再構築は
-        既知の製品挙動。ログエビデンスと突き合わせて判断する）
+      - 説明のない stats-reset（VELO-60 以降はエンジン再構築で統計はリセットされない
+        ため、発生時は回帰の疑い — ログエビデンスと突き合わせて判断する）
       - IPC gap（可用性チェックが評価する。個々の gap は Info/Warning イベント）
     ※ 判定の性格: 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが
       当該時間帯に健全だったこと」を示すものであり、5〜24 時間の長時間安定性の
@@ -788,7 +790,7 @@ function Get-LongRunVerdict {
             'リーク調査を推奨（GC 影響を含むヒューリスティックであり、単独での失敗判定には使わない）')
     }
     if ($Summary.StatsResetUnexplainedCount -gt 0) {
-        $notes += "説明のない stats-reset $($Summary.StatsResetUnexplainedCount) 件 — NIC インベントリ変化によるエンジン再構築（既知の挙動: 統計はリセットされる）か、ログエビデンス（LogEvidence）と突き合わせて確認のこと"
+        $notes += "説明のない stats-reset $($Summary.StatsResetUnexplainedCount) 件 — VELO-60 以降はエンジン再構築またぎに統計は累積保持される（ADR 0015）ため、再起動を伴わない減少は回帰の疑い。ログエビデンス（LogEvidence）と突き合わせて確認のこと"
     }
     if ($ExpectRestart -and $Summary.RestartCount -gt 0) {
         $notes += "再起動 $($Summary.RestartCount) 回は -ExpectRestart により予期イベントとして扱い（Info）た"
