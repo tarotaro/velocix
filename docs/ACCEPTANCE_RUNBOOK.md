@@ -29,7 +29,7 @@
 | M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **未実施**（LAN 内 iperf3 サーバー不在で VELO-27 時点 BLOCKED） | §4 |
 | ブラウザプロキシ残項目 | 物理 NIC 抜去中の通信継続、2.5Gbps 超の合算実証、SCM サービス経由のプロキシ経路 | **PARTIAL / BLOCKED**（2026-12-19 VELO-49: §5.3 の基本転送+統計表示を確認。§5.1 未実施・§5.2 は受信側2経路不足で BLOCKED — 付録B） | §5 |
 | ブラウザ高速化（WinINET ワンクリック） | §5.4 ゲート A〜E（VELO-54/56: 同意導線・トレイ・復元・NIC 表示/選択） | **PARTIAL**（2026-12-20 VELO-58・PR #50 コードが対象: WPAD 競合拒否 PASS / トレイ常駐・終了時フック PARTIAL / Apply・Restore ラウンドトリップ・ストレス・サービス停止/アンインストール・ブラウザ実通信 BLOCKED — 付録C。**NIC 選択（PR #52 コード）の実機検証は未実施 — 手順は §9.4**） | §5.4 |
-| VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **未実施**（macOS 合成検証のみ — VELO-64: 実機実施を Qwen4-win へ引き継ぎ。手順 §9。SCM 固有用語はコンソールモードでも免除されない） | §9 |
+| VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま） | §9・付録D |
 | B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施**（B2/B4/B6/B8 の観測部分はコンソールモードで実施可能 — §9.1/§9.6） | §6 |
 
 ### 0.2 実施済み・本 runbook の対象外（混同しない）
@@ -605,9 +605,10 @@ VELO-56（GUI NIC 選択 `nics.select` + ブラウザ高速化 GUI・PR #50 `bdc
 main に統合済み。いずれの検証も macOS 上の合成信号/手動クロック/クロスプラットフォームテスト
 （全 641 件合格・Windows CI 成功）であり、**OS イベントの実発火・実サービス経路・実トラフィック
 での挙動はいずれも未検証**（ADR 0015「スコープ外」、各 PR の誠実な境界記述）。本節はその差分の
-実機受入手順。issue VELO-64（担当: Qwen4-win 実機 QA）が正本の受け渡し先。実施記録は付録 D
-（実施後に追記）と `artifacts/velo64/` に残す。判定は §7 の報告ルールに従い、
-**未実施・PARTIAL・BLOCKED を成功と書かない**。
+実機受入手順。issue VELO-64（担当: Qwen4-win 実機 QA）が正本の受け渡し先。実施記録は**付録 D**
+（2026-12-21 追記 — Qwen4-win 実機実施・判定は VELO-65 独立レビューの解釈に従う）と issue
+VELO-64 添付の証跡 zip（`artifacts/velo64/` 一式 + QA ハーネス）に残す。判定は §7 の報告ルールに
+従い、**未実施・PARTIAL・BLOCKED を成功と書かない**。
 
 ### 9.0 対象コミットと検証済み/未検証の対応
 
@@ -782,6 +783,7 @@ curl.exe --proxy http://127.0.0.1:18080 -o NUL http://192.168.0.53:8080/<large-f
 | B7（Speedtest 形式） | **BLOCKED** | 定量判定は M1（§3/§4）正本 — M1 の BLOCKED に従属 |
 | G1（署名）/ G3（WFP live） | **BLOCKED** | 従来どおり（署名証明書・ドライバー承認・安全性レビュー — §8・VELO-64 スコープ外） |
 | B2 / B4 / B6 / B8 の観測部分 | **未実施 → §9 とあわせて実施可能** | 管理者不要（ケーブル/スリープ操作・Tailscale 観測）。時間帯と（B4/B6 の帯域非干渉は）測定先を要する。B2 の VELO-60 関連証跡は §9.2/§9.3 が正本 |
+| §9.2〜§9.5 のケーブル/GUI サブケース | **BLOCKED（部分）** | 2026-12-21 実施済み（付録D）— ケーブル依存サブケース（V1 一式・V2 step 6 転送中抜去・V3 step 4 選択 NIC 抜去/再接続・V4 再購読）は**人手のケーブル挿抜**を要し、GUI サブケースは既定パイプの解放（SCM 停止 = 管理者境界）またはパイプ上書きフック + UI 操作環境を要する。再派遣で即完了可能（付録D.5 の手順） |
 
 ### 9.7 エビデンスと報告
 
@@ -1065,3 +1067,116 @@ IPC 経由 Dashboard 統計への受け渡し・独立レビュー Qwen4-mac: Ap
    - Codex-mac の提案だった C.4 の WPAD 表記限定（「標準構成では」→「本実機構成では」）は
      VELO-61 文書同期で本付録に反映済み。残る zip への `dotnet build` 生出力追加は実機再実行を
      要するため担当者の任意項目のまま（VELO-61 では未対応 — 判定への影響なし）。
+
+## 付録D: VELO-64 VELO-60/56 統合後差分 実機受入実施記録（2026-12-21・Windows 11 Home・Qwen4-win）
+
+> issue VELO-64 §9 の実施記録。実施はエージェント（Qwen4-win）が murakumo の非昇格ユーザー
+> セッションで自律実行（§9.1 順守・コンソールモード）。証跡は
+> `velo64-qa-evidence-20261221.zip`（中身は `artifacts/velo64/` 一式 + QA ハーネスツール）で、
+> issue VELO-64 の実施結果コメント（2026-12-20 18:13 UTC・コメント `01a294a8-5d07-7510-b8a7-ffe29b4d2dc4`）に添付済み。
+> **独立レビュー完了**（VELO-65）: 準備 PR #55 = Codex-mac **APPROVED**（2026-12-20）・
+> 実機証跡 = Codex-win **APPROVED WITH LIMITATIONS**（2026-12-20・runbook と内部整合・
+> 未実施項目の行き過ぎた主張なし・**FAIL 証拠なし**）。本付録の aggregate 判定はレビューの
+> 解釈（§9.3/§9.4 基準）に従う。**未実施・PARTIAL・BLOCKED は成功と書かない**（§7.3）。
+
+### D.1 対象と環境
+
+| 項目 | 値 |
+|---|---|
+| 対象コミット | main `373c6d3`（VELO-60/56/64/66 込み） |
+| ビルド/テスト | 警告0/エラー0・**641/641 合格**（Wfp 52・Presentation 83・Cli 27・Core 389・Service 90 — macOS/CI の期待値と一致・差分なし） |
+| 実施モード | `MultiLAN.Service.exe --console`・QA 専用パイプ `MultiLAN.Ipc.v1.qa64`（`MultiLANService__PipeName`） |
+| トラフィック先 | `https://speed.cloudflare.com/__down?bytes=N` をローカルプロキシ経由（統計境界はターゲット不問 — §9.3。Mac 受信側は不使用） |
+| NIC 状態 | `adapters-before.csv` ≡ `adapters-after.csv`（ネットワーク設定・プロキシ・ルート・DNS・アダプタ設定的一切変更なし） |
+
+**環境注記（解釈に影響）**:
+
+1. **旧 SCM サービスと共存**: SCM 登録サービス `MultiLAN`（**旧ビルド `0.1.0+37fc099`**・
+   LocalService・自動起動・12/20 18:43 JST から稼働）が既定パイプ `MultiLAN.Ipc.v1` を保持。
+   停止は SCM 操作 = 管理者境界 → **一切触れず**（QA は HEAD ビルドのみで実施）。
+   G2-b/c・B3/B5 は BLOCKED のまま（§9.6）。
+2. **GUI は QA インスタンスとペアリング不可**: `MultiLAN.Desktop` は既定パイプをハードコード
+   （`App.xaml.cs:39`・上書きフックなし）→ SCM サービスが既定パイプを保持する間、GUI は
+   *旧 SCM ビルド*とペアリングする → GUI サブケース BLOCKED（サービス側 IPC 等価経路は
+   完全に実施済み。誤った証拠を避けるため GUI スクリーンショットは未取得）。
+3. **物理ケーブル作業は人手を要する** → ケーブル依存サブケースは BLOCKED（残手順は D.5）。
+
+### D.2 ゲート判定（aggregate — VELO-65 レビューの解釈に従う）
+
+| ゲート | aggregate 判定 | 内訳 |
+|---|---|---|
+| ビルド/テスト（§9.2 step 1） | **PASS** | 641/641・警告0/エラー0 |
+| §9.2 V1 イベント駆動即時再検出 | **BLOCKED**（物理） | OS 通知実発火・レイテンシ・フラップ・集約・停止後破棄はケーブル作業必須。起動時配線（候補 2 NIC 検出・購読・IPC listening）のみ観察 |
+| §9.3 V2 統計保持境界 | **PARTIAL** | 選択変更トリガのサブケースは **PASS**（D.3）— ケーブルトリガ再構築と転送中抜去（step 6）は BLOCKED |
+| §9.4 V3 `nics.select` 実サービス経路 | **PARTIAL** | サービス側は **PASS**（同意・拒否・明示選択・Wi-Fi ラベル・restart→Auto）— GUI と選択 NIC の切断/再参加は BLOCKED |
+| §9.5 V4 ライフサイクル | **PARTIAL** | proxy.stop/start サイクル **PASS**・graceful 停止 **PARTIAL**（D.4）・restart→Auto **PASS**・イベント再購読 BLOCKED |
+
+### D.3 V2 主要証拠（選択変更トリガ・PASS 範囲）
+
+- **累積保持**: totalBytesReceived 15.0MB → 44.8MB → 58.3MB → 73.3MB（複数回再構築またぎで
+  単調増加・減少なし）。totalConnections 3→7→7→10。
+- **二重計上なし**: S4 の per-NIC 増分（Killer 行）= 51,793,699 − 36,754,379 = **15,039,320 B** =
+  同一 3 ダウンロードのプロキシ perNic `bytesDown` と**完全一致**。合計増分も per-NIC 増分の総和と一致。
+- **ライブゲージ = current engine のみ**: 再構築途中に established 4→0・pending 0
+  （累積 closed=7 は保持）。転送完了後S2/S4 のゲージは 0。
+- **除去 NIC 行のアイデンティティ保持**: Killer のみに狭めた後、Ethernet 8（USB・ifIndex 18）行は
+  最終既知の name/address（192.168.0.107）/ifIndex とカウンタ（attempts=2・recv=21,531,414）を
+  保持（S3/S4 で不変）。
+- **Auto モード分散**: 同時 4×20MB ダウンロードが両 NIC に **2/2 分散**
+  （Killer +21,715,127 B・USB +21,531,414 B — LeastConnections）。
+- **明示選択**: `accepted=3 accelerated=3 direct=0 failed=0`・perNic は選択 NIC のみ
+  （connections=3・bytesDown=15,039,320）・非選択 NIC の行は不変。
+- **ルートガード（ADR 0010 フェイルセーフ・欠陥ではない）**: USB のみ選択時、両 NIC の既定ルート
+  メトリックが同点（0+20）で Windows の best IF が Killer（ifIndex 26）に解決 → バインド外 →
+  `route-not-bound-nic` → `direct=3 fallbackToDirect=0`。best IF である Killer を選択すれば
+  加速は正常（S4）。VELOCIX は Windows がルートしない経路へトラフィックを固定しない。
+- **転送中接続**: 再構築時 on-flight 4 接続は ~10.8MB/20MB で截断され `closed` 計上
+  （failed=0・cancelled=0）— エンジン dispose 設計（確立済み接続は再構築をまたがない）と整合。
+  サービスは Running 維持・再構築後トラフィック正常。
+
+### D.4 V4 graceful 停止（PARTIAL — ハーネス制約の誠実な記録）
+
+- **実証済み**: インスタンス #2 が実 CTRL_C_EVENT を受信し完全な graceful シーケンスを出力
+  （`Application is shutting down...` → `host stopping from state Running` → `IPC server stopped` →
+  `Engine session disposed` → `host stopped (no Windows network configuration was changed)`）。
+  プロセス終了・stderr 空（`service-console-v2.log`）。
+- **未取得**: Ctrl+C 経路でのリテラル exit code 0 とポート 18080 解放の計測 — headless ハーネスの
+  コンソール信号配送制限（4 試行: 1 成功 / 3 非配送。非配送時は送信側ハンドラも発火せず =
+  配送失敗であってターゲット処理失敗ではない）。ポート解放は proxy.stop 経路で実証済み・
+  host-stop 経路は同一の ProxyController stop を呼ぶ。**失敗から製品について結論しない**
+  （詳細: verdicts.md・`v4-graceful3/4/5-results.txt`・`v4-final-results.txt`）。
+
+### D.5 残る物理作業（人手/GUI 環境要・再派遣で即完了可能 — 数分規模）
+
+1. **V1**: ケーブル抜去/再接続のイベント列（30s 周期より早い `NIC inventory changed (event)` 行・
+   1/2 binding への再構築・短時間フラップ（<2s）の集約・停止後の非再検出）。
+2. **V2 step 6**: 転送中の NIC 抜去 → in-flight 失敗処理。
+3. **V3 step 4**: 明示選択中 NIC の抜去/再接続 → 選択維持と再参加。
+4. **V4**: 再起動後のイベント再購読（イベント要）。
+5. **V3 GUI**: テスト対象インスタンスと GUI がペアリングできる環境（既定パイプの解放 =
+   SCM サービス停止またはパイプ上書きフック追加 + UI 操作可能なセッション）での実施。
+
+### D.6 観察事項（レビュー用トリアージ — 判定ではない）
+
+1. **IPC accept ループの fault 1/5**: クライアント接続ごとに `UnauthorizedAccessException` を
+   1 回記録（accept ループが現クライアント接続中に次パイプインスタンスの再生成を試みるため・
+   ACL は pipe squatting 防止上 INTERACTIVE へ `CreateNewInstance` を付与しない —
+   `IpcServer.cs:396-422` + コメント）。500ms で自愈・リクエスト失敗ゼロ・サービス常時 Running。
+   実施中は 20+ 回すべて 1/5（エスカレーションなし）。
+2. **Ctrl+C 応答性 ↔ 過去 IPC トラフィックの相関（ハーネス側・未解決）**: 応答した唯一の
+   インスタンス（#2）は IPC 接続ゼロ、非応答 3 件（#1/#5/#6）は全て IPC クライアント処理済み。
+   メカニズム不明 — **製品欠陥とは主張しない**。
+3. **起動時 inventory 行のトリガラベル `(manual)`**: 原文ママ記録（§9 ゲート対象外・評価せず）。
+
+### D.7 境界順守と証跡
+
+- 管理者操作・ネットワーク設定変更・ドライバー操作は**全て不実施**。NIC 状態は前後で同一。
+- §5.2 の「>2.5Gbps 合算検証不能（ユーザー確認済み）」注記は**変更なし** — V2 は統計境界観測
+  であり帯域判定ではない。SCM 固有用語 G2-b/c・B3/B5・M1 定量・G1/G3 は BLOCKED のまま（§9.6）。
+- 証跡: issue VELO-64 コメント `01a294a8-5d07-7510-b8a7-ffe29b4d2dc4` 添付の
+  `velo64-qa-evidence-20261221.zip`（verdicts.md・timeline.md・statistics/proxy/nics JSON 群・
+  コンソールログ全インスタンス分・adapters CSV 群・環境記録・QA ハーネスツール — 再現可能）。
+- 独立レビュー（VELO-65）: 準備 PR #55 = **APPROVED**（Codex-mac）・実機証跡 =
+  **APPROVED WITH LIMITATIONS**（Codex-win — aggregate V2/V3 を PARTIAL 判定。本付録 D.2 に反映）。
+- 実施後の状態: 全 QA インスタンス停止済み・ポート 18080 解放・QA パイプ削除済み
+  （残るのは旧 SCM サービスのみ — 実施前と同一状態）。

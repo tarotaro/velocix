@@ -1,6 +1,18 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-20 / Qwen4-mac（VELO-64: VELO-60/56 統合後 Windows 実機受入差分の受入準備と
+最終更新: 2026-12-21 / Qwen4-mac（VELO-64 収束: VELO-60/56 統合後 実機受入実施結果の記録 —
+Qwen4-win が murakumo で runbook §9.2〜§9.5 を実施（main `373c6d3`・コンソールモード・非昇格・
+QA 専用パイプ）: ビルド/テスト **641/641 PASS**、V1 BLOCKED（人手のケーブル作業必須）、
+V2/V3 PARTIAL（サービス側サブケース PASS — 累積単調・per-NIC 増分 15,039,320 B の完全一致・
+二重計上なし・ゲージは current engine のみ・除去 NIC 行アイデンティティ・Auto 2/2 分散・
+同意/非候補拒否・明示選択・Wi-Fi ラベル・restart→Auto）、V4 部分 PASS（proxy stop/start サイクル
+PASS・graceful 停止 PARTIAL — ハーネス制約を誠実記録・再購読 BLOCKED）。独立レビュー VELO-65
+完了: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win —
+FAIL 証拠なし・aggregate V2/V3 は §9.3/§9.4 基準で PARTIAL 判定）。runbook **付録D** に記録
+（§0.1/§9 冒頭/§9.6 も同期）。残る物理作業（ケーブル/GUI サブケース）は人手/環境必須 —
+付録D.5 に手順・再派遣で即完了可能。文書のみの変更 — 製品コード変更なし。
+下記 VELO-64 節参照。）
+直前更新: 2026-12-20 / Qwen4-mac（VELO-64: VELO-60/56 統合後 Windows 実機受入差分の受入準備と
 引き継ぎ — `docs/ACCEPTANCE_RUNBOOK.md` §9 に実機受入手順を追加（V1 イベント駆動即時再検出の OS
 通知実発火・レイテンシ実測、V2 エンジン再構築またぎの統計保持境界、V3 `nics.select` 実サービス
 経路、V4 コンソールモード補足）。B2 期待証拠と観測ハーネスの注記を VELO-60 の統計保持 semantics
@@ -11,7 +23,7 @@
 を維持（理由明記 — runbook §9.6）。macOS 本机で main@`71c1546` を再検証: build 警告0/エラー0・
 テスト全 641 件合格。文書 + 注記のみの変更 — 製品コード・ネットワーク設定・署名の変更なし。
 下記 VELO-64 節参照。）
-直前更新: 2026-12-20 / Qwen4-mac（VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの
+さらに前更新: 2026-12-20 / Qwen4-mac（VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの
 統計保持 — `MultiLAN.Core.Detection` に `INicChangeSignal`/`SystemNicChangeSignal`（通知のみ・
 状態なし・ユーザーモード `NetworkChange.NetworkAddressChanged`・管理者権限/ドライバー/設定変更なし）
 を追加し、ホストはオプトイン購読で全通知を即時再検出へ変換（バースト集約・全トリガー直列化・
@@ -888,14 +900,19 @@ ACL 強制・イベントログ等）は未検証のまま）:
    イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出による）、
    GUI⇄サービスの実接続とライブ統計表示。現状はコンソールモード（macOS）と
    クロスプラットフォームの自動テストのみで、上記はいずれも未検証。
-9. VELO-60/56 統合後差分の実機検証（2026-12-20 追加・VELO-64）: イベント駆動の即時再検出の
-   **OS 通知実発火とレイテンシ実測**（ケーブル抜去・短時間フラップ・重複通知の集約・停止後通知の
-   破棄）、エンジン再構築またぎの**統計保持境界**（累積保持・ライブゲージは current engine のみ・
-   候補外 NIC 行の最終既知 ID・二重加算なし）、`nics.select` の**実サービス経路**（GUI 明示/自動
-   選択の反映・切断/復旧時の選択再参加・サービス再起動後の自動モード復帰）。**いずれも未検証**
-   （macOS 合成検証のみ・ADR 0015 の誠実な境界）— 実機手順は `docs/ACCEPTANCE_RUNBOOK.md` §9、
-   実施は Qwen4-win へ引き継ぎ済み。SCM 固有用語（G2-b/c）と M1 定量ゲートは BLOCKED のまま
-   （§9.6・理由明記）。
+9. VELO-60/56 統合後差分の実機検証（2026-12-20 追加・**2026-12-21 実施**・VELO-64）:
+    murakumo で §9.2〜§9.5 実施済み（Qwen4-win・main `373c6d3`・コンソールモード・非昇格）。
+    ビルド/テスト **641/641 PASS**。V1（OS 通知実発火・即時検知レイテンシ）**BLOCKED** —
+    人手のケーブル作業必須（起動時配線のみ観察）。V2（統計保持境界）**PARTIAL** —
+    選択変更トリガのサブケースは **PASS**（累積単調・per-NIC 増分の完全一致・二重計上なし・
+    ゲージは current engine のみ・除去 NIC 行アイデンティティ・Auto 2/2 分散）、ケーブルトリガ
+    再構築と転送中抜去は BLOCKED。V3（`nics.select` 実サービス経路）**PARTIAL** — サービス側は
+    **PASS**（同意・拒否・明示選択・Wi-Fi ラベル・restart→Auto）、GUI（既定パイプ
+    ハードコード）と選択 NIC の切断/再参加は BLOCKED。V4 部分 PASS（proxy サイクル PASS・
+    graceful 停止 PARTIAL・再購読 BLOCKED）。aggregate 判定は独立レビュー VELO-65
+    （APPROVED WITH LIMITATIONS — Codex-win）の解釈に従う。記録正本:
+    `docs/ACCEPTANCE_RUNBOOK.md` **付録D**（残る物理作業は付録D.5 — 再派遣で即完了可能）。
+    SCM 固有用語（G2-b/c）と M1 定量ゲートは BLOCKED のまま（§9.6・理由明記）。
 
 上記 1–4・6 項の受け入れに使うツール（VELO-8）: `scripts/nic-inventory.ps1`（事前診断・
 読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
@@ -1493,7 +1510,7 @@ WFP・ドライバー・管理者権限・Windows ネットワーク設定変更
   実機での確認は VELO-10 ゲート（`docs/ACCEPTANCE_RUNBOOK.md`）の項目として残す。
   → VELO-64 で実機受入手順を `docs/ACCEPTANCE_RUNBOOK.md` §9 に統合（実施は Qwen4-win へ引き継ぎ）。
 
-## VELO-64: VELO-60/56 統合後 Windows 実機受入差分 — 受入準備・引き継ぎ・BLOCKED 記録（文書 + 注記）
+## VELO-64: VELO-60/56 統合後 Windows 実機受入差分 — 受入準備・実機実施・収束（文書 + 注記）
 
 issue VELO-64 の作業記録。VELO-60（PR #54・`71c1546`）と VELO-56（PR #50 `bdc9a81` / PR #52 `3ed9e3a`）
 の main 統合後、実機受入差分を正しく収束させるための準備・引き継ぎ・BLOCKED 記録。
@@ -1540,16 +1557,47 @@ agent・非管理者ユーザーの Windows 11 実機）へ引き継いだ**（i
   証跡と判定を突き合わせる（review issue **VELO-65** を VELO-64 から作成・status=backlog で保管 —
   証跡が揃った時点でレビュー担当へ昇格）。
 
-### 判定（VELO-64 完了条件との対応・2026-12-20 時点）
+### 実機実施結果（2026-12-21・Qwen4-win・murakumo）
+
+Qwen4-win が murakumo で runbook §9.2〜§9.5 を実施（main `373c6d3`・コンソールモード・非昇格
+ユーザーセッション・QA 専用パイプ `MultiLAN.Ipc.v1.qa64` — 旧 SCM サービス（旧ビルド
+`0.1.0+37fc099`）は管理者境界のため**一切触れず**）。ビルド/テスト **641/641 PASS**
+（期待値と一致・差分なし）。証跡: issue VELO-64 コメント `01a294a8-5d07-7510-b8a7-ffe29b4d2dc4`
+添付の `velo64-qa-evidence-20261221.zip`（verdicts.md・timeline・statistics/proxy/nics JSON 群・
+コンソールログ・adapters CSV・QA ハーネスツール）。
+
+**aggregate 判定（独立レビュー VELO-65 の解釈に従う — 正本は runbook 付録D.2）**:
+
+| ゲート | 判定 | 要点 |
+|---|---|---|
+| ビルド/テスト | **PASS** | 641/641・警告0/エラー0 |
+| §9.2 V1 イベント駆動即時再検出 | **BLOCKED** | 人手のケーブル作業必須（OS 通知実発火・レイテンシ・フラップ・集約・停止後破棄）。起動時配線のみ観察 |
+| §9.3 V2 統計保持境界 | **PARTIAL** | 選択変更トリガのサブケースは **PASS**（累積単調・per-NIC 増分 15,039,320 B の完全一致・二重計上なし・ゲージ current engine のみ・除去 NIC 行アイデンティティ・Auto 2/2 分散）— ケーブルトリガ再構築と転送中抜去（step 6）は BLOCKED |
+| §9.4 V3 `nics.select` 実サービス経路 | **PARTIAL** | サービス側は **PASS**（ConsentRequired・InvalidParams 拒否・明示選択は選択 NIC のみ加速・Wi-Fi `isWireless` ラベル・restart→Auto）— GUI（既定パイプ・`App.xaml.cs:39` ハードコード）と選択 NIC の切断/再参加は BLOCKED |
+| §9.5 V4 ライフサイクル | **PARTIAL** | proxy.stop/start サイクル **PASS**・graceful 停止 **PARTIAL**（CTRL_C_EVENT の完全シーケンス実証済み・exit code/ポート解放は当該経路で未取得 — headless ハーネスの信号配送制限、失敗から製品結論しない）・restart→Auto PASS・再購読 BLOCKED |
+
+**独立レビュー（VELO-65・完了済み）**: 準備 PR #55 = **APPROVED**（Codex-mac — Claude-mac は
+週間利用上限で開始できなかったため実施担当者とは別エージェントが実施）。実機証跡 =
+**APPROVED WITH LIMITATIONS**（Codex-win — runbook と内部整合・未実施項目の行き過ぎた主張なし・
+**FAIL 証拠なし**。aggregate V2/V3 は §9.3/§9.4 基準で PARTIAL 判定 — 付録D.2 に反映）。
+
+**残る物理作業（付録D.5 — 人手/GUI 環境必須・再派遣で即完了可能）**: V1 ケーブルイベント列、
+V2 step 6 転送中抜去、V3 step 4 選択 NIC 抜去/再接続、V4 再起動後の再購読、V3 GUI（既定パイプの
+解放またはパイプ上書きフック + UI 操作環境）。
+
+### 判定（VELO-64 完了条件との対応・2026-12-21 時点）
 
 | 完了条件 | 状態 |
 |---|---|
-| 各対象ゲートが PASS/PARTIAL/FAIL/BLOCKED のいずれかで証跡付きに更新される | **BLOCKED 記録 + 実施可能項目の手順化・引き継ぎまで完了**（runbook §9.6）。実機証跡（PASS/PARTIAL/FAIL）は Qwen4-win の実施後に runbook 付録 D へ記録 |
-| VELO-60/56 由来の未検証項目が残っていない、または不足機材・承認・安全上の理由が明記される | **充足**（runbook §9.6 に全項目の理由明記。実施可能な項目は §9.2〜§9.4 として手順化・引き継ぎ済み） |
-| 独立レビュー issue が作成または既存レビュー担当へ引き継がれる | **作成済み**（**VELO-65** — 証跡揃え後にレビュー担当へ昇格） |
+| 各対象ゲートが PASS/PARTIAL/FAIL/BLOCKED のいずれかで証跡付きに更新される | **充足**（2026-12-21 実機実施 — runbook 付録D: ビルド/テスト PASS・V1 BLOCKED・V2/V3/V4 PARTIAL（PASS subrange 付き）・証跡 zip 添付済み） |
+| VELO-60/56 由来の未検証項目が残っていない、または不足機材・承認・安全上の理由が明記される | **充足**（残る全項目に理由明記 — 付録D.5（ケーブル/GUI サブケース: 人手/環境必須）+ §9.6（SCM/定量/署名）） |
+| 独立レビュー issue が作成または既存レビュー担当へ引き継がれる | **充足・レビュー完了**（VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win）） |
 
 ### 未検証（成功と書かない）
 
-- Windows 実機での OS イベント実発火・即時検知レイテンシ・統計保持境界・`nics.select` 実サービス
-  挙動 — **いずれも未実施**（Qwen4-win へ引き継ぎ中・完了ではない）。
+- **ケーブル依存サブケース**（V1 一式 — OS 通知実発火・即時検知レイテンシ・フラップ・集約・
+  停止後破棄、V2 step 6 転送中抜去、V3 step 4 選択 NIC の切断/再参加、V4 再起動後の再購読）—
+  **未実施**（人手のケーブル挿抜必須 — 付録D.5・再派遣で即完了可能）。
+- **GUI サブケース**（GUI での NIC 選択操作・対象インスタンスとのペアリング）— **未実施**
+  （GUI が既定パイプをハードコード + SCM 停止は管理者境界 + UI 自動化環境なし — 付録D.1 注記2）。
 - SCM ライフサイクル・パイプ ACL 実強制・M1 定量ゲート・G1/G3 — BLOCKED（runbook §9.6・理由明記）。
