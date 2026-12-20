@@ -301,6 +301,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
                 BytesReceived = r.BytesReceived,
                 AverageConnectLatency = Average(r.LatenciesMs),
                 MaxConnectLatency = r.LatenciesMs.Count > 0 ? TimeSpan.FromMilliseconds(r.LatenciesMs.Max()) : null,
+                ConnectLatencySamples = r.LatenciesMs.Count,
             });
         }
 
@@ -319,6 +320,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
             TotalBytesReceived = totalReceived,
             AverageConnectLatency = Average(latenciesMs),
             MaxConnectLatency = latenciesMs.Count > 0 ? TimeSpan.FromMilliseconds(latenciesMs.Max()) : null,
+            ConnectLatencySamples = latenciesMs.Count,
             Failures = failures,
         };
     }

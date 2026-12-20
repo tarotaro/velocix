@@ -12,8 +12,13 @@ namespace MultiLAN.Service.Engine;
 /// arrives with the Phase 5 proxy/WFP work) — the session exists so the statistics surface,
 /// the lifecycle integration and the Phase 5 plug-in point are real and tested now.
 ///
-/// Statistics are reset when the binding set changes (the old engine, and its recorded
-/// connections, are disposed); persistent statistics across NIC changes is a later phase.
+/// Statistics survive engine rebuilds (VELO-60, docs/adr/0015): every disposed engine's
+/// cumulative snapshot is captured exactly once into an <see cref="EngineStatisticsAccumulator"/>
+/// and merged into every later <see cref="Snapshot"/> — bytes, attempts, terminal counts,
+/// latency samples and (capped, id-remapped) failure details carry across generations,
+/// while the live gauges (established/pending) honestly describe the current engine only
+/// (a rebuild disposes the old engine's connections). Each engine instance is captured
+/// once, so nothing is double-counted; <see cref="Snapshot"/> merging is pure.
 /// </summary>
 public sealed class EngineSession : IAsyncDisposable
 {
@@ -36,6 +41,10 @@ public sealed class EngineSession : IAsyncDisposable
     private IReadOnlyList<NicBinding> _bindings = Array.Empty<NicBinding>();
     private string? _detail;
     private int _createdCount;
+
+    // VELO-60: cumulative statistics of every disposed engine generation (lifetime of the
+    // session). Captured once per engine in DisposeEngineLocked; merged in Snapshot().
+    private readonly EngineStatisticsAccumulator _statisticsHistory = new();
 
     /// <param name="health">
     /// Shared NIC health tracker (VELO-15). The host creates one tracker and passes the
@@ -127,14 +136,18 @@ public sealed class EngineSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// The current aggregate statistics: the engine's live snapshot, or a zero-filled
-    /// snapshot when no engine session exists (honest "no data", never fabricated numbers).
+    /// The current aggregate statistics: the engine's live snapshot merged with the
+    /// cumulative history of the engine generations this session has disposed (VELO-60),
+    /// or a zero-filled snapshot when no engine session exists and nothing was recorded
+    /// yet (honest "no data", never fabricated numbers). Live gauges (established/pending)
+    /// describe the current engine only; cumulative counters span every generation.
     /// </summary>
     public EngineStatistics Snapshot()
     {
         ConnectionEngine? engine;
         lock (_lock) engine = _engine;
-        return engine?.Snapshot() ?? EmptyStatistics();
+        EngineStatistics current = engine?.Snapshot() ?? EmptyStatistics();
+        return _statisticsHistory.HasHistory ? _statisticsHistory.Merge(current) : current;
     }
 
     public ValueTask DisposeAsync()
@@ -153,6 +166,14 @@ public sealed class EngineSession : IAsyncDisposable
         // sockets inline), so awaiting it here never blocks; the call is still made
         // through the async API to stay correct if that ever changes.
         engine.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+        // VELO-60: capture this engine's cumulative statistics exactly once — after its
+        // dispose, so connections that were open at rebuild time are already recorded
+        // as closed and the carried snapshot reflects their final accounting. The engine
+        // reference is cleared above before any exception path could reach this point
+        // twice, so no generation is ever captured (and counted) twice.
+        _statisticsHistory.Capture(engine.Snapshot());
+
         _logger.LogInformation("Engine session disposed");
     }
 

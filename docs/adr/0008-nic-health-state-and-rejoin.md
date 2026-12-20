@@ -79,6 +79,12 @@ Windows ネットワークイベント購読（WM_DEVICECHANGE 等）による�
 物理 NIC 実機受入（VELO-10 ゲート）。リンク状態の**実機検証**（ケーブルの抜き差しでの
 OS 報告変化）は Windows 実機でのみ可能で未検証。
 
+> **後続（VELO-60 / ADR 0015）**: 上記の「イベント購読による即時検知」は、ユーザーモードの
+> `NetworkChange.NetworkAddressChanged` を通知トリガーとして使う形で VELO-60 で実装済み
+> （周期再検出はフォールバックとして維持。実機での OS イベント実発火検証は未検証のまま）。
+> 本 ADR の健康状態機械（クールダウン・フラップ減衰・再参加検証）はイベント経路でも
+> 変更されておらず、同じ経路で適用される。
+
 ## 影響
 
 - `MultiLAN.Core.Health` 新規（`NicHealthState` / `NicHealthOptions` / `NicHealthObservation` /
