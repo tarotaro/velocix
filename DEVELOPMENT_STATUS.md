@@ -1,6 +1,17 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-20 / Qwen4-mac（VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの
+最終更新: 2026-12-20 / Qwen4-mac（VELO-64: VELO-60/56 統合後 Windows 実機受入差分の受入準備と
+引き継ぎ — `docs/ACCEPTANCE_RUNBOOK.md` §9 に実機受入手順を追加（V1 イベント駆動即時再検出の OS
+通知実発火・レイテンシ実測、V2 エンジン再構築またぎの統計保持境界、V3 `nics.select` 実サービス
+経路、V4 コンソールモード補足）。B2 期待証拠と観測ハーネスの注記を VELO-60 の統計保持 semantics
+（ADR 0015・再構築またぎに統計は累積保持 — stats-reset は回帰の疑い）に同期
+（`scripts/observe-longrun.ps1` / `scripts/lib/VelocixLongRun.ps1` の注記文字列のみ・ロジック変更なし・
+ハーネス自己テスト 127/127 合格）。実機実施は Qwen4-win へ引き継ぎ（コンソールモード・管理者不要の
+範囲・`artifacts/velo64/` への証跡保存）。SCM 固有用語（G2-b/c・B3/B5）と M1 定量ゲートは BLOCKED
+を維持（理由明記 — runbook §9.6）。macOS 本机で main@`71c1546` を再検証: build 警告0/エラー0・
+テスト全 641 件合格。文書 + 注記のみの変更 — 製品コード・ネットワーク設定・署名の変更なし。
+下記 VELO-64 節参照。）
+直前更新: 2026-12-20 / Qwen4-mac（VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの
 統計保持 — `MultiLAN.Core.Detection` に `INicChangeSignal`/`SystemNicChangeSignal`（通知のみ・
 状態なし・ユーザーモード `NetworkChange.NetworkAddressChanged`・管理者権限/ドライバー/設定変更なし）
 を追加し、ホストはオプトイン購読で全通知を即時再検出へ変換（バースト集約・全トリガー直列化・
@@ -10,7 +21,7 @@
 への `ConnectLatencySamples` 追加は非破壊（IPC プロトコルバージョンは据え置き）。ADR 0015。
 macOS で全 641 件合格（新規 32 件・合成信号/手動クロックによる決定論検証 —
 **Windows 実機での OS イベント実発火・即時検知の実測は未検証**）。下記 VELO-60 節参照。）
-直前更新: 2026-12-20 / Qwen4-mac（VELO-61: 文書同期 — VELO-56/57/58/59 の最新成果を反映。
+さらに前更新: 2026-12-20 / Qwen4-mac（VELO-61: 文書同期 — VELO-56/57/58/59 の最新成果を反映。
 ブラウザ高速化 GUI（同意ダイアログ/トレイ常駐/復元フック・PR #50）と GUI NIC 候補の
 表示/選択（`nics.select` IPC + `NicSelectionPolicy`・PR #52）はいずれも main 統合済み。
 独立レビュー: VELO-57（PR #50: 合格 — M1 ローカルプロキシゲートは PR #52 で対応、
@@ -858,7 +869,8 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 7〜8 項は 2026-12-19 の VELO-49 実機実施で部分確認（PARTIAL・下記参照）;
 7 項は 2026-12-20 の VELO-58 実機実施でさらに部分確認（ブラウザ高速化カード・
 同意ダイアログ・競合拒否・トレイ常駐・NIC 一覧 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C）。
-download 方向と 7〜8 項の残サブ項目（GUI 描画品質・SCM ライフサイクル・パイプ
+9 項は VELO-64 で追加（VELO-60/56 統合後差分・**未検証** — 実機実施を Qwen4-win へ引き継ぎ済み）。
+download 方向と 7〜9 項の残サブ項目（GUI 描画品質・SCM ライフサイクル・パイプ
 ACL 強制・イベントログ等）は未検証のまま）:
 
 1. NIC 検出・候補フィルタの正しさ（物理 2 本が候補、仮想/Tailscale が除外）。
@@ -876,6 +888,14 @@ ACL 強制・イベントログ等）は未検証のまま）:
    イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出による）、
    GUI⇄サービスの実接続とライブ統計表示。現状はコンソールモード（macOS）と
    クロスプラットフォームの自動テストのみで、上記はいずれも未検証。
+9. VELO-60/56 統合後差分の実機検証（2026-12-20 追加・VELO-64）: イベント駆動の即時再検出の
+   **OS 通知実発火とレイテンシ実測**（ケーブル抜去・短時間フラップ・重複通知の集約・停止後通知の
+   破棄）、エンジン再構築またぎの**統計保持境界**（累積保持・ライブゲージは current engine のみ・
+   候補外 NIC 行の最終既知 ID・二重加算なし）、`nics.select` の**実サービス経路**（GUI 明示/自動
+   選択の反映・切断/復旧時の選択再参加・サービス再起動後の自動モード復帰）。**いずれも未検証**
+   （macOS 合成検証のみ・ADR 0015 の誠実な境界）— 実機手順は `docs/ACCEPTANCE_RUNBOOK.md` §9、
+   実施は Qwen4-win へ引き継ぎ済み。SCM 固有用語（G2-b/c）と M1 定量ゲートは BLOCKED のまま
+   （§9.6・理由明記）。
 
 上記 1–4・6 項の受け入れに使うツール（VELO-8）: `scripts/nic-inventory.ps1`（事前診断・
 読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
@@ -939,12 +959,16 @@ upload 方向のみ。経緯は上記 VELO-10 セクション参照）。4 項�
   自動除外（全不調時は安全フォールバック）。NIC 健康状態（VELO-15）は Service 経路で
   OS のリンク状態・インベントリ差分を周期再検出（既定 30s）駆動で拾い、新規接続の選択から
   不健全 NIC を除外する（確立済み接続は移動しない、全不調時は安全フォールバック）。
-  ただしイベント購読による**即時**検知は未実装（周期再検出間隔の粒度）、CLI 単発経路には
+  イベント購読による**即時**検知は VELO-60 で Service 経路に実装済み（`INicChangeSignal`・
+  ADR 0015・周期再検出はフォールバックとして恒存 — **Windows 実機での OS イベント実発火・
+  即時検知の実測は未検証**・`docs/ACCEPTANCE_RUNBOOK.md` §9.2）。CLI 単発経路には
   健康管理がない。
 - IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）と `nics.select`
   （VELO-56・NIC 候補の明示/自動選択）のみ。汎用の設定変更書き込みメソッドは持たない。
-- Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
-  スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
+- Phase 4: エンジン再構築またぎの統計は VELO-60 以降**累積保持**（`EngineStatisticsAccumulator`・
+  ADR 0015・ライブゲージは current engine のみ・**実機での境界実測は未検証** —
+  `docs/ACCEPTANCE_RUNBOOK.md` §9.3）。スリープ復帰/NIC ホットプラグはイベント駆動の即時再検出 +
+  周期再検出（既定 30s）フォールバックで拾う方式（VELO-60）、電源イベント
   （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込み経路は「IPC の書き込みメソッド」
   項目どおり `proxy.start` / `proxy.stop` / `nics.select` に限定（汎用の設定変更は無い）。
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
@@ -1449,3 +1473,65 @@ WFP・ドライバー・管理者権限・Windows ネットワーク設定変更
   （ケーブル抜き差し・NIC ホットプラグで `NetworkChange.NetworkAddressChanged` が実際に発火し
   即時検出に届くこと）・実機での即時検知レイテンシ計測・SCM でのサービス登録・物理 NIC 帯域。
   実機での確認は VELO-10 ゲート（`docs/ACCEPTANCE_RUNBOOK.md`）の項目として残す。
+  → VELO-64 で実機受入手順を `docs/ACCEPTANCE_RUNBOOK.md` §9 に統合（実施は Qwen4-win へ引き継ぎ）。
+
+## VELO-64: VELO-60/56 統合後 Windows 実機受入差分 — 受入準備・引き継ぎ・BLOCKED 記録（文書 + 注記）
+
+issue VELO-64 の作業記録。VELO-60（PR #54・`71c1546`）と VELO-56（PR #50 `bdc9a81` / PR #52 `3ed9e3a`）
+の main 統合後、実機受入差分を正しく収束させるための準備・引き継ぎ・BLOCKED 記録。
+**実機実施自体は本環境（macOS）では行えないため、実施は Qwen4-win（Windows 実機 QA・workspace 内
+agent・非管理者ユーザーの Windows 11 実機）へ引き継いだ**（issue の「担当: Qwen4-win」指定どおり。
+「実機が利用できない場合は環境不足を明記した BLOCKED 記録まで行う」の fallback は runbook §9.6 に
+反映済み — 引き継ぎ先の実機でも実施不能な項目は同じ理由で BLOCKED として記録する）。
+
+### 実施内容（macOS 本机・2026-12-20）
+
+- **対象コミット照合**: main = `71c1546`（VELO-60・現 HEAD）。VELO-60/56 の検証済み/未検証の
+  対応表を runbook §9.0 に作成（macOS 合成テスト 641/641・Windows CI 成功 vs 実機未検証項目）。
+- **本机再検証**: `dotnet build MultiLAN.sln -c Release` 警告 0 / エラー 0・`dotnet test`
+  （`DOTNET_ROLL_FORWARD=Major`・net10.0 ランタイム不在のため）全 641 件合格
+  （Core 389 + Service 90 + Presentation 83 + Cli 27 + Wfp.Windows 52）— VELO-60 の記録と一致。
+- **runbook §9 追加**（`docs/ACCEPTANCE_RUNBOOK.md`）: V1 イベント駆動即時再検出（ケーブル抜去での
+  OS 通知実発火・即時検知レイテンシ・短時間フラップ・重複通知の集約・停止後通知の破棄）、
+  V2 統計保持境界（実トラフィック + エンジン再構築での累積保持・ライブゲージ・NIC 行 ID・
+  二重加算なし・切断後の新規接続追従）、V3 `nics.select` 実サービス経路（GUI 明示/自動選択の反映・
+  非候補拒否・切断/復旧時再参加・再起動後自動復帰）、V4 コンソールモード補足（Graceful 停止・
+  再起動時再購読・プロキシ停止/再有効化）。コンソールモードは SCM semantics を免除しないことを
+  明記（§9.1）。§0.1 の状態一覧・§1.4 の実行順序・§6 の B2 期待証拠も同期。
+- **B2 期待証拠とハーネス注記の同期**: VELO-60 以降はエンジン再構築で統計がリセットされないため、
+  B2 の「`stats-reset` がエンジン再構築として説明可能」を「`stats-reset` は再構築を原因として
+  発生しない（発生時は回帰の疑い）」に更新。観測ハーネスの注記文字列も同 semantics に同期
+  （`scripts/observe-longrun.ps1` の caveat・`scripts/lib/VelocixLongRun.ps1` の doc/note —
+  **ロジック変更なし**。`scripts/tests/Test-VelocixLongRun.ps1` を pwsh 7 で再実行し
+  127/127 合格を確認）。
+- **受信側環境の現状記録**: VELO-49 承認済み受信 Mac は本 runtime の本机（`192.168.0.53`・
+  en29 10Gbase-T ネゴシエーション・デフォルトルート en29 経由・ファイアウォール無効）で、
+  `iperf3` 3.22.1 導入済み（loopback 自己テスト成功）・`multilan list --json` 動作確認済み
+  （en29 が候補として検出される）。受信側サービスは**実施時に起動する運用**（常駐リスナーは
+  置かない — runbook §9.3）。Windows 実機（192.168.0.18 / 192.168.0.107）への ICMP は本机から
+  未確認（firewall / スリープの可能性 — TCP 到達性は実施時に `Test-NetConnection` / iperf3 で
+  確認すること）。
+- **BLOCKED 記録**（runbook §9.6・理由明記）: G2-b/c（管理者必要）、M1 download/iperf3 定量
+  （受信側は部分解除可能 — 本机 Mac が 10GbE で LAN 内にあるが、VELO-49 の「受信側実効 NIC 1 本
+  では >2.5Gbps 合算は検証不能」とのユーザー確認が未解消 + Windows 側 iperf3 クライアント未確認 +
+  受信側起動にユーザー/別 run が必要）、B1/B3/B5/B7、G1/G3。B2/B4/B6/B8 の観測部分は
+  コンソールモードで実施可能（管理者不要）。
+- **引き継ぎ**: issue VELO-64 のスレッドで Qwen4-win に実機実施を依頼（コンソールモード・
+  非管理者の範囲・`artifacts/velo64/` への証跡保存・実施後の返却経路を指定）。独立レビューは
+  実施担当者とは別エージェント（Claude-mac / Codex-mac — runbook §7.5・VELO-58 の運用踏襲）が
+  証跡と判定を突き合わせる（review issue **VELO-65** を VELO-64 から作成・status=backlog で保管 —
+  証跡が揃った時点でレビュー担当へ昇格）。
+
+### 判定（VELO-64 完了条件との対応・2026-12-20 時点）
+
+| 完了条件 | 状態 |
+|---|---|
+| 各対象ゲートが PASS/PARTIAL/FAIL/BLOCKED のいずれかで証跡付きに更新される | **BLOCKED 記録 + 実施可能項目の手順化・引き継ぎまで完了**（runbook §9.6）。実機証跡（PASS/PARTIAL/FAIL）は Qwen4-win の実施後に runbook 付録 D へ記録 |
+| VELO-60/56 由来の未検証項目が残っていない、または不足機材・承認・安全上の理由が明記される | **充足**（runbook §9.6 に全項目の理由明記。実施可能な項目は §9.2〜§9.4 として手順化・引き継ぎ済み） |
+| 独立レビュー issue が作成または既存レビュー担当へ引き継がれる | **作成済み**（**VELO-65** — 証跡揃え後にレビュー担当へ昇格） |
+
+### 未検証（成功と書かない）
+
+- Windows 実機での OS イベント実発火・即時検知レイテンシ・統計保持境界・`nics.select` 実サービス
+  挙動 — **いずれも未実施**（Qwen4-win へ引き継ぎ中・完了ではない）。
+- SCM ライフサイクル・パイプ ACL 実強制・M1 定量ゲート・G1/G3 — BLOCKED（runbook §9.6・理由明記）。

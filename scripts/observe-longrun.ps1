@@ -625,7 +625,7 @@ $report = [PSCustomObject]@{
         '本観測はサービス ライフサイクル / IPC / NIC 健康状態の観測であり、帯域測定ではない。帯域合算は M1 ゲート（scripts/verify-bandwidth.ps1 + docs/VALIDATION_PLAN.md）と物理 NIC 受入（scripts/accept-physical-nics.ps1）が正本。',
         'スループットはアプリレベル（エンジンの総送信バイト）。実送出の主要根拠は NIC カウンタ検証（実機ゲート・accept-physical-nics.ps1）。',
         'メモリ増加はヒューリスティック（GC 影響を含む）。PASS 判定でもリーク不在の証明ではない。',
-        'NIC インベントリ変化によるエンジン再構築時の stats リセットは既知の製品挙動（統計はリセットされる）。イベント（stats-reset）として記録し、スループット統計から除外する。',
+        'VELO-60 以降（ADR 0015）: エンジン再構築またぎに統計は累積保持されるため、再構築を原因とする stats リセットは起こらない。イベント（stats-reset）として記録し、スループット統計から除外する。再起動を伴わない stats-reset は回帰の疑いとしてサービスログと突き合わせのこと（VELO-64・runbook §9.2/§9.3）。',
         '短時間観測の PASS は 5〜24 時間の長時間安定性の証明ではない。長時間運転は実機ゲート（docs/BUILD_GUIDE.md セクション 11.4 のブロッカー一覧）で実施すること。'
     )
 }
