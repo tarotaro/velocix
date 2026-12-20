@@ -41,9 +41,11 @@ public sealed class MultiLANServiceOptions
     public TimeSpan ConnectionIdleTimeout { get; init; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// Interval of the background NIC re-detection loop. Sleep/resume, USB NIC plug/unplug
-    /// and link changes are picked up by the next refresh (event-driven power notifications
-    /// are a follow-up; see ADR 0004).
+    /// Interval of the background NIC re-detection loop. USB NIC plug/unplug, link
+    /// changes and sleep/resume are additionally picked up immediately by the event
+    /// paths (VELO-60 NIC change notifications, VELO-69 power-resume notifications —
+    /// ADR 0015/0016); this loop remains the fallback for changes an OS event source
+    /// coalesces or misses (ADR 0004).
     /// </summary>
     public TimeSpan NicRefreshInterval { get; init; } = TimeSpan.FromSeconds(30);
 

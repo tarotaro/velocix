@@ -46,6 +46,15 @@ namespace MultiLAN.Service;
 /// (start, periodic, manual, event) are serialised, so detection/observation/rebuild never
 /// interleave across threads.
 ///
+/// Power-resume re-detection (VELO-69, docs/adr/0016): an injected <see cref="IPowerResumeSignal"/>
+/// (production wires <see cref="SystemPowerResumeSignal"/> — the OS suspend/resume +
+/// power-setting notifications) feeds the <b>same</b> event path: its notifications set the
+/// same pending flag and drain through the same coalescing task and refresh gate, so a
+/// resume (or a resume mixed with NIC change notifications) re-detects immediately with
+/// the identical burst-coalescing, post-stop-dropping and serialisation rules. Suspend
+/// notices never surface (there is nothing to re-detect before the machine goes down);
+/// the periodic refresh remains the fallback for a resume the OS notification misses.
+///
 /// Local proxy (VELO-31, docs/adr/0011): a <see cref="ProxyController"/> hosts the loopback-only
 /// browser proxy on the engine session's engine. It is disabled after every start and is
 /// enabled/disabled only through the consent-gated IPC write methods; engine rebuilds restart
@@ -69,6 +78,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     private readonly NicSelectionPolicy _selection = new();
     private readonly Stopwatch _uptime = new();
     private readonly INicChangeSignal? _changeSignal; // VELO-60; owned by the creator, never disposed here
+    private readonly IPowerResumeSignal? _powerResumeSignal; // VELO-69; owned by the creator, never disposed here
 
     private volatile IpcServiceState _state = IpcServiceState.Stopped;
     private CancellationTokenSource? _refreshLoopCts;
@@ -81,10 +91,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     // ordering cannot deadlock.
     private readonly object _refreshGate = new();
 
-    // VELO-60 change-signal path: notifications set _eventRefreshPending; one drain task
-    // turns pending notifications into refreshes (a burst coalesces into as few refreshes
-    // as the timing allows). Both fields are guarded by _eventPathLock; the flag/check/
-    // set sequence under that single lock is what makes a lost wakeup impossible.
+    // VELO-60/69 event-signal path (NIC changes + power resume): notifications set
+    // _eventRefreshPending; one drain task turns pending notifications into refreshes (a
+    // burst coalesces into as few refreshes as the timing allows). Both fields are guarded
+    // by _eventPathLock; the flag/check/set sequence under that single lock is what makes
+    // a lost wakeup impossible.
     private readonly object _eventPathLock = new();
     private bool _eventRefreshPending;
     private bool _eventPathActive;
@@ -106,6 +117,14 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// host never disposes an injected signal — its creator owns it. Null (default) =
     /// periodic-only re-detection, exactly the pre-VELO-60 behaviour.
     /// </param>
+    /// <param name="powerResumeSignal">
+    /// Power-resume re-detection seam (VELO-69): when set, the host subscribes while
+    /// running and turns every resume notification into an immediate refresh through
+    /// the <b>same</b> coalescing event path as <paramref name="nicChangeSignal"/>
+    /// (identical burst/post-stop/serialisation rules). The host never disposes an
+    /// injected signal — its creator owns it. Null (default) = no power-resume path,
+    /// exactly the pre-VELO-69 behaviour.
+    /// </param>
     public MultiLANServiceHost(
         MultiLANServiceOptions? options = null,
         ILoggerFactory? loggerFactory = null,
@@ -116,7 +135,8 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         Func<TimeSpan>? acceptRetryDelay = null,
         TimeProvider? timeProvider = null,
         ProxyController.PolicyFactory? proxyPolicyFactory = null,
-        INicChangeSignal? nicChangeSignal = null)
+        INicChangeSignal? nicChangeSignal = null,
+        IPowerResumeSignal? powerResumeSignal = null)
     {
         _options = (options ?? new MultiLANServiceOptions()).Validate();
         ILoggerFactory factories = loggerFactory ?? NullLoggerFactory.Instance;
@@ -125,6 +145,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         _monitor = new NicInventoryMonitor(
             adapterSource ?? new SystemNetworkAdapterSource(), adapterFilterOptions);
         _changeSignal = nicChangeSignal;
+        _powerResumeSignal = powerResumeSignal;
 
         // One health tracker for the host's whole lifetime: it survives engine-session
         // rebuilds (inventory changes) and is shared with every engine it creates, so
@@ -169,7 +190,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         {
             RefreshNow(); // first detection; also seeds the engine session
             StartRefreshLoop();
-            SubscribeChangeSignal(); // VELO-60: immediate re-detection while running
+            SubscribeChangeSignal(); // VELO-60/69: immediate re-detection while running
 
             await _ipcServer.StartAsync(cancellationToken);
             SetState(IpcServiceState.Running);
@@ -227,10 +248,10 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     {
         _logger.LogInformation("MultiLAN service host stopping from state {State}", fromState ?? _state);
 
-        // Order matters: stop accepting first, then the change-signal path (VELO-60: no
-        // event-triggered refresh may still be running before the engine goes away), then
-        // the refresh loop, then the proxy (releases its port and stops using the engine),
-        // then the engine.
+        // Order matters: stop accepting first, then the event-signal path (VELO-60/69:
+        // no event-triggered refresh may still be running before the engine goes away),
+        // then the refresh loop, then the proxy (releases its port and stops using the
+        // engine), then the engine.
         await _ipcServer.StopAsync(cancellationToken);
         StopChangeSignalPath();
         StopRefreshLoop();
@@ -240,27 +261,28 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         _logger.LogInformation("MultiLAN service host stopped (no Windows network configuration was changed)");
     }
 
-    // ---- NIC change-signal path (VELO-60) ------------------------------------------------
+    // ---- Event-signal path (VELO-60 NIC changes + VELO-69 power resume) ------------------
 
     /// <summary>
-    /// Subscribes the coalescing event path while the host runs. Idempotent per start;
-    /// the matching unsubscribe happens in <see cref="StopChangeSignalPath"/>.
+    /// Subscribes the coalescing event path while the host runs — whichever of the two
+    /// signals (NIC change, power resume) was injected. Idempotent per start; the
+    /// matching unsubscribe happens in <see cref="StopChangeSignalPath"/>.
     /// </summary>
     private void SubscribeChangeSignal()
     {
-        if (_changeSignal is null) return;
         lock (_eventPathLock)
         {
             _eventPathStopped = false;
-            _changeSignal.Changed += OnNicChangeSignal;
+            if (_changeSignal is not null) _changeSignal.Changed += OnNicChangeSignal;
+            if (_powerResumeSignal is not null) _powerResumeSignal.Resumed += OnPowerResumeSignal;
         }
     }
 
     /// <summary>
-    /// Unsubscribes and waits (bounded, like the refresh loop) for an in-flight
-    /// event-triggered refresh to finish, so no refresh can touch the engine session
-    /// after it is disposed. Notifications that arrive after this point are dropped by
-    /// the handler — they must never resurrect a stopped host's work.
+    /// Unsubscribes both signals and waits (bounded, like the refresh loop) for an
+    /// in-flight event-triggered refresh to finish, so no refresh can touch the engine
+    /// session after it is disposed. Notifications that arrive after this point are
+    /// dropped by the handlers — they must never resurrect a stopped host's work.
     /// </summary>
     private void StopChangeSignalPath()
     {
@@ -274,6 +296,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             {
                 try { _changeSignal.Changed -= OnNicChangeSignal; }
                 catch (Exception ex) { _logger.LogWarning(ex, "Unsubscribing from the NIC change signal failed"); }
+            }
+            if (_powerResumeSignal is not null)
+            {
+                try { _powerResumeSignal.Resumed -= OnPowerResumeSignal; }
+                catch (Exception ex) { _logger.LogWarning(ex, "Unsubscribing from the power-resume signal failed"); }
             }
         }
 
@@ -295,6 +322,25 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// drops notifications after stop.
     /// </summary>
     private void OnNicChangeSignal(object? sender, EventArgs eventArgs)
+        => EnqueueEventRefresh("NIC change");
+
+    /// <summary>
+    /// The <see cref="IPowerResumeSignal.Resumed"/> handler (VELO-69): identical rules to
+    /// <see cref="OnNicChangeSignal"/> — same pending flag, same drain, same gate — so a
+    /// resume re-detects immediately and a resume mixed with NIC change notifications
+    /// coalesces into the same bounded refreshes.
+    /// </summary>
+    private void OnPowerResumeSignal(object? sender, EventArgs eventArgs)
+        => EnqueueEventRefresh("power resume");
+
+    /// <summary>
+    /// Marks a refresh pending and starts the drain task if none is running. Never throws
+    /// (a faulty notification path must not take down the OS event source — the periodic
+    /// refresh is the fallback) and drops notifications after stop. <paramref name="source"/>
+    /// names the signal in the failure log only; the refresh itself is labelled "event"
+    /// because a burst may mix sources and the drain coalesces them by design.
+    /// </summary>
+    private void EnqueueEventRefresh(string source)
     {
         try
         {
@@ -309,7 +355,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "NIC change-signal handling failed; the periodic refresh remains the fallback");
+            _logger.LogWarning(ex, "{Source}-signal handling failed; the periodic refresh remains the fallback", source);
         }
     }
 
@@ -341,7 +387,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         catch (Exception ex)
         {
             lock (_eventPathLock) _eventPathActive = false;
-            _logger.LogError(ex, "NIC change-signal refresh drain crashed; the periodic refresh remains the fallback");
+            _logger.LogError(ex, "Event-signal refresh drain crashed; the periodic refresh remains the fallback");
         }
     }
 
@@ -391,9 +437,10 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 
     private void TryRefresh(string trigger)
     {
-        // VELO-60: every trigger (start, periodic, manual, change-signal) serialises here.
-        // The body blocks on the proxy gate for rebuilds; nothing that holds the proxy gate
-        // ever waits for this lock, so the ordering cannot deadlock.
+        // VELO-60/69: every trigger (start, periodic, manual, event-signal — NIC change or
+        // power resume) serialises here. The body blocks on the proxy gate for rebuilds;
+        // nothing that holds the proxy gate ever waits for this lock, so the ordering
+        // cannot deadlock.
         lock (_refreshGate)
         {
             try
