@@ -45,13 +45,20 @@ if (OperatingSystem.IsWindows())
 // the container disposes it (OS unsubscribe) at shutdown; the host only subscribes/unsubscribes.
 builder.Services.AddSingleton<SystemNicChangeSignal>();
 
+// VELO-69: the production power-resume signal source (Windows suspend/resume +
+// power-setting notifications via a hidden message window; no admin rights, no drivers,
+// no Windows setting changes — a no-op on non-Windows). Same singleton/ownership rule
+// as above: the container disposes it at shutdown, the host only subscribes/unsubscribes.
+builder.Services.AddSingleton<SystemPowerResumeSignal>();
+
 // Explicit registration: the host's optional seam parameters (adapter source, engine
 // factory, pipe factory) are test/embedding seams, not services — the container must not
 // try to resolve them.
 builder.Services.AddSingleton(sp => new MultiLANServiceHost(
     sp.GetRequiredService<IOptions<MultiLANServiceOptions>>().Value,
     sp.GetRequiredService<ILoggerFactory>(),
-    nicChangeSignal: sp.GetRequiredService<SystemNicChangeSignal>()));
+    nicChangeSignal: sp.GetRequiredService<SystemNicChangeSignal>(),
+    powerResumeSignal: sp.GetRequiredService<SystemPowerResumeSignal>()));
 builder.Services.AddHostedService(sp => new MultiLANServiceLifetime(
     sp.GetRequiredService<MultiLANServiceHost>(),
     sp.GetRequiredService<ILogger<MultiLANServiceLifetime>>(),

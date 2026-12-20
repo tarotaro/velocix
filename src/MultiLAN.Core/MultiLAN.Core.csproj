@@ -11,4 +11,13 @@
     <RootNamespace>MultiLAN.Core</RootNamespace>
   </PropertyGroup>
 
+  <!--
+    VELO-69: the Windows power-notification source's SDK constants / message mapping are
+    internal; the cross-platform test project pins them to the winuser.h / WinNT.h values
+    (same pattern as MultiLAN.Wfp.Windows' contract tests). Nothing else in Core is exposed.
+  -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="MultiLAN.Core.Tests" />
+  </ItemGroup>
+
 </Project>

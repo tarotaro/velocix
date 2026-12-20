@@ -1,6 +1,19 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-21 / Qwen4-mac（VELO-64 収束: VELO-60/56 統合後 実機受入実施結果の記録 —
+最終更新: 2026-12-21 / Qwen4-mac（VELO-69: 電源復帰信号と即時 NIC 再検出 —
+`MultiLAN.Core.Detection` に `IPowerResumeSignal`/`SystemPowerResumeSignal`（通知のみ・
+状態なし・ADR 0016）を追加。Windows 実装ソースは hidden メッセージウィンドウ + 専用パンプ
+スレッド上の `RegisterSuspendResumeNotification`（suspend/resume 系）+
+`RegisterPowerSettingNotification`（`PBT_POWERSETTINGCHANGE`/コンソールディスプレイ状態 —
+ユーザーモードのみ・管理者権限/ドライバー/設定変更なし・非 Windows は no-op・全 native 失敗は
+フェイルセーフで伝播しない）。ホストは VELO-60 のイベントドレインを**同一の集約経路で再利用**
+（同一 pending フラグ・単一ドレイン・直列化・停止後破棄・統計保持は ADR 0015 決定 2 を自動継承・
+IPC 不変）。DI シングルトン所有（コンテナが解放・ホストは購読/解除のみ）。新規テスト 16 件
+（Core 単体 8 + ホスト統合 8・OS 非依存・合成データ）・全 657 件合格（macOS・
+`DOTNET_ROLL_FORWARD=Major`）。ADR 0016。runbook **§10**（スリープ復帰の実機手順 — **未実施**・
+Qwen4-win へ引き継ぎ）。**Windows 実機での OS 電源通知の実発火・復帰からの即時検知・
+レイテンシは未検証**（合成信号テストのみ — 成功と書かない）。下記 VELO-69 節参照。）
+直前更新: 2026-12-21 / Qwen4-mac（VELO-64 収束: VELO-60/56 統合後 実機受入実施結果の記録 —
 Qwen4-win が murakumo で runbook §9.2〜§9.5 を実施（main `373c6d3`・コンソールモード・非昇格・
 QA 専用パイプ）: ビルド/テスト **641/641 PASS**、V1 BLOCKED（人手のケーブル作業必須）、
 V2/V3 PARTIAL（サービス側サブケース PASS — 累積単調・per-NIC 増分 15,039,320 B の完全一致・
@@ -12,7 +25,7 @@ FAIL 証拠なし・aggregate V2/V3 は §9.3/§9.4 基準で PARTIAL 判定）�
 （§0.1/§9 冒頭/§9.6 も同期）。残る物理作業（ケーブル/GUI サブケース）は人手/環境必須 —
 付録D.5 に手順・再派遣で即完了可能。文書のみの変更 — 製品コード変更なし。
 下記 VELO-64 節参照。）
-直前更新: 2026-12-20 / Qwen4-mac（VELO-64: VELO-60/56 統合後 Windows 実機受入差分の受入準備と
+さらに前更新: 2026-12-20 / Qwen4-mac（VELO-64: VELO-60/56 統合後 Windows 実機受入差分の受入準備と
 引き継ぎ — `docs/ACCEPTANCE_RUNBOOK.md` §9 に実機受入手順を追加（V1 イベント駆動即時再検出の OS
 通知実発火・レイテンシ実測、V2 エンジン再構築またぎの統計保持境界、V3 `nics.select` 実サービス
 経路、V4 コンソールモード補足）。B2 期待証拠と観測ハーネスの注記を VELO-60 の統計保持 semantics
@@ -882,6 +895,9 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 7 項は 2026-12-20 の VELO-58 実機実施でさらに部分確認（ブラウザ高速化カード・
 同意ダイアログ・競合拒否・トレイ常駐・NIC 一覧 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C）。
 9 項は VELO-64 で追加（VELO-60/56 統合後差分・**未検証** — 実機実施を Qwen4-win へ引き継ぎ済み）。
+8 項の「スリープ復帰後の NIC 再検出」は VELO-69 で**イベント駆動の即時再検出**（電源復帰信号・
+ADR 0016）まで拡張されたが、**実機での OS 電源通知の実発火検証はいずれも未実施**
+（手順のみ `docs/ACCEPTANCE_RUNBOOK.md` §10 — Qwen4-win へ引き継ぎ）。
 download 方向と 7〜9 項の残サブ項目（GUI 描画品質・SCM ライフサイクル・パイプ
 ACL 強制・イベントログ等）は未検証のまま）:
 
@@ -897,7 +913,8 @@ ACL 強制・イベントログ等）は未検証のまま）:
    高 DPI の実表示。
 8. Phase 4 サービスの Windows 実機検証: SCM での登録・開始/停止/再起動/復旧（`sc` /
    サービス管理スナップイン）、実名前パイプ ACL の強制（非対話ユーザー拒否・INTERACTIVE 許可）、
-   イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出による）、
+   イベントログへのログ出力、スリープ復帰後の NIC 再検出（周期再検出 + VELO-69 の
+   イベント駆動即時再検出 — runbook §10 の実機手順は未実施）、
    GUI⇄サービスの実接続とライブ統計表示。現状はコンソールモード（macOS）と
    クロスプラットフォームの自動テストのみで、上記はいずれも未検証。
 9. VELO-60/56 統合後差分の実機検証（2026-12-20 追加・**2026-12-21 実施**・VELO-64）:
@@ -1651,3 +1668,67 @@ VELO-67 の独立レビュー（VELO-66 のインストーラー .NET ランタ�
   「MSI ビルド成功」とは報告しない）。実機での実際の検出 → 停止/許可の動作 — x-copy 導入や
   hostfxr 解決端数を含む — は **G2** のまま未実施。ドライバー・コード署名（G1）・ネットワーク
   変更は本 issue の範囲外で一切実施していない。
+
+## VELO-69: 電源復帰信号と即時 NIC 再検出（コード + テスト + ADR 0016）
+
+スリープ復帰などの電源状態変化を OS 電源通知で検知し、周期再検出（既定 30 秒）を待たずに
+NIC 再検出へ反映する経路を追加。**VELO-60 の「通知のみ」seam 哲学とホストのイベントドレイン
+経路を再利用**（ADR 0016 — ADR 0015 の延長線であり、新規の安全メカニズムは持たない）。
+
+- **Core（`src/MultiLAN.Core/Detection/`・新規 4 ファイル）**:
+  - `IPowerResumeSignal` — `event EventHandler? Resumed` のみ（通知のみ・状態なし。
+    「電源状態が変わった — 今すぐ再検出せよ」であり、何が変わったかのペイロードなし）。
+  - `PowerBroadcastKind` — suspend/resume 系 + `PBT_POWERSETTINGCHANGE` の分類列挙。
+  - `SystemPowerResumeSignal` — 実装ソース（attach/detach seam 注入可 — テストは合成ソース
+    を使い実 OS 電源イベントを待たない）。suspend 通知（`PBT_APMSUSPEND`）は診断カウンタに
+    数えるが `Resumed` を発火しない（落ちる前に再検出することはできないため）。発火セットは
+    復帰系すべて（`PBT_APMRESUMEAUTOMATIC` — 文書上「すべての復帰で必ず送られる」本命 /
+    `PBT_APMRESUMESUSPEND` / `PBT_APMRESUMECRITICAL` / `PBT_POWERSETTINGCHANGE`）。
+    購読例外は封じ込み（欠陥のある consumer が OS イベント経路を落とさない）。
+  - `WindowsPowerNotificationSource`（internal）— hidden メッセージ専用ウィンドウ
+    （`HWND_MESSAGE`）+ 専用パンプスレッド（`Velocix.PowerResume`）上で
+    `RegisterSuspendResumeNotification`（suspend/resume 系）+
+    `RegisterPowerSettingNotification`（`GUID_CONSOLE_DISPLAY_STATE` の
+    `PBT_POWERSETTINGCHANGE`）を購読。**ユーザーモードのみ — 管理者権限・ドライバー・
+    Windows 電源設定変更なし**。非 Windows ではソースを張らない（no-op・周期再検出が
+    フォールバック）。ネイティブ側の全失敗は診断へ記録し**どこにも例外を伝播しない**
+    （フェイルセーフ — 電源通知を張れないマシンでもサービスは動き続ける）。
+    SDK 定数は winuser.h / WinNT.h からの転写で contract test が固定
+    （`InternalsVisibleTo MultiLAN.Core.Tests` — WFP の定数テストと同じパターン）。
+  - **受理したトレードオフ（捏造しない）**: `GUID_CONSOLE_DISPLAY_STATE` はモニターの
+    アイドル電源サイクルでも発火するため、デスクトップ機では「復帰ではないディスプレイ
+    状態変化」も `Resumed` を発火しうる → 1 回分の余分な冪等・集約済み再検出（実コストは
+    無視できる。「`Resumed` = 必ずスリープからの復帰」とは主張しない — ADR 0016 決定 2）。
+- **Service（ホスト統合）**: `MultiLANServiceHost` の構築時オプトイン引数
+  `IPowerResumeSignal? powerResumeSignal = null`（null = VELO-69 前の挙動そのまま）。
+  両シグナル（VELO-60 NIC 変更 + VELO-69 電源復帰）は**同一の `EnqueueEventRefresh`**
+  （同一 pending フラグ・単一ドレインタスク・`_refreshGate` 直列化）へ合流するため、
+  バースト集約・**NIC 変更と混在するバーストの集約**・停止後破棄・再起動時再購読のルールが
+  構造的に同一。統計・ゲージ・IPC は不変（復帰駆動の再構築も VELO-60 と同一の
+  `EngineSession.Rebuild` → `EngineStatisticsAccumulator` 経路 — ADR 0015 決定 2 の統計保持を
+  自動継承）。`Program.cs` は DI シングルトン登録（コンテナが OS 購読を解放・ホストは
+  購読/解除のみ — VELO-60 と同じ所有権ルール）。`MultiLANServiceOptions.NicRefreshInterval` の
+  stale コメント（「電源通知は後続」）を同期。
+- **テスト（新規 16 件・OS 非依存・合成データ）**: Core 単体 8（復帰系転送・suspend 非発火・
+  購読/解除の冪等と後続通知の無効化・購読例外の封じ込み・seam 契約・実ソース
+  construct/dispose スモーク・SDK 定数固定・`WM_POWERBROADCAST` wParam 分類）+ ホスト統合 8
+  （即時反映 — 健康状態とエンジンの両反応・20 通知バーストの 1 回再構築への集約・
+  NIC 変更との混在バーストの集約・停止後通知の破棄と再起動可能・再起動時再購読・
+  無変化復帰は re-detect のみ（エンジン churn なし）・手動 refresh 共存（共有ゲートで
+  デッドロックなし）・IPC 経由の統計保持 E2E — 復帰駆動再構築でも累積統計が生成 1 から継続）。
+  `dotnet build MultiLAN.sln -c Release` 警告 0 / エラー 0、`dotnet test MultiLAN.sln -c Release`
+  **全 657 件合格**（macOS・net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=Major`・
+  新規ホストテスト 5 回反復で安定性確認）。
+- **文書**: ADR 0016（新規・`docs/adr/0016-power-resume-signal-and-immediate-nic-redetection.md`）、
+  `docs/ACCEPTANCE_RUNBOOK.md` **§10**（スリープ復帰の実機手順 — 実施記録なし）+ §0.1/§1 の
+  ゲート一覧同期。
+- **未検証（成功と書かない）**:
+  - **Windows 実機での OS 電源通知の実発火**（スリープ → 復帰で
+    `PBT_APMRESUMEAUTOMATIC` / `PBT_POWERSETTINGCHANGE` が実際に配信され即時再検出に届くか・
+    復帰からのレイテンシ実測・バースト集約の実機観測）は**未実施** — macOS 上の合成信号
+    テストのみ。手順は runbook §10 に準備済み（Qwen4-win へ引き継ぎ・B8 のイベント駆動
+    補完として位置づけ）。
+  - SCM 登録サービスでのスリープ復帰挙動は G2 前提のまま BLOCKED（§10.4）。
+  - Modern Standby (S0) での挙動差異は未検証（WM_POWERBROADCAST は低電力状態を区別しない —
+    本実装も区別を主張しない）。
+  - 「即時」の定量しきい値は未確定 — §10 の初実施が最初の観測であり、実施結果として定義する。
