@@ -176,7 +176,8 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-release-prerequisites.ps1 -OutputDir installer/wix/publish
 
-      # 4. WiX 5 で MSI をビルド — WixToolset.Sdk / WixToolset.Util.wixext を NuGet から復元して
+      # 4. WiX 5 で MSI をビルド — WixToolset.Sdk / WixToolset.Util.wixext /
+      #    WixToolset.Netfx.wixext（.NET 互換性検査 CA・VELO-68）を NuGet から復元して
       #    dotnet build。WiX 5 は OSMF EULA ゲート（WIX7015, v6/v7）より前の系列なので、CI は
       #    EULA 承認なしで復元・ビルドできる。
       - name: Build WiX MSI (installer/wix, WiX Toolset v5)
@@ -185,7 +186,8 @@ jobs:
 
       # 5. 静的レイアウト検査 — ビルド済み MSI の File / ServiceInstall / ServiceControl /
       #    Property（ProductCode/UpgradeCode/ProductVersion）テーブルを manifest と突き合わせる。
-      #    VELO-48: さらに LaunchCondition / RegLocator（インストール時 .NET 10 ランタイム存在検出）を
+      #    VELO-48/68: さらに Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス /
+      #    LaunchCondition（インストール時 .NET 10 x64 ランタイムのフレームワーク単位存在検出）を
       #    manifest.packaging.runtimePrerequisite と突き合わせる。実機での検出動作は検査しない（G2）。
       # 注意（成功条件の境界）: ここでビルドするのは UNSIGNED な MSI であり、CI はそれを
       #   インストールしない・サービスを登録しない・署名しない・ネットワークを変更しない。

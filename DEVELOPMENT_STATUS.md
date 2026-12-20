@@ -122,7 +122,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 | 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **UDP フロー NIC 固定 seam 実装済み（コードレベル・VELO-51、ADR 0013）/ QUIC 非採用維持（VELO-17、ADR 0009）**: ADR 0009 分割 #1 として `MultiLAN.Core.Net.Datagram` に `INicBoundDatagramBinder`/`NicBoundDatagramFlow`（`Socket(Dgram,Udp)` を `bind`+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`+`connect` で 1 ソケット=1 フローに固定）、`DatagramFlowStatistics`（方向別バイト/データグラム数・ペイロード非参照）、共通 NIC 選択 API（`NicBinding.FromAdapter`/IPv6 対応・リンクローカル除外）を追加。キャンセル/タイムアウトは ADR 0003 契約を踏襲（timeout→`TimeoutException`、caller cancel→`OperationCanceledException`）。純粋ロジック+ループバック契約テストで macOS 実測合格。既存 TCP エンジン/CLI は無改変。QUIC は `System.Net.Quic` の egress 保証が弱く合算に寄与しないため実装せず非採用のまま（ADR 0009）。`IP_UNICAST_IF`(UDP) の egress 実効性は実機未検証（VELO-10 ゲート — M6・ADR 0009 U1）。**UDP フロー分散配線（分割 #2）+ ユーザーモード UDP relay 入口 実装済み（コードレベル・VELO-52、ADR 0014）**: `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`（RR/WRR/LeastConn をフロー逐次適用・Adaptive は weighted 縮退・空 NIC は fail-safe）、`MultiLAN.Core.Net.Relay` に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・クライアント 5-tuple ごとに NIC 固定上流フローを開き双方向中継・フローは生涯 1 NIC 固定で不移動・アイドルスイープ回収・`MaxConcurrentFlows` 上限・NIC bind 失敗 fail-safe・ペイロード非参照）、CLI `relay-udp`（`--nic`/`--nic-exact`/`--strategy`/loopback 既定/`--allow-nonloopback`/`--listen6`）を追加。listen と upstream のアドレスファミリは独立（IPv4/IPv6 混在可）。loopback echo 契約テストで macOS 実測合格（IPv4/IPv6 往復・NIC 別フロー分散・上限拒否・アイドル回収・bind 失敗 fail-safe・clean dispose）。QUIC は `relay-udp` 対象外・非実装のまま（ADR 0009 決定 2 維持、起動時に明記）。QUIC spike（分割 #3）/WFP 由来 UDP relay（分割 #4 本来版・U4）は後続 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
-| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）+ インストール時 .NET ランタイム検出実装（VELO-48）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1` と成果物前提検査を追加。VELO-48 で `Package.wxs` の `RegistrySearch` + `Launch` による .NET 10 x64 ランタイム存在検出、manifest SSOT、`Test-InstallerRuntimeCheck` / MSI テーブル検査、成功/不足条件の静的変異テストを追加。**静的検査は実機インストール済み証明ではない（G2）。CI がビルドする MSI は未署名・未インストール。コード署名（G1）・実機サービス登録/インストールとランタイム検出動作（G2）・WFP（G3）は未着手/未検証** |
+| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）+ インストール時 .NET ランタイム検出実装（VELO-48）+ フレームワーク単位検出への改修（VELO-68・レビュー P1/P2）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1` と成果物前提検査を追加。インストール時 .NET 10 x64 ランタイム存在検出は VELO-48 で `RegistrySearch` + `Launch` により実装し、VELO-68 で公式 Netfx 拡張の `netfx:DotNetCompatibilityCheck` によるフレームワーク単位検出（hostfxr ベース NetCoreCheck.exe・private ゲートプロパティによる msiexec 外部偽装遮断）へ改修。manifest SSOT、`Test-InstallerRuntimeCheck` / MSI テーブル検査（`Wix4NetFxDotNetCheck` / CustomAction / Binary / シーケンス / LaunchCondition）、P1/P2 回帰ロック付き静的変異テスト。**静的検査は実機インストール済み証明ではない（G2）。CI がビルドする MSI は未署名・未インストール。コード署名（G1）・実機サービス登録/インストールとランタイム検出動作（G2）・WFP（G3）は未着手/未検証** |
 
 ## Phase 1 実装済み（検証済み＝コードレベル）
 
@@ -1229,6 +1229,11 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 
 ## VELO-48 / VELO-66: インストール時 .NET ランタイム前提検出（WiX + 静的検証）
 
+> **注記（VELO-68）**: 本節の `RegistrySearch`（sharedhost レジストリマーカー）方式は、
+> VELO-67 独立レビューの指摘 P1/P2 により、以降は公式 Netfx 拡張の
+> `netfx:DotNetCompatibilityCheck` によるフレームワーク単位検出に改修済み
+> （後記「VELO-68」節参照）。本節は時点記録として残す。
+
 VELO-48 で実装済みだったインストーラー時の .NET 10 x64 ランタイム検出を、VELO-66 で
 プロジェクトの状態記録と受入 runbook に反映した。実装は `Package.wxs` のネイティブ
 `RegistrySearch`（`InstalledVersions\\x64\\sharedhost` の `Version` 値を 64/32-bit
@@ -1601,3 +1606,48 @@ V2 step 6 転送中抜去、V3 step 4 選択 NIC 抜去/再接続、V4 再起動
 - **GUI サブケース**（GUI での NIC 選択操作・対象インスタンスとのペアリング）— **未実施**
   （GUI が既定パイプをハードコード + SCM 停止は管理者境界 + UI 自動化環境なし — 付録D.1 注記2）。
 - SCM ライフサイクル・パイプ ACL 実強制・M1 定量ゲート・G1/G3 — BLOCKED（runbook §9.6・理由明記）。
+
+## VELO-68: インストール時 .NET ランタイム検出のフレームワーク単位検出への改修（VELO-67 レビュー P1/P2 修正）
+
+VELO-67 の独立レビュー（VELO-66 のインストーラー .NET ランタイム前提検出対象）指摘 2 件に対応し、
+`InstalledVersions\x64\sharedhost` レジストリマーカー方式を**フレームワーク単位検出**に置き換え、
+`msiexec` コマンドラインプロパティによるゲートの外部偽装経路を遮断した。**Burn 書き換えなし・
+ターゲットへの .NET 依存なし・自前 CA なし**（公式拡張の共有ネイティブ CA 1 個 + 検査テーブル 2 行）。
+
+- **P1（レジストリマーカーは不十分）**: `sharedhost` の `Version` マーカーはランタイム削除後に
+  stale になりうるし、必須フレームワーク欠落（ベースランタイムのみで Desktop なし）と同居しうる —
+  いずれも初回起動時に失敗するインストールを誤って許可しうる。公式 WiX Netfx 拡張
+  （`WixToolset.Netfx.wixext 5.0.2`）の `netfx:DotNetCompatibilityCheck` を 2 要素導入
+  （`Microsoft.WindowsDesktop.App` / `Microsoft.NETCore.App`・`Platform x64`・`Version 10.0.0` +
+  `RollForward Minor` = 最小バージョン契約: 10.x 受理・9.x/11.x 拒否）。拡張の共有ネイティブ CA
+  （`Wix4NetFxDotNetCompatibilityCheck_X64`・netfxca.dll・両シーケンスで
+  `Before="LaunchConditions"` に scheduling）が、`Wix4NetFxDotNetCheck` の行ごとにバンドル込みの
+  hostfxr ベースネイティブ NetCoreCheck.exe を実行し、終了コードを結果プロパティへ**無条件**書き込み。
+  Launch 条件 `Installed OR (VelocixDesktopRuntimeCheck = 0 AND VelocixCoreRuntimeCheck = 0)` —
+  どちらかのフレームワーク不足なら 255 文字以内の明確なメッセージで停止（ランタイムの自動導入なし・
+  公式配布先を案内）。
+- **P2（外部偽装）**: ゲートプロパティは private（mixed-case）名 — `msiexec` コマンドラインから
+  設定可能なのは大文字のみの PUBLIC 名のみ（Microsoft Property Reference）— のに加え、CA が
+  LaunchConditions 実行前に両プロパティを無条件上書きするため、外部からの `property=0` 指定では
+  ゲートを通過できない（二重防御）。静的検査も大文字のみのゲートプロパティと、結果プロパティ以外を
+  参照する条件（stale レジストリマーカーの再導入を含む）を error として拒否する。
+- 実装: `installer/wix/Package.wxs`（レジストリゲート削除・設計根拠をヘッダーコメントに記録）、
+  `installer/wix/MultiLAN.Installer.wixproj`（`WixToolset.Netfx.wixext 5.0.2` 参照追加）、
+  `installer/release-manifest.json`（`packaging.runtimePrerequisite` をフレームワーク単位検査の
+  SSOT へ書き換え）、`scripts/lib/VelocixReleaseManifest.ps1`（`Test-InstallerRuntimeCheck`
+  書き換え — mechanism / platform / rollForward 固定値・フレームワーク単位検査要素・プロパティ
+  private 性・ゲートの全結果 `= 0` 要求・未知プロパティ参照の拒否・メッセージ文言 + 長 + `Installed`
+  ガード）、`scripts/inspect-msi.ps1`（`Wix4NetFxDotNetCheck` / `CustomAction` / `Binary` /
+  シーケンス（CA が LaunchConditions の前）/ `LaunchCondition` 検査へ書き換え）、
+  `.github/workflows/windows-ci.yml` + `installer/wix/README.md` + `docs/RELEASE_AND_INSTALL.md`
+  （説明同期）。
+- テスト: `scripts/tests/Test-VelocixReleaseManifest.ps1` → **190 項目すべて合格**（フィクスチャ/
+  変異をフレームワーク単位ゲートへ書き換え + P1/P2 回帰ロック: 検査要素欠落・レジストリマーカー
+  条件の再導入・一部結果のみのゲート・大文字のみゲートプロパティ・Version / RollForward /
+  Platform 不一致・旧 mechanism への巻き戻し・platform / rollForward / checks 網羅性欠落など）。
+  `scripts/verify-release-manifest.ps1` → PASS（error 0 / warning 0 — 回帰なし）。
+- **未検証（成功と書かない）**: 実 MSI のビルド + `inspect-msi.ps1` 検査は **Windows 専用**
+  （Windows CI runner が正本 — macOS では WiX v5 の拡張ロード/リンケージ自体が不可のため
+  「MSI ビルド成功」とは報告しない）。実機での実際の検出 → 停止/許可の動作 — x-copy 導入や
+  hostfxr 解決端数を含む — は **G2** のまま未実施。ドライバー・コード署名（G1）・ネットワーク
+  変更は本 issue の範囲外で一切実施していない。

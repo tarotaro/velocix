@@ -57,6 +57,12 @@
   <ItemGroup>
     <!-- Util extension: ServiceInstall failure-action recovery (restart). -->
     <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+    <!--
+      Netfx extension (VELO-68): install-time .NET runtime compatibility check —
+      netfx:DotNetCompatibilityCheck in Package.wxs (shared native CA + bundled native
+      NetCoreCheck.exe, hostfxr-based). Pinned to the same 5.0.2 as the WiX SDK.
+    -->
+    <PackageReference Include="WixToolset.Netfx.wixext" Version="5.0.2" />
   </ItemGroup>
 
 </Project>

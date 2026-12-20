@@ -6,11 +6,14 @@
   SSOT: installer/release-manifest.json. The install layout, upgrade/rollback behaviour and
   uninstall scope here implement sections 1, 3, 5 and 6 of that design.
 
-  Custom actions are minimized: the only extension custom action is the Util extension's
-  service failure-action recovery (Service.wxs). Everything else — file install, service
-  install/control, shortcut, major-upgrade, rollback — uses native Windows Installer tables.
+  Custom actions are minimized: the only extension custom actions are the Util extension's
+  service failure-action recovery (Service.wxs) and the Netfx extension's shared .NET runtime
+  compatibility check (below — one shared native CA + two table rows, no Burn, no .NET
+  dependency on the target). Everything else — file install, service install/control,
+  shortcut, major-upgrade, rollback — uses native Windows Installer tables.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
 
   <Package
       Name="$(var.ProductName)"
@@ -45,78 +48,89 @@
     <Launch Condition="VersionNT64" Message="[ProductName] requires 64-bit Windows." />
 
     <!--
-      Install-time .NET 10 runtime prerequisite detection (VELO-48, gate G4 remaining item).
+      Install-time .NET 10 runtime prerequisite detection (VELO-48; reworked in VELO-68 after
+      independent review — findings P1/P2; gate G4 remaining item).
 
       SSOT: installer/release-manifest.json -> packaging.runtimePrerequisite. The payload is
-      framework-dependent (design section 1.2), so the target machine must already carry a .NET 10
-      (x64) runtime. These native AppSearch/RegistrySearch properties plus a Launch condition make
-      a missing runtime a CLEAR, EARLY STOP with an actionable message — never a silent fallback
-      and never an auto-download/auto-install of the runtime (the message points the user at the
-      official download instead).
+      framework-dependent (design section 1.2), so the target machine must already carry BOTH
+      x64 shared frameworks this product runs on:
+        Microsoft.WindowsDesktop.App  (MultiLAN.Desktop)
+        Microsoft.NETCore.App         (MultiLAN.Service + multilan)
+      A missing framework must be a CLEAR, EARLY STOP with an actionable message — never a
+      silent fallback and never an auto-download/auto-install of the runtime (the message
+      points the user at the official download instead).
 
-      What is detected — the ACTUAL registration format of the .NET installers:
-        HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost  ->  value "Version"
-      a single STRING holding the full installed runtime version (e.g. "10.0.16"), written by the
-      .NET host installer component (dotnet/runtime src/installer/pkg/sfx/installers/host.wxs,
-      cmpSharedHostVersionRegistry). The per-framework keys
-        ...InstalledVersions\x64\sharedfx\<framework>
-      instead carry ONE value per EXACT installed patch version (value name = "10.0.16" etc.);
-      there is no baseline "10.0.0" value, and a bare MSI RegistrySearch cannot enumerate value
-      names (custom actions / Burn bundles are deliberately avoided — custom actions are minimized
-      and WiX is pinned to v5 for unattended CI). Reading sharedhost\Version is therefore the only
-      native way to learn the registered runtime version.
+      Mechanism — the official WiX Netfx extension (WixToolset.Netfx.wixext, pinned 5.0.2 with
+      the rest of WiX v5), element netfx:DotNetCompatibilityCheck:
+        - One element per required framework (RuntimeType "desktop"/"core", Platform x64,
+          Version 10.0.0, RollForward Minor) records the check in the Wix4NetFxDotNetCheck
+          MSI table.
+        - The extension's shared custom action Wix4NetFxDotNetCompatibilityCheck_X64
+          (native netfxca.dll, immediate, sequenced Before LaunchConditions in BOTH the
+          InstallExecuteSequence and the InstallUISequence) extracts the extension's bundled
+          NATIVE NetCoreCheck.exe (dotnet/deployment-tools; loads hostfxr directly — needs no
+          .NET installed on the target) and runs it once per table row:
+          -n <framework> -v 10.0.0 -r Minor.
+        - The CA stores NetCoreCheck's exit code in the element's Property UNCONDITIONALLY and
+          returns success even when the check itself fails (only infrastructure errors abort),
+          so a missing runtime always reaches the Launch condition below and shows the
+          message — never a bare error code. Exit codes: 0 = compatible runtime found;
+          non-zero blocks the install (e.g. 12289 = no .NET runtime installed,
+          12290 = required runtime not installed, 13 = platform binary not executable on
+          this OS).
+        - Version 10.0.0 + RollForward Minor = the framework-dependent minimum-version
+          contract: any installed 10.x >= 10.0.0 satisfies it (patch/minor roll-forward
+          within major 10); 9.x and 11.x do not.
 
-      Minimum-version contract: framework-dependent apps require the SAME major version and roll
-      forward to any higher minor/patch (Microsoft's documented roll-forward contract), so
-      'registered version starts with "10."' is exactly "minimum 10.0.0 satisfied" — any 10.x
-      patch qualifies, and a machine with only 8.x/9.x/11.x is stopped. The starts-with test uses
-      the MSI CONDITIONAL-STATEMENT substring operator '<<' (left string starts with right
-      string; MSI conditions have NO SQL/WQL LIKE / % — those fail ICE03/WIX0204 at build) and
-      the trailing-dot literal "10." so 9.x ("9.") and 100.x ("100") cannot match. A nonexistent
-      property evaluates as the empty string, so a machine without any registered .NET fails the
-      test. The InstalledVersions hive is the redirected 32-bit view by design, but hive location
-      varies across machines/installers, so BOTH views are searched (Bitness always64 /
-      always32) and OR-ed.
+      Why not the previous registry-marker gate (VELO-48/66, removed here — review P1/P2):
+        - The InstalledVersions\x64\sharedhost "Version" marker can go STALE (runtime removed,
+          marker left behind) or coexist with a MISSING framework (base runtime without the
+          Desktop runtime), so a marker check could wrongly ALLOW an install that fails at
+          first run. NetCoreCheck asks hostfxr per framework — authoritative for both failure
+          modes (host marker present but framework absent, and stale marker after removal).
+        - A bare MSI cannot enumerate sharedfx\<framework> value names and cannot query hostfxr,
+          so per-framework detection needs the extension's native CA. This is the "WiX/MSI or
+          a pre-launch helper" mechanism the VELO-68 task allows: ONE shared native CA + two
+          table rows — no Burn rewrite, no .NET dependency on the target, no custom-action
+          sprawl (the Util extension's failure-action CA in Service.wxs remains the other one).
 
-      The "Installed OR ..." guard means the gate applies to a fresh install only — it never blocks
-      maintenance/uninstall of an already-installed product. The message stays within the MSI
-      LaunchCondition.Description 255-character column limit (ICE03/WIX1076), also enforced by
-      scripts/inspect-msi.ps1 and Test-InstallerRuntimeCheck.
+      Anti-spoofing (review P2): the gate properties VelocixDesktopRuntimeCheck /
+      VelocixCoreRuntimeCheck are deliberately PRIVATE (mixed-case) MSI properties. Only
+      all-uppercase names are public properties settable from the msiexec command line
+      (Microsoft "Property Reference": a property name containing no lowercase letters is
+      public), so 'msiexec /i ... VelocixDesktopRuntimeCheck=0' cannot satisfy the gate; and
+      the CA overwrites both properties unconditionally before LaunchConditions runs. The
+      static checker (Test-InstallerRuntimeCheck) rejects all-uppercase gate properties and
+      any gate condition referencing properties other than the two check results, so neither
+      an external msiexec property nor a re-added registry-marker condition can pass review.
+
+      The "Installed OR ..." guard means the gate applies to a fresh install only — it never
+      blocks maintenance/uninstall of an already-installed product. The message stays within
+      the MSI LaunchCondition.Description 255-character column limit (ICE03/WIX1076), also
+      enforced by scripts/inspect-msi.ps1 and Test-InstallerRuntimeCheck.
 
       Honest boundary: this is installer AUTHORING + static verification (Test-InstallerRuntimeCheck
-      in scripts/verify-release-manifest.ps1 on any OS; RegLocator/LaunchCondition tables in
-      scripts/inspect-msi.ps1 on the built MSI on Windows). Known native-MSI limits, to be verified
-      on a real machine under gate G2 (never exercised by CI):
-        - x-copy (unregistered) .NET installs are not detected; such machines also cannot run
-          framework-dependent apps without DOTNET_ROOT.
-        - sharedhost\Version reflects the NEWEST registered host version: a machine carrying a
-          newer major (e.g. 11.x) alongside 10.x would be stopped although 10.x is present (a
-          false stop, never a silent pass); a stale value after uninstalling the last .NET can
-          allow the install and fail at first run with the apphost's own clear error.
-        - Desktop vs base runtime presence is not distinguishable natively; the .NET 10 Desktop
-          Runtime download includes both frameworks this product needs
-          (Microsoft.WindowsDesktop.App for MultiLAN.Desktop, Microsoft.NETCore.App for
-          MultiLAN.Service + multilan).
+      in scripts/verify-release-manifest.ps1 on any OS; Wix4NetFxDotNetCheck / CustomAction /
+      sequence / LaunchCondition tables in scripts/inspect-msi.ps1 on the built MSI on
+      Windows). The REAL on-machine detect/block/allow behaviour — including x-copy
+      (unregistered) installs, whose detection depends on hostfxr resolution — remains gate G2
+      and is never exercised by CI.
     -->
-    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
-      <RegistrySearch Id="DotNetHostVersion64"
-                      Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
-                      Name="Version"
-                      Type="raw"
-                      Bitness="always64" />
-    </Property>
-    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
-      <RegistrySearch Id="DotNetHostVersion32"
-                      Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
-                      Name="Version"
-                      Type="raw"
-                      Bitness="always32" />
-    </Property>
+    <netfx:DotNetCompatibilityCheck Id="VelocixDotNetCheckDesktop"
+                                    Property="VelocixDesktopRuntimeCheck"
+                                    RuntimeType="desktop"
+                                    Platform="x64"
+                                    Version="10.0.0"
+                                    RollForward="Minor" />
+    <netfx:DotNetCompatibilityCheck Id="VelocixDotNetCheckCore"
+                                    Property="VelocixCoreRuntimeCheck"
+                                    RuntimeType="core"
+                                    Platform="x64"
+                                    Version="10.0.0"
+                                    RollForward="Minor" />
 
     <Launch
-        Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot; OR DOTNETHOSTVERSION32 &lt;&lt; &quot;10.&quot;"
+        Condition="Installed OR (VelocixDesktopRuntimeCheck = 0 AND VelocixCoreRuntimeCheck = 0)"
         Message="[ProductName] requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) at https://dotnet.microsoft.com/download/dotnet/10.0 and run setup again. Setup will not download or install the runtime." />
 
     <Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1">
