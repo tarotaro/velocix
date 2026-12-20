@@ -10,7 +10,19 @@
 への `ConnectLatencySamples` 追加は非破壊（IPC プロトコルバージョンは据え置き）。ADR 0015。
 macOS で全 641 件合格（新規 32 件・合成信号/手動クロックによる決定論検証 —
 **Windows 実機での OS イベント実発火・即時検知の実測は未検証**）。下記 VELO-60 節参照。）
-直前更新: 2026-12-20 / Qwen4-win（VELO-58: ブラウザ高速化 Windows 実機受入ゲート実施 —
+直前更新: 2026-12-20 / Qwen4-mac（VELO-61: 文書同期 — VELO-56/57/58/59 の最新成果を反映。
+ブラウザ高速化 GUI（同意ダイアログ/トレイ常駐/復元フック・PR #50）と GUI NIC 候補の
+表示/選択（`nics.select` IPC + `NicSelectionPolicy`・PR #52）はいずれも main 統合済み。
+独立レビュー: VELO-57（PR #50: 合格 — M1 ローカルプロキシゲートは PR #52 で対応、
+L1〜L4 は任意の後続対応として残る）、VELO-59（PR #52: マージ可・重大指摘なし —
+軽微 6 件は任意の後続対応）。Windows 実機受入（VELO-58・付録C）は PR #50 コードが対象:
+WPAD 競合拒否 PASS、トレイ常駐/終了時フック PARTIAL、Apply/Restore ラウンドトリップ/
+50×ストレス/サービス停止・アンインストール等は BLOCKED（解除条件は付録C.5）。
+**NIC 選択（PR #52 コード）の実機検証は未実施**。下記 VELO-58 entry の「NIC 明示選択 UI
+は未実装」は当該実施時点（`bdc9a81`）の状態であり、本 entry で置き換えられる
+（選択 UI は実装済み・実機未検証）。文書のみの変更 — 製品コード・ネットワーク設定・
+署名の変更なし。）
+さらに前更新: 2026-12-20 / Qwen4-win（VELO-58: ブラウザ高速化 Windows 実機受入ゲート実施 —
 Windows 11 実機（非管理者・build 26300）で PR #50 コードをネイティブビルド + テスト 570 件合格
 （PR #50 CI と一致）。実機確認: WinINET P/Invoke 読み取り（`Read()`・dwOptionError・GlobalFree 経路）、
 競合検出（WPAD 自動検出競合 → 拒否・設定不変・バックアップ非作成・ハーネス + GUI 両経路）、
@@ -19,11 +31,12 @@ GUI カードの正直表示（状態/診断「auto-detect (WPAD)」/対象外�
 Apply/Restore ラウンドトリップ（H1-1）・50×ストレス（H1-2）・サービス停止/アンインストール/再起動・
 競合マトリクス残り種は BLOCKED（Win11 既定の自動検出が競合となり clean 基線を作れない —
 issue 制約でネットワーク設定変更不可・非管理者・受信側不在）。NIC 明示選択 UI は未実装のまま
-（`docs/BROWSER_PROXY.md` §7.5 項目1 と一致）。**発見: Win11 既定の WPAD 自動検出が
+（`docs/BROWSER_PROXY.md` §7.5 項目1 と一致・**当該実施時点の状態 — 後に PR #52 で実装済み、
+VELO-61 entry 参照**）。**発見: Win11 既定の WPAD 自動検出が
 標準構成ではブラウザ高速化の有効化を塞ぐ**（競合安全は仕様どおり・製品判断は Appendix C.4）。
 文書のみの変更 — 製品コード・ネットワーク設定・署名の変更なし。
 詳細は `docs/ACCEPTANCE_RUNBOOK.md` 付録C・下記 VELO-54/56 節参照。）
-直前更新: Claude-mac（VELO-56: ブラウザ高速化のユーザー導線を実装 —
+さらに前更新: Claude-mac（VELO-56: ブラウザ高速化のユーザー導線を実装 —
 WPF GUI カード（明示同意ダイアログ・状態/診断表示・停止=復元・復元再試行・日英ローカライズ・対象外明示）、
 タスクトレイ常駐、アプリ終了時の WinINET 復元フックを `MultiLAN.Desktop` に追加。VELO-55 独立レビューの
 安全指摘を反映（`SystemProxyManager` の never-throws 厳密化=M1、Apply 再読込検証=M2、未知スキーマ破損扱い=L1、
@@ -65,7 +78,11 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 ## 製品の主軸
 
 現在の主機能は、明示設定したブラウザ・一般TCP通信をローカルプロキシ経由で複数の物理NICへ
-接続単位で分散する機能（VELO-29/31）である。`multilan transfer` / `relay` / `benchmark` /
+接続単位で分散する機能（VELO-29/31）である。利用者向け導線は (a) ブラウザへのプロキシ
+**明示設定**（`docs/BROWSER_PROXY.md` §6）と (b) WinINET システムプロキシの**明示同意
+ワンクリック「ブラウザ高速化」**（VELO-54/56: GUI 同意ダイアログ・トレイ常駐・終了時復元
+フック・NIC 候補の表示/明示/自動選択 — PR #48/#50/#52、`docs/BROWSER_PROXY.md` §7）の
+2 系統。`multilan transfer` / `relay` / `benchmark` /
 `sink` と物理NIC受入スクリプトは、製品の通常利用経路ではなく、NIC分散エンジンとプロキシの
 診断・開発・受入検証用として維持する。単一接続の分割や、回線・相手サーバーの上限を超える
 速度は保証しない。ブラウザの合計帯域向上は宛先依存で、未検証の測定先を成功扱いしない。
@@ -77,8 +94,8 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算受入（upload）PASS**（2026-12-18・VELO-10/26・合算比 1.967x / 2.00x。download 方向は未検証 — 下記 VELO-10 セクション） |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は未検証 |
-| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。Windows 実機での GUI 実行は未検証 |
-| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。イベント駆動の即時再検出（`INicChangeSignal`/`SystemNicChangeSignal`・通知のみ・周期再検出はフォールバック）とエンジン再構築またぎの統計保持（`EngineStatisticsAccumulator`・ライブゲージのみ current engine）を追加（VELO-60、ADR 0015）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
+| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。VELO-56 でブラウザ高速化カード（GUI 同意導線・トレイ常駐・終了時復元フック・PR #50）と NIC 候補の表示/選択（チェックボックス + 自動モード・`nics.select`・PR #52）を追加。Windows 実機での GUI 実行は**部分検証済み**（2026-12-20 VELO-58: Dashboard 描画/高速化カード/同意ダイアログ/競合拒否/トレイ常駐 — 描画品質・テーマ/言語/高 DPI・トレイメニュー/Exit の実操作は未検証 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C） |
+| 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。VELO-56 で NIC 候補の明示/自動選択の書き込みメソッド `nics.select` を追加（同意必須・プロトコル v1 の追加的拡張・PR #52 — `NicSelectionPolicy` が選択を候補インベントリへ射影してエンジン再構築に反映、新規接続のみ・サービス再起動後は自動モードへ・旧サービスは `UnknownMethod` → GUI が選択 UI 無効化）。イベント駆動の即時再検出（`INicChangeSignal`/`SystemNicChangeSignal`・通知のみ・周期再検出はフォールバック）とエンジン再構築またぎの統計保持（`EngineStatisticsAccumulator`・ライブゲージのみ current engine）を追加（VELO-60、ADR 0015）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **UDP フロー NIC 固定 seam 実装済み（コードレベル・VELO-51、ADR 0013）/ QUIC 非採用維持（VELO-17、ADR 0009）**: ADR 0009 分割 #1 として `MultiLAN.Core.Net.Datagram` に `INicBoundDatagramBinder`/`NicBoundDatagramFlow`（`Socket(Dgram,Udp)` を `bind`+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`+`connect` で 1 ソケット=1 フローに固定）、`DatagramFlowStatistics`（方向別バイト/データグラム数・ペイロード非参照）、共通 NIC 選択 API（`NicBinding.FromAdapter`/IPv6 対応・リンクローカル除外）を追加。キャンセル/タイムアウトは ADR 0003 契約を踏襲（timeout→`TimeoutException`、caller cancel→`OperationCanceledException`）。純粋ロジック+ループバック契約テストで macOS 実測合格。既存 TCP エンジン/CLI は無改変。QUIC は `System.Net.Quic` の egress 保証が弱く合算に寄与しないため実装せず非採用のまま（ADR 0009）。`IP_UNICAST_IF`(UDP) の egress 実効性は実機未検証（VELO-10 ゲート — M6・ADR 0009 U1）。**UDP フロー分散配線（分割 #2）+ ユーザーモード UDP relay 入口 実装済み（コードレベル・VELO-52、ADR 0014）**: `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`（RR/WRR/LeastConn をフロー逐次適用・Adaptive は weighted 縮退・空 NIC は fail-safe）、`MultiLAN.Core.Net.Relay` に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・クライアント 5-tuple ごとに NIC 固定上流フローを開き双方向中継・フローは生涯 1 NIC 固定で不移動・アイドルスイープ回収・`MaxConcurrentFlows` 上限・NIC bind 失敗 fail-safe・ペイロード非参照）、CLI `relay-udp`（`--nic`/`--nic-exact`/`--strategy`/loopback 既定/`--allow-nonloopback`/`--listen6`）を追加。listen と upstream のアドレスファミリは独立（IPv4/IPv6 混在可）。loopback echo 契約テストで macOS 実測合格（IPv4/IPv6 往復・NIC 別フロー分散・上限拒否・アイドル回収・bind 失敗 fail-safe・clean dispose）。QUIC は `relay-udp` 対象外・非実装のまま（ADR 0009 決定 2 維持、起動時に明記）。QUIC spike（分割 #3）/WFP 由来 UDP relay（分割 #4 本来版・U4）は後続 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
@@ -328,7 +345,7 @@ PowerShell ツール**。製品コード（`src/`・`tests/`）の変更はな�
 ### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET 10 SDK 10.0.405）
 
 - 全 `scripts/*.ps1`（6 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
-- `tests/Test-VelocixAcceptance.ps1` → **81 項目すべて合格**（統計 / NIC フィルター /
+- `scripts/tests/Test-VelocixAcceptance.ps1` → **81 項目すべて合格**（統計 / NIC フィルター /
   `--nic` 曖昧性検出 / JSON パースの正常系・異常系。**合成データ**であり実測ではない）。
 - JSON パーサーの実 CLI クロスチェック: `MultiLAN.Cli` を .NET 10 でビルドし、macOS 上で
   `list --json`・`sink` + `transfer --json`（loopback）を実行、実出力を
@@ -386,7 +403,7 @@ pin へ変更（`true` は権限境界の誤宣言として error。変異テス
 ### 検証ログ（この環境 = macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
 
 - 全 `scripts/*.ps1`（9 ファイル）の静的パース OK（CI `build.ps1` step 1 と同じ方法）。
-- `tests/Test-VelocixReleaseManifest.ps1` → **107 項目すべて合格**
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **107 項目すべて合格**
   （検証ロジックの単体 + `Test-ReleaseManifest` の正常系・変異 35 種 +
   実リポジトリ統合スモーク。**期待値はすべて合成データ由来** — 実測ではない）。
 - `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
@@ -455,7 +472,7 @@ pin へ変更（`true` は権限境界の誤宣言として error。変異テス
   個別エラーメッセージを確認。**macOS のループバックであり Windows 実機での
   NIC バインド（IP_UNICAST_IF）検証ではない。**
 - 全 `scripts/*.ps1`（9 ファイル）の静的パース OK。
-  `tests/Test-VelocixAcceptance.ps1` → **92 項目すべて合格**（81 + 11 新規・合成データ）。
+  `scripts/tests/Test-VelocixAcceptance.ps1` → **92 項目すべて合格**（81 + 11 新規・合成データ）。
 - **未実施（この環境では成功扱いにしない）**: Windows 11 実機での
   `accept-physical-nics.ps1` 全体実行（`--nic-exact` 経由の単独 NIC ベースラインと
   NIC カウンタ検証含む）、Windows 上の GUID（アダプター Id）照合の実データ検証。
@@ -924,9 +941,12 @@ upload 方向のみ。経緯は上記 VELO-10 セクション参照）。4 項�
   不健全 NIC を除外する（確立済み接続は移動しない、全不調時は安全フォールバック）。
   ただしイベント購読による**即時**検知は未実装（周期再検出間隔の粒度）、CLI 単発経路には
   健康管理がない。
+- IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）と `nics.select`
+  （VELO-56・NIC 候補の明示/自動選択）のみ。汎用の設定変更書き込みメソッドは持たない。
 - Phase 4: NIC 変化によるエンジン再構築時は統計がリセットされる（永続統計は後続フェーズ）。
   スリープ復帰/NIC ホットプラグは周期再検出（既定 30s）で拾う方式で、電源イベント
-  （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込みメソッド（設定変更等）は持たない。
+  （PBT_POWERSETTINGCHANGE）駆動は未実装。IPC の書き込み経路は「IPC の書き込みメソッド」
+  項目どおり `proxy.start` / `proxy.stop` / `nics.select` に限定（汎用の設定変更は無い）。
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
   （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
   検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
@@ -1305,42 +1325,80 @@ Qwen4-mac: Approve）→ 新 MSI で項目 7 を実機確認、という経緯�
 - **M1 download / M1 iperf3、B1〜B8、G1/G3 = 未実施 / BLOCKED**（従来どおり。解除条件は
   `docs/ACCEPTANCE_RUNBOOK.md` 付録A.4）。
 
-## VELO-54/56: ブラウザ高速化（WinINET システムプロキシ）中核 + ユーザー導線
+## VELO-54/56: ブラウザ高速化（WinINET システムプロキシ）中核 + ユーザー導線 + NIC 選択
 
-設計・利用手順・実機受入は `docs/BROWSER_PROXY.md` §7、受入証跡は `docs/ACCEPTANCE_RUNBOOK.md` §5.4。
+設計・利用手順・実機受入は `docs/BROWSER_PROXY.md` §7、受入証跡は `docs/ACCEPTANCE_RUNBOOK.md` §5.4・付録C。
 
 - **中核（VELO-54・PR #48 で main 統合済み）**: `MultiLAN.Core` の `SystemProxyManager`（同意必須・
   バックアップ先行永続化・競合安全・厳密復元・ドリフト検出）、`ISystemProxyStore`/`ISystemProxyBackupStore`
   seam、`JsonFileSystemProxyBackupStore`（`%LOCALAPPDATA%\VELOCIX`・原子的置換・資格情報/本文非保存）、
   `MultiLAN.Desktop` の `WinInetSystemProxyStore`（per-user WinINET の P/Invoke）。独立レビュー=VELO-55（合格）。
-- **ユーザー導線（VELO-56・本 PR）**:
+- **ユーザー導線 1（VELO-56・PR #50 で main 統合済み）**:
   - `BrowserAccelerationViewModel`（`MultiLAN.Presentation`）+ GUI カード（`DashboardView.xaml`）: 明示同意
     ダイアログ（既定「いいえ」）、状態/適用エンドポイント/退避日時/診断、停止=復元と再試行、対象外（QUIC/HTTP3・
     UDP・プロキシ非対応アプリ・TLS 復号）の明示、日英ローカライズ。
   - タスクトレイ常駐（`VelocixTrayIcon`）とアプリ終了時の WinINET 復元フック（`App.xaml.cs`）。
-- **VELO-55 独立レビュー指摘の反映**:
+- **ユーザー導線 2（VELO-56 継続・PR #52 で main 統合済み）**:
+  - **GUI NIC 候補の明示/自動選択（`nics.select` IPC 書き込みメソッド）**: ダッシュボードの候補 NIC 行に
+    チェックボックス（ドラフト）+「選択を適用」/「自動に戻す」。`NicSelectionPolicy` が選択を候補インベントリへ
+    射影（自動 = 恒等・明示 = 候補 ∩ 選択）してエンジン再構築に反映（プロキシゲート経由で直列化）。
+    **新規接続のみ**に影響（確立済み接続は引き移らない）、サービス再起動後は自動モードへ戻る（プロキシ有効化と
+    同じ非永続方針）。検証は CLI `--nic-exact` 相当（大文字小文字非区別・非候補はリクエスト全体拒否・変更なし）。
+    切断/復旧は selection ∩ 現行候補の refresh ごと再計算で自動反映（復帰した選択 NIC は自動再参加、
+    利用不可は `UnavailableNames` として警告表示上も区別）。
+  - **Wi-Fi 表示**: `IpcNicInfo.IsWireless` → 候補行に表示（`NicDisplay.IsWireless`）。**表示のみ** —
+    候補分類の既定除外ポリシーは変更しない（明示オプトインは Core `AdapterFilter` のポリシー変更を要する別作業）。
+  - **ローカルプロキシ稼働ゲート（VELO-57 レビュー M1 対応）**: `BrowserAccelerationViewModel` の
+    `isLocalProxyRunning` seam — ブラウザ高速化の有効化は VELOCIX ローカルプロキシが実際にリッスンしている間のみ
+    可能（`CanEnable`/`EnableAsync` の実行時再チェック + 拒否理由 `GateBlockedText` 表示）。管理中にプロキシが
+    停止したら明示的な警告（`GateWarningText`）。停止・復元はゲート対象外（復元は接続回復にしかならないため）。
+  - **後方互換**: プロトコル v1 の追加的拡張。旧サービスは `UnknownMethod` / `Selection` フィールド欠落 →
+    GUI は選択 UI を無効化して明示的ヒント表示（捏造しない）。新サービス + 旧 GUI は未知フィールドを無視
+    （双方向互換を VELO-59 レビューで確認）。
+  - **テスト**: 新規 39 件（選択政策 10 / IPC 検証 9 / 実パイプ統合 3 / ダッシュボード 11 / M1 ゲート 6）+
+    既存 1 件の振る舞い変更。クロスプラットフォームで **609 件すべて合格・0 失敗**
+    （Core 372 / Presentation 83 / Service 75 / Cli 27 / Wfp.Windows 52）、ビルド警告0/エラー0。
+    **Windows CI（PR #52）両ジョブ SUCCESS**（windows-latest・実 named pipe 込み・MSI パッケージング含む）。
+- **独立レビュー（VELO-56 の 2 系統）**:
+  - **VELO-57（PR #50・Qwen4-mac）**: **合格（マージ可）・重大指摘なし**。中 1 件（M1: ローカルプロキシ
+    未稼働でも有効化可能 — 非ブロッカー）は PR #52 のローカルプロキシゲートで対応済み。低 4 件
+    （L1 状態ポーリングなし・L2 トレイ停止失敗の無通知・L3 トレイメニューの言語追従なし・L4 再主張時の
+    バックアップ更新失敗の黙認）は**未対応のまま・任意の後続対応**として残る。
+  - **VELO-59（PR #52・Qwen4-win）**: **マージ可・重大/主要指摘なし**。軽微 6 件（非ブロック・任意の後続対応）:
+    (1) `ActiveNames` がヘルス状態を考慮しない、(2) 自動モードの状態表示がローカル数（サービス側とズレうる・
+    表示のみ）、(3) `SelectAsync` の再構築失敗時ロールバックなし、(4) 古い XML ドキュメント、
+    (5) `SelectNicsAsync` エラーマッピングのユニットテストギャップ、(6) UX（未適用ドラフトの静かな破棄・
+    サービス全体停止時の助言文言）。info: `userConsent` は呼び出し側申告（パイプ ACL が境界・既存の姿勢）、
+    明示モードでも非選択 NIC のプラグ/アンプラグは TryRefresh 経由でエンジン再構築。
+- **VELO-55 独立レビュー指摘の反映（中核・PR #50 に同梱）**:
   - M1: `SystemProxyManager` の never-throws を厳密化（バックアップ I/O と `GetStatus` の live read を
     結果へマップ、バックアップ永続化不可時はプロキシ非変更）。
   - M2: `Apply` に再読込検証（反映されなければ `VerifyFailed`、成功扱いにしない）。
   - L1: 未知スキーマのバックアップを破損扱い。H1-3: WinINET の `dwOptionError` を Read/Write で検査。
   - L5: `WinInetProxySettings` のコメント訂正。L3: 本ファイルと `docs/BROWSER_PROXY.md` の同期・「macOS CI」表記訂正。
-- **テスト（OS 非依存）**: Core 372 合格（`SystemProxyManagerTests` に M1/M2/L1 の 7 件追加）、
-  Presentation 66 合格（`BrowserAccelerationViewModelTests` 12 件追加）。`MultiLAN.sln` Release ビルド
-  警告0/エラー0（`MultiLAN.Desktop` net10.0-windows クロスビルド含む）。環境は macOS / .NET SDK 11.0.101
-  （net10.0 ランタイム不在のため `DOTNET_ROLL_FORWARD=LatestMajor`）。
-- **実機受入（VELO-58・2026-12-20・実施済み・詳細 `docs/ACCEPTANCE_RUNBOOK.md` 付録C）**:
+- **実機受入（VELO-58・2026-12-20・実施済み・対象は PR #50 コード `bdc9a81`・詳細 `docs/ACCEPTANCE_RUNBOOK.md` 付録C）**:
   実機確認 = WinINET P/Invoke 読み取りの実動作（`Read()`・dwOptionError 検査・GlobalFree 経路）、
   競合検出（WPAD 自動検出競合 → 拒否・設定不変・バックアップ非作成・ハーネス + GUI 両経路・
   `IsManagedByPolicy=false` 実測）、GUI カードの正直表示 + 同意ダイアログ + 競合メッセージ、
-  トレイ常駐、NIC 候補表示（2 本・CLI 一致）。本機ビルド + テスト 570 件合格（PR #50 CI 一致）。
-- **依然 BLOCKED / 未検証（成功扱いにしない）**: Apply/Restore ラウンドトリップ（H1-1）と
-  50×ストレス（H1-2）— Win11 実機では自動検出設定が既定有効で競合となり clean 基線を作れない
-  （issue 制約でネットワーク設定変更不可・非管理者・受信側不在。解除条件 = 付録C.5:
-  ユーザーが自動検出を無効化 or 一回限り変更を承認 → ハーネスで再実行）。
-  SETTINGS_CHANGED 反映・ポリシー実測マトリクス残り種（M3）・サービス停止/アンインストール/
-  再起動時の復元・トレイメニュー/Exit/復帰の実操作（Win11 トレイ UIA 非公開）・
-  複数 NIC 明示/自動選択 UI とその engine/IPC 結線（未実装）。詳細は
-  `docs/BROWSER_PROXY.md` §7.5-7.6・`docs/ACCEPTANCE_RUNBOOK.md` 付録C。
+  トレイ常駐、NIC 候補表示（2 本・CLI 一致・「更新」動作）。本機ビルド + テスト 570 件合格（PR #50 CI 一致）。
+  独立レビュー 2 件（Codex-win: 相違なし / Codex-mac: 判定・数値・証跡は実質一致・承認）済み —
+  留保 1 件: 添付 zip に `dotnet build` 生出力なし（警告0/エラー0 は zip 単独では再検証不能・判定への影響なし）。
+- **依然 BLOCKED / 未検証（成功扱いにしない）**:
+  - Apply/Restore ラウンドトリップ（H1-1）・50×ストレス（H1-2）・通常起動 Chrome/Edge の実通信（A）・
+    サービス停止/アンインストール/再起動時の復元（D-9）・競合マトリクス残り種（B: ExistingProxy/PAC/
+    OrganizationPolicy）— 本実機構成（Windows 11 Home build 26300）では自動検出が実効既定有効（DWORD 不在でも
+    auto-detect (WPAD)）となり競合し clean 基線を作れない（issue 制約でネットワーク設定変更不可・非管理者・
+    受信側不在。解除条件 = 付録C.5: ユーザーが自動検出を無効化 or 一回限り変更を承認 → ハーネスで再実行）。
+    **発見（付録C.4・製品判断要）**: Win11 既定の WPAD 自動検出により本実機構成（標準構成の一例）では
+    自動検出を切るまでブラウザ高速化有効化が不可能 — 競合安全は仕様どおりでありコード欠陥ではない。
+  - SETTINGS_CHANGED 反映・ポリシー実測マトリクス残り種（M3）・トレイメニュー/Exit/復帰の実操作
+    （Win11 トレイ UIA 非公開 — D-7/D-8 PARTIAL の残り）。
+  - **NIC 選択（PR #52 コード）の実機検証は未実施** — 実サービス稼働下の選択の振る舞いと実トラフィックへの
+    効果・切断/復旧時の選択再参加・M1 ゲートの実状態遷移・実無線アダプタでの Wi-Fi 表示・MSI インストール済み
+    サービスと GUI の実パイプ経由の疎通（VELO-59 レビューが列挙した未検証項目）。付録C の「選択: 未実装」は
+    実施対象コミット（`bdc9a81`）の記述であり、現行 main では UI は実装済み・実機未検証。
+  - Wi-Fi の明示オプトインは未実装（表示のみ・既定除外維持 — Core `AdapterFilter` のポリシー変更を要する別作業）。
+  詳細は `docs/BROWSER_PROXY.md` §7.5-7.6・`docs/ACCEPTANCE_RUNBOOK.md` 付録C。
 
 ## VELO-60: イベント駆動の NIC 変更再検出 + エンジン再構築またぎの統計保持（コード + テスト）
 
