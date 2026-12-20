@@ -61,7 +61,7 @@ public class NicChangeSignalHostTests
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)
-                Assert.True(false, $"Timed out after {timeoutMs} ms waiting for: {what}");
+                Assert.Fail($"Timed out after {timeoutMs} ms waiting for: {what}");
             await Task.Delay(20);
         }
     }
