@@ -110,7 +110,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 | 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **UDP フロー NIC 固定 seam 実装済み（コードレベル・VELO-51、ADR 0013）/ QUIC 非採用維持（VELO-17、ADR 0009）**: ADR 0009 分割 #1 として `MultiLAN.Core.Net.Datagram` に `INicBoundDatagramBinder`/`NicBoundDatagramFlow`（`Socket(Dgram,Udp)` を `bind`+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`+`connect` で 1 ソケット=1 フローに固定）、`DatagramFlowStatistics`（方向別バイト/データグラム数・ペイロード非参照）、共通 NIC 選択 API（`NicBinding.FromAdapter`/IPv6 対応・リンクローカル除外）を追加。キャンセル/タイムアウトは ADR 0003 契約を踏襲（timeout→`TimeoutException`、caller cancel→`OperationCanceledException`）。純粋ロジック+ループバック契約テストで macOS 実測合格。既存 TCP エンジン/CLI は無改変。QUIC は `System.Net.Quic` の egress 保証が弱く合算に寄与しないため実装せず非採用のまま（ADR 0009）。`IP_UNICAST_IF`(UDP) の egress 実効性は実機未検証（VELO-10 ゲート — M6・ADR 0009 U1）。**UDP フロー分散配線（分割 #2）+ ユーザーモード UDP relay 入口 実装済み（コードレベル・VELO-52、ADR 0014）**: `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`（RR/WRR/LeastConn をフロー逐次適用・Adaptive は weighted 縮退・空 NIC は fail-safe）、`MultiLAN.Core.Net.Relay` に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・クライアント 5-tuple ごとに NIC 固定上流フローを開き双方向中継・フローは生涯 1 NIC 固定で不移動・アイドルスイープ回収・`MaxConcurrentFlows` 上限・NIC bind 失敗 fail-safe・ペイロード非参照）、CLI `relay-udp`（`--nic`/`--nic-exact`/`--strategy`/loopback 既定/`--allow-nonloopback`/`--listen6`）を追加。listen と upstream のアドレスファミリは独立（IPv4/IPv6 混在可）。loopback echo 契約テストで macOS 実測合格（IPv4/IPv6 往復・NIC 別フロー分散・上限拒否・アイドル回収・bind 失敗 fail-safe・clean dispose）。QUIC は `relay-udp` 対象外・非実装のまま（ADR 0009 決定 2 維持、起動時に明記）。QUIC spike（分割 #3）/WFP 由来 UDP relay（分割 #4 本来版・U4）は後続 |
 | 7 | プロファイリング/長時間/復旧/Tailscale/Speedtest | **計画中（VELO-16）**: 検証計画 + 観測仕様 + 長時間観測ハーネス（`docs/BUILD_GUIDE.md` セクション 11、`scripts/observe-longrun.ps1`）。解析ロジックは macOS 上で合成データ検証済み・ハーネスは macOS 実行走査済み。**Windows 実機ゲート（5〜24 時間長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は未実施**（セクション 11.3 の B1〜B8） |
-| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1`（バージョン入力整合 → マージ publish → 前提検査 → [Windows] MSI ビルド + 検査）、成果物の .NET ランタイム / Windows x64 前提を PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + publish ペイロード成果物（`velocix-publish-payload`）を追加（下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。**前提検査は静的検査でありターゲットマシンへのランタイムインストール済み証明ではない（G2）。CI がビルドする MSI は未署名でインストールしない。コード署名（G1）・実機サービス登録/インストール検証（G2）・WFP（G3）は未着手** |
+| 8 | Release/MSI/マニュアル | **設計済み（VELO-9）+ MSI パッケージング実装（VELO-22）+ リリース publish パイプライン実装（VELO-41）+ インストール時 .NET ランタイム検出実装（VELO-48）**: `docs/RELEASE_AND_INSTALL.md` + `installer/release-manifest.json` + CI 静的検証に加え、WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・メジャーアップグレード/ロールバック・Start Menu）、マージ publish（`scripts/publish-components.ps1`）、ビルド済み MSI の静的レイアウト/サービス登録表検査（`scripts/inspect-msi.ps1`、Windows CI）、バージョン同期（`Directory.Build.props`）を実装。VELO-41 で再現可能な共通入口 `scripts/build-release.ps1` と成果物前提検査を追加。VELO-48 で `Package.wxs` の `RegistrySearch` + `Launch` による .NET 10 x64 ランタイム存在検出、manifest SSOT、`Test-InstallerRuntimeCheck` / MSI テーブル検査、成功/不足条件の静的変異テストを追加。**静的検査は実機インストール済み証明ではない（G2）。CI がビルドする MSI は未署名・未インストール。コード署名（G1）・実機サービス登録/インストールとランタイム検出動作（G2）・WFP（G3）は未着手/未検証** |
 
 ## Phase 1 実装済み（検証済み＝コードレベル）
 
@@ -1049,8 +1049,8 @@ G4 は引き続き in-progress。当時残っていた項目のうち、リリ�
 ランタイム前提の静的検査は VELO-41 で実装済み（`scripts/build-release.ps1` +
 `scripts/verify-release-prerequisites.ps1` + CI 前提検査ステップ /
 `velocix-publish-payload` 成果物 — 下記 VELO-41 節・`docs/RELEASE_AND_INSTALL.md` §10）。
-G4 の残はコード署名（G1）・実機インストール/サービス登録（G2）・インストーラー UX での
-インストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の静的検査）。
+インストール時ランタイム検出の WiX 実装と静的検査は VELO-48 で追加済み（下記 VELO-48 節）。
+G4 の残はコード署名（G1）と、実機インストール/サービス登録およびランタイム検出動作の検証（G2）。
 build-test の flaky テストは VELO-23 で追跡（本変更と無関係・テストゲートは緩和していない）。
 
 ## VELO-29: ブラウザ・一般通信向けローカルプロキシ（ユーザーモード段階・Windows 実機で分散確認）
@@ -1186,8 +1186,8 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
   ステップ（fail fast）+ publish ペイロード成果物保存（`velocix-publish-payload`）を追加。
   未署名 MSI 成果物（`velocix-msi-unsigned`）の保存は VELO-22 から維持。
 - `installer/release-manifest.json` — `packaging.builtByCi` と `futureGates` G4 の説明を
-  更新（publish パイプラインは実装済み。残は署名付きインストーラー G1・実機検証 G2・
-  インストーラー UX のインストール時ランタイム存在検出）。
+  更新（publish パイプラインと、インストール時ランタイム検出の静的実装は完了。残は
+  署名付きインストーラー G1・実機検証 G2）。
 - 前提検査ロジックの単体テスト +42（合成 PE フィクスチャ + 前提変異 10 種 —
   `scripts/tests/Test-VelocixReleaseManifest.ps1`、合計 166 項目）。
 
@@ -1206,9 +1206,27 @@ VELO-29 レビューで残ったギャップを、コードで解消できる項
 
 - 実 MSI のビルド + `inspect-msi.ps1` のテーブル検査は **Windows 専用**（Windows CI runner
   が正本 — macOS では「MSI ビルド成功」と報告しない）。
-- インストーラー UX でのインストール時ランタイム存在検出（VELO-41 の検査は生成時/検査時の
-  静的検査であり、インストール時の実ランタイム存在検出ではない — G4 の残）。
+- Windows 実機でのインストール時ランタイム検出動作（VELO-48 の WiX 実装と静的検査は完了。
+  実際の検出 → 停止/許可は G2 の実機検証であり未実施）。
 - コード署名（G1）、実機インストール/サービス登録・開始/停止/復旧（G2）、WFP（G3）。
+
+## VELO-48 / VELO-66: インストール時 .NET ランタイム前提検出（WiX + 静的検証）
+
+VELO-48 で実装済みだったインストーラー時の .NET 10 x64 ランタイム検出を、VELO-66 で
+プロジェクトの状態記録と受入 runbook に反映した。実装は `Package.wxs` のネイティブ
+`RegistrySearch`（`InstalledVersions\\x64\\sharedhost` の `Version` 値を 64/32-bit
+レジストリビューで探索）と `Launch` 条件（MSI の `<< "10."` 前方一致）で、未検出時は
+255 文字以内の明確なエラーを表示してインストールを停止する。ランタイムの自動取得・導入、
+カスタムアクション、ネットワーク設定変更は行わない。
+
+- `installer/release-manifest.json` の `packaging.runtimePrerequisite` を検出契約の SSOT とし、
+  `scripts/lib/VelocixReleaseManifest.ps1` の `Test-InstallerRuntimeCheck` が manifest と
+  WiX 定義（レジストリキー/値、前方一致、`Installed` ガード、メッセージ）を照合する。
+- `scripts/inspect-msi.ps1` は Windows CI でビルド済み MSI の `RegLocator` /
+  `LaunchCondition` テーブルまで検査する。CI は MSI をインストールしない。
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` は成功形と、検出条件欠落・不正な LIKE 構文・
+  `Installed` ガード欠落・長すぎるメッセージなどの不足/失敗形を含む **182 項目すべて合格**。
+- 実機での検出 → 停止/許可、MSI のインストール/アンインストール、署名は未実施（G1/G2）。
 
 ## VELO-40/43/44: WFP リダイレクトスキャフォールド・arm plan・FWPM ユーザーモード arm/teardown 結線（コード + テスト・Windows 実機検証なし）
 
