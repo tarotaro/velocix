@@ -590,7 +590,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 |---|---|---|
 | G1: コード署名（全バイナリ + MSI の Authenticode・証明書調達・CI 署名） | 未着手・明示承認必要 | `docs/RELEASE_AND_INSTALL.md` §8、manifest `futureGates` G1 |
 | G3: WFP ドライバー導入・live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換 | 未着手（G1 + M1 通過が前提）。managed arm/teardown はコードレベル実装済みだが live 検証なし・Service/CLI 未結線 | `docs/adr/0012-wfp-redirect-boundary.md`、`DEVELOPMENT_STATUS.md` VELO-40/43/44 節 |
-| G4 の残: インストーラー UX でのインストール時ランタイム存在検出 | 未実装（VELO-41 の検査は生成時/検査時の静的検査） | `docs/RELEASE_AND_INSTALL.md` §8（G4 行） |
+| G4 の残: インストーラー UX での実機ランタイム検出動作 | 未検証（VELO-48 で WiX の検出・停止条件と静的検査を実装済み。MSI を実機で実行する G2 は未実施） | `docs/RELEASE_AND_INSTALL.md` §3.6 / §8（G4 行） |
 | WPF GUI の描画/テーマ/言語/高 DPI（実機受入ゲート 7 項） | 未検証。G2-d は**接続と統計表示**のみを検証し、描画品質は本項 | `DEVELOPMENT_STATUS.md` 実機受入ゲート 7 項 |
 | IPv6 の送出確定・UDP/QUIC | 未検証/未着手 | `DEVELOPMENT_STATUS.md` 既知の制約 |
 

@@ -11,8 +11,7 @@
 前提検査 → [Windows] MSI ビルド + 検査）、成果物の .NET ランタイム / Windows x64 前提を
 明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（任意 OS・静的）、
 `package-msi` ジョブの前提検査ステップ + publish ペイロード成果物保存（`velocix-publish-payload`）。
-G4 の残項目（署名付きインストーラー G1・実機検証 G2・インストーラー UX の実行時
-ランタイム存在検出）は未実装のまま。
+G4 の残項目（署名付きインストーラー G1・実機検証 G2）は未実装・未検証のまま。
 更新: Claude-mac (主任開発者 / 品質管理) / 2026-12-19 (VELO-48) — **インストール時 .NET 10
 ランタイム存在検出を実装**（`installer/wix/Package.wxs` の `AppSearch`/`RegistrySearch` +
 `Launch` 条件、SSOT `packaging.runtimePrerequisite`、`Test-InstallerRuntimeCheck` と
