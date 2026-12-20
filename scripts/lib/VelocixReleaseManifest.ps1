@@ -501,35 +501,42 @@ function Test-InstallerRuntimeCheck {
     <#
         戻り値: 指摘の配列（PSCustomObject @{ Level; Check; Message }）— 他の Test-* と同じ形。
         installer/release-manifest.json の packaging.runtimePrerequisite（SSOT）と、WiX の
-        .wxs 認可（AppSearch/RegistrySearch + Launch 条件）の静的整合を検証する（VELO-48 /
-        ゲート G4 残項目）。docs/RELEASE_AND_INSTALL.md セクション 3.6。
+        .wxs 認可（netfx:DotNetCompatibilityCheck + Launch 条件）の静的整合を検証する
+        （VELO-48 / VELO-68 / ゲート G4 残項目）。docs/RELEASE_AND_INSTALL.md セクション 3.6。
 
-        検出方式（実インストーラーの登録形式 + 最小バージョン契約）: .NET インストーラーは
-        導入済みランタイムの完全バージョンを 1 本の文字列値として
-        baseKey\<versionKey> の <versionValueName>（例: ...\x64\sharedhost の "Version" =
-        "10.0.16"）に書く。sharedfx\<framework> 配下は「正確なパッチバージョン 1 つにつき
-        1 値」でベースライン値は存在せず、素の MSI は値名列挙できない（カスタムアクション/
-        Burn は方針どおり不使用）ため、Launch 条件は MSI 条件式の前方一致（substring）演算子
-        << "<major>." のメジャー系列一致で最小バージョン契約（同一メジャー + 下位マイナー/
-        パッチへのロールフォワード）を表現する。MSI 条件式に SQL/WQL の LIKE / % は存在しない
-        （使うとビルド時 WIX0204/ICE03 失敗 — 実ゲートは Windows CI の MSI ビルド）。
+        検出方式（VELO-68 改修 — レビュー指摘 P1/P2）: 公式 WiX Netfx 拡張の
+        netfx:DotNetCompatibilityCheck がフレームワーク単位の検査を Wix4NetFxDotNetCheck
+        テーブルに記録し、共有ネイティブ CA（netfxca.dll・immediate・両シーケンスで
+        LaunchConditions の前）がバンドル済みネイティブ NetCoreCheck.exe（hostfxr ベース・
+        対象マシンに .NET 不要）を実行して終了コードを PRIVATE（mixed-case）結果プロパティに
+        無条件で書き込む。Launch 条件（Installed OR 全結果 = 0）がフレームワーク不足を明確な
+        メッセージで停止する。フレームワーク別検出により「ホストマーカーはあるがフレームワーク
+        欠落」「削除後の stale マーカー」の両方をカバー（レビュー P1）。private プロパティは
+        msiexec コマンドラインから設定できない（レビュー P2）。
 
-          runtime-check:manifest        : packaging.runtimePrerequisite の存在と必須フィールド
-                                          （registryBaseKey / versionKey / versionValueName /
-                                          minimumVersion / matchMode / requiredFrameworks）。
+          runtime-check:manifest        : packaging.runtimePrerequisite の存在と必須フィールド。
+                                          mechanism は
+                                          'wix-netfx-dotnetcompatibilitycheck-launchcondition' に
+                                          pin（本検査が支持する唯一の機構）、platform は 'x64'、
+                                          rollForward は 'Minor'（最小バージョン契約）、checks[] が
+                                          非空で framework ↔ runtimeType が Netfx 拡張の写像と
+                                          一致すること、および全 component.runtime（製品が必要とする
+                                          共有フレームワーク）が checks[].framework でカバーされること。
           runtime-check:no-autoinstall  : autoInstallsRuntime=false（ランタイム自動導入は禁止）。
           runtime-check:verified-flag   : verifiedOnRealMachine=true にできない（実機検出は G2）。
           runtime-check:version         : minimumVersion メジャー = target.runtime メジャー。
-          runtime-check:matchmode       : matchMode は 'major-family' のみ（現在の実装が支持する
-                                          唯一の一致モード）。
+          runtime-check:property        : 各 resultProperty が PRIVATE プロパティ（小文字を含む）で
+                                          なければならない — 大文字のみの名前は msiexec
+                                          コマンドラインから設定可能な PUBLIC プロパティであり、
+                                          外部から偽装できる（レビュー P2）。
           runtime-check:wix             : .wxs の所在。
-          runtime-check:registry        : baseKey\<versionKey> を Name=<versionValueName> で読む
-                                          RegistrySearch が存在する（64/32 どちらの Bitness でも可 —
-                                          両ビュー OR 探索が設計意図）。
-          runtime-check:launch          : その検出プロパティを参照する Launch 条件が存在する。
-          runtime-check:version-match   : その Launch 条件に前方一致演算子 << "<major>." のメジャー
-                                          系列一致が存在する（最小バージョン契約。MSI 条件式に
-                                          LIKE / % は無い — 使えば ICE03/WIX0204）。
+          runtime-check:check           : checks[] 各エントリに一致する netfx:DotNetCompatibilityCheck
+                                          要素（RuntimeType / Platform / Version(=minimumVersion) /
+                                          RollForward / Property(=resultProperty)）が .wxs に存在する。
+          runtime-check:launch          : 全 resultProperty を "= 0" 付きで参照する Launch 条件が
+                                          存在し、かつ条件が 'Installed' と結果プロパティ以外の
+                                          プロパティを参照しない（stale レジストリマーカー条件 /
+                                          外部プロパティバイパスの遮断）。
           runtime-check:message         : その Launch メッセージが messageMustMention を全て含む
                                           （明確な利用者向けエラー — 沈黙フォールバックしない）。
           runtime-check:message-length  : メッセージが 255 文字以内（MSI
@@ -540,7 +547,8 @@ function Test-InstallerRuntimeCheck {
 
         これは「manifest と WiX 認可の静的整合」であり、Windows 実機での実際の検出/ブロック/
         許可の動作ではない（ゲート G2 — docs/RELEASE_AND_INSTALL.md セクション 8）。ファイルは
-        読み取りのみ。実 MSI のテーブル検査は scripts/inspect-msi.ps1（Windows 専用）が別途行う。
+        読み取りのみ。実 MSI のテーブル検査（Wix4NetFxDotNetCheck / CustomAction /
+        シーケンス / LaunchCondition）は scripts/inspect-msi.ps1（Windows 専用）が別途行う。
     #>
     param(
         [Parameter(Mandatory)]$Manifest,
@@ -569,37 +577,32 @@ function Test-InstallerRuntimeCheck {
         Add-RFinding 'error' 'runtime-check:verified-flag' 'runtimePrerequisite.verifiedOnRealMachine は true にできない（実機での検出/ブロック/許可の検証はゲート G2）'
     }
 
-    $frameworks = @($rp.requiredFrameworks)
-    if ($frameworks.Count -eq 0) {
-        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.requiredFrameworks が空（製品が必要とする共有フレームワークを宣言する必要あり）'
+    # mechanism は本検査が支持する Netfx 拡張機構に pin する（VELO-68）。旧レジストリ探索
+    # ゲート等の他の値は本検査の範囲外（再導入しようとしたらここで止まる）。
+    $mechanism = ([string]$rp.mechanism).Trim()
+    $expectedMechanism = 'wix-netfx-dotnetcompatibilitycheck-launchcondition'
+    if ($mechanism -cne $expectedMechanism) {
+        Add-RFinding 'error' 'runtime-check:manifest' "runtimePrerequisite.mechanism は '$expectedMechanism' でなければなりません（現在: '$mechanism'）— 本検査が支持するのは WiX Netfx 拡張の DotNetCompatibilityCheck 機構のみ"
         return $findings
     }
 
-    $baseKey = ([string]$rp.registryBaseKey).Trim()
-    if ([string]::IsNullOrWhiteSpace($baseKey)) {
-        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.registryBaseKey は必須（RegistrySearch の検証に使用）'
-        return $findings
-    }
-    $versionKey = ([string]$rp.versionKey).Trim()
-    if ([string]::IsNullOrWhiteSpace($versionKey)) {
-        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.versionKey は必須（ランタイムバージョンを保持するレジストリキー — 例: sharedhost）'
-        return $findings
-    }
-    $versionValueName = ([string]$rp.versionValueName).Trim()
-    if ([string]::IsNullOrWhiteSpace($versionValueName)) {
-        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.versionValueName は必須（レジストリ値名 — 例: Version）'
-        return $findings
-    }
-    $mentionTokens = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-
-    # matchMode: メジャー系列一致（前方一致演算子 << "<major>."）のみ。他モードは本検査が支持しない。
-    $matchMode = ([string]$rp.matchMode).Trim()
-    if ($matchMode -ne 'major-family') {
-        Add-RFinding 'error' 'runtime-check:matchmode' "runtimePrerequisite.matchMode は 'major-family' でなければなりません（現在: '$matchMode'）— メジャー系列の前方一致が現在の実装・検査が支持する唯一のモード"
+    # platform は x64 のみ（製品ペイロードは win-x64 framework-dependent）。
+    $platform = ([string]$rp.platform).Trim()
+    if ($platform -cne 'x64') {
+        Add-RFinding 'error' 'runtime-check:manifest' "runtimePrerequisite.platform は 'x64' でなければなりません（現在: '$platform'）— 検出対象は製品ペイロードのプラットフォーム"
         return $findings
     }
 
-    # minimumVersion メジャー = target.runtime メジャー（前方一致の系列トークンにも使用）。
+    # rollForward は Minor のみ: Version 10.0.0 + Minor = 最小バージョン契約（10.x の
+    # >= 10.0.0 を受理、9.x / 11.x は拒否）。Major / LatestMajor はメジャーを越えて
+    # ロールフォワードし 11.x を誤受理しうる。Disable は正確パッチ一致要求。
+    $rollForward = ([string]$rp.rollForward).Trim()
+    if ($rollForward -cne 'Minor') {
+        Add-RFinding 'error' 'runtime-check:manifest' "runtimePrerequisite.rollForward は 'Minor' でなければなりません（現在: '$rollForward'）— 最小バージョン契約（同一メジャー 10.x 受理・他メジャー拒否）を表現できるのは Minor のみ"
+        return $findings
+    }
+
+    # minimumVersion メジャー = target.runtime メジャー。
     $minVer = ([string]$rp.minimumVersion).Trim()
     $minVerMajor = [regex]::Match($minVer, '^\s*(\d+)')
     if (-not $minVerMajor.Success) {
@@ -611,7 +614,63 @@ function Test-InstallerRuntimeCheck {
         Add-RFinding 'error' 'runtime-check:version' "minimumVersion メジャー ($($minVerMajor.Groups[1].Value)) が target.runtime メジャー (.NET $targetMajor) と一致しません"
         return $findings
     }
-    $familyMajor = [int]$minVerMajor.Groups[1].Value
+
+    # checks: フレームワーク単位の検査宣言（framework ↔ runtimeType 写像 + 結果プロパティの
+    # private 性 + 製品が必要とするフレームワークの網羅）。
+    $checks = @($rp.checks)
+    if ($checks.Count -eq 0) {
+        Add-RFinding 'error' 'runtime-check:manifest' 'runtimePrerequisite.checks が空（製品が必要とする共有フレームワークの検査を宣言する必要あり）'
+        return $findings
+    }
+
+    # Netfx 拡張コンパイラの RuntimeType 写像（WixToolset.Netfx NetFxCompiler.ParseRuntimeType）。
+    $frameworkTypeMap = @{
+        'Microsoft.WindowsDesktop.App' = 'desktop'
+        'Microsoft.NETCore.App' = 'core'
+        'Microsoft.AspNetCore.App' = 'aspnet'
+    }
+
+    $resultProps = @()
+    foreach ($c in $checks) {
+        $fw = ([string]$c.framework).Trim()
+        $rt = ([string]$c.runtimeType).Trim()
+        $prop = ([string]$c.resultProperty).Trim()
+
+        if (-not $frameworkTypeMap.ContainsKey($fw)) {
+            Add-RFinding 'error' 'runtime-check:manifest' "checks[].framework '$fw' は既知の共有フレームワークではありません（期待: $(@($frameworkTypeMap.Keys | Sort-Object) -join ', ')）"
+            continue
+        }
+        if ($rt -ine $frameworkTypeMap[$fw]) {
+            Add-RFinding 'error' 'runtime-check:manifest' "checks[].runtimeType '$rt' が '$fw' の Netfx 拡張写像と一致しません（期待: '$($frameworkTypeMap[$fw])'）"
+        }
+        if ([string]::IsNullOrWhiteSpace($prop)) {
+            Add-RFinding 'error' 'runtime-check:manifest' "checks[].resultProperty が空です（フレームワーク '$fw'）— CA が検査結果を書くプロパティ名が必要"
+            continue
+        }
+        # レビュー P2: 大文字のみの名前は msiexec コマンドラインから設定可能な PUBLIC
+        # プロパティ（外部偽装可能）。小文字を 1文字でも含む private（mixed-case）名前のみ受理。
+        if ($prop -cnotmatch '[a-z]') {
+            Add-RFinding 'error' 'runtime-check:property' "checks[].resultProperty '$prop' は大文字のみです — msiexec コマンドラインから設定可能な PUBLIC プロパティであり外部から偽装できます（レビュー P2）。private（mixed-case）プロパティ名でなければなりません。"
+        }
+        $resultProps += $prop
+    }
+    $resultProps = @($resultProps | Select-Object -Unique)
+
+    # 網羅性: 製品が必要とする共有フレームワーク（component.runtime）がすべて検査されること
+    # （レビュー P1 — MSI は製品が必要とするフレームワークを実際に検査しなければならない）。
+    $coveredFrameworks = @($checks | ForEach-Object { ([string]$_.framework).Trim() })
+    $componentRuntimes = @($Manifest.components | ForEach-Object { ([string]$_.runtime).Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    foreach ($cr in $componentRuntimes) {
+        if ($coveredFrameworks -cnotcontains $cr) {
+            Add-RFinding 'error' 'runtime-check:manifest' "component.runtime '$cr' が runtimePrerequisite.checks でカバーされていません（MSI は製品が必要とする共有フレームワークを検査する必要があります — レビュー P1）"
+        }
+    }
+
+    $mentionTokens = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+
+    if ($resultProps.Count -eq 0) {
+        return $findings
+    }
 
     # --- .wxs の所在 ------------------------------------------------------------
     $wixProjRel = if ($null -ne $pkg) { [string]$pkg.wixProject } else { '' }
@@ -632,18 +691,51 @@ function Test-InstallerRuntimeCheck {
     }
     $allText = (($wxsFiles | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n")
 
-    # --- Property(Id) -> ネストした RegistrySearch(Key/Name) を収集 ----------------
-    $propSearches = @{}
-    foreach ($m in [regex]::Matches($allText, '(?s)<Property\b[^>]*?\bId\s*=\s*"([^"]+)"[^>]*?>(.*?)</Property>')) {
-        $propId = $m.Groups[1].Value
-        $inner = $m.Groups[2].Value
-        foreach ($rs in [regex]::Matches($inner, '(?s)<RegistrySearch\b(.*?)/?>')) {
-            $attrs = $rs.Groups[1].Value
-            $keyM = [regex]::Match($attrs, 'Key\s*=\s*"([^"]*)"')
-            $nameM = [regex]::Match($attrs, 'Name\s*=\s*"([^"]*)"')
-            if (-not $keyM.Success) { continue }
-            if (-not $propSearches.ContainsKey($propId)) { $propSearches[$propId] = @() }
-            $propSearches[$propId] += @{ Key = $keyM.Groups[1].Value; Name = $(if ($nameM.Success) { $nameM.Groups[1].Value } else { '' }) }
+    # --- netfx:DotNetCompatibilityCheck 要素の収集 ---------------------------------
+    # （self-closing のみ — 本拡張の要素は空要素。属性は Compiler が属性名で読む）
+    $checkElements = @()
+    foreach ($m in [regex]::Matches($allText, '(?s)<netfx:DotNetCompatibilityCheck\b([^>]*)/?>')) {
+        $attrs = $m.Groups[1].Value
+        $el = [ordered]@{ Id = ''; Property = ''; RuntimeType = ''; Platform = ''; Version = ''; RollForward = '' }
+        foreach ($attr in @('Id', 'Property', 'RuntimeType', 'Platform', 'Version', 'RollForward')) {
+            $am = [regex]::Match($attrs, ('\b' + $attr + '\s*=\s*"([^"]*)"'))
+            if ($am.Success) { $el[$attr] = $am.Groups[1].Value }
+        }
+        $checkElements += [pscustomobject]$el
+    }
+
+    # checks[] 各エントリに一致する要素が存在しなければならない（レビュー P1 —
+    # フレームワーク単位の検査が .wxs に実在すること）。RuntimeType / Platform /
+    # RollForward は Compiler が大文字小文字を正規化するため大文字小文字を区別せず、
+    # Version は minimumVersion と完全一致、Property は MSI プロパティ名のため
+    # 大文字小文字を区別して一致させる。
+    foreach ($c in $checks) {
+        $fw = ([string]$c.framework).Trim()
+        $rt = ([string]$c.runtimeType).Trim()
+        $prop = ([string]$c.resultProperty).Trim()
+        if ([string]::IsNullOrWhiteSpace($prop) -or -not $frameworkTypeMap.ContainsKey($fw)) { continue }
+
+        $hit = $null
+        foreach ($el in $checkElements) {
+            if (($el.RuntimeType -ieq $rt) -and
+                ($el.Platform -ieq $platform) -and
+                ($el.Version -ceq $minVer) -and
+                ($el.RollForward -ieq $rollForward) -and
+                ($el.Property -ceq $prop)) {
+                $hit = $el
+                break
+            }
+        }
+        if ($null -eq $hit) {
+            Add-RFinding 'error' 'runtime-check:check' "netfx:DotNetCompatibilityCheck 要素が .wxs にありません: '$fw'（RuntimeType='$rt', Platform='$platform', Version='$minVer', RollForward='$rollForward', Property='$prop'）— MSI がこのフレームワークを検査できません（レビュー P1）"
+        }
+    }
+
+    # レビュー P2（.wxs 側）: 大文字のみの Property は msiexec コマンドラインから設定可能な
+    # PUBLIC プロパティ（外部偽装可能）。private（mixed-case）名のみ受理。
+    foreach ($el in $checkElements) {
+        if ((-not [string]::IsNullOrWhiteSpace($el.Property)) -and ($el.Property -cnotmatch '[a-z]')) {
+            Add-RFinding 'error' 'runtime-check:property' ".wxs の netfx:DotNetCompatibilityCheck Property='$($el.Property)' は大文字のみです — msiexec コマンドラインから設定可能な PUBLIC プロパティであり外部から偽装できます（レビュー P2）。private（mixed-case）名でなければなりません。"
         }
     }
 
@@ -657,48 +749,42 @@ function Test-InstallerRuntimeCheck {
         $launches += @{ Condition = $condM.Groups[1].Value; Message = $(if ($msgM.Success) { $msgM.Groups[1].Value } else { '' }) }
     }
 
-    # baseKey\<versionKey> を Name=<versionValueName> で読む RegistrySearch を持つ Property を特定
-    # （64/32 どちらの Bitness でも可 — 両ビュー OR 探索が設計意図。1 つでも存在すれば検出可能）。
-    $expectedKeyPattern = '^' + [regex]::Escape($baseKey) + '[\\/]' + [regex]::Escape($versionKey) + '$'
-    $matchIds = @()
-    foreach ($propId in $propSearches.Keys) {
-        foreach ($s in $propSearches[$propId]) {
-            if (($s.Key -imatch $expectedKeyPattern) -and ($s.Name -eq $versionValueName)) {
-                $matchIds += $propId
-                break
-            }
-        }
-    }
-    $matchIds = @($matchIds | Select-Object -Unique)
-    if ($matchIds.Count -eq 0) {
-        Add-RFinding 'error' 'runtime-check:registry' "baseKey '$baseKey' 配下の '$versionKey' を Name='$versionValueName'（導入済みランタイムの完全バージョン）として読む RegistrySearch が .wxs にありません"
-        return $findings
-    }
-
-    # 検出プロパティを参照する Launch 条件を特定。
+    # 検出結果プロパティを参照する Launch 条件を特定。
     $launchHit = $null
     foreach ($lx in $launches) {
-        foreach ($id in $matchIds) {
-            if ($lx.Condition -match ('\b' + [regex]::Escape($id) + '\b')) { $launchHit = $lx; break }
+        foreach ($prop in $resultProps) {
+            if ($lx.Condition -match ('\b' + [regex]::Escape($prop) + '\b')) { $launchHit = $lx; break }
         }
         if ($null -ne $launchHit) { break }
     }
     if ($null -eq $launchHit) {
-        Add-RFinding 'error' 'runtime-check:launch' "検出プロパティ ($($matchIds -join ', ')) を参照する <Launch> 条件が .wxs にありません（未検出時にインストールを停止できない）"
+        Add-RFinding 'error' 'runtime-check:launch' "検出結果プロパティ ($($resultProps -join ', ')) を参照する <Launch> 条件が .wxs にありません（未検出時にインストールを停止できない）"
         return $findings
     }
 
-    # メジャー系列一致（最小バージョン契約）: MSI 条件式の前方一致（substring）演算子
-    # << "<major>."（左の文字列が右で始まる）。MSI 条件式に SQL/WQL の LIKE / % は存在しない
-    # （使うとビルド時 WIX0204/ICE03 失敗 — 実ゲートは Windows CI の MSI ビルド）。末尾ドット
-    # 付き "<major>." は 9.x（"9."）や 100.x（"100"）の誤受理を防ぐ。.wxs 生テキストでは
-    # < と " が &lt; / &quot; にエスケープされ、ビルド済み MSI の LaunchCondition テーブルには
-    # << と " がそのまま格納される — 両形式を受けける。framework-dependent アプリは同一メジャー
-    # を要求し下位マイナー/パッチへロールフォワードするため、これ equals「minimumVersion 充足」。
-    $startsWithRegex = '(?i)(?:&lt;&lt;|<<)\s*(?:&quot;|&#34;|")' + $familyMajor + '\.(?:&quot;|&#34;|")'
-    if ($launchHit.Condition -notmatch $startsWithRegex) {
-        $startsWithExpected = '<< "' + $familyMajor + '."'
-        Add-RFinding 'error' 'runtime-check:version-match' "Launch 条件に $startsWithExpected の前方一致（MSI substring 演算子）がありません（最小バージョン契約 — 同一メジャー + 下位マイナー/パッチへのロールフォワード。MSI 条件式に LIKE / % は無い）: '$($launchHit.Condition)'"
+    # ゲートは全検査結果の終了コード 0 を要求しなければならない（レビュー P1 —
+    # 一部のプロパティしかゲートしない条件はフレームワーク不足を検出できない）。
+    # MSI プロパティ名は大文字小文字を区別するため大文字小文字を区別して照合する。
+    foreach ($prop in $resultProps) {
+        $zeroPattern = '\b' + [regex]::Escape($prop) + '\s*=\s*0\b'
+        if ($launchHit.Condition -cnotmatch $zeroPattern) {
+            Add-RFinding 'error' 'runtime-check:launch' "Launch 条件に '$prop = 0' がありません（ゲートは全検査結果の終了コード 0 を要求する必要があります — レビュー P1）: '$($launchHit.Condition)'"
+        }
+    }
+
+    # 条件は 'Installed' と検出結果プロパティ以外のプロパティを参照してはならない
+    # （stale レジストリマーカー条件の再導入・外部プロパティによるバイパスを遮断 —
+    # レビュー P1/P2）。MSI 条件演算子（AND / OR / NOT）はプロパティではない。
+    $seenUnknown = @{}
+    foreach ($m in [regex]::Matches($launchHit.Condition, '[A-Za-z_][A-Za-z0-9_]*')) {
+        $tok = $m.Value
+        if ($tok -ieq 'Installed' -or $tok -ieq 'and' -or $tok -ieq 'or' -or $tok -ieq 'not') { continue }
+        $known = $false
+        foreach ($prop in $resultProps) { if ($tok -ceq $prop) { $known = $true; break } }
+        if (-not $known -and -not $seenUnknown.ContainsKey($tok)) {
+            $seenUnknown[$tok] = $true
+            Add-RFinding 'error' 'runtime-check:launch' "Launch 条件が 'Installed' でも検出結果プロパティでもないプロパティ '$tok' を参照しています — ゲートは netfx:DotNetCompatibilityCheck の結果にのみ依存しなければなりません（stale レジストリマーカー条件 / 外部プロパティバイパスの遮断 — レビュー P1/P2）: '$($launchHit.Condition)'"
+        }
     }
 
     # 明確な利用者向けメッセージ（messageMustMention を全て含む + 255 文字以内）。

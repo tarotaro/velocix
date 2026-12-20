@@ -24,14 +24,20 @@
             StartType=auto(2)、ServiceType=ownProcess(16)、StartName=NT AUTHORITY\LocalService
       - ServiceControl テーブル:
           * Name=manifest.service.serviceName の行が存在
-      - LaunchCondition / RegLocator テーブル（インストール時 .NET ランタイム存在検出・VELO-48）:
-          * RegLocator に baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
-            完全バージョン）で読むエントリが存在（実インストーラーの登録形式 — sharedhost 等）
-          * LaunchCondition に前方一致演算子 << "<major>." のメジャー系列一致条件が存在
-            （最小バージョン契約。MSI 条件式に LIKE / % は無い — ICE03/WIX0204）
+      - Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition テーブル
+        （インストール時 .NET ランタイム存在検出・VELO-48 / VELO-68 改修）:
+          * Wix4NetFxDotNetCheck に manifest checks[] 各フレームワークの検査行が存在
+            （RuntimeType=framework 名 / Platform / Version / RollForward / 結果プロパティ —
+            hostfxr ベースの NetCoreCheck.exe を実行する Netfx 拡張 CA の入力）
+          * CustomAction に Netfx 拡張の共有 CA（Wix4NetFxDotNetCompatibilityCheck_X64）が
+            存在し、Binary に CA 本体（netfxca.dll）と NetCoreCheck.exe（Wix4NetCheck_x64）が
+            収録されている
+          * InstallExecuteSequence / InstallUISequence の両方で CA が LaunchConditions より前に
+            scheduling されている（ゲート評価前に検査結果プロパティが設定される）
           * LaunchCondition に messageMustMention を全て含む検出メッセージ行が存在し、かつその
-            Description が 255 文字以内（MSI 列制限 — ICE03/WIX1076）
-            （未検出時にインストールを明確なエラーで停止する条件）
+            Description が 255 文字以内（MSI 列制限 — ICE03/WIX1076）、条件が全結果プロパティの
+            "= 0" を要求し、Installed と結果プロパティ以外のプロパティを参照しない
+            （レビュー P1/P2 — stale レジストリマーカー / msiexec 外部プロパティの遮断）
 
     これは「MSI ファイルレイアウトとサービス登録表の静的整合」であり、Windows 実機での
     インストール成功・サービスの実登録/開始/復旧・署名ではない（ゲート G1 署名 / G2 実機
@@ -289,43 +295,132 @@ try {
         }
     }
 
-    # --- LaunchCondition / RegLocator（インストール時 .NET ランタイム存在検出・VELO-48）-----
-    # manifest.packaging.runtimePrerequisite の宣言が、ビルド済み MSI の RegLocator（RegistrySearch）
-    # と LaunchCondition（未検出時の停止条件 + メッセージ）として実在するかを検査する。これは
-    # 「認可が MSI テーブルに landed したか」の静的整合であり、Windows 実機での実際の検出/
-    # ブロック/許可の動作ではない（ゲート G2 — docs/RELEASE_AND_INSTALL.md セクション 8）。
+    # --- Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition -----
+    # （インストール時 .NET ランタイム存在検出・VELO-48 / VELO-68 改修 — レビュー指摘 P1/P2）
+    # manifest.packaging.runtimePrerequisite の宣言が、ビルド済み MSI の
+    #   Wix4NetFxDotNetCheck テーブル（フレームワーク単位の検査行）
+    #   + CustomAction / Binary（Netfx 拡張の共有ネイティブ CA とバンドル済み NetCoreCheck.exe）
+    #   + InstallExecuteSequence / InstallUISequence（CA が LaunchConditions の前に実行される）
+    #   + LaunchCondition（フレームワーク不足時の停止条件 + メッセージ）
+    # として実在するかを検査する。これは「認可が MSI テーブルに landed したか」の静的整合であり、
+    # Windows 実機での実際の検出/ブロック/許可の動作ではない（ゲート G2 —
+    # docs/RELEASE_AND_INSTALL.md セクション 8）。
     $rp = $manifest.packaging.runtimePrerequisite
     if ($null -eq $rp) {
         Add-Finding 'error' 'msi-runtime-check' 'manifest.packaging.runtimePrerequisite が未宣言（インストール時ランタイム検出の SSOT が無い — VELO-48）'
     }
     else {
         $rpMentions = @($rp.messageMustMention | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-        $rpBaseKey = ([string]$rp.registryBaseKey).TrimEnd('\')
-        $rpVersionKey = ([string]$rp.versionKey).Trim()
-        $rpVersionValue = ([string]$rp.versionValueName).Trim()
+        $rpChecks = @($rp.checks | Where-Object { $null -ne $_ })
+        $rpPlatform = ([string]$rp.platform).Trim()
         $rpMinVer = ([string]$rp.minimumVersion).Trim()
-        $rpMajor = [regex]::Match($rpMinVer, '^\s*(\d+)')
+        $rpRollForward = ([string]$rp.rollForward).Trim()
 
-        # RegLocator: baseKey\<versionKey> を Name=<versionValueName>（導入済みランタイムの
-        # 完全バージョン値 — 実インストーラーが書く sharedhost の "Version" 等）で読むエントリ。
-        if (-not (Test-MsiTableExists -Database $db -Table 'RegLocator')) {
-            Add-Finding 'error' 'msi-runtime-check' 'RegLocator テーブルがありません（ランタイム検出の RegistrySearch が MSI に収録されていない）'
+        if ($rpChecks.Count -eq 0) {
+            Add-Finding 'error' 'msi-runtime-check' 'manifest.packaging.runtimePrerequisite.checks が空（検査するフレームワークが宣言されていない — VELO-68）'
+        }
+
+        # 検査結果プロパティの収集 + private 性検証（レビュー P2 — 大文字のみの名前は
+        # msiexec コマンドラインから設定可能な PUBLIC プロパティであり外部から偽装できる）。
+        $rpResultProps = @()
+        foreach ($c in $rpChecks) {
+            $prop = ([string]$c.resultProperty).Trim()
+            if ([string]::IsNullOrWhiteSpace($prop)) { continue }
+            if ($prop -cnotmatch '[a-z]') {
+                Add-Finding 'error' 'msi-runtime-check' "checks[].resultProperty '$prop' は大文字のみです — msiexec コマンドラインから設定可能な PUBLIC プロパティであり外部から偽装できます（レビュー P2）。private（mixed-case）プロパティ名でなければなりません。"
+            }
+            $rpResultProps += $prop
+        }
+        $rpResultProps = @($rpResultProps | Select-Object -Unique)
+
+        # --- Wix4NetFxDotNetCheck テーブル（CA が 1 行ごとに NetCoreCheck.exe を実行）-------
+        # 列定義は netfxca.cpp v5.0.2 のクエリを正とする: Platform（Compiler が小文字正規化）/
+        # RuntimeType（Compiler が desktop→Microsoft.WindowsDesktop.App 等に写像した
+        # フレームワーク名）/ Version / RollForward（タイトルケース正規化）/ Property。
+        if (-not (Test-MsiTableExists -Database $db -Table 'Wix4NetFxDotNetCheck')) {
+            Add-Finding 'error' 'msi-runtime-check' 'Wix4NetFxDotNetCheck テーブルがありません（netfx:DotNetCompatibilityCheck の検査行が MSI に収録されていない — MSI がフレームワークを検査できません — レビュー P1）'
         }
         else {
-            $regRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Key`,`Name` FROM `RegLocator`' -Columns 2
-            $expectedKey = $rpBaseKey + '\' + $rpVersionKey
-            $hit = @($regRows | Where-Object {
-                ([string]$_[0]).TrimEnd('\').Equals($expectedKey, [StringComparison]::OrdinalIgnoreCase) -and
-                ([string]$_[1]).Equals($rpVersionValue, [StringComparison]::OrdinalIgnoreCase)
-            })
-            if ($hit.Count -eq 0) {
-                Add-Finding 'error' 'msi-runtime-check' "RegLocator に '$expectedKey' を Name='$rpVersionValue'（導入済みランタイムバージョン）で読む検出エントリがありません"
+            $ndcRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Platform`,`RuntimeType`,`Version`,`RollForward`,`Property` FROM `Wix4NetFxDotNetCheck`' -Columns 5
+            foreach ($c in $rpChecks) {
+                $fw = ([string]$c.framework).Trim()
+                $prop = ([string]$c.resultProperty).Trim()
+                $hit = @($ndcRows | Where-Object {
+                    (([string]$_[1]).Equals($fw, [StringComparison]::OrdinalIgnoreCase)) -and
+                    (([string]$_[0]).Equals($rpPlatform, [StringComparison]::OrdinalIgnoreCase)) -and
+                    (([string]$_[2]) -ceq $rpMinVer) -and
+                    (([string]$_[3]).Equals($rpRollForward, [StringComparison]::OrdinalIgnoreCase)) -and
+                    (([string]$_[4]) -ceq $prop)
+                })
+                if ($hit.Count -eq 0) {
+                    Add-Finding 'error' 'msi-runtime-check' "Wix4NetFxDotNetCheck に '$fw'（Platform='$rpPlatform', Version='$rpMinVer', RollForward='$rpRollForward', Property='$prop'）の検査行がありません — MSI がこのフレームワークを検査できません（レビュー P1）"
+                }
             }
         }
 
-        # LaunchCondition: messageMustMention を全て含む検出メッセージ行が存在し、かつ
-        #   a) メッセージが 255 文字以内（MSI LaunchCondition.Description 列制限 — ICE03/WIX1076）
-        #   b) 条件に前方一致演算子 << "<major>." のメジャー系列一致がある（最小バージョン契約）。
+        # --- CustomAction / Binary（共有ネイティブ CA + バンドル済み NetCoreCheck.exe）------
+        # CA id は WiX v5 のプラットフォーム接尾辞規約（caDecor.wxi: Prefix=Wix4 /
+        # Suffix=_X64・x64 ビルド）。CA は Binary "Wix4NetCheck_<platform>"（小文字）を
+        # Platform 列から組み立てて展開するため、Binary 名も小文字 platform で照合する。
+        $caId = 'Wix4NetFxDotNetCompatibilityCheck_X64'
+        if (-not (Test-MsiTableExists -Database $db -Table 'CustomAction')) {
+            Add-Finding 'error' 'msi-runtime-check' 'CustomAction テーブルがありません（Netfx 拡張の .NET 互換性検査 CA が収録されていない）'
+        }
+        else {
+            $caRows = @(Invoke-MsiQuery -Database $db -Query 'SELECT `Action`,`Target` FROM `CustomAction`' -Columns 2 |
+                Where-Object { $_[0] -ceq $caId })
+            if ($caRows.Count -eq 0) {
+                Add-Finding 'error' 'msi-runtime-check' "CustomAction に '$caId' がありません（Netfx 拡張の .NET 互換性検査 CA が収録されていない）"
+            }
+            elseif ([string]$caRows[0][1] -cne 'DotNetCompatibilityCheck') {
+                Add-Finding 'error' 'msi-runtime-check' "CustomAction '$caId' のエントリポイント（Target）が 'DotNetCompatibilityCheck' ではありません: '$($caRows[0][1])'"
+            }
+        }
+        if (-not (Test-MsiTableExists -Database $db -Table 'Binary')) {
+            Add-Finding 'error' 'msi-runtime-check' 'Binary テーブルがありません（CA 本体 DLL / NetCoreCheck.exe が収録されていない）'
+        }
+        else {
+            $binNames = @(Invoke-MsiQuery -Database $db -Query 'SELECT `Name` FROM `Binary`' -Columns 1 |
+                ForEach-Object { [string]$_[0] })
+            foreach ($reqBin in @('Wix4NetFxCA_X64', ('Wix4NetCheck_' + $rpPlatform.ToLowerInvariant()))) {
+                $binHit = @($binNames | Where-Object { $_ -ceq $reqBin })
+                if ($binHit.Count -eq 0) {
+                    Add-Finding 'error' 'msi-runtime-check' "Binary に '$reqBin' がありません（CA 本体 = netfxca.dll / NetCoreCheck.exe の展開元 — 検査 CA が動作できません）"
+                }
+            }
+        }
+
+        # --- シーケンス（CA は LaunchConditions の前に実行されなければならない）-------------
+        # NetFxExtension_Platform.wxi（v5.0.2）は両シーケンスに Before="LaunchConditions" で
+        # scheduling する。Sequence 列（数値）で前後を比較する — CA が後だと検査結果
+        # プロパティが未設定のままゲート評価されうる。
+        foreach ($seqTable in @('InstallExecuteSequence', 'InstallUISequence')) {
+            if (-not (Test-MsiTableExists -Database $db -Table $seqTable)) {
+                Add-Finding 'error' 'msi-runtime-check' "$seqTable テーブルがありません"
+                continue
+            }
+            $seqRows = Invoke-MsiQuery -Database $db -Query ('SELECT `Action`,`Sequence` FROM `' + $seqTable + '`') -Columns 2
+            $caSeq = @($seqRows | Where-Object { $_[0] -ceq $caId })
+            $lcSeq = @($seqRows | Where-Object { $_[0] -ceq 'LaunchConditions' })
+            if ($caSeq.Count -eq 0) {
+                Add-Finding 'error' 'msi-runtime-check' "$seqTable に '$caId' が scheduling されていません（LaunchConditions の前に実行される必要があります）"
+            }
+            elseif ($lcSeq.Count -eq 0) {
+                Add-Finding 'error' 'msi-runtime-check' "$seqTable に LaunchConditions 標準アクションがありません（LaunchCondition テーブル行と矛盾 — 検査不能）"
+            }
+            else {
+                $caNum = 0
+                $lcNum = 0
+                if (-not ([int]::TryParse([string]$caSeq[0][1], [ref]$caNum) -and [int]::TryParse([string]$lcSeq[0][1], [ref]$lcNum))) {
+                    Add-Finding 'error' 'msi-runtime-check' "$seqTable の Sequence 列を数値として解釈できません: CA='$($caSeq[0][1])' / LaunchConditions='$($lcSeq[0][1])'"
+                }
+                elseif ($caNum -ge $lcNum) {
+                    Add-Finding 'error' 'msi-runtime-check' "$seqTable で '$caId'（Sequence=$caNum）が LaunchConditions（Sequence=$lcNum）より後に scheduling されています — 検査結果プロパティが未設定のままゲート評価されうる"
+                }
+            }
+        }
+
+        # --- LaunchCondition（フレームワーク不足時の停止条件 + メッセージ）-----------------
         if (-not (Test-MsiTableExists -Database $db -Table 'LaunchCondition')) {
             Add-Finding 'error' 'msi-runtime-check' 'LaunchCondition テーブルがありません（未検出時にインストールを停止する条件が無い）'
         }
@@ -343,15 +438,29 @@ try {
             else {
                 foreach ($row in $runtimeLc) {
                     $desc = [string]$row[1]
+                    $cond = [string]$row[0]
                     if ($desc.Length -gt 255) {
                         Add-Finding 'error' 'msi-runtime-check' "LaunchCondition のメッセージが 255 文字を超えています（$($desc.Length) 文字）— MSI Description 列制限（ICE03/WIX1076）で切り詰まり、利用者向けエラーが欠けうる"
                     }
-                    if ($rpMajor.Success) {
-                        # MSI 条件式の前方一致（substring）演算子 << "<major>."（LIKE / % は
-                        # MSI 条件式に存在しない — 使えばビルド時 ICE03/WIX0204 失敗）。
-                        $startsWithPattern = '<<\s*"' + $rpMajor.Groups[1].Value + '\."'
-                        if (([string]$row[0]) -notmatch $startsWithPattern) {
-                            Add-Finding 'error' 'msi-runtime-check' ("LaunchCondition に '$($rpMajor.Groups[1].Value).' の前方一致（MSI substring 演算子 <<）がありません（最小バージョン契約）: '$([string]$row[0])'")
+                    # ゲートは全検査結果プロパティの終了コード 0 を要求しなければならない
+                    # （レビュー P1 — 一部のみのゲートはフレームワーク不足を検出できない）。
+                    foreach ($prop in $rpResultProps) {
+                        if ($cond -cnotmatch ('\b' + [regex]::Escape($prop) + '\s*=\s*0\b')) {
+                            Add-Finding 'error' 'msi-runtime-check' "LaunchCondition に '$prop = 0' がありません（ゲートは全検査結果の終了コード 0 を要求する必要があります — レビュー P1）: '$cond'"
+                        }
+                    }
+                    # 条件は 'Installed' と検査結果プロパティ以外のプロパティを参照してはならない
+                    # （stale レジストリマーカー条件の再導入・msiexec コマンドラインによる外部
+                    # プロパティバイパスの遮断 — レビュー P1/P2）。MSI 条件演算子はプロパティではない。
+                    $seenTokens = @{}
+                    foreach ($m in [regex]::Matches($cond, '[A-Za-z_][A-Za-z0-9_]*')) {
+                        $tok = $m.Value
+                        if ($tok -ieq 'Installed' -or $tok -ieq 'and' -or $tok -ieq 'or' -or $tok -ieq 'not') { continue }
+                        $known = $false
+                        foreach ($prop in $rpResultProps) { if ($tok -ceq $prop) { $known = $true; break } }
+                        if (-not $known -and -not $seenTokens.ContainsKey($tok)) {
+                            $seenTokens[$tok] = $true
+                            Add-Finding 'error' 'msi-runtime-check' "LaunchCondition が 'Installed' でも検査結果プロパティでもないプロパティ '$tok' を参照しています — ゲートは netfx:DotNetCompatibilityCheck の結果にのみ依存しなければなりません（レビュー P1/P2）: '$cond'"
                         }
                     }
                 }

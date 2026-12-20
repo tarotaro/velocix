@@ -217,21 +217,25 @@ public static class IpcProtocol
 </Project>
 '@
     Write-FixtureFile 'installer/wix/Fixture.Package.wxs' @'
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
            UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
-    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
-      <RegistrySearch Id="DotNetHostVersion64" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
-                      Name="Version" Type="raw" Bitness="always64" />
-    </Property>
-    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
-      <RegistrySearch Id="DotNetHostVersion32" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
-                      Name="Version" Type="raw" Bitness="always32" />
-    </Property>
-    <Launch Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot; OR DOTNETHOSTVERSION32 &lt;&lt; &quot;10.&quot;"
-            Message="Fixture Product requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) and run setup again. Setup will not download or install the runtime." />
+    <netfx:DotNetCompatibilityCheck Id="FixtureDotNetCheckDesktop"
+                                    Property="FixtureDesktopRuntimeCheck"
+                                    RuntimeType="desktop"
+                                    Platform="x64"
+                                    Version="10.0.0"
+                                    RollForward="Minor" />
+    <netfx:DotNetCompatibilityCheck Id="FixtureDotNetCheckCore"
+                                    Property="FixtureCoreRuntimeCheck"
+                                    RuntimeType="core"
+                                    Platform="x64"
+                                    Version="10.0.0"
+                                    RollForward="Minor" />
+    <Launch
+        Condition="Installed OR (FixtureDesktopRuntimeCheck = 0 AND FixtureCoreRuntimeCheck = 0)"
+        Message="Fixture Product requires the .NET 10 Runtime (x64), which was not detected. Get the .NET 10 Desktop Runtime (x64) and run setup again. Setup will not download or install the runtime." />
   </Package>
 </Wix>
 '@
@@ -316,17 +320,15 @@ $script:FixtureManifestJson = @'
     "architecture": "x64",
     "upgradeCode": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
     "runtimePrerequisite": {
-      "mechanism": "wix-registrysearch-launchcondition",
+      "mechanism": "wix-netfx-dotnetcompatibilitycheck-launchcondition",
       "autoInstallsRuntime": false,
       "wixFile": "installer/wix/Fixture.Package.wxs",
-      "registryBaseKey": "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64",
-      "versionKey": "sharedhost",
-      "versionValueName": "Version",
+      "platform": "x64",
       "minimumVersion": "10.0.0",
-      "matchMode": "major-family",
-      "requiredFrameworks": [
-        { "name": "Microsoft.WindowsDesktop.App", "requiredBy": ["Fixture.Desktop"] },
-        { "name": "Microsoft.NETCore.App", "requiredBy": ["Fixture.Service", "fixturecli"] }
+      "rollForward": "Minor",
+      "checks": [
+        { "framework": "Microsoft.WindowsDesktop.App", "runtimeType": "desktop", "resultProperty": "FixtureDesktopRuntimeCheck", "requiredBy": ["Fixture.Desktop"] },
+        { "framework": "Microsoft.NETCore.App", "runtimeType": "core", "resultProperty": "FixtureCoreRuntimeCheck", "requiredBy": ["Fixture.Service", "fixturecli"] }
       ],
       "messageMustMention": [".NET 10", "x64"],
       "verifiedOnRealMachine": false
@@ -627,10 +629,13 @@ try {
     Invoke-PkgMutation { param($m) $m.packaging.installScope = 'perUser' } 'wix-identity' '変異: installScope が Package Scope と不一致'
 
     # -----------------------------------------------------------------------
-    # VELO-48: Test-InstallerRuntimeCheck — 正常系 + 変異
-    #   manifest.packaging.runtimePrerequisite ↔ WiX .wxs（RegistrySearch + Launch）の静的整合。
+    # VELO-48 / VELO-68: Test-InstallerRuntimeCheck — 正常系 + 変異
+    #   manifest.packaging.runtimePrerequisite ↔ WiX .wxs
+    #   （netfx:DotNetCompatibilityCheck + Launch 条件）の静的整合。
+    #   VELO-68 改修: フレームワーク単位検出（レビュー P1）+ private 結果
+    #   プロパティによる外部偽装遮断（レビュー P2）の回帰ロックを含む。
     # -----------------------------------------------------------------------
-    Write-Host '--- VELO-48: インストール時 .NET ランタイム存在検出の静的検査 ---' -ForegroundColor Cyan
+    Write-Host '--- VELO-48/68: インストール時 .NET ランタイム存在検出の静的検査 ---' -ForegroundColor Cyan
     $rcFindings = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
     Assert-NoErrorFindings $rcFindings 'RuntimeCheck 正常系: error 0'
 
@@ -646,66 +651,120 @@ try {
     Invoke-RcMutation { param($m) $m.packaging.PSObject.Properties.Remove('runtimePrerequisite') } 'runtime-check:manifest' '変異: runtimePrerequisite 欠落'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.autoInstallsRuntime = $true } 'runtime-check:no-autoinstall' '変異: autoInstallsRuntime=true（自動導入を偽る）'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.verifiedOnRealMachine = $true } 'runtime-check:verified-flag' '変異: verifiedOnRealMachine=true（実機検証を偽る）'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.PSObject.Properties.Remove('versionValueName') } 'runtime-check:manifest' '変異: versionValueName 欠落（レジストリ値名未宣言）'
+    # P1 回帰ロック: 旧 RegistrySearch ゲートへの mechanism 巻き戻しを拒否する。
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.mechanism = 'wix-registrysearch-launchcondition' } 'runtime-check:manifest' '変異: mechanism が旧 RegistrySearch ゲートに巻き戻る（P1 回帰ロック）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.platform = 'x86' } 'runtime-check:manifest' '変異: platform が x64 以外'
+    # rollForward Major はメジャーを越えてロールフォワードしうる（11.x を誤受理）—
+    # 最小バージョン契約（10.x 受理・他メジャー拒否）を表現できるのは Minor のみ。
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.rollForward = 'Major' } 'runtime-check:manifest' '変異: rollForward が Minor 以外（11.x を誤受理しうる）'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.minimumVersion = '9.0.0' } 'runtime-check:version' '変異: minimumVersion メジャーが target(.NET 10) と不一致'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.matchMode = 'exact-patch' } 'runtime-check:matchmode' '変異: matchMode が major-family 以外'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.versionKey = 'sharedfx' } 'runtime-check:registry' '変異: versionKey が .wxs の RegistrySearch と不一致'
-    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.registryBaseKey = 'SOFTWARE\wrong\base' } 'runtime-check:registry' '変異: registryBaseKey が .wxs と不一致'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.PSObject.Properties.Remove('checks') } 'runtime-check:manifest' '変異: checks 欠落（フレームワーク単位検査の宣言なし — P1）'
+    # P2 回帰ロック: 大文字のみの結果プロパティは msiexec コマンドラインから設定可能。
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.checks[0].resultProperty = 'FIXTUREDESKTOPCHECK' } 'runtime-check:property' '変異: resultProperty が大文字のみ — msiexec コマンドラインから偽装可能（P2）'
+    # P1 回帰ロック: 一部のフレームワークしか検査しない（core 欠落）→ 網羅性失敗。
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.checks = @($m.packaging.runtimePrerequisite.checks[0]) } 'runtime-check:manifest' '変異: Desktop 検査のみ — core フレームワークが未カバー（P1）'
+    Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.checks[0].runtimeType = 'core' } 'runtime-check:manifest' '変異: runtimeType が Netfx 拡張の写像と不一致'
     Invoke-RcMutation { param($m) $m.packaging.runtimePrerequisite.messageMustMention = @('.NET 10', 'x64', 'ARM64') } 'runtime-check:message' '変異: Launch メッセージに必須文言不足'
 
-    # .wxs 側の変異（Launch 欠落 / 前方一致欠落 / WQL LIKE 構文 / Installed ガード欠落 / メッセージ長超過）。
-    # 検査後は New-FixtureRepo で復元。
+    # .wxs 側の変異（検査要素欠落 / Launch 欠落 / 一部プロパティのみのゲート /
+    # レジストリマーカー条件の再導入 / 大文字のみゲートプロパティ / Version / RollForward /
+    # Platform 不一致 / Installed ガード欠落 / メッセージ長超過）。検査後は New-FixtureRepo で復元。
+    function New-FixtureChecksXml {
+        param(
+            [string]$Version = '10.0.0',
+            [string]$RollForward = 'Minor',
+            [string]$Platform = 'x64',
+            [string]$DesktopProperty = 'FixtureDesktopRuntimeCheck',
+            [string]$CoreProperty = 'FixtureCoreRuntimeCheck',
+            [bool]$WithoutDesktop = $false
+        )
+        $desktop = '    <netfx:DotNetCompatibilityCheck Id="FixtureDotNetCheckDesktop" Property="' + $DesktopProperty + '" RuntimeType="desktop" Platform="' + $Platform + '" Version="' + $Version + '" RollForward="' + $RollForward + '" />'
+        $core = '    <netfx:DotNetCompatibilityCheck Id="FixtureDotNetCheckCore" Property="' + $CoreProperty + '" RuntimeType="core" Platform="' + $Platform + '" Version="' + $Version + '" RollForward="' + $RollForward + '" />'
+        if ($WithoutDesktop) { return $core }
+        return ($desktop + "`n" + $core)
+    }
+    $script:FixtureRuntimeChecksXml = New-FixtureChecksXml
+
     function Write-FixtureWxsWithLaunches {
-        param([string]$LaunchXml)
+        param([string]$LaunchXml, [string]$ChecksXml)
+        if (-not $ChecksXml) { $ChecksXml = $script:FixtureRuntimeChecksXml }
         $body = @'
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Package Name="Fixture Product" Manufacturer="FixtureCorp" Version="0.1.0"
            UpgradeCode="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" Scope="perMachine" Compressed="yes">
-    <Property Id="DOTNETHOSTVERSION64" Secure="yes">
-      <RegistrySearch Id="DotNetHostVersion64" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
-                      Name="Version" Type="raw" Bitness="always64" />
-    </Property>
-    <Property Id="DOTNETHOSTVERSION32" Secure="yes">
-      <RegistrySearch Id="DotNetHostVersion32" Root="HKLM"
-                      Key="SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost"
-                      Name="Version" Type="raw" Bitness="always32" />
-    </Property>
+__CHECKS__
 __LAUNCHES__
   </Package>
 </Wix>
 '@
-        Write-FixtureFile 'installer/wix/Fixture.Package.wxs' ($body.Replace('__LAUNCHES__', $LaunchXml))
+        $body = $body.Replace('__CHECKS__', $ChecksXml).Replace('__LAUNCHES__', $LaunchXml)
+        Write-FixtureFile 'installer/wix/Fixture.Package.wxs' $body
     }
 
-    # 検出プロパティを参照する Launch 自体が無い → 未検出時にインストールを停止できない。
+    $goodMessage = 'Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it.'
+    $goodCondition = 'Installed OR (FixtureDesktopRuntimeCheck = 0 AND FixtureCoreRuntimeCheck = 0)'
+
+    # 検出結果プロパティを参照する Launch 自体が無い → 未検出時にインストールを停止できない。
     Write-FixtureWxsWithLaunches '    <Launch Condition="VersionNT64" Message="Fixture Product requires 64-bit Windows." />'
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
-    Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ランタイム検出プロパティを参照する Launch 条件欠落'
+    Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ランタイム検出結果プロパティを参照する Launch 条件欠落'
     New-FixtureRepo | Out-Null
 
-    # Launch はあるが前方一致演算子 << "<major>." のメジャー系列一致が無い → 最小バージョン契約を表現できない。
-    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    # P1 回帰 (a): Desktop 検査要素欠落（「ホストマーカーはあるがフレームワーク欠落」と
+    # 等価の状態 — MSI がそのフレームワークを検査できない）。
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + '" Message="' + $goodMessage + '" />') (New-FixtureChecksXml -WithoutDesktop $true)
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
-    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: Launch 条件に前方一致 << メジャー系列一致なし'
+    Assert-HasErrorFinding $f 'runtime-check:check' '変異: Desktop 検査要素欠落 — Desktop フレームワークが未検査（P1 回帰）'
     New-FixtureRepo | Out-Null
 
-    # SQL/WQL 風 LIKE "<major>%" は MSI 条件式として不正（ビルド時 ICE03/WIX0204 失敗 — package-msi
-    # CI で実測）。検査はこの構文も拒否しなければならない（回帰ロック: 静的 green ≠ MSI 条件文法のvalidity）。
-    Write-FixtureWxsWithLaunches '    <Launch Condition="Installed OR DOTNETHOSTVERSION64 LIKE &quot;10.%&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    # P1/P2 回帰 (b): stale レジストリマーカー条件のゲートへの再導入
+    # （... OR DOTNETHOSTVERSION64）→ stale マーカーや msiexec コマンドラインの外部
+    # プロパティでゲートを通過できうる。検査はこれを拒否しなければならない。
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + ' OR DOTNETHOSTVERSION64" Message="' + $goodMessage + '" />')
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
-    Assert-HasErrorFinding $f 'runtime-check:version-match' '変異: WQL 風 LIKE 構文（MSI 条件式として不正 — ICE03/WIX0204）'
+    Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ゲートが結果プロパティ以外のレジストリマーカープロパティを参照 — msiexec バイパス可能（P1/P2 回帰）'
+    New-FixtureRepo | Out-Null
+
+    # P1 回帰: ゲートが一部の検査結果プロパティしか要求しない（core 欠落）→
+    # フレームワーク不足を検出できない。
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="Installed OR FixtureDesktopRuntimeCheck = 0" Message="' + $goodMessage + '" />')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:launch' '変異: ゲートが結果プロパティ 1 つしか = 0 を要求しない（P1）'
+    New-FixtureRepo | Out-Null
+
+    # P2 回帰: .wxs 側のゲートプロパティが大文字のみ（PUBLIC）→ msiexec コマンドラインから偽装可能。
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + '" Message="' + $goodMessage + '" />') (New-FixtureChecksXml -DesktopProperty 'FIXTUREDESKTOPCHECK' -CoreProperty 'FIXTURECORERUNTIMECHECK')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:property' '変異: .wxs ゲートプロパティが大文字のみ — PUBLIC プロパティ（P2 回帰）'
+    New-FixtureRepo | Out-Null
+
+    # Version / RollForward / Platform が manifest と不一致 → 検査要素が最小バージョン
+    # 契約 / 検出プラットフォームを満たさない。
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + '" Message="' + $goodMessage + '" />') (New-FixtureChecksXml -Version '9.0.0')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:check' '変異: 検査要素の Version が manifest minimumVersion と不一致'
+    New-FixtureRepo | Out-Null
+
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + '" Message="' + $goodMessage + '" />') (New-FixtureChecksXml -RollForward 'Major')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:check' '変異: 検査要素の RollForward が manifest と不一致（Minor）'
+    New-FixtureRepo | Out-Null
+
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + '" Message="' + $goodMessage + '" />') (New-FixtureChecksXml -Platform 'x86')
+    $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
+    Assert-HasErrorFinding $f 'runtime-check:check' '変異: 検査要素の Platform が manifest と不一致（x64）'
     New-FixtureRepo | Out-Null
 
     # Installed ガード欠落 → アンインストール/メンテナンスまでブロックしうる。
-    Write-FixtureWxsWithLaunches '    <Launch Condition="DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot;" Message="Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install it." />'
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="(FixtureDesktopRuntimeCheck = 0 AND FixtureCoreRuntimeCheck = 0)" Message="' + $goodMessage + '" />')
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
     Assert-HasErrorFinding $f 'runtime-check:guard' '変異: Launch 条件に Installed ガードなし'
     New-FixtureRepo | Out-Null
 
     # メッセージが 255 文字超過 → MSI LaunchCondition.Description 列制限（ICE03/WIX1076）で切り詰まる。
     $longMessage = ('Fixture Product requires the .NET 10 Runtime (x64). Setup will not download or install the runtime for you. ' * 4).Trim()
-    Write-FixtureWxsWithLaunches ('    <Launch Condition="Installed OR DOTNETHOSTVERSION64 &lt;&lt; &quot;10.&quot;" Message="' + $longMessage + '" />')
+    Write-FixtureWxsWithLaunches ('    <Launch Condition="' + $goodCondition + '" Message="' + $longMessage + '" />')
     $f = @(Test-InstallerRuntimeCheck -Manifest (New-FixtureManifest) -RepoRoot $script:FixtureRoot)
     Assert-HasErrorFinding $f 'runtime-check:message-length' '変異: Launch メッセージが 255 文字超過'
     New-FixtureRepo | Out-Null
