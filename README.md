@@ -201,6 +201,9 @@ GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間�
 
 ## 設計と開発状況
 
+- 要求仕様: `docs/REQUIREMENTS.md`（VELO-73 で VELO-2 指示書から復元 — 食い違う場合は指示書原文
+  （issue VELO-2）が優先。受入状態の主張は行わない — 状態の SSOT は
+  `docs/ACCEPTANCE_RUNBOOK.md` §0.1 + `DEVELOPMENT_STATUS.md`）
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`
 - フェーズごとの実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
 - Phase 6（UDP/QUIC）は**実現可否・設計のみ**（VELO-17、ADR 0009・独立レビュー承認済み・

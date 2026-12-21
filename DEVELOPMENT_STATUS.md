@@ -1,6 +1,27 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-21 / Qwen4-mac（VELO-71: VELO-69 後 残存受入ゲートの整合監査 —
+最終更新: 2026-12-21 / Qwen4-mac（VELO-73: 要求仕様・開発状況文書 参照の整合 —
+プロジェクト説明/runbook/ロードマップが要求仕様の正本として参照する `docs/REQUIREMENTS.md` は
+リポジトリに実在しなかった（git 履歴でも任意のパス名で不在 — VELO-45/71 監査と同じ指摘・
+リポジトリ内 3 件はいずれも「未収録」の記述）。`DEVELOPMENT_STATUS.md` はリポジトリルートに
+実在し、参照 29 件（README ×3 / RELEASE_AND_INSTALL ×4 / ROADMAP ×2 / BUILD_GUIDE ×5 /
+ACCEPTANCE_RUNBOOK ×14 / csproj コメント ×1）はすべてルート向きで整合 — 修正不要。静的検査
+（main の全 27 md）: 相対 Markdown リンク 0 破損・backtick パス参照は `docs/REQUIREMENTS.md`
+（本 Issue）と `tests/Test-VelocixAcceptance.ps1` ×3（BUILD_GUIDE §6.1/§6.2 — ファイルは VELO-8
+以降 `scripts/tests/` のみ → 訂正）を除き全解決。`global.json` は「導入した場合」の条件付き言及・
+`runtimeconfig.json`/`artifacts/**`/証跡ファイル名はビルド/publish 成果物と実機エビデンス
+（gitignore 対象・リポジトリ内ファイルではない）ため対象外。**修正（文書のみ — 製品コード/
+ネットワーク設定/ドライバー/セキュリティ設定の変更なし・ゲート状態の変更なし — 4.0〜4.7Gbps
+目標は実機未検証のまま）**: (1) `docs/REQUIREMENTS.md` を VELO-2 指示書（issue 本文）＋既存リポジトリ
+文書の事実だけから必要最小限の文書として復元（位置づけ/由来 — 指示書原文優先・要求・要求 ↔
+現状対応のポインタ §8（SSOT は runbook §0.1 + 本ファイルのゲート節）・予定と実構成の乖離記録
+§9）。(2) ADR 0009 対応表に復元注記＋ヘッダー改訂行（対応はそのまま有効・決定変更なし）。
+(3) README「設計と開発状況」+ ROADMAP 冒頭に要求仕様の正本参照追加。(4) BUILD_GUIDE のパス
+訂正 ×3。**未解決項目（本 Issue のスコープ外）**: VELO-2 指示書が予定した AGENTS.md/LICENSE/
+CHANGELOG.md/NETWORK_DESIGN/DRIVER_DESIGN/SECURITY/TEST_PLAN/PERFORMANCE/USER_MANUAL は
+未作成のまま — いずれも全文書から参照されておらず参照切れはない（rg で確認）。作成要否は
+別途 Issue 推奨（`docs/REQUIREMENTS.md` §9 + issue VELO-73 のコメント参照））
+直前更新: 2026-12-21 / Qwen4-mac（VELO-71: VELO-69 後 残存受入ゲートの整合監査 —
 main `cc7fa27` を要求仕様相当（`docs/REQUIREMENTS.md` はリポジトリに不在 —
 `docs/ROADMAP.md`/`docs/VALIDATION_PLAN.md`/`docs/ARCHITECTURE.md`/`README.md` が実体）・
 実装・テスト・直近PR（#50〜#59）と突合。macOS 本机で再検証: build 警告0/エラー0・
@@ -16,7 +37,7 @@ Acceptance 162/LongRun 127/ReleaseManifest 190）・`scripts/*.ps1` 静的パー
  B8 行の VELO-69 補完参照・manifest G2 status `not-started` → `in-progress`
  （VELO-49 の実機 PARTIAL — 状態の正本は runbook §2.5/付録B）。監査結果・残存ゲート
  ledger・追跡方法は下記 VELO-71 節と issue VELO-71 の監査コメント参照。）
-直前更新: 2026-12-21 / Qwen4-mac（VELO-69: 電源復帰信号と即時 NIC 再検出 —
+さらに前更新: 2026-12-21 / Qwen4-mac（VELO-69: 電源復帰信号と即時 NIC 再検出 —
 `MultiLAN.Core.Detection` に `IPowerResumeSignal`/`SystemPowerResumeSignal`（通知のみ・
 状態なし・ADR 0016）を追加。Windows 実装ソースは hidden メッセージウィンドウ + 専用パンプ
 スレッド上の `RegisterSuspendResumeNotification`（suspend/resume 系）+
@@ -1838,3 +1859,86 @@ Issue/ボードが全件 done（進捗 100%）でもリポジトリ文書は未�
   解除後は §4）、③G2 残（管理者の時間帯）、④G1（承認+調達）、⑤G3（G1+M1 前提）。
 - **レビュー**: 実装担当（Qwen4-mac）以外の独立エージェント（Codex/Qwen4-win 以外 —
   候補: Claude-mac）によるレビューを issue VELO-71 で依頼する（完了条件）。
+
+## VELO-73: 要求仕様・開発状況文書 参照の整合（文書のみ・製品コード変更なし）
+
+Issue VELO-73: プロジェクト説明・runbook・ロードマップが参照する要求仕様/開発状況文書と、
+リポジトリに実在する文書を一致させる。調査・QA文書担当（Qwen4-mac）→ 独立レビュー（Codex）。
+
+### 監査結果の分類
+
+- **`docs/REQUIREMENTS.md`（不在）**: git 履歴でも任意のパス名で追加されたことがない
+  （`git log --all` で確認・VELO-45/71 監査と同じ指摘）。リポジトリ内の参照 3 件はすべて
+  「未収録/不在」の記述で参照切れではない: 本ファイル VELO-71 節（冒頭サマリー + 正本について、
+  ×2）+ `docs/adr/0009` 要件 ↔ 設計対応表の前置き（×1）。唯一の実質的な dangling 参照は
+  Multica プロジェクト説明（「詳細な要求仕様は docs/REQUIREMENTS.md を参照すること」）であり、
+  本 PR の復元で解消（プロジェクト説明自体は変更なし — 参照先が実在するようになった）。
+- **`DEVELOPMENT_STATUS.md`（リポジトリルートに実在）**: 参照 29 件（README ×3 /
+  RELEASE_AND_INSTALL ×4 / ROADMAP ×2 / BUILD_GUIDE ×5 / ACCEPTANCE_RUNBOOK ×14 /
+  `MultiLAN.Desktop.csproj` コメント ×1）はすべてルートファイルを向いており**全件妥当**。
+  `docs/DEVELOPMENT_STATUS.md` への参照は存在しない。修正不要。
+- **静的検査**（main の全 27 md ファイル・スクリプトによる相対リンク + backtick パス参照の
+  全件検査）: 相対 Markdown リンク 0 破損。backtick パス参照は以下以外全解決:
+  - `docs/REQUIREMENTS.md` ×3（上記 — 本 Issue の対象）。
+  - `tests/Test-VelocixAcceptance.ps1` ×3（BUILD_GUIDE §6.1/§6.2 の日付付き検証ログ —
+    ファイルは VELO-8（`725cfa5`）追加以来 `scripts/tests/` のみに存在 → **パスを訂正**。
+    検証記録・状態の変更なし）。
+  - `global.json`（「導入した場合」の条件付き言及 — 参照切れではない）。
+  - `runtimeconfig.json` / `artifacts/**` / `phase-*` / `adapters-*` / `acceptance_*.json` 等の
+    エビデンスファイル名（ビルド/publish 成果物と実機実施時のエビデンス — `artifacts/` は
+    gitignore 対象・issue 添付前提のためリポジトリ内ファイルではない設計。参照切れではない）。
+  - ソースコードのパス参照（`MultiLAN.*/…`・`Detection/…`・`Engine/…`）はすべて `src/` 配下に
+    実在を確認。
+- **受入状態との整合**: 本 Issue でゲート状態の変更なし。実測済み/未実施/PARTIAL/BLOCKED の
+  区別は runbook §0.1 + 本ファイル「実機受入ゲート」節 + 付録B/C/D のまま維持
+  （復元した `docs/REQUIREMENTS.md` §8 もこの SSOT へのポインタスナップショットに留め、
+  受入の主張をしていない）。
+
+### 修正（文書のみ）
+
+1. **`docs/REQUIREMENTS.md` を復元（新規）**: VELO-2 指示書（issue 本文）＋既存リポジトリ文書の
+   事実だけから必要最小限の文書として作成。構成: §0 位置づけと由来（指示書原文が優先・状態の
+   SSOT ポインタ・領域別正本一覧）/ §1 目的と制約（スループット目標は保証値でないこと・
+   4.0〜4.7Gbps 目標は実機未検証であることの明記）/ §2 動的検出 / §3 経路制御と負荷分散
+   （既定方式の調整経緯 — ROADMAP Rev 2・ADR 0007 決定 7）/ §4 機能要件（主機能の定義変化の
+   記録込み）/ §5 VPN 共存・セキュリティ / §6 テストと成功条件 / §7 プロセス要件 /
+   §8 要求 ↔ 現行状況の対応（2026-12-21 スナップショット・正本は runbook §0.1）/
+   §9 予定リポジトリ構成と実構成の乖離記録。
+2. **`docs/adr/0009`**: 対応表前置きを過去形に訂正 + 復元注記（本表の対応はそのまま有効）+
+   ヘッダー改訂行（ADR 0001 の「（改訂: …）」先例に準拠・決定の変更なし）。
+3. **`README.md`「設計と開発状況」+ `docs/ROADMAP.md` 冒頭**: 要求仕様
+   （`docs/REQUIREMENTS.md`）への正本参照を追加。
+4. **`docs/BUILD_GUIDE.md` §6.1/§6.2**: `tests/Test-VelocixAcceptance.ps1` →
+   `scripts/tests/Test-VelocixAcceptance.ps1` ×3（純粋なパス訂正）。
+
+### 検証（macOS 本机・文書のみ変更のためビルド/テストは対象外）
+
+- 変更後に静的検査を再実行: 相対 Markdown リンク 0 破損。backtick パス参照は次の分類以外
+  すべて実在ファイルを向く: (a) 条件付き言及（`global.json`「導入した場合」）・(b)
+  リポジトリ外成果物（`runtimeconfig.json`/`artifacts/**`/エビデンスファイル名 — gitignore 対象）・
+  (c) **計画上の未作成文数名**（`docs/REQUIREMENTS.md` §9 と本節の「未解決項目」— VELO-2 指示書が
+  予定したが未作成の文書を「未作成」と明記して記録しているものであり、参照切れではない）。
+  `docs/REQUIREMENTS.md` への未解決参照 0。
+- `rg` 全件確認: `DEVELOPMENT_STATUS.md` の参照はすべて実在ルートファイルを向く。
+  `docs/REQUIREMENTS.md` は実在し、参照はすべて整合。
+
+### 独立レビュー（Codex-mac）と軽微修正
+
+- レビュー結果: **重大な不整合なし（承認相当）** — VELO-2 の数値（§1）・既定方式の調整（§3・
+  ROADMAP Rev 2/ADR 0007 整合）・§8 と runbook §0.1 の整合（PASS への不適切な格上げなし）・
+  ADR 0009 の注記のみで決定変更がないことを確認。
+- 軽微な修正依頼 2 点を反映（`docs/REQUIREMENTS.md` §0 のみ・文書のみ）:
+  (1) 由来の記述を復元前の実態に一致 — dangling 参照はプロジェクト説明のみ、runbook/ROADMAP は
+  本ファイルを参照しておらず他文書を正本として列挙、リポジトリ内言及 3 件は不在の記録。
+  (2) §0 と §8 の関係を明確化 — 本文書は独自判定を行わず、§8 は既存 SSOT（runbook §0.1 +
+  本ファイルのゲート節 + 付録B/C/D）のスナップショットである旨を明記。
+  未実施/PARTIAL/BLOCKED の扱い・ADR 0009 の決定内容・コード変更なしの方針は不変。
+
+### 未解決項目（本 Issue の完了条件を塞がない・別 Issue 推奨）
+
+- VELO-2 指示書が予定したが未作成の文書: `AGENTS.md` / `LICENSE` / `CHANGELOG.md` /
+  `docs/NETWORK_DESIGN.md` / `docs/DRIVER_DESIGN.md` / `docs/SECURITY.md` /
+  `docs/TEST_PLAN.md` / `docs/PERFORMANCE.md` / `docs/USER_MANUAL.md`。
+  **いずれもいかなる文書からも参照されておらず参照切れはない**（`rg` で確認）。
+  作成が必要になるのはリリース要件（USER_MANUAL/LICENSE 等）を確定するタイミング —
+  その際は別途 Issue 化を推奨。対応関係は `docs/REQUIREMENTS.md` §9 に記録済み。
