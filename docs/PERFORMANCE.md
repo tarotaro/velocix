@@ -1,0 +1,116 @@
+# VELOCIX 性能目標と測定（参照整理）
+
+作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-76)
+
+位置づけ: 本書は性能目標・測定方法・これまでに得られた実測の**参照整理文書**である。正本:
+
+| 内容 | 正本 |
+|---|---|
+| 実効スループット目標（保証値ではない） | `docs/REQUIREMENTS.md` §1 |
+| M1 定量ゲート 9 条件・テストマトリクス T1〜T7 | `docs/VALIDATION_PLAN.md` §3.2/§3.3 |
+| 測定ツールの使い方 | `docs/BUILD_GUIDE.md` §9（物理 NIC 受入）・§11（長時間観測）・`docs/VALIDATION_PLAN.md` §6 |
+| upload PASS の経緯と限界 | `DEVELOPMENT_STATUS.md` VELO-10 節 |
+| ブラウザプロキシの実測記録 | `docs/BROWSER_PROXY.md` §3 |
+| 現在のゲート状態 | `docs/ACCEPTANCE_RUNBOOK.md` §0.1 |
+
+**本書は受入状態を再判定しない**。数値の引用は必ず出典（正本）を優先すること。
+
+## 1. 目標値（保証値ではない — `docs/REQUIREMENTS.md` §1）
+
+十分な上流帯域下での実効スループット目標:
+
+| 物理構成 | 実効目標 |
+|---|---|
+| 2.5Gbps × 1 | 2.2〜2.4Gbps |
+| 2.5Gbps × 2 | 4.0〜4.7Gbps |
+| 5Gbps × 2 | 8.0〜9.4Gbps |
+| 10Gbps × 2 | 16〜18.8Gbps |
+
+- 最終目標は 2.5Gbps×2 で実効 4.0Gbps 以上（理想 4.5〜4.7Gbps）。
+  **この目標の実機検証（download・正本 iperf3 経路）は未完了** — 文書の記載によって
+  達成扱いにしてはならない。
+- **回線・ルーター・通信先の性能を超えられない**。リンク速度の単純加算は保証値ではない。
+- M1 ゲートの合算判定は相対条件（Aggregate >= 1.8x 最速単独 NIC・CoV <= 0.10）を優先する
+  （上流帯域に依存しないため — `docs/VALIDATION_PLAN.md` §3.3 末尾）。
+
+## 2. 測定方法の原則（`docs/VALIDATION_PLAN.md` §0/§3）
+
+1. **送出検証（NIC カウンタ）を全テストで必須**: 対象 NIC のカウンタ増分 >= 0.9 x アプリ転送量、
+   Single モードでは対象外 NIC がノイズ閾値（max(1 MB, 対象転送量 x 0.5%)）以下。
+   bind だけでは送出 NIC は保証されない（R1）。必要に応じ pktmon で独立確認。
+2. **5 回反復と CoV（標準偏差/平均）を必須**。1 回の測定で合算を主張しない。
+   統計は平均・中央値・CoV を報告。
+3. **測定先は LAN 内の許可されたサーバー（M1 は 10GbE 推奨・必須）**。
+   結果は「リンク合算の実証」であって「インターネット速度が倍になる」実証ではない。
+   第三者 Speedtest 等への自動大量通信はしない（Speedtest 公式アプリ/ブラウザはユーザー向け参照のみ）。
+4. アプリ転送量（`benchmark`/`transfer` の出力）と NIC カウンタ増分の両方を記録し、
+   乖離を分析する（LRO/RSS 等のオフロード影響 — `docs/PHASE0_FINDINGS.md` R6）。
+5. 仮想 NIC の二重計上はしない。リンク速度の単純加算は行わない。
+6. 短時間測定では起動オーバーヘッドが実効レートを押し下げるため、`--duration` を十分長く取る
+   （実機 30 秒推奨 — VELO-10 初回 FAIL の教訓: 短時間転送ではオーバーヘッド支配）。
+7. 定量測定は直列で実行する（他トラフィックが CoV と送出検証を壊す —
+   `docs/ACCEPTANCE_RUNBOOK.md` §1.4）。
+
+## 3. 測定ツール
+
+| ツール | 用途 | 備考 |
+|---|---|---|
+| `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**未実行（BLOCKED）** — `docs/ACCEPTANCE_RUNBOOK.md` §4/§9.6 |
+| `scripts/accept-physical-nics.ps1` | 物理 NIC 受入（CLI `list`/`transfer` + NIC カウンタ検証・単独/複数 NIC 比較・JSON/CSV 永続化） | 2026-12-18 に **PASS（upload・CLI 受入経路のみ）** |
+| `scripts/nic-inventory.ps1` | 事前診断（読み取り専用・カウンタ差分・Tailscale 状態・既定ルート） | 実機完走済み（VELO-18） |
+| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・JSON/CSV） | download はコードレベルのみ・実機未検証（VELO-35） |
+| `multilan sink` / `source` | 生 TCP 受信側 / 送出側（iperf3 とは非互換 — `docs/ACCEPTANCE_RUNBOOK.md` §0.3） | |
+| `scripts/verify-browser-proxy.ps1` | ブラウザプロキシの direct / 1NIC / 2NIC 比較 + NIC カウンター | 結果は宛先依存（§5） |
+| `scripts/observe-longrun.ps1` | 長時間観測ハーネス（B1〜B8・読み取り専用 IPC サンプリング） | 解析ロジックは macOS で検証済み・実機未実施 |
+| iperf3（`-B`/`-P`/`-R`/`-J`/`-O 3`） | 正本経路の外部ツール | `-B` は bind のみで `IP_UNICAST_IF` 相当なし — 保証はカウンタ検証に委ねる（`docs/PHASE0_FINDINGS.md` §7.1） |
+
+## 4. 実測済み（範囲を限定して — 正本は `DEVELOPMENT_STATUS.md` VELO-10 節）
+
+**upload 方向・CLI 受入経路（`accept-physical-nics.ps1` + `multilan sink` + NIC カウンタ + pktmon）**:
+
+- 合算比 **1.967x** >= 1.8x（5 run・最速単独 NIC 平均 1.042 Gbps / Aggregate 平均 2.05 Gbps・
+  CoV 0.0372・送出検証 単独 10/10 + 合算 5/5 — 2026-12-18）。
+- 15 秒 × 3 測定では合算 約 4.75 Gbps（単独比 約 2.00x）。
+- 1 GB/接続の再測定（VELO-26）: **2.00x / 4.696 Gbps・CoV 0.0004・送出検証 15/15 PASS**。
+- 独立レビューが生 JSON/CSV を突き合わせ（改ざん・集計ミスなし）、別セッションで pktmon により
+  2 本の物理 NIC からの実送出を独立確認。
+- 経緯: 初回 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト（オーバーヘッド支配・
+  「統計取得不能」と「未送出」の混同）であり、製品側の帯域合算失敗を立証しないものだった
+  （VELO-19 切り分け・VELO-20 修正）。
+
+**この PASS の範囲外（混同しないこと — `docs/ACCEPTANCE_RUNBOOK.md` §0.3）**:
+download 方向、正本 iperf3 経路（T1/T2/T2b・9 条件）、GUI/Service 経路、ブラウザ通信の
+合計帯域向上、長時間（B1〜B8）。
+
+## 5. ブラウザプロキシの実測（`docs/BROWSER_PROXY.md` §3 — 分散は確認・帯域向上は未検証）
+
+- Chrome / Edge の新規接続が 2 NIC に分散されることは NIC カウンターで確認済み
+  （Edge 35 接続: 17/18、Chrome 32 接続: 16/16）。
+- 複数接続ダウンロード（8 並列 × 100 MB・Vultr 東京）: direct 平均 982 Mbps /
+  proxy-1nic 721 / proxy(2NIC) 1033 — **この宛先では合計速度の向上は確認できない**
+  （相手サーバー/経路側が律速・単一 NIC 上限 2.5Gbps に未達・分散は NIC カウンターで 50/50 確認）。
+- 結論: **ブラウザ/一般通信の高速化（合計帯域向上）は未検証**。2.5Gbps を超えて配信できる
+  利用許可のある測定先（LAN 内 10GbE サーバー等）での再測定が必要（BLOCKED —
+  `docs/BROWSER_PROXY.md` §5.4 項目 2）。
+
+## 6. 未測定の項目（性能の主張をする前に解消が必要）
+
+1. **download 方向の実効帯域・カウンタ整合・Tailscale 共存**（M1 実機ゲート — runbook §3）。
+2. **正本 iperf3 経路の 9 条件**（runbook §4 — 受信側 iperf3 サーバーの起動 +
+   合算判定のユーザー判断が必要・BLOCKED）。
+3. **2.5Gbps を超える合計帯域**（ブラウザ・一般通信とも。許可済み測定先の確保が前提）。
+4. **長時間安定性**（5〜24 時間・B1〜B8 — 短時間観測の PASS は長時間安定性の証明ではない —
+   `docs/BUILD_GUIDE.md` §11.1）。
+5. IPv6 送出の確定（実機個別検証）。
+
+## 7. 性能に関する既知の境界（設計上の制約 — `docs/NETWORK_DESIGN.md` §10）
+
+- **単一接続は分割しない**: 効果が出るのは複数接続の合計帯域のみ。単一接続の速度・遅延は
+  改善しない。ゲームランチャーなど単一接続が支配的な用途には効果がないことがある。
+- 確立済み接続は NIC を移動しない（再接続時のみ再割当）。
+- 分散の粒度は接続単位。接続数が少ないと分散の効果が薄い（T3 の接続数スキャン 1〜64 で評価）。
+- 短時間測定は起動オーバーヘッド（接続確立・ランプアップ）に占拠されやすい（§2.6）。
+- Wi-Fi は既定除外。USB NIC は OS 統計オブジェクト欠落の個体がある（`PerfCounterRaw`
+  フォールバックで対応 — VELO-20）。
+- 測定値はアプリ転送量ベース。NIC カウンタ/pktmon による裏付けなしに成功扱いしない
+  （`docs/VALIDATION_PLAN.md` §5）。

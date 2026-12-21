@@ -183,3 +183,15 @@ SECURITY / TEST_PLAN / PERFORMANCE / USER_MANUAL / BUILD_GUIDE / DEVELOPMENT_STA
 | `docs/NETWORK_DESIGN.md` / `docs/DRIVER_DESIGN.md` / `docs/SECURITY.md` | 未作成。設計は `docs/ARCHITECTURE.md` + ADR（0012 等）に分散 |
 | `docs/TEST_PLAN.md` / `docs/PERFORMANCE.md` | 未作成。検証計画は `docs/VALIDATION_PLAN.md` + `docs/BUILD_GUIDE.md` §11 が実体 |
 | `docs/USER_MANUAL.md` / `LICENSE` / `CHANGELOG.md` / `AGENTS.md` | 未作成（リリース関連手順は `docs/RELEASE_AND_INSTALL.md` が実体）。**いずれも全文書から参照されておらず参照切れはない**（`rg` で確認 — VELO-73）。作成は VELO-73 のスコープ外 |
+
+> **更新（VELO-76・2026-12-22）**: 上表の「未作成」は VELO-73 調査時点の記録。その後 VELO-76 で
+> `docs/NETWORK_DESIGN.md` / `docs/DRIVER_DESIGN.md` / `docs/SECURITY.md` / `docs/TEST_PLAN.md` /
+> `docs/PERFORMANCE.md` / `docs/USER_MANUAL.md` / ルート `CHANGELOG.md` を作成した。いずれも
+> **参照整理文書**であり、設計・受入状態・リリース手順の正本は従来どおり
+> `docs/ARCHITECTURE.md` + `docs/adr/` / `docs/VALIDATION_PLAN.md` / `docs/ACCEPTANCE_RUNBOOK.md` /
+> `docs/RELEASE_AND_INSTALL.md`（§0 の正本文書表は変更しない）。
+> `LICENSE` は**保留**: ライセンス種別をリポジトリ履歴（いかなるライセンスファイルも追加されたことがない）・
+> ビルドメタデータ（csproj / `installer/release-manifest.json` にライセンス記載なし）・公開情報
+> （リポジトリは非公開で GitHub のライセンス検出なし）のいずれからも確定できず、所有者の明示的な判断が
+> 必要（VELO-76 で明示的ブロッカーとして報告 — 勝手に種別を選択しない方針）。
+> `AGENTS.md` は VELO-76 のスコープ外（未作成のまま）。
