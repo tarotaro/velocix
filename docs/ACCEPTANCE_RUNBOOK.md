@@ -36,7 +36,7 @@ VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わ
 | ブラウザ高速化（WinINET ワンクリック） | §5.4 ゲート A〜E（VELO-54/56: 同意導線・トレイ・復元・NIC 表示/選択） | **PARTIAL**（2026-12-20 VELO-58・PR #50 コードが対象: WPAD 競合拒否 PASS / トレイ常駐・終了時フック PARTIAL / Apply・Restore ラウンドトリップ・ストレス・サービス停止/アンインストール・ブラウザ実通信 BLOCKED — 付録C。**NIC 選択（PR #52 コード）の実機検証: §9.4 を 2026-12-21 に実施（サービス側サブケース PASS・GUI/ケーブルサブケース BLOCKED — 付録D）**） | §5.4 |
 | VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま。**2026-12-21 VELO-72: §9 サービス側サブケースを現 main `ef12350`（VELO-69 マージ後）で回帰実施 — 全 PASS・退行なし（付録E）**） | §9・付録D/E |
 | VELO-69 電源復帰信号 | スリープ復帰時の即時 NIC 再検出（OS 電源通知の実発火 — `PBT_APMRESUMEAUTOMATIC` / `PBT_POWERSETTINGCHANGE`・復帰からのレイテンシ・B8 のイベント駆動補完） | **PARTIAL**（2026-12-21 VELO-72 実機実施・付録E: 製品 P/Invoke と同一のネイティブ登録 2 種は製品インスタンスと並存してもの両方成功 = 登録パス PASS・**実スリープ発火は BLOCKED（ユーザーの物理操作必要）**・SC_MONITORPOWER ディスプレイサイクルは本機で no-op（DisplayLink USB + 仮想含む 5 ディスプレイ）・**F1: `Failure` が製品コードで log されず §10.3 step 2 が空転** — 起動ログへの登録結果記録を提案） | §10・付録E |
-| B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施**（B2/B4/B6/B8 の観測部分はコンソールモードで実施可能 — §9.1/§9.6。B8 のイベント駆動補完は §10） | §6 |
+| B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施（総合ゲート未完了）** — B1〜B8 本体はいずれも未実施。個別サブ項目の BLOCKED 理由/解除条件は §9.6/付録E.1、補足観測（B8 のイベント駆動登録パスのプローブ PASS・B4 の排除観測 — **いずれも B ゲートの PASS ではない**）は付録C/D/E 参照。B2/B4/B6/B8 の観測部分はコンソールモードで実施可能 — §9.1/§9.6。B8 のイベント駆動補完は §10 | §6 |
 
 ### 0.2 実施済み・本 runbook の対象外（混同しない）
 
@@ -1190,8 +1190,10 @@ IPC 経由 Dashboard 統計への受け渡し・独立レビュー Qwen4-mac: Ap
    LocalService・自動起動・12/20 18:43 JST から稼働）が既定パイプ `MultiLAN.Ipc.v1` を保持。
    停止は SCM 操作 = 管理者境界 → **一切触れず**（QA は HEAD ビルドのみで実施）。
    G2-b/c・B3/B5 は BLOCKED のまま（§9.6）。
-2. **GUI は QA インスタンスとペアリング不可**: `MultiLAN.Desktop` は既定パイプをハードコード
-   （`App.xaml.cs:39`・上書きフックなし）→ SCM サービスが既定パイプを保持する間、GUI は
+2. **GUI は QA インスタンスとペアリング不可**: `MultiLAN.Desktop` の既定パイプは
+   `src/MultiLAN.Presentation/Services/Ipc/IpcServiceConnectionOptions.cs:15`
+   （既定値 `IpcProtocol.DefaultPipeName`・`App.xaml.cs:39` は接続生成・上書きフックなし）
+   → SCM サービスが既定パイプを保持する間、GUI は
    *旧 SCM ビルド*とペアリングする → GUI サブケース BLOCKED（サービス側 IPC 等価経路は
    完全に実施済み。誤った証拠を避けるため GUI スクリーンショットは未取得）。
 3. **物理ケーブル作業は人手を要する** → ケーブル依存サブケースは BLOCKED（残手順は D.5）。
@@ -1291,7 +1293,7 @@ SCM サービス（PID 7716・旧ビルド）は無干涉で実施中ずっと R
 | §10.3 登録パス（製品 P/Invoke と同一の `RegisterSuspendResumeNotification` + `RegisterPowerSettingNotification(DISPLAY)`・製品インスタンスと並存） | **PASS**（両登録成功） |
 | §10.3 ディスプレイサイクル（SC_MONITORPOWER） | **inconclusive** — 本機はアクティブディスプレイ 5 種（DisplayLink USB + 仮想含む）で console-level no-op・WM_POWERBROADCAST ゼロ（E.2-F2） |
 | §10 実スリープ発火（S3・B8） | **BLOCKED** — ユーザーの物理操作（スリープ→復帰）必要 |
-| §9.4 GUI サブケース | **BLOCKED** — GUI は既定パイプをハードコード（`App.xaml.cs:39`）・QA 別パイプに接続不可 |
+| §9.4 GUI サブケース | **BLOCKED** — GUI の既定パイプは `IpcServiceConnectionOptions.cs:15`（既定値 `IpcProtocol.DefaultPipeName`・`App.xaml.cs:39` は接続生成）・QA 別パイプに接続不可 |
 | M1 download/iperf3・§5.1/5.2/5.3・G2-b/c・B1/B3/B5/B6/B7 | **BLOCKED**（管理者・物理ケーブル・受信側 iperf3 サーバ・ユーザー判断 — §9.6 の理由継続。受信 Mac 192.168.0.53 は ping 到達も TCP 22/5201/5202/8080 全 closed） |
 
 統計整合: 全段階で perNic 合計==総計・NIC カウンタ増分==プロキシ統計・
@@ -1299,6 +1301,19 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
 （0→30,060,681→50,113,051→80,191,845→82,200,871 B・14 connections）。
 
 ### E.2 新規所見（Codex レビュー向け — 製品/文書の改善提案）
+
+**所見番号 F1〜F6 は `artifacts/velo72/verdicts.md` §5（正規）と 1:1 対応**（F2b は F2 の
+付随項目）。実施結果 issue コメント（2026-12-21）の「F1 / F2・F2b / F3 / F4」も正規番号と一致。
+
+| 番号 | 内容 | verdicts.md §5 | 本節（E.2） | issue コメント |
+|---|---|---|---|---|
+| F1 | `Failure` 未 log → §10.3 step 2 空転 | ✓ | ✓ 項目1 | ✓ |
+| F2 | SC_MONITORPOWER が本機で no-op | ✓ | ✓ 項目2 | ✓（F2/F2b） |
+| F2b | 電源イベントがサービスログに現れない | ✓ | ✓ 項目3 | ✓（F2/F2b） |
+| F3 | CTRL_C_EVENT 0/2 vs CTRL_BREAK 3/3 | ✓ | ✓ 項目4 | ✓ |
+| F4 | QA ハーネスの read-timeout 欠如 | ✓ | ✓ 項目5 | ✓ |
+| F5 | UnauthorizedAccessException 1/5 は期待動作 | ✓ | ✓ 項目6 | —（未記載） |
+| F6 | IPC メソッド一覧（リファレンス） | ✓ | ✓ 項目7 | —（未記載） |
 
 1. **F1（可観測性）**: `WindowsPowerNotificationSource.Failure` は製品コードのどこでも
    consume/log されず → §10.3 step 2「起動ログに失敗記録がない」が**空転**。
@@ -1314,8 +1329,10 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
 5. **F4（QA ハーネス）**: VELO-64 ハーネスのレスポンス読み（`NamedPipeClientStream.Read`）
    にタイムアウトなし → 稀なパイプ再生成ウィンドウで無期限ハング（本 run で 1 回観測）。
    read-timeout 追加を提案。
-6. **F5**: IPC メソッド一覧（リファレンス）: `status` / `nics` / `statistics` /
-   `proxy.status` / `proxy.start` / `proxy.stop` / `nics.select`。
+6. **F5（期待動作・再確認）**: accept ループの `UnauthorizedAccessException` 1/5 は
+   VELO-64（D.6.1）と同じ挙動を本 run でも再確認 — 期待動作であり欠陥ではない。
+7. **F6（リファレンス）**: IPC メソッド一覧（runbook 追記用）: `status` / `nics` /
+   `statistics` / `proxy.status` / `proxy.start` / `proxy.stop` / `nics.select`。
    params: `{"userConsent":true}` / `{"nicNames":[...],"userConsent":true}`。
    pwsh から渡す JSON は plain single-quoted（バックスラッシュエスケープは不可）。
 

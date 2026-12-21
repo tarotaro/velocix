@@ -1674,7 +1674,7 @@ Qwen4-win が murakumo で runbook §9.2〜§9.5 を実施（main `373c6d3`・�
 | ビルド/テスト | **PASS** | 641/641・警告0/エラー0 |
 | §9.2 V1 イベント駆動即時再検出 | **BLOCKED** | 人手のケーブル作業必須（OS 通知実発火・レイテンシ・フラップ・集約・停止後破棄）。起動時配線のみ観察 |
 | §9.3 V2 統計保持境界 | **PARTIAL** | 選択変更トリガのサブケースは **PASS**（累積単調・per-NIC 増分 15,039,320 B の完全一致・二重計上なし・ゲージ current engine のみ・除去 NIC 行アイデンティティ・Auto 2/2 分散）— ケーブルトリガ再構築と転送中抜去（step 6）は BLOCKED |
-| §9.4 V3 `nics.select` 実サービス経路 | **PARTIAL** | サービス側は **PASS**（ConsentRequired・InvalidParams 拒否・明示選択は選択 NIC のみ加速・Wi-Fi `isWireless` ラベル・restart→Auto）— GUI（既定パイプ・`App.xaml.cs:39` ハードコード）と選択 NIC の切断/再参加は BLOCKED |
+| §9.4 V3 `nics.select` 実サービス経路 | **PARTIAL** | サービス側は **PASS**（ConsentRequired・InvalidParams 拒否・明示選択は選択 NIC のみ加速・Wi-Fi `isWireless` ラベル・restart→Auto）— GUI（既定パイプ・既定値 `IpcServiceConnectionOptions.cs:15`）と選択 NIC の切断/再参加は BLOCKED |
 | §9.5 V4 ライフサイクル | **PARTIAL** | proxy.stop/start サイクル **PASS**・graceful 停止 **PARTIAL**（CTRL_C_EVENT の完全シーケンス実証済み・exit code/ポート解放は当該経路で未取得 — headless ハーネスの信号配送制限、失敗から製品結論しない）・restart→Auto PASS・再購読 BLOCKED |
 
 **独立レビュー（VELO-65・完了済み）**: 準備 PR #55 = **APPROVED**（Codex-mac — Claude-mac は
@@ -2022,7 +2022,7 @@ VELO-60/56 統合後差分 §9・VELO-69 電源復帰 §10・B1〜B8）を Windo
   ドライバー操作・スリープ操作・WinINET 設定変更は**一切不実施**。実施後 QA インスタンス
   3 つとも停止・ポート 18080 解放・QA パイプ削除済み（SCM のみ残留 — 実施前と同一）。
 - **未検証（成功と書かない）**: M1 の帯域数値は**一度も未取得**。download 方向・
-  GUI サブケース（既定パイプ硬编码 `App.xaml.cs:39`）・SCM ライフサイクル・パイプ ACL
+  GUI サブケース（既定パイプの既定値 `IpcServiceConnectionOptions.cs:15`）・SCM ライフサイクル・パイプ ACL
   実強制・イベントログ・実スリープ発火・ケーブル依存サブケースは未検証のまま。
 - 文書のみの変更 — 製品コード・ネットワーク設定・ドライバー・署名の変更なし。
   独立レビューは実施担当者以外のエージェント（VELO-65 パターン — issue VELO-72 で依頼）。
