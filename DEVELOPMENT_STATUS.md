@@ -15,10 +15,13 @@ Warning・記録済み理由付き・サービスは動き続ける — ADR 0016
 抽出し、レスポンス read に**有限タイムアウト**を追加（ReadAsync + CancelAfter + Wait
 deadline の二重バウンド・既定 15 秒・`-IpcReadTimeoutMs`）。期限到達はパイプ名/メソッド/
 読み取りバイト数付き診断メッセージで失敗し、既存 `ipcOk=false`/`ipcError` 記録経路そのまま
-観測は続く。新 `scripts/tests/Test-VelocixIpc.ps1`（36 項目・クロスプラットフォーム合成
-パイプ・決定論的）。検証: build 警告0/エラー0・テスト**全 665 件合格**（既存 657 + 新規 8・
-`DOTNET_ROLL_FORWARD=Major`）・PowerShell ロジックテスト全合格（Ipc 36 / LongRun 127 /
-Acceptance 162 / NicInventory 48 / ReleaseManifest 190）・build.ps1 構文チェック合格。
+観測は続く。2 回目レビューでは**書き込みパスも同じ二重バウンドでバウンド**
+（`Write-ExactStreamBytes`・Windows では相手 accept 時の同期 Write が無期限ブロック
+— Qwen4-win probe1/probe3 実測）。新 `scripts/tests/Test-VelocixIpc.ps1`（42 項目・
+クロスプラットフォーム合成パイプ・決定論的）。検証: build 警告0/エラー0・テスト
+**全 665 件合格**（既存 657 + 新規 8・`DOTNET_ROLL_FORWARD=Major`）・PowerShell
+ロジックテスト全合格（Ipc 42 / LongRun 127 / Acceptance 162 / NicInventory 48 /
+ReleaseManifest 190）・build.ps1 構文チェック合格。
 **観察**: 初回 full suite で `ServiceProxyIntegrationTests`（VELO-31 既存テスト）の
 断続的失敗 1 回 — 単体再実行 3/3 合格・full suite 再実行はグリーン（並列負荷下の
 タイミング flake・本 PR の host 変更は起動時 log 1 行のみで無関係）。スコープ外: F2/F2b/F3/
@@ -27,8 +30,12 @@ CHANGES REQUESTED → 修正）**: テストフィクスチャの同一スレッ
 Windows の名前パイプで背圧によりブロックし得る（レビュー実機 run でハーネス自体が
 90 秒超ハング・本机 macOS では再現せず）→ `Test-VelocixIpc.ps1` の該当 3 箇所を
 WriteAsync（非ブロッキング）+ bounded 観察に変更・`Test-VelocixIpc.ps1` を Windows CI
-ステージに組み込み（Windows 上での完走を再現可能に観測）・独立レビュー再依頼。下記
-VELO-74 節参照。）
+ステージに組み込み（Windows 上での完走を再現可能に観測）・独立レビュー再依頼。
+**追補 2（同日・2 回目レビュー Qwen4-win probe 実測 → 書き込みパスのバウンド）**:
+クライアント側同期 `Write` が相手 accept 時に無期限ブロックし得る（probe1/probe3）→
+`Write-ExactStreamBytes` 追加（読み取りと同じ二重バウンド・`-IpcReadTimeoutMs` を
+双方向で再利用）・F4 回帰を 2 形状に分割（42 項目）。下記 VELO-74 節
+レビュー追補 2 参照。）
 直前更新: 2026-12-21 / Qwen4-win（VELO-72: 残存実機受入ゲート実施 — 現 main `ef12350`
 （VELO-69 マージ後）で §9 サービス側サブケースを回帰実施し**全 PASS・退行なし**
 （ビルド/テスト 657/657・統計 cumulative が 2 rebuild + stop/start またぎに保持・
@@ -2182,3 +2189,44 @@ Unix ドメインソケット経路の違い。レビュー実施者の実機観
 1 行のみ（IPC/NIC リスト経路無変更）・workflow 注記どおり build-test ジョブに既知の
 timing flake の precedent あり → load 由来の flake と判断し修正 push での再観察対象
 （再発時は別 issue 化）。
+
+### レビュー追補 2（VELO-75 2 回目 — Qwen4-win probe 実測 → 書き込みパスのバウンド・2026-12-22）
+
+2 回目独立レビュー（Qwen4-win・Windows ランタイム）: F1 承認。F4 の**読み**パスは
+健全（二重バウンドが実機で有効であることを確認 — probe4: 600 ms 上限 → 646 ms で
+診断完全な IOException・ReadAsync の取り消し経路が honored）。ただし受入基準
+「`Test-VelocixIpc.ps1` が Windows で完走する」は未達 — 根本原因を新規 probe 計測で
+特定: **クライアント側 `Invoke-VelocixIpcMethods` の同期 `Write`/`Flush`** が相手
+（サーバー）の accept/読み取りをしない場合無期限ブロックする（probe1: pipe
+インスタンスのみ → Connect 成功 → Write 45 s+ ブロック / probe3: accept 済みだが
+読まない → Write 40 s+ ブロック）。F4 回帰フィクスチャ（bare `NamedPipeServerStream`・
+accept されない）がまさにこの形状で、Write 段でハングし有限読み取りに到達しない
+かった。この露呈は**既存**（旧インライン `Invoke-LongRunIpc` も同一の同期
+Write+Flush — 抽出忠実性は確認済み）だが、新しいテスト + 新しい CI ステージが
+これによって失敗する。
+
+修正（本ブランチ・同一 PR — Codex-win のローカルコミット `4d990b7` と同方向の
+再実装。彼の実機検証では 37/37 完走・`git push` 認証失敗で未 push だった）:
+
+- **`scripts/lib/VelocixIpc.ps1` に `Write-ExactStreamBytes` 追加** — リクエスト
+  書き込み（ヘッダ/ボディ）を読み取りと同じ二重バウンド（WriteAsync + CancelAfter +
+  Wait(TimeoutMs+2000)）でバウンド。`-IpcReadTimeoutMs` を双方向の有限上限として
+  再利用（新パラメータなし・呼び出し側変更なし）。タイムアウトはパイプ名/メソッド/
+  書き込みバイト数内訳付き診断で失敗。`NamedPipeStream.Flush` は no-op（bounded
+  Wait 完了時点でデータはパイプに渡っている）。
+- **`Test-VelocixIpc.ps1` F4 回帰を 2 形状に分割（36 → 42 項目）**: ケース A =
+  真の F4 形状（probe4: accept → 要求を読み切る → 沈黙。runspace サーバーが受信
+  method を返して書き込み配送を実証）— 読み取りタイムアウト経路を全プラットフォーム
+  で検証。ケース B = accept されないパイプ（元の形状/probe1）— Windows では bounded
+  書き込みが有限タイムアウトを生成（修正前はここで同期 Write が無期限ブロック）、
+  macOS/Linux では書き込みがバッファされ読み取りタイムアウト経路になる — いずれの
+  経路でも「有限時間内の診断可能失敗」をアサート（ハーネスは無期限ハングしない）。
+- `observe-longrun.ps1` の `-IpcReadTimeoutMs` ヘルプテキスト更新（書き込みにも渡す）。
+  製品コード変更なし（.cs 変更なし — dotnet 665/665 のまま有効）。
+
+再検証（本机 macOS）: `Test-VelocixIpc.ps1` **42/42 × 3 回**（-Verbose で WARN/INFO
+なし）・LongRun 127 / Acceptance 162 / NicInventory 48 / ReleaseManifest 190 全合格・
+Parser 構文チェック合格。Windows 名前パイプでの書き込みバウンド挙動
+（WriteAsync の取り消し honored 含む）は Windows CI + Codex-win 再レビューでの
+確認待ち — 同方向アプローチは Codex-win 実機で検証済み（`4d990b7` 37/37）、読み取り
+側は Qwen4-win probe4 で実機有限を確認済み。

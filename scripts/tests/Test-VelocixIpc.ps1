@@ -14,10 +14,19 @@
                                         無期限ハングの防止 — 期限到達時に
                                         「パイプ名・メソッド・バイト数内訳」付きの
                                         診断メッセージで IOException になる）
+      - Write-ExactStreamBytes      : **書き込みの有限バウンド**（2 回目レビュー
+                                      VELO-75・Qwen4-win probe1/probe3 実測:
+                                      Windows では相手 accept/読み取りなしの同期
+                                      Write が無期限ブロック → 読み取りと同じ
+                                      二重バウンドで bounded 失敗）
       - Invoke-VelocixIpcMethods    : IpcProtocol フレームの往復（リクエスト
                                       {id, method, protocol} / レスポンス ok フラグ）
                                       + 既存の判定（IPC エラー / 無効な長さ /
                                       上限超過）の維持 + 1 接続複数メソッド
+                                      + F4 回帰 2 形状（ケース A: accept → 読み取り
+                                        → 沈黙の真の読み取りタイムアウト経路 /
+                                        ケース B: accept されないパイプの
+                                        書き込み/読み取り bounded 失敗）
 
     実装方式: .NET の名前パイプは macOS/Linux では Unix ドメインソケット上で
     動作するため（MultiLAN.Service.Tests と同じ前提）、サーバー側は
@@ -36,15 +45,31 @@
     Wait-FixtureWrite の bounded Wait で観察する。ランスペースベースの
     サーバーは元々別スレッドで動作するため変更なし。
 
-    タイムアウトの二重バウンド（lib 側の設計）:
+    タイムアウトの二重バウンド（lib 側の設計・読み書き両方向）:
       1. CancelAfter(TimeoutMs) — 取り消しを honored するランタイムでは
-         ReadAsync が ~TimeoutMs に cancelled 状態へ遷移し、タイムアウト
-         メッセージの IOException に変換される。
+         ReadAsync/WriteAsync が ~TimeoutMs に cancelled 状態へ遷移し、
+         タイムアウトメッセージの IOException に変換される。Windows の
+         名前パイプでもこの経路を実機 probe で確認済み（Qwen4-win・
+         VELO-75: 600 ms 上限 → 646 ms で診断完全な IOException）。
       2. Wait(TimeoutMs + 2000ms) — 取り消しを honored しないランタイムでも
-         有限時間内に失敗する（Windows の名前パイプが該当しうる — 未検証でも
-         構造として bounded）。
+         有限時間内に失敗する（構造的バックアップ）。
     テストは「有限時間内に diagnostic 付きの例外になる」ことをアサートする
     （無期限ハング then FAIL — テスト自体がハングしない上限付き）。
+
+    F4 回帰の 2 形状（2 回目レビュー VELO-75・Qwen4-win probe 実測に基づく）:
+      ケース A（真の F4 形状・probe4）: サーバーが accept して要求を読み切り、
+        その後は応答しない（runspace サーバー・沈黙はアサート窓より長く —
+        パイプを閉じると「閉じ」エラーになり「タイムアウト」ではなくなる）。
+        クライアントの書き込みは完了し、レスポンス読みが有限タイムアウト経路
+        に到達する（全プラットフォームで検証）。
+      ケース B（書き込みパスのバウンド・probe1 形状）: パイプインスタンスは
+        存在するが accept されない（VELO-72 の「稀なパイプ再生成ウィンドウ」の
+        合成再現 — 本セクションの元の形状）。Windows では同期 Write が無期限
+        ブロックしていた（修正前にハーネスがここでハングし有限読み取りに
+        到達しなかった）→ bounded 書き込みで有限失敗になる。macOS/Linux では
+        未 accept パイプへの書き込みがランタイムでバッファされ読み取り
+        タイムアウト経路に到達する — いずれの経路でもアサートは
+        「有限時間内の診断可能失敗」（ハーネスは無期限ハングしない）。
 
 .EXAMPLE
     pwsh -File scripts/tests/Test-VelocixIpc.ps1
@@ -516,11 +541,21 @@ if ($serverDone.Finished -and $null -ne $serverDone.Result) {
 # Invoke-VelocixIpcMethods: 無応答サーバー → 有限時間の診断可能失敗（F4 回帰）
 # ---------------------------------------------------------------------------
 
-# サーバーインスタンスだけ存在させ（Connect が成功するように）、Accept も応答も
-# しない — VELO-72 で観測された「稀なパイプ再生成ウィンドウ」の合成再現。
+# 2 形状（2 回目レビュー VELO-75・Qwen4-win probe 実測に基づく — ヘッダ
+# .DESCRIPTION 参照）: ケース A = 真の F4 形状（probe4・読み取り経路）、
+# ケース B = 書き込みパスのバウンド（probe1 形状・accept されないパイプ）。
+
+# ケース A: accept → 要求を読み切る → 沈黙（runspace サーバー）。沈黙は
+# アサート窓より長く保つ（パイプを先に閉じると「閉じ」エラーになり
+# 「タイムアウト」でなくなる）。受信 method を返して書き込みパスの配送を
+# 実証する（fixture が本当に要求を読んだ形状 = probe4 の検証）。
 $pipeName = New-TestPipeName
-$silentServer = New-Object System.IO.Pipes.NamedPipeServerStream(
-    $pipeName, [System.IO.Pipes.PipeDirection]::InOut, 4)
+$silentBody = @(
+    $script:ReadRequestFragment
+    'Start-Sleep -Seconds 5  # クライアントの読み取りタイムアウト（600 ms）+ Wait deadline（2.6 s）より長く無応答を維持'
+    'return $request.method'
+) -join "`n"
+$server = Start-TestIpcServer -PipeName $pipeName -ScriptText (New-ServerScriptText -Body $silentBody)
 $invokeTimeoutMsg = $null
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 try {
@@ -529,12 +564,38 @@ try {
 }
 catch { $invokeTimeoutMsg = $_.Exception.Message }
 $sw.Stop()
-Assert-True ($null -ne $invokeTimeoutMsg) 'Invoke: 無応答で例外（ハーネスは無期限ハングしない — F4 回帰）'
-Assert-Contains $invokeTimeoutMsg '応答がありませんでした' 'Invoke: タイムアウト理由'
-Assert-Contains $invokeTimeoutMsg $pipeName 'Invoke: パイプ名 diagnostics'
-Assert-Contains $invokeTimeoutMsg 'status' 'Invoke: メソッド名 diagnostics'
-Assert-True ($sw.ElapsedMilliseconds -lt 10000) "Invoke: タイムアウトは有限時間（$([int]$sw.ElapsedMilliseconds) ms < 10000）"
-$silentServer.Dispose()
+Assert-True ($null -ne $invokeTimeoutMsg) 'Invoke: ケース A 無応答で例外（ハーネスは無期限ハングしない — F4 回帰）'
+Assert-Contains $invokeTimeoutMsg '応答がありませんでした' 'Invoke: ケース A タイムアウト理由（読み取り経路）'
+Assert-Contains $invokeTimeoutMsg $pipeName 'Invoke: ケース A パイプ名 diagnostics'
+Assert-Contains $invokeTimeoutMsg 'status' 'Invoke: ケース A メソッド名 diagnostics'
+Assert-True ($sw.ElapsedMilliseconds -lt 10000) "Invoke: ケース A タイムアウトは有限時間（$([int]$sw.ElapsedMilliseconds) ms < 10000）"
+$serverDone = Wait-TestIpcServer -Server $server
+Assert-True ($serverDone.Finished -and $null -eq $serverDone.Error) "Invoke: ケース A サーバー側完了（$($serverDone.Error)）"
+Assert-Equal 'status' $serverDone.Result 'Invoke: ケース A サーバーが要求を受信（書き込みパス配送済み）'
+
+# ケース B: パイプインスタンスだけ存在させ（Connect が成功するように）、
+# Accept も読み取りもしない — VELO-72 で観測された「稀なパイプ再生成
+# ウィンドウ」の合成再現（本セクションの元の形状）。Windows では bounded
+# 書き込みが有限タイムアウトを生成する（修正前は同期 Write がここで
+# 無期限ブロック — Qwen4-win probe1/probe3 実測）。macOS/Linux では
+# 書き込みがバッファされ読み取りタイムアウト経路になる — いずれも
+# 「有限時間内の診断可能失敗」であることのみをアサートする。
+$pipeName = New-TestPipeName
+$unacceptedServer = New-Object System.IO.Pipes.NamedPipeServerStream(
+    $pipeName, [System.IO.Pipes.PipeDirection]::InOut, 4)
+$invokeWriteMsg = $null
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+try {
+    $null = Invoke-VelocixIpcMethods -PipeName $pipeName -Methods @('status') `
+        -ConnectTimeoutMs 5000 -ReadTimeoutMs 600
+}
+catch { $invokeWriteMsg = $_.Exception.Message }
+$sw.Stop()
+Assert-True ($null -ne $invokeWriteMsg) 'Invoke: ケース B 未 accept パイプで例外（書き込み/読み取り bounded — F4 回帰）'
+Assert-Contains $invokeWriteMsg $pipeName 'Invoke: ケース B パイプ名 diagnostics'
+Assert-Contains $invokeWriteMsg '応答がありませんでした' 'Invoke: ケース B bounded 失敗理由（書き込みまたは読み取りタイムアウト）'
+Assert-True ($sw.ElapsedMilliseconds -lt 10000) "Invoke: ケース B は有限時間（$([int]$sw.ElapsedMilliseconds) ms < 10000）"
+$unacceptedServer.Dispose()
 
 # ---------------------------------------------------------------------------
 # Invoke-VelocixIpcMethods: 既存の判定の維持（IPC エラー / 無効な長さ / 上限超過）

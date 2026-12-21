@@ -11,6 +11,7 @@
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-47 — §7.2/§10.3/§11.3: 残存ゲート（G2・download・正本 iperf3・ブラウザプロキシ・B1〜B8）の単一 runbook `docs/ACCEPTANCE_RUNBOOK.md` への参照を追加)
 更新: Qwen4-mac (Multica) / 2026-12-21 (VELO-71 — §11.3 B8 行: VELO-69 の電源復帰信号によるイベント駆動補完への参照を追加（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 周期フォールバック観測はそのまま・状態は未実施のまま）。文書整合のみ)
 更新: Qwen4-mac (Multica) / 2026-12-22 (VELO-74/75 — §3/§8/§11.2: IPC クライアント `scripts/lib/VelocixIpc.ps1`（VELO-74 に抽出・有限読み取りタイムアウト）の行追加 + `Test-VelocixIpc.ps1`（36 項目）を Windows CI ステージに組み込み（VELO-75 レビュー修正: サーバー側フィクスチャ書き込みは WriteAsync 非ブロッキング）。文書 + テスト + CI のみ — 製品コード変更なし)
+更新: Qwen4-mac (Multica) / 2026-12-22 (VELO-74/75 2 回目レビュー — §3/§11.2: IPC クライアントの**書き込みパスもバウンド**（`Write-ExactStreamBytes`・Windows では相手 accept 時の同期 Write が無期限ブロック — Qwen4-win probe1/probe3 実測）+ `Test-VelocixIpc.ps1` F4 回帰 2 形状分割（42 項目）。ライブラリ + テストのみ — 製品コード変更なし)
 位置づけ: VELOCIX の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
 関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計 + MSI パッケージング、セクション 10）、`scripts/publish-components.ps1` / `scripts/inspect-msi.ps1`（MSI ペイロード/静的検査、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
@@ -77,7 +78,7 @@
 | リリース前提の静的検査（`verify-release-prerequisites.ps1`、VELO-41） | はい（`package-msi` ジョブ・任意 OS でローカル可） | マージ publish 成果物の .NET 10 ランタイム宣言 / Windows x64（PE）/ framework-dependent を PASS/FAIL で検査。**ターゲットマシンへのランタイムインストール済み・インストール成功の証明ではない** — セクション 10.2/10.3 |
 | リリース成果物の再現生成 共通入口（`build-release.ps1`、VELO-41） | はい（MSI ビルドのみ Windows） | バージョン入力整合 → マージ publish → 前提検査 →（`-BuildMsi`・Windows）MSI ビルド + 静的検査。セクション 10.1 |
 | 長時間観測 解析ロジック（`Test-VelocixLongRun.ps1`、VELO-16） | はい | 合成データによるロジック検証（OS 中立）。実機の長時間運転・SCM・物理 NIC 挙動は含めない — セクション 11 |
-| IPC クライアント ロジック + 読み取りタイムアウト（`Test-VelocixIpc.ps1`、VELO-74） | はい（windows-ci ステージ） | 合成パイプによるロジック検証（OS 中立・有限タイムアウト回帰含む）。Windows 実機の名前パイプ/ACL 挙動は含めない — セクション 11 |
+| IPC クライアント ロジック + 読み取り/書き込みタイムアウト（`Test-VelocixIpc.ps1`、VELO-74） | はい（windows-ci ステージ） | 合成パイプによるロジック検証（OS 中立・有限タイムアウト回帰 2 形状含む）。Windows 実機の名前パイプ/ACL 挙動は含めない — セクション 11 |
 | 長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 観測（`observe-longrun.ps1`、VELO-16） | **いいえ — 手動** | Windows 11 x64 実機 + SCM 登録済みサービス（B3 のみ管理者権限）。手順はセクション 11.3 |
 
 境界の原則: **CI は「ビルドが通り、実機を要さない単体/結合テストが通る」ことのみを保証する。**
@@ -619,7 +620,7 @@ Windows インストールの成功ではない**（セクション 3 の境界�
 | 項目 | コマンド | 検証状況（2026-12-17・macOS / pwsh 7.7.1） |
 |---|---|---|
 | 長時間観測 解析ロジック（合成データ 127 項目） | `pwsh -File scripts/tests/Test-VelocixLongRun.ps1` | 実施済み・全合格 |
-| IPC クライアント ロジック + 読み取りタイムアウト（合成パイプ 36 項目・VELO-74） | `pwsh -File scripts/tests/Test-VelocixIpc.ps1` | 実施済み・全合格（2026-12-22・Windows CI ステージ組み込み済み — VELO-75 レビュー修正: サーバー側フィクスチャ書き込みは WriteAsync 非ブロッキング） |
+| IPC クライアント ロジック + 読み取り/書き込みタイムアウト（合成パイプ 42 項目・VELO-74） | `pwsh -File scripts/tests/Test-VelocixIpc.ps1` | 実施済み・全合格（2026-12-22・本机 42/42 × 3 回 — 2 回目レビュー修正: 書き込みパスもバウンド `Write-ExactStreamBytes`・F4 回帰 2 形状（accept→読み取り→沈黙 / accept されないパイプ）。Windows CI ステージで完走を再現観測） |
 | 受入ツール ロジック（合成データ 92 項目） | `pwsh -File scripts/tests/Test-VelocixAcceptance.ps1` | 実施済み・全合格 |
 | .NET 単体/結合テスト（263 件） | `dotnet test MultiLAN.sln -c Release` | 実施済み・全合格 |
 | 観測ハーネス smoke（managed: サービス自動起動 + IPC サンプリング + 判定） | `pwsh -File scripts/observe-longrun.ps1 -DurationSec 25 -SampleIntervalSec 5` | 実施済み・5/5 サンプル・PASS |

@@ -17,6 +17,13 @@
 #   既存失敗処理（サンプリングの ipcOk=false / ipcError 記録）がそのまま
 #   機能する。成功判定・終了処理・フレーム検証（長さ検証/上限/ok フラグ）は
 #   従来どおり。
+#   2 回目レビュー（VELO-75・Qwen4-win probe 実測）: **書き込みパスも
+#   バウンドした**。Windows の名前パイプでは相手（サーバー）が accept/読み
+#   取りをしない場合、同期 Write が無期限ブロックする（Connect は成功するため
+#   有限読み取りに到達しない — probe1/probe3: Write が 40 秒超ブロック）。
+#   リクエスト書き込み（ヘッダ/ボディ）も読み取りと同じ WriteAsync +
+#   CancelAfter + Wait deadline の二重バウンドにし、-ReadTimeoutMs を双方向の
+#   有限上限として再利用する。
 #
 # 位置づけ（誠実な報告）:
 #   - このライブラリは**読み取り専用 IPC メソッドのラウンドトリップ**のみを
@@ -24,8 +31,9 @@
 #     物理 NIC 挙動は検証しない（実機ゲートは docs/BUILD_GUIDE.md §11）。
 #   - タイムアウト経路は macOS/Linux の合成テスト
 #     （scripts/tests/Test-VelocixIpc.ps1・Unix ドメインソケット上の
-#     名前パイプ）で決定論的に検証済み。Windows 実機の名前パイプでの
-#     挙動（ReadAsync の取り消しが honored されるかを含む）は実機未検証だが、
+#     名前パイプ）で決定論的に検証済み。Windows 実機でも有限タイムアウトを
+#     probe で確認済み（Qwen4-win・VELO-75: 600 ms 上限 → 646 ms で診断
+#     完全な IOException — ReadAsync の取り消し経路が実機で honored）。
 #     実装は取り消しが効くランタイムでも効かないランタイムでも
 #     Wait(TimeoutMs + margin) で**有限時間**に失敗する構造
 #     （二重のバウンド）。
@@ -129,6 +137,92 @@ function Read-ExactStreamBytes {
     return $buf
 }
 
+function Write-ExactStreamBytes {
+    <#
+    .SYNOPSIS
+        ストリームへ正確に $Buffer バイトを書き込む（**有限タイムアウト付き**）。
+
+    .DESCRIPTION
+        VELO-74（2 回目レビュー — Qwen4-win probe1/probe3 実測）: リクエストの
+        書き込みパスにも Read-ExactStreamBytes と同じ二重バウンド（bounded）を
+        適用する。
+        Windows の名前パイプでは相手プロセスが accept/読み取りをしない場合、
+        同期 Write が無期限ブロックする（Connect は成功するため、有限読み取り
+        の前にハーネスがハングしていた — probe1: pipe インスタンスのみ /
+        probe3: accept 済みだが読まない）。WriteAsync + CancelAfter +
+        Wait(TimeoutMs + 2000) により、取り消しが honored するランタイムでも
+        しないランタイムでも有限時間内の失敗を保証する。
+
+        タイムアウト（または取り消し）時は IOException を
+        「$Context: ... タイムアウト ... 書き込みバイト数内訳」付きで投げ、
+        無期限ハングを構造的に防ぐ。ストリームの途中閉じは明示エラー
+        （黙って部分データで続行しない — 読み取り側と同じ規約）。
+
+        実装メモ: NamedPipeStream.Flush は no-op — bounded Wait の完了時点で
+        データはパイプに渡っている（旧 Write+Flush の挙動を維持）。
+        タイムアウト後に残る pending な WriteAsync は呼び出し側のパイプ
+        Dispose で処理される（読み取り側と同じ）。
+    #>
+    param(
+        [Parameter(Mandatory)][System.IO.Stream]$Stream,
+        [Parameter(Mandatory)][byte[]]$Buffer,
+
+        [ValidateRange(100, 2147483647)]
+        [int]$TimeoutMs = 15000,
+
+        [string]$Context = 'IPC write'
+    )
+
+    $offset = 0
+    while ($offset -lt $Buffer.Length) {
+        # VELO-74/F4（書き込み側）: 診断メッセージには「どの書きか（Context）・
+        # 上限・完了バイト数・推定原因」を入れる。
+        $timeoutMessage = (
+            "${Context}: ${TimeoutMs} ms 以内に応答がありませんでした" +
+            "（必要 $($Buffer.Length) バイト中 $offset バイト書き込み済み — " +
+            '相手プロセスが accept/読み取りをしていない可能性）。' +
+            'パイプ名・サービスインスタンス・サービスが IPC リクエストを' +
+            '読み取り始めているかを確認してください。')
+
+        $cts = New-Object System.Threading.CancellationTokenSource
+        $cts.CancelAfter($TimeoutMs)
+        $completed = $false
+        try {
+            $task = $Stream.WriteAsync($Buffer, $offset, $Buffer.Length - $offset, $cts.Token)
+            try {
+                # Wait の deadline は CancelAfter より少しだけ後ろ（読み取り側と
+                # 同じ二重バウンド構造）。
+                $completed = $task.Wait($TimeoutMs + 2000)
+            }
+            catch [System.AggregateException] {
+                # WriteAsync 自体が失敗した（パイプ切断など）か、タイムアウトの
+                # 取り消しされたか。取り消しはタイムアウトメッセージに変換し、
+                # それ以外は元の例外そのまま。
+                $inner = if ($null -ne $_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+                if ($inner -is [System.OperationCanceledException]) {
+                    throw (New-Object System.IO.IOException($timeoutMessage))
+                }
+                throw $inner
+            }
+        }
+        finally {
+            $cts.Dispose()
+        }
+
+        if (-not $completed) {
+            # 取り消しを honored しないランタイムの bounded 失敗経路。
+            throw (New-Object System.IO.IOException(
+                "$timeoutMessage（保留中の書き込みを上限時間内に取り消せず、接続を閉じます）"))
+        }
+
+        # WriteAsync は Task（バイト数なし）を返す: 成功時は残余バッファ全量が
+        # 書き込み済み（部分書き込みは例外 — 閉じられたストリームは上の
+        # AggregateException 経路で明示エラーになる。読み取り側の .Result
+        # バイト数内訳とは異なる規約）。
+        $offset = $Buffer.Length
+    }
+}
+
 function Invoke-VelocixIpcMethods {
     <#
     .SYNOPSIS
@@ -141,9 +235,13 @@ function Invoke-VelocixIpcMethods {
 
         VELO-74: レスポンス読み（ヘッダ 4 バイト + ボディ）に
         -ReadTimeoutMs をスルーする（無期限ハング防止 — 付録E.2-F4）。
-        接続タイムアウト（-ConnectTimeoutMs）は従来どおり Connect のみ。
-        フレーム検証（無効な長さ・上限超過・ok=false の IPC エラー）と
-        終了処理（finally の Dispose）は VELO-16 から不変。
+        2 回目レビュー（VELO-75）: リクエスト書き込み（ヘッダ + ボディ）も
+        同じ -ReadTimeoutMs の有限上限でバウンドする（Write-ExactStreamBytes —
+        Windows では相手 accept 時の同期 Write が無期限ブロックし得る、
+        Qwen4-win probe1/probe3 実測）。接続タイムアウト（-ConnectTimeoutMs）は
+        従来どおり Connect のみ。フレーム検証（無効な長さ・上限超過・
+        ok=false の IPC エラー）と終了処理（finally の Dispose）は
+        VELO-16 から不変。
     #>
     param(
         [Parameter(Mandatory)][string]$PipeName,
@@ -173,9 +271,17 @@ function Invoke-VelocixIpcMethods {
             $len = $body.Length
             # LittleEndian 長さ前置（プラットフォームのエンディアンに依存しない明示的な変換）
             $hdr = [byte[]](($len -band 0xFF), (($len -shr 8) -band 0xFF), (($len -shr 16) -band 0xFF), (($len -shr 24) -band 0xFF))
-            $pipe.Write($hdr, 0, 4)
-            $pipe.Write($body, 0, $body.Length)
-            $pipe.Flush()
+            # VELO-74（2 回目レビュー）: 書き込みパスも有限バウンド — Windows の
+            # 名前パイプでは相手（サーバー）が accept/読み取りをしない場合、同期
+            # Write が無期限ブロックする（Qwen4-win probe1/probe3 実測: Connect
+            # 成功 → Write 40 秒超ブロック — 有限読み取りに到達しない）。
+            # 読み取りと同じ二重バウンド・同じ有限上限（-ReadTimeoutMs を双方向で
+            # 再利用）。NamedPipeStream.Flush は no-op — bounded Wait 完了時点で
+            # データはパイプに渡っている（旧 Write+Flush の挙動を維持）。
+            Write-ExactStreamBytes -Stream $pipe -Buffer $hdr -TimeoutMs $ReadTimeoutMs `
+                -Context "$PipeName '$m' リクエストヘッダ"
+            Write-ExactStreamBytes -Stream $pipe -Buffer $body -TimeoutMs $ReadTimeoutMs `
+                -Context "$PipeName '$m' リクエストボディ"
 
             $headerBuf = Read-ExactStreamBytes -Stream $pipe -Count 4 `
                 -TimeoutMs $ReadTimeoutMs -Context "$PipeName '$m' レスポンスヘッダ"

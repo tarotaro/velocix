@@ -111,16 +111,20 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixLongRun.ps1
 
-      # VELO-74/75: IPC クライアント ロジック + 有限読み取りタイムアウトの検証
+      # VELO-74/75: IPC クライアント ロジック + 有限読み取り/書き込みタイムアウトの検証
       #   （docs/BUILD_GUIDE.md セクション 11.2）。scripts/lib/VelocixIpc.ps1 の
-      #   Read-ExactStreamBytes / Invoke-VelocixIpcMethods を合成パイプ + 決定論的
-      #   合成ストリームで検証する（OS 中立・読み取り専用・ネットワーク/トラフィック
-      #   なし）。F4 回帰（レスポンス読み取りタイムアウトの有限な診断失敗 —
-      #   無期限ハングにならない）を含む。VELO-75 レビュー修正: サーバー側
-      #   フィクスチャの同一スレッド同期書き込みは WriteAsync（非ブロッキング）に
-      #   変更済み — Windows の名前パイプでは同期 Write がクライアント側 read を
-      #   待ってブロックし得る（ハーネス自体のハング）。本 CI ステージの組み込みで
-      #   Windows 上でのテスト完走を再現可能に観測する。
+      #   Read-ExactStreamBytes / Write-ExactStreamBytes / Invoke-VelocixIpcMethods を
+      #   合成パイプ + 決定論的合成ストリームで検証する（OS 中立・読み取り専用・
+      #   ネットワーク/トラフィックなし）。F4 回帰 2 形状を含む（ケース A: accept →
+      #   要求読み取り → 沈黙のレスポンス読み取りタイムアウト / ケース B: accept
+      #   されないパイプの書き込み・読み取り bounded 失敗 — いずれも無期限ハングに
+      #   ならない）。VELO-75 レビュー修正: サーバー側フィクスチャの同一スレッド同期
+      #   書き込みは WriteAsync（非ブロッキング）に変更済み — Windows の名前パイプで
+      #   は同期 Write がクライアント側 read を待ってブロックし得る（ハーネス自体の
+      #   ハング）。2 回目レビュー: クライアント側リクエスト書き込みも bounded
+      #   （Write-ExactStreamBytes — 相手 accept 時の同期 Write 無期限ブロック、
+      #   Qwen4-win probe1/probe3 実測）。本 CI ステージの組み込みで Windows 上で
+      #   のテスト完走を再現可能に観測する。
       # 注意: これは「IPC クライアント ロジック」の検証であり、Windows 実機での
       #       実名前パイプ挙動・ACL・SCM の検証ではない（実機ゲートは
       #       docs/BUILD_GUIDE.md セクション 11.3 の B1〜B8）。

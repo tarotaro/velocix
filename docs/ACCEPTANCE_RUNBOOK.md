@@ -1352,6 +1352,11 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
    期限到達時はパイプ名/メソッド/読み取りバイト数付きの診断メッセージで失敗し、
    既存の `ipcOk=false`/`ipcError` 記録経路そのまま観測は続く。クロスプラットフォーム
    回帰テスト `scripts/tests/Test-VelocixIpc.ps1` 追加。
+   → **追補（2026-12-22・VELO-75 2 回目レビュー）**: 書き込みパスもバウンド
+   （`Write-ExactStreamBytes` — Windows では相手 accept/読み取りなしの同期 Write が
+   無期限ブロックし得る・Qwen4-win probe1/probe3 実測。`-IpcReadTimeoutMs` を双方向で
+   再利用）。F4 回帰は 2 形状（42 項目: accept → 要求読み取り → 沈黙の読み取り
+   タイムアウト経路 / accept されないパイプの書き込み・読み取り bounded 失敗）。
 6. **F5（期待動作・再確認）**: accept ループの `UnauthorizedAccessException` 1/5 は
    VELO-64（D.6.1）と同じ挙動を本 run でも再確認 — 期待動作であり欠陥ではない。
 7. **F6（リファレンス）**: IPC メソッド一覧（runbook 追記用）: `status` / `nics` /
