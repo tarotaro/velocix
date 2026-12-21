@@ -157,9 +157,9 @@ RESULT: OK
 実施済み（macOS 上。Windows 実機ではない — 誠実な報告）:
 
 - `scripts/lib/VelocixAcceptance.ps1` / `nic-inventory.ps1` / `accept-physical-nics.ps1` /
-  `tests/Test-VelocixAcceptance.ps1` の構文パース OK（CI の `build.ps1` step 1 と同じ
+  `scripts/tests/Test-VelocixAcceptance.ps1` の構文パース OK（CI の `build.ps1` step 1 と同じ
   静的パースを再帰で全 `scripts/*.ps1`（6 ファイル）に対し実施、失敗 0）。
-- `tests/Test-VelocixAcceptance.ps1`: 純粋関数ロジック 81 項目 PASS
+- `scripts/tests/Test-VelocixAcceptance.ps1`: 純粋関数ロジック 81 項目 PASS
   （統計 / NIC フィルター判定 / `--nic` 曖昧性検出 / JSON・CSV 入出力の正常系・異常系）。
   **期待値はすべて合成データ由来** — 実測ではない。
 - JSON パーサーの実 CLI クロスチェック: `MultiLAN.Cli` を .NET 10 でビルドし、
@@ -192,7 +192,7 @@ RESULT: OK
   `<name>` / `<NAME>`（大文字違い）は exit 0・対象 1 NIC のみ転送。候補外アダプター
   （`lo0`）・不一致・`--nic`+`--nic-exact` 同時指定は**送信前に** exit 2・個別エラー。
 - 全 `scripts/*.ps1`（9 ファイル）静的パース OK。
-  `tests/Test-VelocixAcceptance.ps1` → 92 項目 PASS（`Test-NicExactNameAmbiguity`
+  `scripts/tests/Test-VelocixAcceptance.ps1` → 92 項目 PASS（`Test-NicExactNameAmbiguity`
   11 項目新規・合成データ）。
 
 未実施・未検証（Windows 実機でのみ可能）:

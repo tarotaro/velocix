@@ -1,0 +1,181 @@
+# VELOCIX 要求仕様（Requirements Specification）
+
+復元: Qwen4-mac (Multica) / 2026-12-21 (VELO-73)
+根拠: issue VELO-2「MultiLAN Accelerator for Windows 開発指示書の理解とPhase 0/1実装」の指示書本文（2026-12-16）
+　　　＋ 既存リポジトリ文書（`docs/ROADMAP.md` / `docs/VALIDATION_PLAN.md` / `docs/ARCHITECTURE.md` / `docs/adr/` / `README.md`）
+
+## 0. 位置づけと由来（必読）
+
+- VELOCIX のプロジェクト説明・runbook・ロードマップは `docs/REQUIREMENTS.md` を要求仕様の正本として
+  参照してきたが、このファイルは **VELO-73 までリポジトリに実在しなかった**（git 履歴でも任意の
+  パス名で追加されたことがないことを確認 — VELO-45 / VELO-71 監査と同じ指摘）。VELO-2 指示書の
+  予定リポジトリ構成には含まれていたが、一度も作成されなかった。
+- 本文書は 2026-12-21（VELO-73）に、**VELO-2 指示書（issue 本文）と既存リポジトリ文書の事実だけ**
+  から復元した必要最小限の仕様書である。**VELO-2 指示書の原文と食い違う場合は指示書原文を優先する。**
+  指示書原文の正本は Multica の issue VELO-2 の description にある。
+- 本文書は**要求仕様であり、状況報告書ではない**。受入・検証状態の主張は一切行わない。状態の SSOT は
+  `docs/ACCEPTANCE_RUNBOOK.md` §0.1 ＋ `DEVELOPMENT_STATUS.md`「実機受入ゲート — 未検証項目の状態」
+  ＋ 付録B/C/D であり、requirements ↔ 現状の対応は本文書 §8 のポインタ（スナップショット）を介してのみ
+  参照する。
+- 領域別の正本文書（本文書の代替ではない）:
+
+| 内容 | 正本 |
+|---|---|
+| マイルストーン M0〜M8 とゲート（次へ進む条件） | `docs/ROADMAP.md` |
+| M1 定量ゲート（9 条件）・テストマトリクス T1〜T7 | `docs/VALIDATION_PLAN.md` §3.2/§3.3 |
+| 設計・コンポーネント構成・設計原則 | `docs/ARCHITECTURE.md` ＋ `docs/adr/`（0001〜0016） |
+| 主機能（ブラウザ・一般通信向けローカルプロキシ）の範囲と受入 | `docs/BROWSER_PROXY.md` |
+| Service/インストーラーのゲート G1〜G4 定義 | `docs/RELEASE_AND_INSTALL.md` §3/§8/§10 |
+| ビルド・実機受入手順（§7 サービス登録 / §9 物理 NIC / §11 長時間） | `docs/BUILD_GUIDE.md` |
+| 残存 Windows 実機ゲートの実行手順と状態 | `docs/ACCEPTANCE_RUNBOOK.md` |
+| 技術選定の決定記録（.NET 10、ユーザーモード分散、Adaptive の位置づけ等） | `docs/adr/0001`〜`0016` |
+
+## 1. 目的と制約（指示書より）
+
+- Windows 11 x64 上で、同一ルーターに接続された**複数の物理ネットワークアダプターを同時利用**し、
+  通信を異なる物理 NIC へ**接続単位で分散**して実効スループットを向上させるネイティブ Windows
+  アプリケーションを作る。単なる監視ツールや優先 NIC 切替ツールではない。
+- 複数接続（Webブラウザー、ゲームランチャー、ダウンロードツールなど）を分散する。
+  **単一 TCP 接続を複数 LAN へ分割することは必須としない。**
+- **外部 VPN サーバーやルーター側 LACP を必要としない方式を優先**する。異なるメーカー、
+  3 本以上の有線 LAN、1/2.5/5/10GbE 混在に対応する。
+- Windows 通常通信に悪影響を与えない。**回線・ルーター・通信先の性能を超えられないこと**を明示する。
+- 実効スループット目標（十分な上流帯域下・**保証値ではない**）:
+
+| 物理構成 | 実効目標 |
+|---|---|
+| 2.5Gbps × 1 | 2.2〜2.4Gbps |
+| 2.5Gbps × 2 | 4.0〜4.7Gbps |
+| 5Gbps × 2 | 8.0〜9.4Gbps |
+| 10Gbps × 2 | 16〜18.8Gbps |
+
+- 最終目標は 2.5Gbps×2 で実効 4.0Gbps 以上（理想 4.5〜4.7Gbps）。**この目標の実機検証は
+  未完了である（§8 参照）— 本文書の記載によって達成扱いにしてはならない。**
+
+## 2. 対象環境と動的検出（指示書より）
+
+- 想定環境: ASRock X670E Taichi / NVIDIA RTX 5090・5060 Ti / Killer E3100G 2.5GbE /
+  USB Ethernet 2.5Gbps / Killer Wi-Fi 6E AX1675x / TP-Link Archer BE900 / Tailscale 導入済みの
+  Windows 11 x64。
+- **NIC名・IPアドレス・インターフェース番号などはハードコードせず動的検出する。**
+- 取得項目: アダプター名・デバイス名・InterfaceIndex/GUID/LUID、MAC、IPv4/IPv6、サブネット、
+  ゲートウェイ、DNS、リンク速度、状態、メトリック、送受信バイト/パケット、エラー/ドロップ、MTU、
+  物理/仮想、USB/PCIe 接続。IP や InterfaceIndex 変更を検出して状態を更新する。
+- 仮想アダプターは既定で除外する: Tailscale、TAP-Windows、WireGuard、Hyper-V、WSL、VMware、
+  VirtualBox、Docker、Bluetooth PAN、Loopback、その他 VPN。Wi-Fi は任意利用とする。
+
+## 3. 経路制御と負荷分散（指示書より・採用済み調整あり）
+
+- NIC 指定送出: `setsockopt`、`IP_UNICAST_IF`、`IPV6_UNICAST_IF`、`bind`、`connect`、`ConnectEx`、
+  `GetAdaptersAddresses`、`GetIfEntry2`、`GetBestRoute2`、`GetIpForwardTable2`、
+  `NotifyIpInterfaceChange`、`NotifyUnicastIpAddressChange` を調査・適用する。
+- 同一サブネット/同一ゲートウェイ/異なるローカル IP、意図した送受信 NIC、ARP、IPv6 Neighbor
+  Discovery、ルーティング、バイトオーダーを検証する。**bind だけで経路を保証せず、NIC カウンタと
+  パケットキャプチャで確認する。グローバルルーティング変更は極力避ける。**
+- 負荷分散は Round Robin / Weighted Round Robin / Least Connections / Adaptive Bandwidth
+  Balancing を選択可能にする。既存 TCP は原則同一 NIC に固定する（確立済みフローの不移動）。
+- **調整の記録**: 指示書は既定を Adaptive としたが、ROADMAP Rev 2 の独立レビュー（Claude）と
+  Codex 指示で「M1〜M2 の既定は決定論的方式（Least Connections）、Adaptive は opt-in」に変更
+  （`docs/ROADMAP.md` M2 節・`docs/adr/0007-adaptive-bandwidth-balancing.md` 決定 7）。
+
+## 4. 機能要件（指示書より・実装の現在地は README/ARCHITECTURE）
+
+- **通信エンジン**: Winsock/IOCP、NIC 指定 TCP、IPv4/IPv6、接続単位の負荷分散、バッファ、統計、
+  タイムアウト、キャンセル契約（`docs/adr/0003`）。
+- **プロキシ**: HTTP CONNECT、SOCKS5、TCP 中継、接続ごとの NIC 指定、タイムアウト、ループ防止。
+  **TLS 復号・中間者証明書は行わない**（`docs/adr/0005`/`0006`/`0010`）。
+- **主機能の定義（進化の記録）**: 指示書では WFP 透過制御後にアプリ別設定で有効化する想定だったが、
+  現在の主機能は「明示設定したアプリのみが対象のローカルプロキシ（ブラウザ・一般通信向け）」であり、
+  WFP なしでユーザーモード段階として提供する（`README.md`・`docs/BROWSER_PROXY.md`・
+  `docs/adr/0010`/`0012`）。
+- **ベンチマーク**: NIC単独/全NIC/自動分散、ダウンロード/アップロード/双方向、RTT、長時間安定性を
+  測定。接続数 1/2/4/8/16/32/64、時間 10秒/30秒/60秒/5分を設定可能にする。測定先は**許可された
+  HTTP または iperf3 サーバー**とし、第三者 Speedtest の規約に反する自動大量通信はしない
+  （Ookla は公式アプリ/ブラウザー版で実機テスト）。NIC別/合計/最大/平均速度、RTT、損失、CPU、
+  メモリ、再送、失敗数をアプリケーション転送量から計算し CSV/JSON へ出力する。
+  **リンク速度の単純加算や仮想 NIC の二重計上はしない。**
+- **GUI**: Windows 11 向け C#/WPF。ダーク/ライト、高 DPI、多画面、ウルトラワイド、
+  日本語/英語に対応。ダッシュボードには有効状態、物理 LAN 数、**リンク帯域と実測速度の区別**、
+  速度、接続数、分散モード、グラフ、Service 状態、CPU/メモリを表示する。アダプター画面、
+  30秒〜24時間のリアルタイムグラフ（1秒既定・変更可能）、アプリ別の自動/特定 NIC/除外/Windows
+  標準設定、ミニモニター（常に最前面・透過・クリック透過・復元）を実装する。
+- **Windows Service**: 自動起動、監視、フェイルオーバー、Named Pipe、設定管理、スリープ復帰、
+  USB NIC 追加削除、異常復旧。異常 NIC は新規接続を正常 NIC へ振り分け、復旧後にヘルスチェックして
+  再参加させる（`docs/adr/0008`/`0015`/`0016`）。既存 TCP 切断の可能性を考慮する。
+- **WFP（後続フェーズ）**: ユーザーモードプロキシで帯域向上を実証した後に着手する。対象アプリの
+  新規 TCP 接続を判定し、必要時に Loopback プロキシへリダイレクトして元の宛先を保持する。
+  自身のプロキシ除外・ループ防止・IPv4/IPv6・VPN 除外・障害時バイパスを実装する。TCP 優先、
+  UDP/QUIC は別フェーズ（`docs/adr/0009`/`0012`/`0013`/`0014`）。**未対応プロトコルは遮断せず
+  通常通信へ戻す。**
+
+## 5. VPN 共存・セキュリティ要件（指示書より）
+
+- Tailscale、VPN、ローカル/NAS/SMB/RDP、DHCP、ARP、IPv6 ND、マルチキャスト、ブロードキャスト、
+  Loopback、リンクローカルは既定除外する。固定 IP 範囲だけでなく実ルート、ネットワーク
+  コンパートメント、NIC 情報を使う。
+- VPN キルスイッチやセキュリティポリシーを迂回しない。経路判断不能なら適用しない。
+- Loopback 限定プロキシ、Named Pipe ACL、最小権限、TLS 非復号、資格情報非保存、
+  **Defender/Firewall/Secure Boot/メモリ整合性を無効化しない**ことを守る。
+- ドライバーは正式署名要件に従い、署名なしの場合はユーザーモード版を独立動作させ、
+  ドライバー版は開発 VM までとする（`docs/RELEASE_AND_INSTALL.md` ゲート G1）。
+- 起動時 Service、ログイン時 GUI、トレイ常駐、緊急停止、プロキシ停止時の設定復元を実装する。
+
+## 6. テストと成功条件（指示書より）
+
+- テスト対象: LAN 1本/2本/3本以上、同一/異なるメーカー、USB/オンボード、同一/異なるゲートウェイ、
+  同一/異なるサブネット、IPv4/IPv6/混在、Tailscale/VPN、切断・取り外し、スリープ復帰、再起動、
+  異常終了。
+- 実機検証アプリ: Chrome、Edge、Ookla Speedtest、Steam、curl、PowerShell、Tailscale、
+  Windows ファイル共有。**未検証は未検証と明示し、成功扱いにしない。**
+- 最低限の成功条件: 物理 NIC 検出、NIC 指定の独立 TCP、複数 NIC 同時通信、両 NIC の実送受信確認、
+  単独 NIC を超える再現可能な合計スループット、Tailscale 非干渉、停止後の正常復元。
+- 定量判定は `docs/VALIDATION_PLAN.md`（M1 ゲート 9 条件・T1〜T7、5 回反復・CoV・NIC カウンタ
+  による送出検証）が正本。同一条件で複数回測定し平均・中央値・ばらつきを比較する。
+  **GUI 表示だけで成功と判断しない。**
+- モックと実測を区別する。TODO だけを残して実装済みとしない。
+
+## 7. プロセス要件（指示書より）
+
+- 実装ごとにビルドし、テストを追加・実行し、エラーの根本原因を調査する。
+- フェーズごとに Git コミットを作成し、`DEVELOPMENT_STATUS.md` を更新する。
+- **管理者権限、ドライバー導入、既存ネットワーク設定変更は承認を得る。**
+- Windows 実機がない場合は必要な実機検証を明示し、実行可能な検証スクリプトを作成する。
+- 技術構成の基準: C#/WPF、サポート期間内の .NET LTS、MVVM、C++20 以降、Winsock2、IOCP、
+  Windows IP Helper API、WFP、Windows Service、Named Pipe、WDK、JSON、構造化ログとローテーション、
+  MSBuild/CMake、xUnit/GoogleTest、WiX Toolset。採用バージョンは最新安定版と公式ドキュメントで
+  確認して決定し、代替ライブラリは ADR に理由を記録する（実績: .NET 10 — `docs/adr/0001`）。
+- フェーズ構成（Phase 0〜8）は `docs/ROADMAP.md` の Milestone M0〜M8 に対応づけて管理する。
+
+## 8. 要求 ↔ 現行状況の対応（2026-12-21 時点のスナップショット・正本は runbook）
+
+**この節は参照ポインタであり、状態の正本ではない。** 最新状態は必ず
+`docs/ACCEPTANCE_RUNBOOK.md` §0.1 と `DEVELOPMENT_STATUS.md`「実機受入ゲート」節・付録B/C/D を
+参照すること（このスナップショットは正本より劣後する — 陳腐化しうる）。
+
+| 要求領域 | 現行状況（2026-12-21・runbook §0.1 と整合） |
+|---|---|
+| 物理 NIC 検出・NIC 指定 TCP・CLI 計測（§2/§3） | コードレベル実装済み。upload 方向の CLI 受入ゲートは **PASS**（2026-12-18・VELO-10/26・合算比 1.967x/2.00x — **範囲は upload・CLI 受入経路のみ**） |
+| 帯域合算の正本定量ゲート（M1・§6） | **download 未実施 / iperf3 正本経路未実施（BLOCKED）** — 4.0〜4.7Gbps 目標は実機未検証 |
+| ブラウザ・一般通信向けプロキシ（主機能・§4） | Windows 実機で Chrome/Edge の 2 NIC 分散を NIC カウンターで確認済み。**合計帯域の向上は未検証**。残受入項目は PARTIAL/BLOCKED（runbook §0.1/§5） |
+| GUI（§4） | コードレベル実装済み。Windows 実機での実行・描画品質は**未検証** |
+| Windows Service（§4/§5） | コードレベル実装済み。G2 は **PARTIAL**（インストール/サービス開始/GUI接続を確認・G2-b/c 等未実施 — runbook §2/付録B） |
+| WFP 透過リダイレクト（§4） | 設計境界 + コードレベル実装済み・live 未検証。**G3 は未着手**（G1+M1 前提 — `docs/adr/0012`） |
+| UDP/QUIC（§4） | 設計のみ（`docs/adr/0009`/`0013`/`0014`）。実装・実機検証とも**未着手** |
+| 長時間運転・スリープ復帰・NIC 抜き差し等（§6） | B1〜B8・電源復帰実機検証は**すべて未実施**（runbook §6/§9/§10） |
+| リリース（署名・MSI・マニュアル）（§5/§7） | MSI パッケージング + 静的検査は CI レベルで実施済み。**G1 コード署名未着手・実機インストール検証は PARTIAL** |
+
+## 9. 予定リポジトリ構成と実構成の乖離（記録）
+
+VELO-2 指示書は `docs/` に REQUIREMENTS / ARCHITECTURE / NETWORK_DESIGN / DRIVER_DESIGN /
+SECURITY / TEST_PLAN / PERFORMANCE / USER_MANUAL / BUILD_GUIDE / DEVELOPMENT_STATUS および
+ルートに AGENTS.md / LICENSE / CHANGELOG.md を予定していた。実構成との対応（VELO-73 調査時点）:
+
+| 予定 | 実構成 |
+|---|---|
+| `docs/REQUIREMENTS.md` | **本文書（VELO-73 で復元）** |
+| `DEVELOPMENT_STATUS.md`（docs/ 配下予定） | リポジトリルートに実在（参照はすべてルートの向きで整合 — 修正不要） |
+| `docs/ARCHITECTURE.md` | 実在（`docs/ARCHITECTURE.md`） |
+| `docs/BUILD_GUIDE.md` | 実在（`docs/BUILD_GUIDE.md`） |
+| `docs/NETWORK_DESIGN.md` / `docs/DRIVER_DESIGN.md` / `docs/SECURITY.md` | 未作成。設計は `docs/ARCHITECTURE.md` + ADR（0012 等）に分散 |
+| `docs/TEST_PLAN.md` / `docs/PERFORMANCE.md` | 未作成。検証計画は `docs/VALIDATION_PLAN.md` + `docs/BUILD_GUIDE.md` §11 が実体 |
+| `docs/USER_MANUAL.md` / `LICENSE` / `CHANGELOG.md` / `AGENTS.md` | 未作成（リリース関連手順は `docs/RELEASE_AND_INSTALL.md` が実体）。**いずれも全文書から参照されておらず参照切れはない**（`rg` で確認 — VELO-73）。作成は VELO-73 のスコープ外 |
