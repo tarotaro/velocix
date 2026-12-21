@@ -2188,7 +2188,8 @@ Unix ドメインソケット経路の違い。レビュー実施者の実機観
 ウィンドウ）で断続失敗 1 件 — main の CI はグリーン・本 PR の host 変更は起動時 log
 1 行のみ（IPC/NIC リスト経路無変更）・workflow 注記どおり build-test ジョブに既知の
 timing flake の precedent あり → load 由来の flake と判断し修正 push での再観察対象
-（再発時は別 issue 化）。
+（再発時は別 issue 化）。（再実行 run 50881765160 / `82a88d3`・2026-12-22:
+**不再現** — 665/665 グリーン。）
 
 ### レビュー追補 2（VELO-75 2 回目 — Qwen4-win probe 実測 → 書き込みパスのバウンド・2026-12-22）
 
@@ -2226,7 +2227,10 @@ Write+Flush — 抽出忠実性は確認済み）だが、新しいテスト + �
 
 再検証（本机 macOS）: `Test-VelocixIpc.ps1` **42/42 × 3 回**（-Verbose で WARN/INFO
 なし）・LongRun 127 / Acceptance 162 / NicInventory 48 / ReleaseManifest 190 全合格・
-Parser 構文チェック合格。Windows 名前パイプでの書き込みバウンド挙動
-（WriteAsync の取り消し honored 含む）は Windows CI + Codex-win 再レビューでの
-確認待ち — 同方向アプローチは Codex-win 実機で検証済み（`4d990b7` 37/37）、読み取り
-側は Qwen4-win probe4 で実機有限を確認済み。
+Parser 構文チェック合格。**Windows CI（windows-ci.yml・commit `82a88d3`・run
+50881765160）**: build/test 合格 — dotnet **665/665**・`Test-VelocixIpc.ps1`
+**42/42 完走**（Windows 実機の名前パイプで書き込みバウンド経路を含む全ケースが
+有限時間に完走 — 前回 run は IPC ステージでハングし cancelled だった）・
+LongRun 127/127・package-msi 合格。Codex-win 再レビュー（APPROVED 更新）待ち —
+同方向アプローチは Codex-win 実機で検証済み（`4d990b7` 37/37）、読み取り側は
+Qwen4-win probe4 で実機有限を確認済み。
