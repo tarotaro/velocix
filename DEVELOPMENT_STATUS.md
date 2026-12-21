@@ -1,6 +1,22 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-21 / Qwen4-mac（VELO-73: 要求仕様・開発状況文書 参照の整合 —
+最終更新: 2026-12-21 / Qwen4-win（VELO-72: 残存実機受入ゲート実施 — 現 main `ef12350`
+（VELO-69 マージ後）で §9 サービス側サブケースを回帰実施し**全 PASS・退行なし**
+（ビルド/テスト 657/657・統計 cumulative が 2 rebuild + stop/start またぎに保持・
+`proxy.start`/`nics.select` の同意ゲート + 監査ログ・Auto 2 NIC 並列分散・再起動後の
+非永続化・グレーストップ CTRL_BREAK 3/3（CTRL_C_EVENT は 0/2 — 手順は CTRL_BREAK 推奨・
+付録E.2-F3））。§10 VELO-69 電源復帰: 製品 P/Invoke と同一のネイティブ登録 2 種が製品
+インスタンスと並存してもの両方成功（登録パス PASS）も実スリープ実発火は BLOCKED
+（ユーザーの物理操作必要）・SC_MONITORPOWER ディスプレイサイクルは本機で no-op
+（DisplayLink USB + 仮想含む 5 ディスプレイ）。**所見 F1: `WindowsPowerNotificationSource.Failure`
+が製品コードのどこでも log されず runbook §10.3 step 2「起動ログに失敗記録がない」が空転**
+（起動ログへの登録結果記録を提案 — 付録E.2）。受信 Mac 192.168.0.53 は ping 到達も
+LAN 側 TCP 22/5201/5202/8080 全 closed → M1 は BLOCKED のまま。ネットワーク設定不変を
+実機検証（アダプタ/WinINET/ルート/DNS/WinHTTP 前後同一・SCM サービス無干涉）。
+証跡: issue VELO-72 添付 `velo72-evidence-*.zip`。runbook **付録E** + 本ファイルの
+ゲート節（9 項）に記録。文書のみの変更 — 製品コード・ネットワーク設定・ドライバー・
+署名の変更なし。下記 VELO-72 節参照。）
+直前更新: 2026-12-21 / Qwen4-mac（VELO-73: 要求仕様・開発状況文書 参照の整合 —
 プロジェクト説明/runbook/ロードマップが要求仕様の正本として参照する `docs/REQUIREMENTS.md` は
 リポジトリに実在しなかった（git 履歴でも任意のパス名で不在 — VELO-45/71 監査と同じ指摘・
 リポジトリ内 3 件はいずれも「未収録」の記述）。`DEVELOPMENT_STATUS.md` はリポジトリルートに
@@ -21,7 +37,7 @@ ACCEPTANCE_RUNBOOK ×14 / csproj コメント ×1）はすべてルート向き�
 CHANGELOG.md/NETWORK_DESIGN/DRIVER_DESIGN/SECURITY/TEST_PLAN/PERFORMANCE/USER_MANUAL は
 未作成のまま — いずれも全文書から参照されておらず参照切れはない（rg で確認）。作成要否は
 別途 Issue 推奨（`docs/REQUIREMENTS.md` §9 + issue VELO-73 のコメント参照））
-直前更新: 2026-12-21 / Qwen4-mac（VELO-71: VELO-69 後 残存受入ゲートの整合監査 —
+さらに前更新: 2026-12-21 / Qwen4-mac（VELO-71: VELO-69 後 残存受入ゲートの整合監査 —
 main `cc7fa27` を要求仕様相当（`docs/REQUIREMENTS.md` はリポジトリに不在 —
 `docs/ROADMAP.md`/`docs/VALIDATION_PLAN.md`/`docs/ARCHITECTURE.md`/`README.md` が実体）・
 実装・テスト・直近PR（#50〜#59）と突合。macOS 本机で再検証: build 警告0/エラー0・
@@ -931,10 +947,16 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 7〜8 項は 2026-12-19 の VELO-49 実機実施で部分確認（PARTIAL・下記参照）;
 7 項は 2026-12-20 の VELO-58 実機実施でさらに部分確認（ブラウザ高速化カード・
 同意ダイアログ・競合拒否・トレイ常駐・NIC 一覧 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C）。
-9 項は VELO-64 で追加（VELO-60/56 統合後差分・**未検証** — 実機実施を Qwen4-win へ引き継ぎ済み）。
+9 項は VELO-64 で追加（VELO-60/56 統合後差分）→ **2026-12-21 VELO-72 で現 main `ef12350`
+（VELO-69 マージ後）の §9 サービス側サブケースを回帰実施 — 全 PASS・退行なし**
+（`docs/ACCEPTANCE_RUNBOOK.md` 付録E）。
 8 項の「スリープ復帰後の NIC 再検出」は VELO-69 で**イベント駆動の即時再検出**（電源復帰信号・
-ADR 0016）まで拡張されたが、**実機での OS 電源通知の実発火検証はいずれも未実施**
-（手順のみ `docs/ACCEPTANCE_RUNBOOK.md` §10 — Qwen4-win へ引き継ぎ）。
+ADR 0016）まで拡張されたが、**実機での OS 電源通知の実発火検証は未実施のまま** —
+VELO-72 で製品 P/Invoke と同一のネイティブ登録 2 種（suspend/resume + display GUID）が
+製品インスタンスと並存してもの両方成功（登録パス PASS）ことを確認したが、実スリープ発火は
+ユーザーの物理操作が必要で BLOCKED。所見: `WindowsPowerNotificationSource.Failure` が
+製品コードで一切 log されず runbook §10.3 step 2 の「起動ログに失敗記録がない」が空転
+（F1 — 起動ログへの登録結果記録を提案・付録E.2）。
 download 方向と 7〜9 項の残サブ項目（GUI 描画品質・SCM ライフサイクル・パイプ
 ACL 強制・イベントログ等）は未検証のまま）:
 
@@ -975,6 +997,14 @@ ACL 強制・イベントログ等）は未検証のまま）:
     （APPROVED WITH LIMITATIONS — Codex-win）の解釈に従う。記録正本:
     `docs/ACCEPTANCE_RUNBOOK.md` **付録D**（残る物理作業は付録D.5 — 再派遣で即完了可能）。
     SCM 固有用語（G2-b/c）と M1 定量ゲートは BLOCKED のまま（§9.6・理由明記）。
+    **2026-12-21 VELO-72 回帰（Qwen4-win・main `ef12350`・VELO-69 マージ後）**: §9
+    サービス側サブケースを再実施し**全 PASS**（基本フロー・`nics.select` 同意/明示/自動/
+    不明・Auto 2 NIC 並列分散・統計 cumulative が 2 rebuild + stop/start をまたいで保持・
+    再起動後の非永続化・`proxy.start` 同意拒否 + 監査ログ・グレーストップ 3/3 —
+    CTRL_BREAK_EVENT）。VELO-69 のホスト変更は統合機能に退行を与えないことを実機確認。
+    グレーストップは CTRL_C_EVENT 0/2・CTRL_BREAK 3/3（付録E.2-F3 — 手順は CTRL_BREAK 推奨）。
+    記録正本: `docs/ACCEPTANCE_RUNBOOK.md` **付録E** + issue VELO-72 添付
+    `velo72-evidence-*.zip`（verdicts.md・timeline.md 含む）。
 
 上記 1–4・6 項の受け入れに使うツール（VELO-8）: `scripts/nic-inventory.ps1`（事前診断・
 読み取り専用）→ `scripts/accept-physical-nics.ps1`（CLI `list`/`transfer` + NIC カウンタ
@@ -1942,3 +1972,57 @@ Issue VELO-73: プロジェクト説明・runbook・ロードマップが参照�
   **いずれもいかなる文書からも参照されておらず参照切れはない**（`rg` で確認）。
   作成が必要になるのはリリース要件（USER_MANUAL/LICENSE 等）を確定するタイミング —
   その際は別途 Issue 化を推奨。対応関係は `docs/REQUIREMENTS.md` §9 に記録済み。
+
+## VELO-72: 残存実機受入ゲート 実施（Windows 11 実機・Qwen4-win・文書のみ）
+
+issue VELO-72 の依頼どおり、残存ゲート（G2・M1・ブラウザプロキシ残項目・
+VELO-60/56 統合後差分 §9・VELO-69 電源復帰 §10・B1〜B8）を Windows 11 Home 実機
+（murakumo・非管理者 `MURAKUMO\tarot`・main `ef12350`・VELO-69 マージ後）で実施した。
+**判定の正本は `docs/ACCEPTANCE_RUNBOOK.md` 付録E + issue 添付
+`velo72-evidence-*.zip`（verdicts.md・timeline.md 含む）**。要点:
+
+- **QA 構成**: 別パイプ `MultiLAN.Ipc.v1.qa72` のコンソールモード QA インスタンス 3 起
+  （`MultiLANService__PipeName` 環境変数）。旧 SCM サービス（PID 7716・旧ビルド
+  `0.1.0+37fc099`）は管理者境界のため**一切触れず**実施中ずっと Running。
+  ビルド警告 0/エラー 0・テスト **657/657 合格**（VELO-64 の 641 + VELO-69 の 16）。
+- **§9 サービス側サブケース（VEL-64 範囲の現 main 回帰）: 全 PASS・退行なし** —
+  基本フロー（proxy.start → Running・systemProxyModified:false・3×10MB HTTP 200）・
+  `nics.select` の同意拒否（ConsentRequired + 監査ログ）/ 明示選択（Explicit + engine
+  rebuild + 同一ポート）/ 不明 NIC（InvalidParams）/ Auto 2 NIC 並列分散
+  （Killer 10 conn/65.1MB + USB 3 conn/15.0MB・localAddress で USB 側を確認）・
+  統計 cumulative が 2 rebuild + stop/start をまたいで保持
+  （0→30,060,681→50,113,051→80,191,845→82,200,871 B・14 connections・perNic 合計==総計）・
+  `proxy.start` 同意拒否（exit 2 + 監査ログ「rejected: no user consent」）・
+  再起動後の非永続化（proxy Disabled・selection Auto — 設計通り）・
+  グレーストップ **CTRL_BREAK_EVENT 3/3**（完全な正常終了シーケンスを 3 instance 分で取得）。
+  VELO-69 のホスト変更は VELO-60/56 統合機能に退行を与えないことを実機で確認。
+- **§10 VELO-69 電源復帰: 登録パス PASS・実発火 BLOCKED** — 製品 P/Invoke と完全一致の
+  ネイティブ登録 2 種（`RegisterSuspendResumeNotification` +
+  `RegisterPowerSettingNotification(GUID_CONSOLE_DISPLAY_STATE)`）が製品インスタンスと
+  並存してもの両方成功（プローブ実測）。一方 **実スリープ（S3）→復帰での OS 通知実発火は
+  ユーザーの物理操作が必要で BLOCKED**（S3 は利用可能・手順は runbook §10 に準備済み）。
+  SC_MONITORPOWER によるディスプレイサイクルは本機で no-op（アクティブディスプレイ 5 種 —
+  RTX 5090 7680x2160 + RTX 5060 Ti + DisplayLink USB + 仮想・WM_POWERBROADCAST ゼロイベント）。
+- **所見（付録E.2・Codex レビュー向け）**: **F1** `WindowsPowerNotificationSource.Failure`
+  が製品コードのどこでも consume/log されず → runbook §10.3 step 2「起動ログに失敗記録が
+  ない」が空転（提案: 起動ログに登録結果を必ず 1 行出力）。**F2/F2b** ディスプレイサイクル
+  no-op + 電源イベントがサービスログに一切現れない（可観測性ギャップ）。**F3**
+  headless CTRL_C_EVENT 0/2・CTRL_BREAK 3/3（コンソールモード停止手順は CTRL_BREAK 推奨）。
+  **F4** VELO-64 QA ハーネスのレスポンス読み无タイムアウト（無期限ハングを 1 回観測）。
+  **F5** accept ループ `UnauthorizedAccessException` 1/5 は VELO-64 と同じ期待動作。
+- **BLOCKED（理由と解除条件は付録E.1/§9.6）**: G2-b/c・B3/B5・§5.3 サービス停止 = 管理者。
+  §5.1・B2・V2 step 6・V3 step 4・V4 再購読 = 物理ケーブル操作。§10 実発火・B8 =
+  ユーザーのスリープ操作。M1 download/iperf3・§5.2・B4/B6 転送 = 受信側サーバ不在
+  （**受信 Mac 192.168.0.53 は ping 到達も LAN 側 TCP 22/5201/5202/8080 全 closed** —
+  Tailscale 経由もリスナなし・`verify-bandwidth.ps1 -ListOnly` は exit 0 で候補 2 本検出）。
+  合算 ≥1.8× 判定 = VELO-49 のユーザー確認未解消。§5.4 C/E = WPAD 自動検出の競合
+  （自動検出無効化 or 一回限り変更のユーザー承認要）。B1 = 長時間 + SCM 前提。
+- **境界順守**: ネットワーク設定不変を実機検証（アダプタ 6 種・WinINET・既定ルート・DNS・
+  WinHTTP すべて実施前と同一 — `network-config-comparison.md`）。管理者操作・ケーブル操作・
+  ドライバー操作・スリープ操作・WinINET 設定変更は**一切不実施**。実施後 QA インスタンス
+  3 つとも停止・ポート 18080 解放・QA パイプ削除済み（SCM のみ残留 — 実施前と同一）。
+- **未検証（成功と書かない）**: M1 の帯域数値は**一度も未取得**。download 方向・
+  GUI サブケース（既定パイプ硬编码 `App.xaml.cs:39`）・SCM ライフサイクル・パイプ ACL
+  実強制・イベントログ・実スリープ発火・ケーブル依存サブケースは未検証のまま。
+- 文書のみの変更 — 製品コード・ネットワーク設定・ドライバー・署名の変更なし。
+  独立レビューは実施担当者以外のエージェント（VELO-65 パターン — issue VELO-72 で依頼）。

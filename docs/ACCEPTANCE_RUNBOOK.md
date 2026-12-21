@@ -31,11 +31,11 @@ VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わ
 |---|---|---|---|
 | G2 | 実機インストール / サービス登録（MSI、SCM 登録・開始/停止/復旧、イベントログ、パイプ ACL、GUI⇄サービス実接続） | **PARTIAL**（2026-12-19 VELO-49: インストール/サービス開始/GUI接続を確認。G2-b/c 等は未実施 — 付録B） | §2 |
 | M1 download | download 方向の実機検証（CLI 経路 + 正本 iperf3 `-Reverse` 経路） | **未実施**（upload PASS の範囲外） | §3 |
-| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **未実施**（BLOCKED — 受信側は部分確保済み（192.168.0.53・10GbE・iperf3 3.22.1）だが合算判定（≥1.8×）にはユーザー判断 + Windows 側 iperf3 クライアント確認 + 受信側サービス起動が必要 — §9.6） | §4 |
+| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **未実施**（BLOCKED — 受信側は部分確保済み（192.168.0.53・10GbE・iperf3 3.22.1）だが合算判定（≥1.8×）にはユーザー判断 + Windows 側 iperf3 クライアント確認 + 受信側サービス起動が必要 — §9.6。**2026-12-21 VELO-72 確認: 受信 Mac は ping 到達も LAN 側 TCP 22/5201/5202/8080 全 closed（iperf3/SSH リスナなし・Tailscale 経由も同）・`verify-bandwidth.ps1 -ListOnly` は exit 0 で候補 NIC 2 本検出（付録E）**） | §4 |
 | ブラウザプロキシ残項目 | 物理 NIC 抜去中の通信継続、2.5Gbps 超の合算実証、SCM サービス経由のプロキシ経路 | **PARTIAL / BLOCKED**（2026-12-19 VELO-49: §5.3 の基本転送+統計表示を確認。§5.1 未実施・§5.2 は受信側2経路不足で BLOCKED — 付録B） | §5 |
 | ブラウザ高速化（WinINET ワンクリック） | §5.4 ゲート A〜E（VELO-54/56: 同意導線・トレイ・復元・NIC 表示/選択） | **PARTIAL**（2026-12-20 VELO-58・PR #50 コードが対象: WPAD 競合拒否 PASS / トレイ常駐・終了時フック PARTIAL / Apply・Restore ラウンドトリップ・ストレス・サービス停止/アンインストール・ブラウザ実通信 BLOCKED — 付録C。**NIC 選択（PR #52 コード）の実機検証: §9.4 を 2026-12-21 に実施（サービス側サブケース PASS・GUI/ケーブルサブケース BLOCKED — 付録D）**） | §5.4 |
-| VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま） | §9・付録D |
-| VELO-69 電源復帰信号 | スリープ復帰時の即時 NIC 再検出（OS 電源通知の実発火 — `PBT_APMRESUMEAUTOMATIC` / `PBT_POWERSETTINGCHANGE`・復帰からのレイテンシ・B8 のイベント駆動補完） | **未実施**（手順準備済 — macOS 作成環境では Windows 実機の電源操作が不可。Qwen4-win へ引き継ぎ — §10.4） | §10 |
+| VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま。**2026-12-21 VELO-72: §9 サービス側サブケースを現 main `ef12350`（VELO-69 マージ後）で回帰実施 — 全 PASS・退行なし（付録E）**） | §9・付録D/E |
+| VELO-69 電源復帰信号 | スリープ復帰時の即時 NIC 再検出（OS 電源通知の実発火 — `PBT_APMRESUMEAUTOMATIC` / `PBT_POWERSETTINGCHANGE`・復帰からのレイテンシ・B8 のイベント駆動補完） | **PARTIAL**（2026-12-21 VELO-72 実機実施・付録E: 製品 P/Invoke と同一のネイティブ登録 2 種は製品インスタンスと並存してもの両方成功 = 登録パス PASS・**実スリープ発火は BLOCKED（ユーザーの物理操作必要）**・SC_MONITORPOWER ディスプレイサイクルは本機で no-op（DisplayLink USB + 仮想含む 5 ディスプレイ）・**F1: `Failure` が製品コードで log されず §10.3 step 2 が空転** — 起動ログへの登録結果記録を提案） | §10・付録E |
 | B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施**（B2/B4/B6/B8 の観測部分はコンソールモードで実施可能 — §9.1/§9.6。B8 のイベント駆動補完は §10） | §6 |
 
 ### 0.2 実施済み・本 runbook の対象外（混同しない）
@@ -1275,3 +1275,59 @@ IPC 経由 Dashboard 統計への受け渡し・独立レビュー Qwen4-mac: Ap
   **APPROVED WITH LIMITATIONS**（Codex-win — aggregate V2/V3 を PARTIAL 判定。本付録 D.2 に反映）。
 - 実施後の状態: 全 QA インスタンス停止済み・ポート 18080 解放・QA パイプ削除済み
   （残るのは旧 SCM サービスのみ — 実施前と同一状態）。
+
+## 付録E: VELO-72 残存ゲート 実機実施記録（2026-12-21・Windows 11 Home・Qwen4-win）
+
+対象: main `ef12350`（VELO-69 マージ後・VELO-73 直後）。QA インスタンスは別パイプ
+`MultiLAN.Ipc.v1.qa72`（`MultiLANService__PipeName` 環境変数）・コンソールモード。
+SCM サービス（PID 7716・旧ビルド）は無干涉で実施中ずっと Running。
+判定の正本は `artifacts/velo72/verdicts.md`（issue 添付 zip 収録）。
+
+### E.1 実施結果サマリー
+
+| 範囲 | 判定 |
+|---|---|
+| §9 サービス側サブケース（VEL-64 範囲の現 main 回帰: 基本フロー・`nics.select` 同意/明示/自動/不明・Auto 2 NIC 分散・統計 cumulative 保持 boundaries・stop/start・再起動後の非永続化・`proxy.start` 同意拒否・グレーストップ） | **全サブケース PASS**（回帰なし — VELO-69 のホスト変更は VELO-60/56 統合機能に退行を与えない） |
+| §10.3 登録パス（製品 P/Invoke と同一の `RegisterSuspendResumeNotification` + `RegisterPowerSettingNotification(DISPLAY)`・製品インスタンスと並存） | **PASS**（両登録成功） |
+| §10.3 ディスプレイサイクル（SC_MONITORPOWER） | **inconclusive** — 本機はアクティブディスプレイ 5 種（DisplayLink USB + 仮想含む）で console-level no-op・WM_POWERBROADCAST ゼロ（E.2-F2） |
+| §10 実スリープ発火（S3・B8） | **BLOCKED** — ユーザーの物理操作（スリープ→復帰）必要 |
+| §9.4 GUI サブケース | **BLOCKED** — GUI は既定パイプをハードコード（`App.xaml.cs:39`）・QA 別パイプに接続不可 |
+| M1 download/iperf3・§5.1/5.2/5.3・G2-b/c・B1/B3/B5/B6/B7 | **BLOCKED**（管理者・物理ケーブル・受信側 iperf3 サーバ・ユーザー判断 — §9.6 の理由継続。受信 Mac 192.168.0.53 は ping 到達も TCP 22/5201/5202/8080 全 closed） |
+
+統計整合: 全段階で perNic 合計==総計・NIC カウンタ増分==プロキシ統計・
+cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
+（0→30,060,681→50,113,051→80,191,845→82,200,871 B・14 connections）。
+
+### E.2 新規所見（Codex レビュー向け — 製品/文書の改善提案）
+
+1. **F1（可観測性）**: `WindowsPowerNotificationSource.Failure` は製品コードのどこでも
+   consume/log されず → §10.3 step 2「起動ログに失敗記録がない」が**空転**。
+   提案: 起動ログに登録結果（成功/失敗 + イベント種別）を必ず 1 行出力し、
+   ゲートチェックを実質化する。
+2. **F2（ハードウェア依存）**: SC_MONITORPOWER ディスプレイサイクルは本機で no-op。
+   display-GUID supplemental パスの実証には実ディスプレイ電源操作または実スリープが必要。
+3. **F2b（可観測性）**: 電源イベントがサービスログに一切現れない。発火検証時に
+   追跡できるログ行（受信イベント種別・時刻・再検出結果）を提案。
+4. **F3（手順）**: ヘッドレス `GenerateConsoleCtrlEvent(CTRL_C_EVENT)` は本サービスに
+   0/2 で無効（attach/send 成功でも無応答）。**`CTRL_BREAK_EVENT` は 3/3** で完全な正常終了
+   シーケンス。コンソールモード停止手順は CTRL_BREAK 推奨に更新すること。
+5. **F4（QA ハーネス）**: VELO-64 ハーネスのレスポンス読み（`NamedPipeClientStream.Read`）
+   にタイムアウトなし → 稀なパイプ再生成ウィンドウで無期限ハング（本 run で 1 回観測）。
+   read-timeout 追加を提案。
+6. **F5**: IPC メソッド一覧（リファレンス）: `status` / `nics` / `statistics` /
+   `proxy.status` / `proxy.start` / `proxy.stop` / `nics.select`。
+   params: `{"userConsent":true}` / `{"nicNames":[...],"userConsent":true}`。
+   pwsh から渡す JSON は plain single-quoted（バックスラッシュエスケープは不可）。
+
+### E.3 境界順守と証跡
+
+- ネットワーク設定不変を実機検証: アダプタ 6 種・WinINET・既定ルート 3 本・DNS・WinHTTP
+  すべて実施前と同一（`network-config-comparison.md`）。管理者操作・ケーブル操作・
+  ドライバー操作・スリープ操作は**全て不実施**。
+- 実施後の状態: QA インスタンス 3 つ全て CTRL_BREAK でグレーストップ・ポート 18080 解放・
+  QA パイプ削除済み（残るのは SCM の PID 7716 のみ — 実施前と同一）。
+- 証跡: issue VELO-72 コメント添付の `velo72-evidence-*.zip`（verdicts.md・timeline.md・
+  s1〜s9 JSON/ログ群・power-probe.log・service 3 instance分の stdout・m1 読み取り確認・
+  QA ハーネスツール — 再現可能）。
+- ハーネス欠陥の記録: `capture-env.ps1 -Part 2` は `-before` をハードコードしており
+  事後再実行で上書き（比較は 22:29 の逐語記録と復元 CSV で実施・出所明記）。
