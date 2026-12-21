@@ -24,8 +24,13 @@ namespace MultiLAN.Core.Detection;
 /// synthetic notifications deterministically and never wait for real OS power events.
 /// Consumer exceptions are contained (a faulty consumer must not crash the OS event
 /// path or the service; the periodic re-detection fallback keeps working regardless).
+///
+/// VELO-74: also implements <see cref="IPowerResumeSignalDiagnostics"/> so the service
+/// host can report the platform source's registration outcome in the startup log —
+/// the diagnostic <see cref="WindowsPowerNotificationSource"/> has always recorded but
+/// nobody consumed (runbook 付録E.2 finding F1).
 /// </summary>
-public sealed class SystemPowerResumeSignal : IPowerResumeSignal, IDisposable
+public sealed class SystemPowerResumeSignal : IPowerResumeSignal, IPowerResumeSignalDiagnostics, IDisposable
 {
     private readonly WindowsPowerNotificationSource? _nativeSource;
     private readonly Action<Action<PowerBroadcastKind>> _attach;
@@ -98,6 +103,22 @@ public sealed class SystemPowerResumeSignal : IPowerResumeSignal, IDisposable
 
     /// <summary>Number of times the source raised any notification (diagnostics/tests).</summary>
     public int OsNotificationCount { get; private set; }
+
+    /// <summary>
+    /// <see cref="IPowerResumeSignalDiagnostics.HasPlatformSource"/>: true only for the
+    /// real Windows source wired by the default constructor — never with an injected
+    /// test seam and never on non-Windows (where no source exists by design).
+    /// </summary>
+    public bool HasPlatformSource => _nativeSource is not null;
+
+    /// <summary>
+    /// <see cref="IPowerResumeSignalDiagnostics.PlatformSourceFailure"/>: the platform
+    /// source's own diagnostic (null = attached cleanly, or no platform source). The
+    /// constructor's <c>Attach</c> is bounded (5 s) and the source records registration
+    /// failures before reporting ready, so this reflects the registration outcome right
+    /// after construction; a later pump failure can only appear in subsequent reads.
+    /// </summary>
+    public string? PlatformSourceFailure => _nativeSource?.Failure;
 
     private void OnSourceNotification(PowerBroadcastKind kind)
     {

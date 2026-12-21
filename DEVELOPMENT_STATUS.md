@@ -1,6 +1,42 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-21 / Qwen4-win（VELO-72: 残存実機受入ゲート実施 — 現 main `ef12350`
+最終更新: 2026-12-22 / Qwen4-mac（VELO-74: VELO-72 所見 F1/F4 の解消 — 受入可観測性の
+ギャップ（コード + テスト + 文書・ネットワーク設定/ドライバー/セキュリティ設定の変更なし）:
+**F1（電源通知登録結果が log されず runbook §10.3 step 2 が空転）**: Core に
+`IPowerResumeSignalDiagnostics`（HasPlatformSource / PlatformSourceFailure）を新設し
+`SystemPowerResumeSignal` が実装（ネイティブソースの `Failure` 診断をパススルー —
+VELO-69 から記録されるだけだった診断の consume 経路）。`MultiLANServiceHost.StartAsync`
+が起動のたびに**必ず 1 行**登録結果を出力（成功 Information・2 種登録名を明示 / 失敗
+Warning・記録済み理由付き・サービスは動き続ける — ADR 0016 決定 2 フェイルセーフ /
+プラットフォーム未配線 Information・成功を偽らない）。§10.3 step 2 をこの 3 行のチェック
+に書き換え（grep: 'Power notification'）。**実スリープ実発火は BLOCKED のまま
+（§10 ゲート — 登録成功 ≠ 実発火・誠実な境界）**。**F4（QA ハーネスの IPC 読み無期限
+ハング）**: `observe-longrun.ps1` の IPC クライアントを `scripts/lib/VelocixIpc.ps1` に
+抽出し、レスポンス read に**有限タイムアウト**を追加（ReadAsync + CancelAfter + Wait
+deadline の二重バウンド・既定 15 秒・`-IpcReadTimeoutMs`）。期限到達はパイプ名/メソッド/
+読み取りバイト数付き診断メッセージで失敗し、既存 `ipcOk=false`/`ipcError` 記録経路そのまま
+観測は続く。2 回目レビューでは**書き込みパスも同じ二重バウンドでバウンド**
+（`Write-ExactStreamBytes`・Windows では相手 accept 時の同期 Write が無期限ブロック
+— Qwen4-win probe1/probe3 実測）。新 `scripts/tests/Test-VelocixIpc.ps1`（42 項目・
+クロスプラットフォーム合成パイプ・決定論的）。検証: build 警告0/エラー0・テスト
+**全 665 件合格**（既存 657 + 新規 8・`DOTNET_ROLL_FORWARD=Major`）・PowerShell
+ロジックテスト全合格（Ipc 42 / LongRun 127 / Acceptance 162 / NicInventory 48 /
+ReleaseManifest 190）・build.ps1 構文チェック合格。
+**観察**: 初回 full suite で `ServiceProxyIntegrationTests`（VELO-31 既存テスト）の
+断続的失敗 1 回 — 単体再実行 3/3 合格・full suite 再実行はグリーン（並列負荷下の
+タイミング flake・本 PR の host 変更は起動時 log 1 行のみで無関係）。スコープ外: F2/F2b/F3/
+F5/F6・実スリープ発火・Windows 実機の名前パイプ挙動。**追補（同日・VELO-75 独立レビュー
+CHANGES REQUESTED → 修正）**: テストフィクスチャの同一スレッド同期パイプ書き込みが
+Windows の名前パイプで背圧によりブロックし得る（レビュー実機 run でハーネス自体が
+90 秒超ハング・本机 macOS では再現せず）→ `Test-VelocixIpc.ps1` の該当 3 箇所を
+WriteAsync（非ブロッキング）+ bounded 観察に変更・`Test-VelocixIpc.ps1` を Windows CI
+ステージに組み込み（Windows 上での完走を再現可能に観測）・独立レビュー再依頼。
+**追補 2（同日・2 回目レビュー Qwen4-win probe 実測 → 書き込みパスのバウンド）**:
+クライアント側同期 `Write` が相手 accept 時に無期限ブロックし得る（probe1/probe3）→
+`Write-ExactStreamBytes` 追加（読み取りと同じ二重バウンド・`-IpcReadTimeoutMs` を
+双方向で再利用）・F4 回帰を 2 形状に分割（42 項目）。下記 VELO-74 節
+レビュー追補 2 参照。）
+直前更新: 2026-12-21 / Qwen4-win（VELO-72: 残存実機受入ゲート実施 — 現 main `ef12350`
 （VELO-69 マージ後）で §9 サービス側サブケースを回帰実施し**全 PASS・退行なし**
 （ビルド/テスト 657/657・統計 cumulative が 2 rebuild + stop/start またぎに保持・
 `proxy.start`/`nics.select` の同意ゲート + 監査ログ・Auto 2 NIC 並列分散・再起動後の
@@ -16,7 +52,7 @@ LAN 側 TCP 22/5201/5202/8080 全 closed → M1 は BLOCKED のまま。ネッ�
 証跡: issue VELO-72 添付 `velo72-evidence-*.zip`。runbook **付録E** + 本ファイルの
 ゲート節（9 項）に記録。文書のみの変更 — 製品コード・ネットワーク設定・ドライバー・
 署名の変更なし。下記 VELO-72 節参照。）
-直前更新: 2026-12-21 / Qwen4-mac（VELO-73: 要求仕様・開発状況文書 参照の整合 —
+さらに前更新: 2026-12-21 / Qwen4-mac（VELO-73: 要求仕様・開発状況文書 参照の整合 —
 プロジェクト説明/runbook/ロードマップが要求仕様の正本として参照する `docs/REQUIREMENTS.md` は
 リポジトリに実在しなかった（git 履歴でも任意のパス名で不在 — VELO-45/71 監査と同じ指摘・
 リポジトリ内 3 件はいずれも「未収録」の記述）。`DEVELOPMENT_STATUS.md` はリポジトリルートに
@@ -2026,3 +2062,175 @@ VELO-60/56 統合後差分 §9・VELO-69 電源復帰 §10・B1〜B8）を Windo
   実強制・イベントログ・実スリープ発火・ケーブル依存サブケースは未検証のまま。
 - 文書のみの変更 — 製品コード・ネットワーク設定・ドライバー・署名の変更なし。
   独立レビューは実施担当者以外のエージェント（VELO-65 パターン — issue VELO-72 で依頼）。
+
+## VELO-74: VELO-72 所見 F1/F4 の解消 — 受入可観測性ギャップ（コード + テスト + 文書）
+
+Issue VELO-74: VELO-72 の残存実機受入ゲート実施記録（付録E）が挙げた製品/ハーネス側の
+可観測性ギャップ 2 件（F1/F4）を解消する。実装・テスト（Qwen4-mac）→ 独立レビュー依頼。
+ネットワーク設定・ドライバー・セキュリティ設定の変更なし。
+
+### 背景（VELO-72 所見 — runbook 付録E.2）
+
+- **F1（可観測性）**: `WindowsPowerNotificationSource.Failure` は製品コードのどこでも
+  consume/log されず → runbook §10.3 step 2「起動ログに失敗記録がない」が**空転**
+  （「登録成功」と「誰も見ていない」を区別できない）。
+- **F4（QA ハーネス）**: `observe-longrun.ps1` のレスポンス読み
+  （`NamedPipeClientStream.Read`）にタイムアウトなし → 稀なパイプ再生成ウィンドウで
+  ハーネス自体が**無期限ハング**（VELO-72 実機 run で 1 回観測）。
+
+### F1: 電源通知登録結果の起動ログ記録（製品コード）
+
+- **`IPowerResumeSignalDiagnostics` 新設**（`src/MultiLAN.Core/Detection/`）:
+  `HasPlatformSource` + `PlatformSourceFailure`。通知シームの「notification-only・
+  no state」方針（ADR 0016 決定 1）は不変 — このインターフェースは電源状態を運ばず
+  通知経路の一部でもない（登録結果の報告専用）。
+- **`SystemPowerResumeSignal` が実装**: `_nativeSource?.Failure` のパススルー。
+  Windows ソースは VELO-69 からウィンドウ生成/2 種登録/ポンプの失敗を `Failure` に
+  記録して「ソースなし」へフェイルセーフしていた（ADR 0016 決定 2.4）— その診断を
+  consume するのが本変更。
+- **`MultiLANServiceHost.StartAsync` が必ず exactly 1 行**（"host started" の直後）:
+
+  | 条件 | レベル | 行（grep マーカー） |
+  |---|---|---|
+  | 登録失敗 | Warning | `Power notification registration FAILED: <記録済み理由>` |
+  | 登録成功 | Information | `Power notification registration succeeded (…)`（2 種登録を明示） |
+  | プラットフォームソースなし（非 Windows/合成） | Information | `Power notification source not wired …`（成功を偽らない） |
+  | シグナル無し / 診断インターフェース無しのシグナル（カスタム埋め込み） | Debug | （claim しない） |
+
+- **runbook §10.3 step 2 を書き換え**: 空転チェックを上記 3 行のチェックに置換
+  （`Select-String -Pattern 'Power notification'`）。失敗時の扱い（理由を証跡に記録 +
+  実発火検証は不可として PARTIAL/BLOCKED）も明記。付録E.2 の F1/F4 項目に解消
+  マーカーを追加（所見本文の書き換えなし — 歴史記録の維持）。
+- **誠実な境界**: この行が報告するのは**登録結果のみ**。OS が実際にメッセージを
+  届けるかは §10 の実スリープ検証が正本（登録成功 ≠ 実発火 — ADR 0016）。ネイティブ
+  失敗経路自体は Windows でのみ実行されるため、失敗分岐は macOS/Linux のテストで
+  合成診断により決定論的に検証（実機での native 失敗再現は未検証）。
+
+### F4: ハーネス IPC 読みの有限タイムアウト（スクリプト）
+
+- **`scripts/lib/VelocixIpc.ps1` に抽出**（`observe-longrun.ps1` のインライン実装から）:
+  `Read-ExactStreamBytes` + `Invoke-VelocixIpcMethods`（旧 `Invoke-LongRunIpc` —
+  参照は observe-longrun.ps1 のみだったためリネーム）。
+- **読み取りの有限タイムアウト**: `ReadAsync` + `CancellationTokenSource.CancelAfter`
+  + `Wait(TimeoutMs + 2000)` deadline の**二重バウンド** — 取り消しを honored する
+  ランタイムでは ~TimeoutMs に、しないランタイム（Windows の名前パイプが該当しうる —
+  実機未検証）でも Wait deadline で有限時間内に失敗する構造。
+- **期限到達時の診断メッセージ**: パイプ名/メソッド/読み取りバイト数
+  （`<pipe> '<method>' レスポンスヘッダ: 15000 ms 以内に応答がありませんでした
+  （必要 4 バイト中 0 バイト読み取り済み）…`）→ IOException。
+- **従来動作の維持**（変更なし）: 接続タイムアウトは Connect のみ / フレーム検証
+  （無効な長さ・上限超過・ok=false の IPC エラー）/ 終了処理（finally Dispose）/
+  タイムアウトも既存の `ipcOk=false` + `ipcError` 記録経路に乗る（観測は続く —
+  ハーネスの成功判定・終了処理の意味を変えない）。
+- **`-IpcReadTimeoutMs` 追加**（既定 15000 ms・500〜300000）。起動プローブは
+  1 回あたり `min(設定値, 5 秒)` まで bounded（試行は StartupTimeoutSec まで反復）。
+- **`scripts/tests/Test-VelocixIpc.ps1` 新設（36 項目）**: 成功（実パイプ + 決定論的
+  chunked ストリーム・1 接続 2 メソッド）/ 途中閉じ / **タイムアウト（パイプ版 +
+  取り消し honored 経路の silent ストリーム版 — F4 回帰）** / 既存判定の維持
+  （IPC エラーコード・無効な長さ・上限超過）。すべて合成データ・決定論的・
+  クロスプラットフォーム（macOS/Linux の Unix ドメインソケット上名前パイプ）。
+
+### 検証（macOS 本机 — 誠実な報告: Windows 実機未検証）
+
+- `dotnet build MultiLAN.sln -c Release`: 警告 0 / エラー 0。
+- `dotnet test`: **全 665 件合格**（既存 657 + 新規 8 — Core 診断 2 + host 登録ログ
+  6・`DOTNET_ROLL_FORWARD=Major` が必要: 本机は .NET 11 ランタイムのみ）。
+  **観察**: 初回実行で `ServiceProxyIntegrationTests.GuiEnable_ProxyCarriesTraffic…`
+  （VELO-31 既存テスト）の断続的失敗 1 回 — 単体再実行 **3/3 合格**・full suite
+  再実行**グリーン**。並列負荷下のタイミング flake と判断（本 PR の host 変更は
+  起動時 log 1 行のみ — プロキシ経路・ステータス経路は無変更）。再発場合は別 issue 化推奨。
+- PowerShell ロジックテスト: `Test-VelocixIpc` 36/36・`Test-VelocixLongRun` 127/127・
+  `Test-VelocixAcceptance` 162/162・`Test-NicInventoryStatistics` 48/48・
+  `Test-VelocixReleaseManifest` 190/190・`scripts/build.ps1`（構文チェック +
+  build/test）合格。
+- **未検証（成功と書かない）**: Windows 実機の名前パイプでのタイムアウト挙動
+  （`ReadAsync` の取り消し honored 否かを含む — 構造として bounded）・実スリープ
+  実発火（§10 — ユーザーの物理操作必要）・SCM・パイプ ACL 実強制。
+
+### スコープ外（VELO-72 残所見）
+
+F2/F2b（ディスプレイサイクル no-op + 電源イベントのログ行 — ハードウェア依存/可観測性）、
+F3（CTRL_BREAK 手順 — 文書化済み）、F5（期待動作）・F6（リファレンス）。実スリープ発火は
+BLOCKED のまま（§10 ゲート）。独立レビューは実施担当者以外のエージェント（VELO-65
+パターン — PR に記載）。
+
+### レビュー追補（VELO-75 — CHANGES REQUESTED → 修正・2026-12-22）
+
+VELO-75 独立レビュー（Codex-win・Windows 実機）: F1 は確認済み（登録結果ログ 3 行判定・
+ADR 0016 方針維持・誠実な境界）。ブロッカー 1 件: **`Test-VelocixIpc.ps1` が Windows 実機
+で 90 秒超・出力なしで完走しない** — `New-ConnectedPipePair` フィクスチャの同一スレッド
+同期 `Write` が、クライアント側 read より先に実行される箇所（フレーム丸ごと / 分割チャンク /
+途中閉じ）で Windows の名前パイプでは背圧により read を待ち得る（macOS本机では再現せず —
+Unix ドメインソケット経路の違い。レビュー実施者の実機観察）。
+
+修正（本ブランチ・同一 PR）:
+
+- **該当 3 箇所を `WriteAsync`（非ブロッキング）に変更** — 呼び出しスレッドはブロック
+  せず、bounded read（lib 側・二重バウンド）がパイプを並行して drained する。書き込み
+  完了は `Wait-FixtureWrite`（10 秒上限・未観察例外 hedge・アサート項目は増やさない —
+  36 項目据え置き）で観察。途中閉じは bounded 事前待ち（500 ms）+ Dispose の
+  cancelled 書き込みを許容（アサートは閉じ理由を見てバイト数を見ていない）。
+- **`Test-VelocixIpc.ps1` を Windows CI（windows-ci.yml）にステージ組み込み** —
+  Windows 上でのテスト完走を再現可能に観測する（既存の Acceptance/LongRun/
+  ReleaseManifest ステージと同じパターン・境界注記付き: IPC クライアント ロジックの
+  検証であり実機の名前パイプ/ACL/SCM 検証ではない）。
+- Codex-win の同方向修正コミット（`59bbc07`・WriteAsync）は Windows ランタイムの
+  `git push` 認証失敗で未 push だったため、本ブランチで同方向を再実装
+  （Codex-win 実機 run: 修正後 31/31 完走 — 項目数は彼の実装依存。本実装は
+  36/36・本机 3 回安定）。
+- 再検証: `Test-VelocixIpc.ps1` **36/36 × 3 回**（-Verbose で WARN/INFO なし —
+  本机は通常ランタイム経路）・Parser 構文チェック・workflow YAML 妥当性。
+  .NET コード変更なし（dotnet テストは既行 665/665 のまま有効）。
+
+**CI 観察（再実行対象）**: 本 PR の初回 Windows CI で既存
+`NicChangeSignalHostTests.EventDrivenRebuild_StatisticsHistorySurvives_OverIpc` が
+`Assert.NotNull(client.ServiceNicList)`（ConnectAsync 直後・[5 s] = RequestTimeout
+ウィンドウ）で断続失敗 1 件 — main の CI はグリーン・本 PR の host 変更は起動時 log
+1 行のみ（IPC/NIC リスト経路無変更）・workflow 注記どおり build-test ジョブに既知の
+timing flake の precedent あり → load 由来の flake と判断し修正 push での再観察対象
+（再発時は別 issue 化）。（再実行 run 50881765160 / `82a88d3`・2026-12-22:
+**不再現** — 665/665 グリーン。）
+
+### レビュー追補 2（VELO-75 2 回目 — Qwen4-win probe 実測 → 書き込みパスのバウンド・2026-12-22）
+
+2 回目独立レビュー（Qwen4-win・Windows ランタイム）: F1 承認。F4 の**読み**パスは
+健全（二重バウンドが実機で有効であることを確認 — probe4: 600 ms 上限 → 646 ms で
+診断完全な IOException・ReadAsync の取り消し経路が honored）。ただし受入基準
+「`Test-VelocixIpc.ps1` が Windows で完走する」は未達 — 根本原因を新規 probe 計測で
+特定: **クライアント側 `Invoke-VelocixIpcMethods` の同期 `Write`/`Flush`** が相手
+（サーバー）の accept/読み取りをしない場合無期限ブロックする（probe1: pipe
+インスタンスのみ → Connect 成功 → Write 45 s+ ブロック / probe3: accept 済みだが
+読まない → Write 40 s+ ブロック）。F4 回帰フィクスチャ（bare `NamedPipeServerStream`・
+accept されない）がまさにこの形状で、Write 段でハングし有限読み取りに到達しない
+かった。この露呈は**既存**（旧インライン `Invoke-LongRunIpc` も同一の同期
+Write+Flush — 抽出忠実性は確認済み）だが、新しいテスト + 新しい CI ステージが
+これによって失敗する。
+
+修正（本ブランチ・同一 PR — Codex-win のローカルコミット `4d990b7` と同方向の
+再実装。彼の実機検証では 37/37 完走・`git push` 認証失敗で未 push だった）:
+
+- **`scripts/lib/VelocixIpc.ps1` に `Write-ExactStreamBytes` 追加** — リクエスト
+  書き込み（ヘッダ/ボディ）を読み取りと同じ二重バウンド（WriteAsync + CancelAfter +
+  Wait(TimeoutMs+2000)）でバウンド。`-IpcReadTimeoutMs` を双方向の有限上限として
+  再利用（新パラメータなし・呼び出し側変更なし）。タイムアウトはパイプ名/メソッド/
+  書き込みバイト数内訳付き診断で失敗。`NamedPipeStream.Flush` は no-op（bounded
+  Wait 完了時点でデータはパイプに渡っている）。
+- **`Test-VelocixIpc.ps1` F4 回帰を 2 形状に分割（36 → 42 項目）**: ケース A =
+  真の F4 形状（probe4: accept → 要求を読み切る → 沈黙。runspace サーバーが受信
+  method を返して書き込み配送を実証）— 読み取りタイムアウト経路を全プラットフォーム
+  で検証。ケース B = accept されないパイプ（元の形状/probe1）— Windows では bounded
+  書き込みが有限タイムアウトを生成（修正前はここで同期 Write が無期限ブロック）、
+  macOS/Linux では書き込みがバッファされ読み取りタイムアウト経路になる — いずれの
+  経路でも「有限時間内の診断可能失敗」をアサート（ハーネスは無期限ハングしない）。
+- `observe-longrun.ps1` の `-IpcReadTimeoutMs` ヘルプテキスト更新（書き込みにも渡す）。
+  製品コード変更なし（.cs 変更なし — dotnet 665/665 のまま有効）。
+
+再検証（本机 macOS）: `Test-VelocixIpc.ps1` **42/42 × 3 回**（-Verbose で WARN/INFO
+なし）・LongRun 127 / Acceptance 162 / NicInventory 48 / ReleaseManifest 190 全合格・
+Parser 構文チェック合格。**Windows CI（windows-ci.yml・commit `82a88d3`・run
+50881765160）**: build/test 合格 — dotnet **665/665**・`Test-VelocixIpc.ps1`
+**42/42 完走**（Windows 実機の名前パイプで書き込みバウンド経路を含む全ケースが
+有限時間に完走 — 前回 run は IPC ステージでハングし cancelled だった）・
+LongRun 127/127・package-msi 合格。Codex-win 再レビュー（APPROVED 更新）待ち —
+同方向アプローチは Codex-win 実機で検証済み（`4d990b7` 37/37）、読み取り側は
+Qwen4-win probe4 で実機有限を確認済み。

@@ -852,8 +852,23 @@ curl.exe --proxy http://127.0.0.1:18080 -o NUL http://192.168.0.53:8080/<large-f
    dotnet run --project src/MultiLAN.Service -c Release --no-build -- --console 2>&1 |
      Tee-Object artifacts\velo69\service-console.log
    ```
-   起動ログに電源通知ソースの失敗記録がないことを確認（ネイティブ登録の失敗は
-   診断ログへ記録されサービスは動き続ける — ADR 0016 決定 2 のフェイルセーフ）。
+   起動ログの**電源通知登録結果行を確認**する（VELO-74 以降 — 起動のたびに
+   **必ず 1 行**出力される。VELO-72 までは失敗が診断プロパティに記録されるだけで
+   log されず、このチェックは空転していた — 付録E.2-F1 / VELO-74 で解消）:
+   ```powershell
+   Select-String -Path artifacts\velo69\service-console.log -Pattern 'Power notification'
+   ```
+   - `Power notification registration succeeded (...)`（Information）→ ネイティブ登録
+     2 種（サスペンド/復帰 + コンソールディスプレイ状態）が成功。**OS が実際に
+     メッセージを届けるかの検証は本節のスリープ実施が正本**（登録成功 ≠ 実発火 —
+     ADR 0016 の誠実な境界）。
+   - `Power notification registration FAILED: <理由>`（Warning）→ ネイティブ登録失敗。
+     サービスは動き続ける（ADR 0016 決定 2 のフェイルセーフ — 周期再検出がフォール
+     バックとして機能）。理由を証跡に記録し、§10 の実発火検証は**不可**として
+     PARTIAL/BLOCKED にする。
+   - `Power notification source not wired ...`（Information）→ このプロセスに OS 電源
+     ソースが存在しない（非 Windows 等）。本節は Windows 実機ゲートのため出現は
+     異常 — 実施環境を再確認すること。
 3. **周期とイベントの切り分けを可能にする観測**: `multilan statistics` / `multilan nics` を
    30 秒ごとに poll するか、§9 の QA ハーネス（`observe-longrun.ps1` の events CSV）をattachし、
    **タイムスタンプ付き**で記録する。証跡には各 poll の時刻を残す（レイテンシ判定に必要）。
@@ -1319,6 +1334,9 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
    consume/log されず → §10.3 step 2「起動ログに失敗記録がない」が**空転**。
    提案: 起動ログに登録結果（成功/失敗 + イベント種別）を必ず 1 行出力し、
    ゲートチェックを実質化する。
+   → **VELO-74 で解消（2026-12-22）**: 登録結果が起動のたびに必ず 1 行出力される
+   （`IPowerResumeSignalDiagnostics` 経由 — 成功 Information / 失敗 Warning + 記録済みの
+   理由 / プラットフォーム未配線 Information）。§10.3 step 2 を更新済み。
 2. **F2（ハードウェア依存）**: SC_MONITORPOWER ディスプレイサイクルは本機で no-op。
    display-GUID supplemental パスの実証には実ディスプレイ電源操作または実スリープが必要。
 3. **F2b（可観測性）**: 電源イベントがサービスログに一切現れない。発火検証時に
@@ -1329,6 +1347,16 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
 5. **F4（QA ハーネス）**: VELO-64 ハーネスのレスポンス読み（`NamedPipeClientStream.Read`）
    にタイムアウトなし → 稀なパイプ再生成ウィンドウで無期限ハング（本 run で 1 回観測）。
    read-timeout 追加を提案。
+   → **VELO-74 で解消（2026-12-22）**: レスポンス読みに有限タイムアウトを追加
+   （`scripts/lib/VelocixIpc.ps1`・既定 15 秒・`observe-longrun.ps1 -IpcReadTimeoutMs`）。
+   期限到達時はパイプ名/メソッド/読み取りバイト数付きの診断メッセージで失敗し、
+   既存の `ipcOk=false`/`ipcError` 記録経路そのまま観測は続く。クロスプラットフォーム
+   回帰テスト `scripts/tests/Test-VelocixIpc.ps1` 追加。
+   → **追補（2026-12-22・VELO-75 2 回目レビュー）**: 書き込みパスもバウンド
+   （`Write-ExactStreamBytes` — Windows では相手 accept/読み取りなしの同期 Write が
+   無期限ブロックし得る・Qwen4-win probe1/probe3 実測。`-IpcReadTimeoutMs` を双方向で
+   再利用）。F4 回帰は 2 形状（42 項目: accept → 要求読み取り → 沈黙の読み取り
+   タイムアウト経路 / accept されないパイプの書き込み・読み取り bounded 失敗）。
 6. **F5（期待動作・再確認）**: accept ループの `UnauthorizedAccessException` 1/5 は
    VELO-64（D.6.1）と同じ挙動を本 run でも再確認 — 期待動作であり欠陥ではない。
 7. **F6（リファレンス）**: IPC メソッド一覧（runbook 追記用）: `status` / `nics` /

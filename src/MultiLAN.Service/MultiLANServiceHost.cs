@@ -199,6 +199,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                 "MultiLAN service host started (version {Version}, pipe '{PipeName}', {CandidateCount} candidate NIC(s), engine {EngineState})",
                 ServiceVersion, PipeName, _monitor.GetCandidates().Count,
                 _engineSession.HasEngine ? "active" : $"inactive ({_engineSession.Detail})");
+            LogPowerSignalRegistration(); // VELO-74: the power-notification registration result — always exactly one line
         }
         catch
         {
@@ -332,6 +333,62 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// </summary>
     private void OnPowerResumeSignal(object? sender, EventArgs eventArgs)
         => EnqueueEventRefresh("power resume");
+
+    /// <summary>
+    /// VELO-74 (closes the VELO-72 finding F1 — runbook 付録E.2): reports the
+    /// power-notification registration outcome as exactly ONE line in the startup log,
+    /// so the runbook §10.3 step 2 check ("no failure recorded in the startup log")
+    /// becomes a real check instead of a vacuous one. <c>WindowsPowerNotificationSource</c>
+    /// has always recorded native registration failures in its <c>Failure</c> diagnostic
+    /// and degraded to "no source" without throwing (fail-safe, docs/adr/0016 決定 2.4) —
+    /// this is what consumes that diagnostic (via <see cref="IPowerResumeSignalDiagnostics"/>):
+    /// <list type="bullet">
+    /// <item>registration failed → <b>Warning</b> carrying the recorded reason
+    /// (grep marker: "Power notification registration FAILED");</item>
+    /// <item>registered cleanly → <b>Information</b> naming both registrations
+    /// (grep marker: "Power notification registration succeeded");</item>
+    /// <item>no platform source (non-Windows / synthetic) → <b>Information</b> saying so
+    /// honestly — never a success claim (grep marker: "Power notification source not wired");</item>
+    /// <item>no signal wired, or a signal without the diagnostics surface (custom
+    /// embedding) → Debug only: the production path always wires
+    /// <see cref="SystemPowerResumeSignal"/>, so neither branch occurs in service/console runs.</item>
+    /// </list>
+    /// This line reports the REGISTRATION outcome only — whether the OS ever delivers the
+    /// messages stays the §10 real-sleep verification (docs/adr/0016 honest boundary).
+    /// </summary>
+    private void LogPowerSignalRegistration()
+    {
+        if (_powerResumeSignal is null)
+        {
+            _logger.LogDebug("No power-resume signal is wired; periodic NIC re-detection is the only re-detection trigger.");
+            return;
+        }
+
+        if (_powerResumeSignal is not IPowerResumeSignalDiagnostics diagnostics)
+        {
+            _logger.LogDebug("The wired power-resume signal exposes no registration diagnostics; no registration outcome is reported.");
+            return;
+        }
+
+        if (!diagnostics.HasPlatformSource)
+        {
+            _logger.LogInformation(
+                "Power notification source not wired on this platform ({Platform}); resume-triggered re-detection is inactive and the periodic NIC refresh remains the fallback",
+                Environment.OSVersion.Platform);
+            return;
+        }
+
+        if (diagnostics.PlatformSourceFailure is { } failure)
+        {
+            _logger.LogWarning(
+                "Power notification registration FAILED: {Failure} Resume-triggered NIC re-detection is unavailable; the periodic NIC refresh remains the fallback (docs/adr/0016 — fail-safe by design)",
+                failure);
+            return;
+        }
+
+        _logger.LogInformation(
+            "Power notification registration succeeded (RegisterSuspendResumeNotification + RegisterPowerSettingNotification[console display state]); resume events trigger immediate NIC re-detection (periodic refresh remains the fallback)");
+    }
 
     /// <summary>
     /// Marks a refresh pending and starts the drain task if none is running. Never throws
