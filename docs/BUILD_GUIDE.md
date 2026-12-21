@@ -9,6 +9,7 @@
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-41 — セクション 2/3/10: リリース publish 共通入口 `scripts/build-release.ps1` + ランタイム前提静的検査 `scripts/verify-release-prerequisites.ps1` + `package-msi` ジョブの前提検査ステップとペイロード成果物)
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-46 — セクション 0/10.3: プロジェクト数（11 プロジェクト）と WFP Phase 5 の実装状態（VELO-32/40/43/44・ADR 0012）と未検証ゲート（G1/G2/G3）を同期)
 更新: Qwen4-mac (Multica) / 2026-12-19 (VELO-47 — §7.2/§10.3/§11.3: 残存ゲート（G2・download・正本 iperf3・ブラウザプロキシ・B1〜B8）の単一 runbook `docs/ACCEPTANCE_RUNBOOK.md` への参照を追加)
+更新: Qwen4-mac (Multica) / 2026-12-21 (VELO-71 — §11.3 B8 行: VELO-69 の電源復帰信号によるイベント駆動補完への参照を追加（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 周期フォールバック観測はそのまま・状態は未実施のまま）。文書整合のみ)
 位置づけ: VELOCIX の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
 関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計 + MSI パッケージング、セクション 10）、`scripts/publish-components.ps1` / `scripts/inspect-msi.ps1`（MSI ペイロード/静的検査、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
@@ -644,7 +645,7 @@ PowerShell 5.1 以上（7 推奨）。再起動シナリオ（B3）は SCM 登�
 | B5 | 停止後の復元 | サービス停止・削除後のネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の読み取りスナップショットと比較 — `nic-inventory.ps1`）、残留ルートなし | **未実施** |
 | B6 | 多数接続 | `multilan transfer` で高接続数（例: 100 接続以上）を観測中に流す | `statistics`: totalConnections/established の増加、IPC の可用性低下なし、予期しない stats-reset なし | **未実施** |
 | B7 | Speedtest 形式 | 定量ゲートは M1（`multilan sink` + `verify-bandwidth.ps1`・セクション 9 / VALIDATION_PLAN）。Speedtest 公式アプリ/ブラウザは**ユーザー向け参照のみ**（11.6） | M1 の定量判定（Aggregate >= 1.8x・CoV <= 0.10 等）が正本。公式アプリの値は参照記録 | **未実施** |
-| B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN の T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧 | **未実施** |
+| B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN の T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧。VELO-69 以降は復帰時のイベント駆動即時再検出も対象（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 周期フォールバック観測はそのまま） | **未実施** |
 
 各シナリオで収集する成果物: `artifacts/longrun/` の一式（samples JSONL / events CSV /
 intervals CSV / summary JSON + サービスログ）と `DEVELOPMENT_STATUS.md` の検証ログ更新

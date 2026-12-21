@@ -184,8 +184,8 @@
     {
       "id": "G2",
       "name": "service-registration-real-machine",
-      "description": "Windows 11 real-machine verification: service registration / start / stop / recovery, Event Log source registration, named-pipe ACL enforcement, GUI<->service live connection. Requires elevation. Procedure: docs/BUILD_GUIDE.md section 7; NOT executed by this task or by CI.",
-      "status": "not-started",
+      "description": "Windows 11 real-machine verification: service registration / start / stop / recovery, Event Log source registration, named-pipe ACL enforcement, GUI<->service live connection. Requires elevation. Procedure: docs/BUILD_GUIDE.md section 7; NOT executed by this task or by CI. Real-machine progress is tracked separately and is PARTIAL since VELO-49 (MSI install / service registration+start / GUI<->service connection confirmed; SCM lifecycle and pipe-ACL enforcement still blocked on elevation) — ledger: docs/ACCEPTANCE_RUNBOOK.md section 2.5 / Appendix B.",
+      "status": "in-progress",
       "requiresApproval": true
     },
     {
