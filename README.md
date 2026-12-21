@@ -206,6 +206,15 @@ GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間�
   `docs/ACCEPTANCE_RUNBOOK.md` §0.1 + `DEVELOPMENT_STATUS.md`）
 - アーキテクチャ全体: `docs/ARCHITECTURE.md`
 - フェーズごとの実装範囲と検証ログ: `DEVELOPMENT_STATUS.md`
+- ユーザーマニュアル: `docs/USER_MANUAL.md`（利用者向け手順・VELO-76 で追加）
+- 変更履歴: `CHANGELOG.md`（実装済みと実機検証の要約 — 状態の SSOT は引き続き runbook §0.1 +
+  `DEVELOPMENT_STATUS.md`）
+- 参照整理文書（VELO-76 で追加・いずれも上記正本への参照と現時点の境界の整理であり、
+  設計・受入状態の正本ではない）: `docs/NETWORK_DESIGN.md`（ネットワーク設計）/
+  `docs/DRIVER_DESIGN.md`（WFP の境界）/ `docs/SECURITY.md`（セキュリティ不変条件）/
+  `docs/TEST_PLAN.md`（テスト全体像）/ `docs/PERFORMANCE.md`（性能目標と測定）
+- `LICENSE`: **保留** — ライセンス種別をリポジトリ履歴・ビルドメタデータ・公開情報のいずれからも
+  確定できず、リポジトリ所有者の明示的な判断が必要（VELO-76 で明示的ブロッカーとして報告）。
 - Phase 6（UDP/QUIC）は**実現可否・設計のみ**（VELO-17、ADR 0009・独立レビュー承認済み・
   PR #14 マージ済み）。実装コードはなく、実機検証も未実施。
 - Phase 7 は**検証計画 + 読み取り専用観測ハーネス**（VELO-16、`docs/BUILD_GUIDE.md`

@@ -1,0 +1,130 @@
+# Changelog
+
+VELOCIX Network Accelerator の変更履歴。
+
+作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-76)
+
+形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) と [Semantic Versioning](https://semver.org/lang/ja/) の方針に準じますが、
+本プロジェクトの「未検証を成功と書かない」ルール（`docs/ROADMAP.md` 横断ルール）に合わせ、
+各エントリで **実装済み（コードレベル）と実機検証済みを明確に分離**しています。
+
+## 位置づけ（必读）
+
+- 本書は変更履歴の**要約**であり、検証・受入状態の**正本ではありません**。
+  状態の正本は `docs/ACCEPTANCE_RUNBOOK.md` §0.1 と `DEVELOPMENT_STATUS.md`
+  「実機受入ゲート — 未検証項目の状態」です（食い違う場合はそちらを優先）。
+- 「実装済み」はコードレベルの実装（+ クロスプラットフォーム ユニット/結合テスト合格）を意味し、
+  **Windows 実機での検証を意味しません**。
+- プロダクトバージョンの単一ソースは `Directory.Build.props` の `VelocixProductVersion`
+  （`installer/release-manifest.json` の `product.version` と CI が同期を検証）。
+  0.x はプレリリース（`docs/RELEASE_AND_INSTALL.md` §2）で、初回一般リリース
+  （ROADMAP M8 / Phase 8）は未実施です。git タグは未作成。
+- フェーズごとの実装範囲・検証ログの詳述は `DEVELOPMENT_STATUS.md` が正本です。
+
+## [Unreleased] — 0.1.0 ベースライン（未リリース）
+
+現在 `main` に蓄積されている機能と検証状態の要約。リリース済みのバージョンはありません。
+
+### 追加 — 実装済み（コードレベル・クロスプラットフォーム テスト合格）
+
+- **Phase 1 — CLI ファースト**: 動的 NIC 検出 + 仮想/VPN/無線の既定除外フィルタ（`AdapterFilter`）、
+  NIC 指定 TCP（`bind` + `IP_UNICAST_IF`/`IPV6_UNICAST_IF`）、接続分散プランナー
+  （RR / Weighted / Least Connections）、ベンチマークエンジン、CLI
+  `list` / `benchmark` / `sink`（`docs/adr/0002`）。
+- **Phase 2 — 通信エンジンとプロキシ**: ユーザーモード非同期接続エンジン（`ConnectionEngine`・
+  Windows 上で IOCP）+ 接続統計 + キャンセル契約（`docs/adr/0003`、CLI `transfer`）、
+  HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`docs/adr/0005`、CLI `--proxy`）、
+  ユーザーモード TCP 中継リッスン（`docs/adr/0006`、CLI `relay`）、Adaptive 分散方式
+  （opt-in・`docs/adr/0007`、CLI `--strategy adaptive`）、NIC 健康状態と安全な再参加
+  （`docs/adr/0008`、Service 経路）。
+- **Phase 3 — WPF ダッシュボード GUI**: MVVM + クロスプラットフォーム Presentation 層、
+  サービス状態・NIC 一覧・リンク速度（OS 報告値）・転送統計の表示、日英/ダーク・ライト/高 DPI 対応
+  （VELO-6・描画品質の実機検証は未実施）。
+- **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
+  名前パイプ IPC 読み取りメソッド（`status` / `nics` / `statistics`・`docs/adr/0004`）、
+  同意必須の `proxy.start` / `proxy.stop` とサービス常駐ローカルプロキシ（`docs/adr/0011`）、
+  NIC 候補の明示/自動選択 `nics.select`（VELO-56）、イベント駆動の即時 NIC 再検出 +
+  エンジン再構築またぎの統計累積保持（`docs/adr/0015`）、電源復帰信号による即時再検出
+  （`docs/adr/0016`）。
+- **主機能 — ブラウザ・一般通信向けローカルプロキシ**: loopback 専用 SOCKS5 / HTTP CONNECT /
+  平文 HTTP プロキシ（既定 `127.0.0.1:18080`・TLS 非復号・Windows 設定不変・
+  `docs/adr/0010`、CLI `proxy`・VELO-29/30）、GUI からの有効化導線（確認ダイアログ付き・
+  `docs/adr/0011`・VELO-31）、WinINET システムプロキシの明示同意ワンクリック
+  「ブラウザ高速化」（退避→適用→厳密復元・競合検出で停止・`docs/BROWSER_PROXY.md` §7・
+  VELO-54/56）。
+- **Phase 5 — WFP の実装境界（透過リダイレクトはまだ）**: managed ポリシー seam /
+  リダイレクト ライフサイクル・保持スキャフォールド / arm plan / FWPM ユーザーモード
+  arm/teardown 結線（`docs/adr/0012`・VELO-32/40/43/44）。**実トラフィックは一切誘導しません** —
+  WFP オジェクトは登録せず、Service/CLI にも未結線です。
+- **Phase 6 — UDP（コードレベルのみ）**: UDP フローの NIC 固定 seam（`docs/adr/0013`）と
+  ユーザーモード UDP relay（loopback 既定・`docs/adr/0014`、CLI `relay-udp`・VELO-51/52）。
+  QUIC は非採用維持（`docs/adr/0009`）。実機での egress 実効性は未検証。
+- **download 方向のユーザーモード測定**: CLI `benchmark --direction down` + `source`
+  サブコマンド（VELO-35・macOS の決定論的テストのみで検証・実機 download 帯域は未検証）。
+- **リリース基盤（G4 の一部）**: WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・
+  メジャーアップグレード/ロールバック）、マージ publish（`scripts/publish-components.ps1`）、
+  リリース publish パイプライン（`scripts/build-release.ps1`）、成果物前提の静的検査
+  （`scripts/verify-release-prerequisites.ps1`）、ビルド済み MSI の静的検査
+  （`scripts/inspect-msi.ps1`）、インストール時 .NET 10 ランタイムのフレームワーク単位検出
+  （`docs/RELEASE_AND_INSTALL.md` §3.6・VELO-9/22/41/48/68）。
+  **CI がビルドする MSI は未署名で、インストール検証は完了していません（G1/G2）。**
+- **実機受入・観測ツール**: `scripts/nic-inventory.ps1` / `accept-physical-nics.ps1`（物理 NIC 受入）、
+  `scripts/verify-bandwidth.ps1`（M1 正本 iperf3 経路）、`scripts/verify-browser-proxy.ps1`、
+  `scripts/observe-longrun.ps1`（B1〜B8 観測ハーネス）。
+- **文書（VELO-76・本コミット）**: `CHANGELOG.md`（本書）、`docs/USER_MANUAL.md`、
+  `docs/NETWORK_DESIGN.md`、`docs/DRIVER_DESIGN.md`、`docs/SECURITY.md`、`docs/TEST_PLAN.md`、
+  `docs/PERFORMANCE.md` を追加（いずれも参照整理文書 — 設計・受入状態の正本は既存文書）。
+  `LICENSE` はライセンス種別が所有者判断で確定できないため**保留**（VELO-76 の報告参照 —
+  リポジトリ履歴・ビルドメタデータ・公開情報いずれにもライセンス記載なし）。
+
+### 検証済み（Windows 11 実機 — 範囲を限定して記録）
+
+- **upload 方向の CLI 受入ゲート PASS**（2026-12-18・VELO-10/26・`accept-physical-nics.ps1` +
+  NIC カウンタ + pktmon の二系統証拠）: 合算比 1.967x ≥ 1.8x（5 run・CoV 0.0372）、
+  1 GB/接続再測定 2.00x / 4.696 Gbps（CoV 0.0004）。**範囲は upload 方向・CLI 受入経路のみ。**
+- NIC 検出・候補フィルタの正しさ、`bind` + `IP_UNICAST_IF` による送出 NIC の実測確認、
+  Tailscale 併存時の非干渉と停止後の既定ルート不変（CLI 経路・H3/H4）。
+- ブラウザプロキシの Chrome / Edge 2 NIC 分散（NIC カウンター確認・`docs/BROWSER_PROXY.md` §3）。
+  **合計帯域の向上は未検証**（測定先が律速）。
+- G2（実機インストール/サービス登録）は **PARTIAL**: MSI インストール・サービス開始・
+  GUI⇄サービス接続・SCM 経由のプロキシ有効化を確認（2026-12-19 VELO-49）。
+  ブラウザ高速化は WPAD 競合拒否 PASS / トレイ常駐・終了時フック PARTIAL /
+  Apply・Restore ラウンドトリップ等は BLOCKED（2026-12-20 VELO-58・付録C）。
+- VELO-60/56 統合後差分のサービス側サブケース: 実機で全 PASS・退行なし
+  （2026-12-21 VELO-72 回帰・`docs/ACCEPTANCE_RUNBOOK.md` 付録E）。ケーブル/GUI サブケースは BLOCKED。
+- VELO-69 電源復帰信号: ネイティブ登録パス PASS（実機・`docs/ACCEPTANCE_RUNBOOK.md` 付録E）。
+  **実スリープからの発火は未検証**（物理操作必要・BLOCKED）。
+
+### 未検証（Windows 実機ゲート — 未実施/BLOCKED・成功扱いにしない）
+
+- **M1 定量ゲートの正本 iperf3 経路**（`verify-bandwidth.ps1`・T1/T2/T2b・9 条件）: 未実施（BLOCKED —
+  受信側 iperf3 サーバーの起動・合算判定のユーザー判断が必要 — `docs/ACCEPTANCE_RUNBOOK.md` §9.6）。
+- **download 方向の実機検証**（T1d/T2d・実効帯域・カウンタ整合・Tailscale 共存）。
+- **2.5Gbps を超える合計帯域の向上実証**（ブラウザ・一般通信とも。許可済み・十分な測定先が未確保）。
+- **G1 コード署名**（未着手・証明書調達必要）、**G3 WFP live 検証**（ドライバー導入・署名・
+  live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換 — すべて未実施）。
+- **B1〜B8 長時間運転ゲート**（5〜24 時間運転 / NIC フラップ / 再起動 / Tailscale 併存 /
+  復元 / 多数接続 / Speedtest 形式 / スリープ復帰 — すべて未実施）。
+- GUI の描画品質・テーマ/言語/高 DPI の実表示、SCM ライフサイクル（停止/開始/復旧/再起動）、
+  実パイプ ACL の強制、イベントログ出力、WinINET 復元の Apply/Restore ラウンドトリップ実機検証。
+
+### 既知の制約
+
+- 単一 TCP 接続の分割は行わない（接続単位の分散のみ）。回線・ルーター・通信先の性能を超えられず、
+  リンク速度の単純加算は保証値ではない。
+- プロキシの NIC バインドは起動時スナップショット（NIC の新しい IP の動的取込には再起動が必要 —
+  `docs/BROWSER_PROXY.md` §5.2）。確立済み接続は NIC を移動しない。
+- NIC 固定は IPv4 のみ（IPv6 宛先は安全側の Direct 接続 — `docs/BROWSER_PROXY.md` §5.1）。
+- TLS は復号しない。資格情報を保存も転送もしない。Windows の Defender / Firewall /
+  Secure Boot / メモリ整合性を無効化しない。
+- WFP コードは実トラフィックを誘導しない（`docs/adr/0012` の fail-open 境界）。
+
+詳細は `DEVELOPMENT_STATUS.md`「既知の制約 / TODO」が正本。
+
+## 変更履歴の保守について
+
+- 製品コードの変更を伴う PR では、本ファイルの [Unreleased] 節を更新すること
+  （`DEVELOPMENT_STATUS.md` の更新とセット。`docs/ROADMAP.md` 横断ルール）。
+- リリース（タグ作成）時に [Unreleased] をバージョン節へ切り出し、日付を付与する。
+- 検証状態の記載は必ず `docs/ACCEPTANCE_RUNBOOK.md` §0.1 / `DEVELOPMENT_STATUS.md` と突合し、
+  実機未検証の項目を「検証済み」節に入れないこと。
