@@ -215,8 +215,16 @@ GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間�
   `docs/TEST_PLAN.md`（テスト全体像）/ `docs/PERFORMANCE.md`（性能目標と測定）
 - `LICENSE`: **保留** — ライセンス種別をリポジトリ履歴・ビルドメタデータ・公開情報のいずれからも
   確定できず、リポジトリ所有者の明示的な判断が必要（VELO-76 で明示的ブロッカーとして報告）。
-- Phase 6（UDP/QUIC）は**実現可否・設計のみ**（VELO-17、ADR 0009・独立レビュー承認済み・
-  PR #14 マージ済み）。実装コードはなく、実機検証も未実施。
+- Phase 6（UDP/QUIC）: 実現可否・設計（VELO-17、ADR 0009・独立レビュー承認済み・
+  PR #14 マージ済み）+ **ユーザーモード UDP はコードレベル実装済み**（VELO-51/52・
+  ADR 0013/0014・ループバック/契約テスト合格）: UDP フロー NIC 固定 seam
+  （`MultiLAN.Core.Net.Datagram` — `bind` + `IP_UNICAST_IF`/`IPV6_UNICAST_IF` + `connect`、
+  1 ソケット = 1 フロー）、フロー単位 NIC 分散セレクタ、ユーザーモード UDP relay
+  （loopback 既定・CLI `relay-udp`）。既存 TCP エンジン/公開 CLI 既定は無改変。
+  **QUIC は非実装 — 非採用維持**（ADR 0009 決定 2）。`IP_UNICAST_IF`(UDP) の egress 実効性
+  と帯域合算は**実機未検証**（VELO-10 ゲート・ADR 0009 U1 へ委任）— コードレベル実装と
+  実機検証を混同しないこと。QUIC spike（ADR 0009 分割 #3）/WFP 由来 UDP relay
+  （分割 #4 本来版・U4）は後続。
 - Phase 7 は**検証計画 + 読み取り専用観測ハーネス**（VELO-16、`docs/BUILD_GUIDE.md`
   セクション 11、`scripts/observe-longrun.ps1`）。Windows 実機ゲート B1〜B8
   （長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / Speedtest 形式）は
