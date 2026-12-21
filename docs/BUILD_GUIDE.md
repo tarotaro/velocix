@@ -76,6 +76,7 @@
 | リリース前提の静的検査（`verify-release-prerequisites.ps1`、VELO-41） | はい（`package-msi` ジョブ・任意 OS でローカル可） | マージ publish 成果物の .NET 10 ランタイム宣言 / Windows x64（PE）/ framework-dependent を PASS/FAIL で検査。**ターゲットマシンへのランタイムインストール済み・インストール成功の証明ではない** — セクション 10.2/10.3 |
 | リリース成果物の再現生成 共通入口（`build-release.ps1`、VELO-41） | はい（MSI ビルドのみ Windows） | バージョン入力整合 → マージ publish → 前提検査 →（`-BuildMsi`・Windows）MSI ビルド + 静的検査。セクション 10.1 |
 | 長時間観測 解析ロジック（`Test-VelocixLongRun.ps1`、VELO-16） | はい | 合成データによるロジック検証（OS 中立）。実機の長時間運転・SCM・物理 NIC 挙動は含めない — セクション 11 |
+| IPC クライアント ロジック + 読み取りタイムアウト（`Test-VelocixIpc.ps1`、VELO-74） | はい | 合成パイプによるロジック検証（OS 中立・有限タイムアウト回帰含む）。Windows 実機の名前パイプ/ACL 挙動は含めない — セクション 11 |
 | 長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 観測（`observe-longrun.ps1`、VELO-16） | **いいえ — 手動** | Windows 11 x64 実機 + SCM 登録済みサービス（B3 のみ管理者権限）。手順はセクション 11.3 |
 
 境界の原則: **CI は「ビルドが通り、実機を要さない単体/結合テストが通る」ことのみを保証する。**
@@ -335,9 +336,10 @@ sc.exe start MultiLAN
   `scripts/lib/VelocixLongRun.ps1` の `Measure-ServiceLogEvidence` パターンと
   `docs/BUILD_GUIDE.md` セクション 11.5 を更新する（ログエビデンス集計の同期）。
 - IPC プロトコル（`IpcProtocol` / メソッド / フィールド）を変えたら
-  `scripts/observe-longrun.ps1` の IPC クライアントとセクション 11.5 のサンプルスキーマを
-  更新する（観測ハーネスはプロトコルバージョン 1 の読み取り専用メソッドのみを使用する。VELO-31 の
-  `proxy.start` / `proxy.stop` 書き込みメソッドは使わない — ADR 0011）。
+  `scripts/lib/VelocixIpc.ps1` の IPC クライアント（`observe-longrun.ps1` が利用 —
+  VELO-74 に抽出。ロジックテストは `scripts/tests/Test-VelocixIpc.ps1`）とセクション 11.5 の
+  サンプルスキーマを更新する（観測ハーネスはプロトコルバージョン 1 の読み取り専用メソッドのみを
+  使用する。VELO-31 の `proxy.start` / `proxy.stop` 書き込みメソッドは使わない — ADR 0011）。
 
 ## 9. 物理 NIC 実機受入ゲート手順（VELO-8）
 
@@ -616,6 +618,7 @@ Windows インストールの成功ではない**（セクション 3 の境界�
 | 項目 | コマンド | 検証状況（2026-12-17・macOS / pwsh 7.7.1） |
 |---|---|---|
 | 長時間観測 解析ロジック（合成データ 127 項目） | `pwsh -File scripts/tests/Test-VelocixLongRun.ps1` | 実施済み・全合格 |
+| IPC クライアント ロジック + 読み取りタイムアウト（合成パイプ 36 項目・VELO-74） | `pwsh -File scripts/tests/Test-VelocixIpc.ps1` | 実施済み・全合格（2026-12-22） |
 | 受入ツール ロジック（合成データ 92 項目） | `pwsh -File scripts/tests/Test-VelocixAcceptance.ps1` | 実施済み・全合格 |
 | .NET 単体/結合テスト（263 件） | `dotnet test MultiLAN.sln -c Release` | 実施済み・全合格 |
 | 観測ハーネス smoke（managed: サービス自動起動 + IPC サンプリング + 判定） | `pwsh -File scripts/observe-longrun.ps1 -DurationSec 25 -SampleIntervalSec 5` | 実施済み・5/5 サンプル・PASS |

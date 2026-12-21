@@ -103,6 +103,15 @@
 .PARAMETER ConnectTimeoutMs / StartupTimeoutSec / OutputDir
     IPC 接続タイムアウト（既定 5000）/ 起動待ち上限（既定 30）/ 成果物ディレクトリ。
 
+.PARAMETER IpcReadTimeoutMs
+    IPC レスポンス読み取りタイムアウト（ms・既定 15000・VELO-74）。
+    NamedPipeClientStream の読みは元来無期限ブロックし、稀なパイプ再生成
+    ウィンドウでハーネス自体が無期限ハングし得た（VELO-72 所見 F4 —
+    付録E.2）。本パラメータは lib/VelocixIpc.ps1 の有限タイムアウト読み
+    に渡り、期限到達時は「パイプ名・メソッド・読み取りバイト数」付きの
+    明確な失敗としてサンプルの ipcError に記録され観測は続く
+    （無期限ハングにはならない）。
+
 .EXAMPLE
     # 任意 OS での smoke 観測（5 分・10 秒間隔・サービスを自動起動）:
     ./scripts/observe-longrun.ps1
@@ -120,7 +129,9 @@
     必要環境: PowerShell 5.1 以上（7 推奨）、managed モードでは .NET SDK または
       -ServicePath 指定のビルド済みバイナリ。attach モードでは OS 中立。
     このスクリプトは macOS 環境で作成（Windows 実機未実行 — 誠実な報告:
-    未検証）。ロジック部分の静的検証は scripts/tests/Test-VelocixLongRun.ps1、
+    未検証）。ロジック部分の静的検証は scripts/tests/Test-VelocixLongRun.ps1
+    （解析ロジック）と scripts/tests/Test-VelocixIpc.ps1（IPC クライアント +
+    VELO-74 の読み取りタイムアウト・クロスプラットフォーム）、
     構文チェックは scripts/build.ps1（CI 含む）で実施。
     実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 11。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
@@ -158,6 +169,10 @@ param(
     [ValidateRange(500, 60000)]
     [int]$ConnectTimeoutMs = 5000,
 
+    # VELO-74（付録E.2-F4）: レスポンス読み取りの有限タイムアウト。
+    [ValidateRange(500, 300000)]
+    [int]$IpcReadTimeoutMs = 15000,
+
     [ValidateRange(5, 600)]
     [int]$StartupTimeoutSec = 30,
 
@@ -172,6 +187,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 . (Join-Path $PSScriptRoot 'lib/VelocixLongRun.ps1')
+# VELO-74: IPC クライアント（IpcProtocol: 4 バイト LittleEndian 長さ前置 +
+# UTF-8 JSON。プロトコルバージョン 1 は IpcProtocol.Version と同期させること —
+# 不一致はサーバーが ProtocolMismatch エラーを返し、サンプルの ipcError に
+# 明示的に記録される（黙って誤読しない）。）を lib/VelocixIpc.ps1 に抽出。
+# レスポンス読みは有限タイムアウト付き（付録E.2-F4 の無期限ハング防止）。
+. (Join-Path $PSScriptRoot 'lib/VelocixIpc.ps1')
 
 $script:IsWindowsPlatform = if ($null -ne $IsWindows) { [bool]$IsWindows } else { $env:OS -eq 'Windows_NT' }
 $script:IpcRequestId = 0
@@ -180,83 +201,6 @@ if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 
 if ($Attach -and $ServicePath) {
     throw '-Attach モードでは -ServicePath は使えません（起動するサービスがないため）。'
-}
-
-# ===========================================================================
-# IPC クライアント（IpcProtocol: 4 バイト LittleEndian 長さ前置 + UTF-8 JSON。
-# プロトコルバージョン 1 は IpcProtocol.Version と同期させること —
-# 不一致はサーバーが ProtocolMismatch エラーを返し、サンプルの ipcError に
-# 明示的に記録される（黙って誤読しない）。）
-# ===========================================================================
-
-function Read-ExactStreamBytes {
-    param(
-        [System.IO.Stream]$Stream,
-        [int]$Count
-    )
-    $buf = New-Object byte[] $Count
-    $offset = 0
-    while ($offset -lt $Count) {
-        $read = $Stream.Read($buf, $offset, $Count - $offset)
-        if ($read -le 0) {
-            throw "ストリームがフレーム途中で閉じられました（必要 $Count バイト中 $offset バイト読み取り）。"
-        }
-        $offset += $read
-    }
-    return $buf
-}
-
-function Invoke-LongRunIpc {
-    <# 1 接続あたり複数の読み取り専用メソッドを往復する（GUI 実装と同じ
-       短命接続方針。リクエストは {id, method, protocol} のみ — 書き込みメソッドは
-       Phase 4 のプロトコルに存在しない）。戻り値: メソッド名 → result。 #>
-    param(
-        [string]$PipeName,
-        [string[]]$Methods,
-        [int]$ConnectTimeoutMs,
-        [int]$MaxResponseBytes = 1048576
-    )
-
-    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(
-        '.', $PipeName, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::None)
-    try {
-        $pipe.Connect($ConnectTimeoutMs)
-        $results = @{}
-        foreach ($m in $Methods) {
-            $script:IpcRequestId++
-            $req = [PSCustomObject]@{ id = $script:IpcRequestId; method = $m; protocol = 1 }
-            $body = [System.Text.Encoding]::UTF8.GetBytes(($req | ConvertTo-Json -Compress))
-            $len = $body.Length
-            # LittleEndian 長さ前置（プラットフォームのエンディアンに依存しない明示的な変換）
-            $hdr = [byte[]](($len -band 0xFF), (($len -shr 8) -band 0xFF), (($len -shr 16) -band 0xFF), (($len -shr 24) -band 0xFF))
-            $pipe.Write($hdr, 0, 4)
-            $pipe.Write($body, 0, $body.Length)
-            $pipe.Flush()
-
-            $headerBuf = Read-ExactStreamBytes -Stream $pipe -Count 4
-            # LittleEndian 32 バイト長。明示的な [int] 昇格で計算する:
-            # PowerShell の -shl は [byte] の被演算子だと byte 内でラップされ
-            # 上位バイトが切り離されるため、長さを過小読みしてレスポンスが途中で切れる
-            # （VELO-16 の smoke 観測で nics/statistics レスポンス > 255 バイト時に
-            # 顕在化することを検出し修正 — 256 バイト未満のレスポンスでは表れない）。
-            $respLen = [int]$headerBuf[0] + ([int]$headerBuf[1] * 256) +
-                ([int]$headerBuf[2] * 65536) + ([int]$headerBuf[3] * 16777216)
-            if ($respLen -le 0) { throw "無効なレスポンス長: $respLen バイト" }
-            if ($respLen -gt $MaxResponseBytes) { throw "レスポンスが上限 ($MaxResponseBytes バイト) を超過: $respLen バイト" }
-            $respBuf = Read-ExactStreamBytes -Stream $pipe -Count $respLen
-            $resp = ([System.Text.Encoding]::UTF8.GetString($respBuf)) | ConvertFrom-Json
-
-            if (-not $resp.ok) {
-                $code = if ($resp.error -and $resp.error.code) { [string]$resp.error.code } else { 'Unknown' }
-                throw "IPC エラー ($m): $code"
-            }
-            $results[$m] = $resp.result
-        }
-        return $results
-    }
-    finally {
-        $pipe.Dispose()
-    }
 }
 
 # ===========================================================================
@@ -301,7 +245,8 @@ function Get-LongRunSampleRecord {
     }
 
     try {
-        $res = Invoke-LongRunIpc -PipeName $PipeName -Methods @('status', 'nics', 'statistics') -ConnectTimeoutMs $ConnectTimeoutMs
+        $res = Invoke-VelocixIpcMethods -PipeName $PipeName -Methods @('status', 'nics', 'statistics') `
+            -ConnectTimeoutMs $ConnectTimeoutMs -ReadTimeoutMs $IpcReadTimeoutMs
         $record.ipcOk = $true
         $record.status = $res['status']
         $record.statistics = $res['statistics']
@@ -476,7 +421,11 @@ if ($ManagedMode) {
             throw "サービスプロセスが起動直後に終了しました (exit $($proc.ExitCode))。ログを確認: $serviceLogOut"
         }
         try {
-            $null = Invoke-LongRunIpc -PipeName $PipeName -Methods @('status') -ConnectTimeoutMs 2000
+            # 起動プローブ: 試行は StartupTimeoutSec まで繰り返されるため、
+            # 1 回あたりは接続 2 秒 + 読み取り min(設定値, 5 秒) まで
+            # 明確に bounded にする（VELO-74: 読み取りの無期限ブロック防止）。
+            $null = Invoke-VelocixIpcMethods -PipeName $PipeName -Methods @('status') -ConnectTimeoutMs 2000 `
+                -ReadTimeoutMs ([Math]::Min($IpcReadTimeoutMs, 5000))
             $ready = $true
             break
         }

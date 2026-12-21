@@ -1,0 +1,206 @@
+# ===========================================================================
+# VELOCIX — QA ハーネス用 IPC クライアントライブラリ（VELO-74 にVELO-16 の
+# observe-longrun.ps1 インライン実装から抽出）
+#
+# IpcProtocol（src/MultiLAN.Core/Ipc/IpcProtocol.cs）と同じフレーム:
+#   リクエスト/レスポンスとも 4 バイト LittleEndian 長さ前置 + UTF-8 JSON。
+#   プロトコルバージョン 1 は IpcProtocol.Version と同期させること —
+#   不一致はサーバーが ProtocolMismatch エラーを返し、呼び出し側が明示的に
+#   記録する（黙って誤読しない）。
+#
+# VELO-74（VELO-72 所見 F4 の解消 — docs/ACCEPTANCE_RUNBOOK.md 付録E.2）:
+#   レスポンス読み（ReadAsync）に**有限タイムアウト**と明確な失敗理由を
+#   追加した。従来実装は NamedPipeClientStream.Read が無期限ブロックし、
+#   稀なパイプ再生成ウィンドウでハーネス自体が無期限ハングした（VELO-72
+#   実機 run で 1 回観測）。タイムアウト時は「どのパイプ・どのメソッドの
+#   読みで・何バイト時点まで届いたか」を診断メッセージに入れ、呼び出し側の
+#   既存失敗処理（サンプリングの ipcOk=false / ipcError 記録）がそのまま
+#   機能する。成功判定・終了処理・フレーム検証（長さ検証/上限/ok フラグ）は
+#   従来どおり。
+#
+# 位置づけ（誠実な報告）:
+#   - このライブラリは**読み取り専用 IPC メソッドのラウンドトリップ**のみを
+#     扱う。サービス自体のライフサイクル・Windows のパイプ ACL 実強制・SCM・
+#     物理 NIC 挙動は検証しない（実機ゲートは docs/BUILD_GUIDE.md §11）。
+#   - タイムアウト経路は macOS/Linux の合成テスト
+#     （scripts/tests/Test-VelocixIpc.ps1・Unix ドメインソケット上の
+#     名前パイプ）で決定論的に検証済み。Windows 実機の名前パイプでの
+#     挙動（ReadAsync の取り消しが honored されるかを含む）は実機未検証だが、
+#     実装は取り消しが効くランタイムでも効かないランタイムでも
+#     Wait(TimeoutMs + margin) で**有限時間**に失敗する構造
+#     （二重のバウンド）。
+#
+# 使い方:
+#   . (Join-Path $PSScriptRoot 'lib/VelocixIpc.ps1')   # observe-longrun.ps1 など
+#   Invoke-VelocixIpcMethods -PipeName $PipeName -Methods @('status') `
+#       -ConnectTimeoutMs 5000 -ReadTimeoutMs 15000
+#
+# 状態: リクエスト ID カウンタ $script:IpcRequestId を使う（未定義なら
+#   0 に初期化 — ドメインソース後の呼び出しスクリプト/runspace のいずれでも
+#   動作する）。
+#
+# エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+# 作成: Qwen4-mac (Multica) / 2026-12-21 (VELO-74)
+# ===========================================================================
+
+$script:VelocixIpcLibraryVersion = 'VELO-74'
+
+function Read-ExactStreamBytes {
+    <#
+    .SYNOPSIS
+        ストリームから正確に $Count バイトを読み集める（**有限タイムアウト付き**）。
+
+    .DESCRIPTION
+        VELO-74: 各読み取りは ReadAsync + CancellationTokenSource(CancelAfter) で
+        バウンドする。タイムアウト（または取り消し）時は IOException を
+        「$Context: ... タイムアウト ... 読み取りバイト数内訳」付きで投げ、
+        無期限ハングを構造的に防ぐ。ストリームの途中閉じは従来どおり
+        明示エラー（黙って部分データで続行しない）。
+
+        実装メモ（二重のバウンド）: CancelAfter は「取り消しを honored する
+        ランタイム」では ReadAsync を即終了させ（AggregateException →
+        OperationCanceledException として捕捉しタイムアウトメッセージに変換）、
+        しないランタイムでは Wait(TimeoutMs + 2000ms) の deadline が
+        有限時間内の失敗を保証する。いずれの経路も呼び出しをブロックしない。
+
+        タイムアウト後に残る pending な ReadAsync は呼び出し側の
+        パイプ Dispose で処理される（.NET は dispose 時に pending 非同期 I/Oを
+        完了させる）。万一未観察例外になっても .NET Core 以降はプロセスを
+        落とさない。
+    #>
+    param(
+        [Parameter(Mandatory)][System.IO.Stream]$Stream,
+        [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$Count,
+
+        [ValidateRange(100, 2147483647)]
+        [int]$TimeoutMs = 15000,
+
+        [string]$Context = 'IPC read'
+    )
+
+    $buf = New-Object byte[] $Count
+    $offset = 0
+    while ($offset -lt $Count) {
+        # VELO-74/F4: 有限タイムアウト付き読み取り。診断メッセージには
+        # 「どの読みか（Context）・上限・完了バイト数」を入れる。
+        $timeoutMessage = (
+            "${Context}: ${TimeoutMs} ms 以内に応答がありませんでした" +
+            "（必要 $Count バイト中 $offset バイト読み取り済み）。" +
+            'パイプ名・サービスインスタンス・サービスが IPC を応答しているかを確認してください。')
+
+        $cts = New-Object System.Threading.CancellationTokenSource
+        $cts.CancelAfter($TimeoutMs)
+        $completed = $false
+        try {
+            $task = $Stream.ReadAsync($buf, $offset, $Count - $offset, $cts.Token)
+            try {
+                # Wait の deadline は CancelAfter より少しだけ後ろ: 取り消しを
+                # honored するランタイムは ~TimeoutMs に Task が cancelled 状態へ
+                # 遷移（下の catch へ）、しないランタイムはここで bounded に抜ける。
+                $completed = $task.Wait($TimeoutMs + 2000)
+            }
+            catch [System.AggregateException] {
+                # ReadAsync 自体が失敗した（パイプ切断など）か、タイムアウトの
+                # 取り消しされたか。取り消しはタイムアウトメッセージに変換し、
+                # それ以外は元の例外そのまま（従来動作の維持）。
+                $inner = if ($null -ne $_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+                if ($inner -is [System.OperationCanceledException]) {
+                    throw (New-Object System.IO.IOException($timeoutMessage))
+                }
+                throw $inner
+            }
+        }
+        finally {
+            $cts.Dispose()
+        }
+
+        if (-not $completed) {
+            # 取り消しを honored しないランタイムの bounded 失敗経路。
+            throw (New-Object System.IO.IOException(
+                "$timeoutMessage（保留中の読み取りを上限時間内に取り消せず、接続を閉じます）"))
+        }
+
+        $read = $task.Result
+        if ($read -le 0) {
+            throw "${Context}: ストリームがフレーム途中で閉じられました（必要 $Count バイト中 $offset バイト読み取り）。"
+        }
+        $offset += $read
+    }
+    return $buf
+}
+
+function Invoke-VelocixIpcMethods {
+    <#
+    .SYNOPSIS
+        1 接続あたり複数の読み取り専用 IPC メソッドを往復する
+        （GUI 実装と同じ短命接続方針）。
+
+    .DESCRIPTION
+        リクエストは {id, method, protocol} のみ — 書き込みメソッドは
+        Phase 4 のプロトコルに存在しない。戻り値: メソッド名 → result。
+
+        VELO-74: レスポンス読み（ヘッダ 4 バイト + ボディ）に
+        -ReadTimeoutMs をスルーする（無期限ハング防止 — 付録E.2-F4）。
+        接続タイムアウト（-ConnectTimeoutMs）は従来どおり Connect のみ。
+        フレーム検証（無効な長さ・上限超過・ok=false の IPC エラー）と
+        終了処理（finally の Dispose）は VELO-16 から不変。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$PipeName,
+        [Parameter(Mandatory)][string[]]$Methods,
+
+        [ValidateRange(1, 2147483647)]
+        [int]$ConnectTimeoutMs,
+
+        [ValidateRange(100, 2147483647)]
+        [int]$ReadTimeoutMs = 15000,
+
+        [ValidateRange(1, 2147483647)]
+        [int]$MaxResponseBytes = 1048576
+    )
+
+    if (-not $script:IpcRequestId) { $script:IpcRequestId = 0 }
+
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(
+        '.', $PipeName, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::None)
+    try {
+        $pipe.Connect($ConnectTimeoutMs)
+        $results = @{}
+        foreach ($m in $Methods) {
+            $script:IpcRequestId++
+            $req = [PSCustomObject]@{ id = $script:IpcRequestId; method = $m; protocol = 1 }
+            $body = [System.Text.Encoding]::UTF8.GetBytes(($req | ConvertTo-Json -Compress))
+            $len = $body.Length
+            # LittleEndian 長さ前置（プラットフォームのエンディアンに依存しない明示的な変換）
+            $hdr = [byte[]](($len -band 0xFF), (($len -shr 8) -band 0xFF), (($len -shr 16) -band 0xFF), (($len -shr 24) -band 0xFF))
+            $pipe.Write($hdr, 0, 4)
+            $pipe.Write($body, 0, $body.Length)
+            $pipe.Flush()
+
+            $headerBuf = Read-ExactStreamBytes -Stream $pipe -Count 4 `
+                -TimeoutMs $ReadTimeoutMs -Context "$PipeName '$m' レスポンスヘッダ"
+            # LittleEndian 32 バイト長。明示的な [int] 昇格で計算する:
+            # PowerShell の -shl は [byte] の被演算子だと byte 内でラップされ
+            # 上位バイトが切り離されるため、長さを過小読みしてレスポンスが途中で切れる
+            # （VELO-16 の smoke 観測で nics/statistics レスポンス > 255 バイト時に
+            # 顕在化することを検出し修正 — 256 バイト未満のレスポンスでは表れない）。
+            $respLen = [int]$headerBuf[0] + ([int]$headerBuf[1] * 256) +
+                ([int]$headerBuf[2] * 65536) + ([int]$headerBuf[3] * 16777216)
+            if ($respLen -le 0) { throw "無効なレスポンス長: $respLen バイト" }
+            if ($respLen -gt $MaxResponseBytes) { throw "レスポンスが上限 ($MaxResponseBytes バイト) を超過: $respLen バイト" }
+            $respBuf = Read-ExactStreamBytes -Stream $pipe -Count $respLen `
+                -TimeoutMs $ReadTimeoutMs -Context "$PipeName '$m' レスポンスボディ"
+            $resp = ([System.Text.Encoding]::UTF8.GetString($respBuf)) | ConvertFrom-Json
+
+            if (-not $resp.ok) {
+                $code = if ($resp.error -and $resp.error.code) { [string]$resp.error.code } else { 'Unknown' }
+                throw "IPC エラー ($m): $code"
+            }
+            $results[$m] = $resp.result
+        }
+        return $results
+    }
+    finally {
+        $pipe.Dispose()
+    }
+}

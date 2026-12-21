@@ -118,6 +118,43 @@ public class SystemPowerResumeSignalTests
     }
 
     [Fact]
+    public void Diagnostics_SyntheticSeam_ReportsNoPlatformSource()
+    {
+        // VELO-74: a signal wired through the test seam has no OS power source — the
+        // diagnostics must say so (HasPlatformSource false) instead of claiming a
+        // registration outcome that was never attempted.
+        var source = new SyntheticPowerSource();
+        using var signal = new SystemPowerResumeSignal(source.Attach, source.Detach);
+
+        Assert.IsAssignableFrom<IPowerResumeSignalDiagnostics>(signal);
+        Assert.False(signal.HasPlatformSource);
+        Assert.Null(signal.PlatformSourceFailure);
+    }
+
+    [Fact]
+    public void Diagnostics_DefaultConstructor_MatchesThePlatformBoundary()
+    {
+        // VELO-74: the production wiring's diagnostics follow the ADR 0016 platform
+        // boundary — the Windows source exists (and reports its own registration
+        // diagnostic) on Windows; on other OSes no source is wired at all. Whether the
+        // OS ever delivers messages stays the runbook §10 real-machine gate — asserted
+        // here only is which side of that boundary the diagnostics report.
+        using var signal = new SystemPowerResumeSignal();
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(signal.HasPlatformSource); // the source object exists; registration outcome is its own diagnostic
+            Assert.True(signal.PlatformSourceFailure is null
+                || signal.PlatformSourceFailure.Length > 0); // null = clean, otherwise a reason — never empty
+        }
+        else
+        {
+            Assert.False(signal.HasPlatformSource);
+            Assert.Null(signal.PlatformSourceFailure);
+        }
+    }
+
+    [Fact]
     public void DefaultSource_ConstructAndDispose_DoesNotThrow()
     {
         // Smoke test for the production wiring: on Windows the real notification source
