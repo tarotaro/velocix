@@ -111,6 +111,23 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixLongRun.ps1
 
+      # VELO-74/75: IPC クライアント ロジック + 有限読み取りタイムアウトの検証
+      #   （docs/BUILD_GUIDE.md セクション 11.2）。scripts/lib/VelocixIpc.ps1 の
+      #   Read-ExactStreamBytes / Invoke-VelocixIpcMethods を合成パイプ + 決定論的
+      #   合成ストリームで検証する（OS 中立・読み取り専用・ネットワーク/トラフィック
+      #   なし）。F4 回帰（レスポンス読み取りタイムアウトの有限な診断失敗 —
+      #   無期限ハングにならない）を含む。VELO-75 レビュー修正: サーバー側
+      #   フィクスチャの同一スレッド同期書き込みは WriteAsync（非ブロッキング）に
+      #   変更済み — Windows の名前パイプでは同期 Write がクライアント側 read を
+      #   待ってブロックし得る（ハーネス自体のハング）。本 CI ステージの組み込みで
+      #   Windows 上でのテスト完走を再現可能に観測する。
+      # 注意: これは「IPC クライアント ロジック」の検証であり、Windows 実機での
+      #       実名前パイプ挙動・ACL・SCM の検証ではない（実機ゲートは
+      #       docs/BUILD_GUIDE.md セクション 11.3 の B1〜B8）。
+      - name: IPC client logic tests (scripts/tests/Test-VelocixIpc.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixIpc.ps1
+
       # VELO-9: リリースマニフェスト検証（docs/RELEASE_AND_INSTALL.md セクション 9）。
       #   1. 検証ロジックの単体テスト（合成データ・実リポジトリ統合スモーク）。
       #   2. マニフェスト ↔ リポジトリ実物の静的整合（読み取り専用）。

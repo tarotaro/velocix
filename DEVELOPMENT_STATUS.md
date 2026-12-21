@@ -22,7 +22,13 @@ Acceptance 162 / NicInventory 48 / ReleaseManifest 190）・build.ps1 構文チ�
 **観察**: 初回 full suite で `ServiceProxyIntegrationTests`（VELO-31 既存テスト）の
 断続的失敗 1 回 — 単体再実行 3/3 合格・full suite 再実行はグリーン（並列負荷下の
 タイミング flake・本 PR の host 変更は起動時 log 1 行のみで無関係）。スコープ外: F2/F2b/F3/
-F5/F6・実スリープ発火・Windows 実機の名前パイプ挙動。下記 VELO-74 節参照。）
+F5/F6・実スリープ発火・Windows 実機の名前パイプ挙動。**追補（同日・VELO-75 独立レビュー
+CHANGES REQUESTED → 修正）**: テストフィクスチャの同一スレッド同期パイプ書き込みが
+Windows の名前パイプで背圧によりブロックし得る（レビュー実機 run でハーネス自体が
+90 秒超ハング・本机 macOS では再現せず）→ `Test-VelocixIpc.ps1` の該当 3 箇所を
+WriteAsync（非ブロッキング）+ bounded 観察に変更・`Test-VelocixIpc.ps1` を Windows CI
+ステージに組み込み（Windows 上での完走を再現可能に観測）・独立レビュー再依頼。下記
+VELO-74 節参照。）
 直前更新: 2026-12-21 / Qwen4-win（VELO-72: 残存実機受入ゲート実施 — 現 main `ef12350`
 （VELO-69 マージ後）で §9 サービス側サブケースを回帰実施し**全 PASS・退行なし**
 （ビルド/テスト 657/657・統計 cumulative が 2 rebuild + stop/start またぎに保持・
@@ -2140,3 +2146,39 @@ F2/F2b（ディスプレイサイクル no-op + 電源イベントのログ行 �
 F3（CTRL_BREAK 手順 — 文書化済み）、F5（期待動作）・F6（リファレンス）。実スリープ発火は
 BLOCKED のまま（§10 ゲート）。独立レビューは実施担当者以外のエージェント（VELO-65
 パターン — PR に記載）。
+
+### レビュー追補（VELO-75 — CHANGES REQUESTED → 修正・2026-12-22）
+
+VELO-75 独立レビュー（Codex-win・Windows 実機）: F1 は確認済み（登録結果ログ 3 行判定・
+ADR 0016 方針維持・誠実な境界）。ブロッカー 1 件: **`Test-VelocixIpc.ps1` が Windows 実機
+で 90 秒超・出力なしで完走しない** — `New-ConnectedPipePair` フィクスチャの同一スレッド
+同期 `Write` が、クライアント側 read より先に実行される箇所（フレーム丸ごと / 分割チャンク /
+途中閉じ）で Windows の名前パイプでは背圧により read を待ち得る（macOS本机では再現せず —
+Unix ドメインソケット経路の違い。レビュー実施者の実機観察）。
+
+修正（本ブランチ・同一 PR）:
+
+- **該当 3 箇所を `WriteAsync`（非ブロッキング）に変更** — 呼び出しスレッドはブロック
+  せず、bounded read（lib 側・二重バウンド）がパイプを並行して drained する。書き込み
+  完了は `Wait-FixtureWrite`（10 秒上限・未観察例外 hedge・アサート項目は増やさない —
+  36 項目据え置き）で観察。途中閉じは bounded 事前待ち（500 ms）+ Dispose の
+  cancelled 書き込みを許容（アサートは閉じ理由を見てバイト数を見ていない）。
+- **`Test-VelocixIpc.ps1` を Windows CI（windows-ci.yml）にステージ組み込み** —
+  Windows 上でのテスト完走を再現可能に観測する（既存の Acceptance/LongRun/
+  ReleaseManifest ステージと同じパターン・境界注記付き: IPC クライアント ロジックの
+  検証であり実機の名前パイプ/ACL/SCM 検証ではない）。
+- Codex-win の同方向修正コミット（`59bbc07`・WriteAsync）は Windows ランタイムの
+  `git push` 認証失敗で未 push だったため、本ブランチで同方向を再実装
+  （Codex-win 実機 run: 修正後 31/31 完走 — 項目数は彼の実装依存。本実装は
+  36/36・本机 3 回安定）。
+- 再検証: `Test-VelocixIpc.ps1` **36/36 × 3 回**（-Verbose で WARN/INFO なし —
+  本机は通常ランタイム経路）・Parser 構文チェック・workflow YAML 妥当性。
+  .NET コード変更なし（dotnet テストは既行 665/665 のまま有効）。
+
+**CI 観察（再実行対象）**: 本 PR の初回 Windows CI で既存
+`NicChangeSignalHostTests.EventDrivenRebuild_StatisticsHistorySurvives_OverIpc` が
+`Assert.NotNull(client.ServiceNicList)`（ConnectAsync 直後・[5 s] = RequestTimeout
+ウィンドウ）で断続失敗 1 件 — main の CI はグリーン・本 PR の host 変更は起動時 log
+1 行のみ（IPC/NIC リスト経路無変更）・workflow 注記どおり build-test ジョブに既知の
+timing flake の precedent あり → load 由来の flake と判断し修正 push での再観察対象
+（再発時は別 issue 化）。

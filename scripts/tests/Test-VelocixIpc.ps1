@@ -28,6 +28,14 @@
     SCM・パイプ ACL は検証しない — それらは docs/BUILD_GUIDE.md セクション 11
     の実機ゲートが正本）。
 
+    サーバー側フィクスチャの書き込み（VELO-75 レビュー修正）: Windows の名前
+    パイプでは同一スレッドの同期 Write がクライアント側 read を待って
+    ブロックし得る（パイプの背圧 — レビュー実機 run でハーネス自体のハングを
+    観測）。New-ConnectedPipePair のフィクスチャ書き込みはすべて WriteAsync
+    で送出し（呼び出しスレッドはブロックしない）、完了は read 後に
+    Wait-FixtureWrite の bounded Wait で観察する。ランスペースベースの
+    サーバーは元々別スレッドで動作するため変更なし。
+
     タイムアウトの二重バウンド（lib 側の設計）:
       1. CancelAfter(TimeoutMs) — 取り消しを honored するランタイムでは
          ReadAsync が ~TimeoutMs に cancelled 状態へ遷移し、タイムアウト
@@ -129,6 +137,23 @@ function New-ConnectedPipePair {
     $server.WaitForConnection()
     if (-not $connectTask.Wait(10000)) { throw 'クライアント接続がタイムアウトしました' }
     return @{ Server = $server; Client = $client }
+}
+
+function Wait-FixtureWrite {
+    <# フィクスチャ WriteAsync の完了を bounded に観察する（VELO-75）。
+       クライアント側 read が成功済みなら書き込みは完了している（read が全
+       バイトを消費するため）— ここでの Wait は未観察例外を残さないための
+       hedge であり、アサート項目は増やさない。10 秒上限によりテスト自体が
+       無期限ハングすることはない。 #>
+    param([Parameter(Mandatory)][object]$Task)
+    try {
+        if (-not $Task.Wait(10000)) {
+            Write-Host 'WARN: フィクスチャ書き込みが 10 秒以内に完了しませんでした'
+        }
+    }
+    catch {
+        Write-Host "WARN: フィクスチャ書き込みの例外: $($_.Exception.Message)"
+    }
 }
 
 function Add-TestStreamTypes {
@@ -302,34 +327,45 @@ function Wait-TestIpcServer {
 # Read-ExactStreamBytes: 正常系（フレーム再集約 — パイプ + 決定論的 chunk）
 # ---------------------------------------------------------------------------
 
+# VELO-75 レビュー修正: サーバー側フィクスチャの書き込みは WriteAsync（非
+# ブロッキング）で送出する — Windows の名前パイプでは同期 Write がクライアント
+# 側 read を待って同一スレッドをブロックし得るため（ハーネス自体の無期限
+# ハング）。WriteAsync は即時戻り、下の bounded read がパイプを並行して drained
+# する。書き込み完了は read 後に Wait-FixtureWrite（bounded）で観察する。
 $pipeName = New-TestPipeName
 $pair = New-ConnectedPipePair -PipeName $pipeName
 $frame = New-FramedBytes -Json '{"ok":true,"result":{"state":"Running"}}'
-$pair.Server.Write($frame, 0, $frame.Length)
-$pair.Server.Flush()
+$writeTask = $pair.Server.WriteAsync($frame, 0, $frame.Length)
 
 $got = Read-ExactStreamBytes -Stream $pair.Client -Count $frame.Length -TimeoutMs 5000 -Context 'テスト: フレーム丸ごと'
 Assert-Equal $frame.Length $got.Length 'Read: フレーム長一致'
 Assert-Equal $true (@(Compare-Object -ReferenceObject $frame -DifferenceObject $got -SyncWindow 0).Count -eq 0) 'Read: バイト内容一致'
 
+Wait-FixtureWrite -Task $writeTask
 $pair.Client.Dispose()
 $pair.Server.Dispose()
 
 # 分割チャンク（1/2/37 バイトを間隔を置いて送信 — 実パイプ上での再集約）
+# （VELO-75: WriteAsync — フレーム丸ごと同上。3 件は同一スレッドから順に送出
+#  するため送出順に ordering が保たれる。万一パイプ層で順が乱されても下の
+#  内容比較が FAIL する（誤合格なし・ハングなし）。Flush は命名パイプでは
+#  no-op のため削除 — 保留中の非同期書き込みを待つ同期 Flush は避ける。）
 $pipeName = New-TestPipeName
 $pair = New-ConnectedPipePair -PipeName $pipeName
 $chunkSource = New-Object byte[] 40
 [Random]::new(12345).NextBytes($chunkSource)
-$pair.Server.Write($chunkSource, 0, 1); $pair.Server.Flush()
+$chunkTasks = @()
+$chunkTasks += $pair.Server.WriteAsync($chunkSource, 0, 1)
 Start-Sleep -Milliseconds 30
-$pair.Server.Write($chunkSource, 1, 2); $pair.Server.Flush()
+$chunkTasks += $pair.Server.WriteAsync($chunkSource, 1, 2)
 Start-Sleep -Milliseconds 30
-$pair.Server.Write($chunkSource, 3, 37); $pair.Server.Flush()
+$chunkTasks += $pair.Server.WriteAsync($chunkSource, 3, 37)
 
 $got = Read-ExactStreamBytes -Stream $pair.Client -Count 40 -TimeoutMs 5000 -Context 'テスト: 分割チャンク'
 Assert-Equal 40 $got.Length 'Read: 分割チャンク再集約長'
 Assert-Equal $true (@(Compare-Object -ReferenceObject $chunkSource -DifferenceObject $got -SyncWindow 0).Count -eq 0) 'Read: 分割チャンク内容一致'
 
+foreach ($t in $chunkTasks) { Wait-FixtureWrite -Task $t }
 $pair.Client.Dispose()
 $pair.Server.Dispose()
 
@@ -348,11 +384,19 @@ Assert-Equal $true (@(Compare-Object -ReferenceObject $chunkedSource -Difference
 # ---------------------------------------------------------------------------
 
 # 途中閉じ: 4 バイト中 2 バイトだけ書いてサーバーを閉じる → 明示エラー
+# （VELO-75: WriteAsync + bounded 事前待ち。通常のランタイムでは書き込みが
+#  直ちにパイプバッファへ着地し（元の同期動作と同じ — 2 バイト + 閉じ）、
+#  背圧ランタイムでは bounded 待ち後に Dispose が未着地書き込みを
+#  キャンセルする — クライアントはいずれも「途中閉じ」を観測する（アサートは
+#  閉じ理由を見ておりバイト数を見ていない）。テスト自体は無期限ハングしない。）
 $pipeName = New-TestPipeName
 $pair = New-ConnectedPipePair -PipeName $pipeName
-$pair.Server.Write([byte[]](1, 2), 0, 2)
-$pair.Server.Flush()
+$writeTask = $pair.Server.WriteAsync([byte[]](1, 2), 0, 2)
+if (-not $writeTask.Wait(500)) {
+    Write-Host 'INFO: フィクスチャ書き込みが 500 ms 以内に完了せず（背圧ランタイム）— Dispose がキャンセルします'
+}
 $pair.Server.Dispose()
+Wait-FixtureWrite -Task $writeTask
 
 $midCloseMsg = $null
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
