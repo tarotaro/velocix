@@ -105,14 +105,15 @@ M1 ゲート（2 NIC 構成の合算実証）は以下を**すべて**満たす�
   TP-Link Archer BE900・Tailscale 導入済み（`docs/REQUIREMENTS.md` §2・`docs/VALIDATION_PLAN.md` §2）。
 - **測定先のルール**: トラフィックは明示指定した受信側/URL のみへ送信。M1 は LAN 内 10GbE
   サーバー必須・許可済み。第三者 Speedtest 等への自動大量通信はしない。
-- 実機ゲートの実施記録は `docs/ACCEPTANCE_RUNBOOK.md` 付録B/C/D/E + issue 添付のエビデンス。
+- 実機ゲートの実施記録は `docs/ACCEPTANCE_RUNBOOK.md` 付録B/C/D/E/F + issue 添付のエビデンス。
 
 ## 5. 現在の状態（スナップショットのポインタ — 正本は runbook §0.1）
 
-- 実施済み: upload 方向の CLI 受入ゲート（PASS・範囲限定）、G2 の一部（PARTIAL）、
+- 実施済み: upload 方向の CLI 受入ゲート（PASS・範囲限定）、**M1 正本 iperf3 経路 +
+  download 方向（2026-12-22 に PASS — 両方向 `Verdict=PASS`・付録F）**、G2 の一部（PARTIAL）、
   ブラウザプロキシの分散確認、VELO-60/56 差分のサービス側サブケース（PASS）、
   VELO-69 の登録パス（PASS）。
-- 未実施 / BLOCKED: M1 正本 iperf3 経路、download 方向、2.5Gbps 超の合算実証、
+- 未実施 / BLOCKED: 2.5Gbps 超の合算実証、
   G1 署名、G3 WFP、B1〜B8、および runbook §0.1 に列挙される各サブ項目。
 - 正確な状態・解除条件は必ず `docs/ACCEPTANCE_RUNBOOK.md` §0.1 + 付録を参照すること
   （本書の記載は陳腐化しうる）。

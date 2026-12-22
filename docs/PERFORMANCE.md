@@ -55,10 +55,10 @@
 
 | ツール | 用途 | 備考 |
 |---|---|---|
-| `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**未実行（BLOCKED）** — `docs/ACCEPTANCE_RUNBOOK.md` §4/§9.6 |
+| `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**2026-12-22 に実施・upload/download 両方向 PASS** — `docs/ACCEPTANCE_RUNBOOK.md` 付録F |
 | `scripts/accept-physical-nics.ps1` | 物理 NIC 受入（CLI `list`/`transfer` + NIC カウンタ検証・単独/複数 NIC 比較・JSON/CSV 永続化） | 2026-12-18 に **PASS（upload・CLI 受入経路のみ）** |
 | `scripts/nic-inventory.ps1` | 事前診断（読み取り専用・カウンタ差分・Tailscale 状態・既定ルート） | 実機完走済み（VELO-18） |
-| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・JSON/CSV） | download はコードレベルのみ・実機未検証（VELO-35） |
+| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・JSON/CSV） | download は 2026-12-22 に実測・PASS（runbook 付録F — CLI 経路 9-run マトリクス 2.000x） |
 | `multilan sink` / `source` | 生 TCP 受信側 / 送出側（iperf3 とは非互換 — `docs/ACCEPTANCE_RUNBOOK.md` §0.3） | |
 | `scripts/verify-browser-proxy.ps1` | ブラウザプロキシの direct / 1NIC / 2NIC 比較 + NIC カウンター | 結果は宛先依存（§5） |
 | `scripts/observe-longrun.ps1` | 長時間観測ハーネス（B1〜B8・読み取り専用 IPC サンプリング） | 解析ロジックは macOS で検証済み・実機未実施 |
@@ -78,9 +78,20 @@
   「統計取得不能」と「未送出」の混同）であり、製品側の帯域合算失敗を立証しないものだった
   （VELO-19 切り分け・VELO-20 修正）。
 
-**この PASS の範囲外（混同しないこと — `docs/ACCEPTANCE_RUNBOOK.md` §0.3）**:
-download 方向、正本 iperf3 経路（T1/T2/T2b・9 条件）、GUI/Service 経路、ブラウザ通信の
-合計帯域向上、長時間（B1〜B8）。
+**M1 正本定量ゲート + download 方向（2026-12-22・VELO-10・`docs/ACCEPTANCE_RUNBOOK.md` 付録F）**:
+
+- 正本 `verify-bandwidth.ps1`（受信側 Mac 192.168.0.53・iperf3 5301/5302 + `multilan sink/source`）:
+  upload Aggregate **4.746 Gbps・2.000x・CoV 0.0001** / download（`-Reverse`）Aggregate
+  **4.744 Gbps・1.999x・CoV 0.0001** — いずれも `Evaluated=true, Verdict=PASS`・
+  NIC カウンタ二系統（if26=`NetAdapterStatistics` / if18=`PerfCounterRaw`）24 checks PASS。
+- pktmon は非管理者で NOT_OBSERVABLE → NIC カウンタフォールバックをゲートオーナー受理
+  （基準の緩和ではなく許容された代替証拠 — 付録F.2）。
+- CLI 補助エビデンス: `benchmark --direction down` 9-run マトリクス合算 4736.5 Mbps = 2.000x。
+- **範囲は「リンク合算の実証」（LAN 内測定）**— インターネット速度の向上保証ではない。
+
+**2026-12-18 upload PASS の範囲外（混同しないこと — `docs/ACCEPTANCE_RUNBOOK.md` §0.3）**:
+GUI/Service 経路、ブラウザ通信の合計帯域向上、長時間（B1〜B8）。
+（download 方向と正本 iperf3 経路は上記どおり 2026-12-22 に別 run で実施・PASS。）
 
 ## 5. ブラウザプロキシの実測（`docs/BROWSER_PROXY.md` §3 — 分散は確認・帯域向上は未検証）
 
@@ -95,9 +106,10 @@ download 方向、正本 iperf3 経路（T1/T2/T2b・9 条件）、GUI/Service �
 
 ## 6. 未測定の項目（性能の主張をする前に解消が必要）
 
-1. **download 方向の実効帯域・カウンタ整合・Tailscale 共存**（M1 実機ゲート — runbook §3）。
-2. **正本 iperf3 経路の 9 条件**（runbook §4 — 受信側 iperf3 サーバーの起動 +
-   合算判定のユーザー判断が必要・BLOCKED）。
+1. ~~**download 方向の実効帯域・カウンタ整合・Tailscale 共存**（M1 実機ゲート — runbook §3）~~
+   → **2026-12-22 に実施・PASS**（runbook 付録F — Tailscale 非干渉含む）。
+2. ~~**正本 iperf3 経路の 9 条件**（runbook §4）~~ → **2026-12-22 に実施・PASS**
+   （付録F — pktmon は非管理者で NOT_OBSERVABLE・NIC カウンタフォールバック受理）。
 3. **2.5Gbps を超える合計帯域**（ブラウザ・一般通信とも。許可済み測定先の確保が前提）。
 4. **長時間安定性**（5〜24 時間・B1〜B8 — 短時間観測の PASS は長時間安定性の証明ではない —
    `docs/BUILD_GUIDE.md` §11.1）。
