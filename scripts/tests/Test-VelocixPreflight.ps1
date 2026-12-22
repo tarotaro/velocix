@@ -1,0 +1,450 @@
+<#
+.SYNOPSIS
+    VELOCIX — lib/VelocixPreflight.ps1 のロジック検証（クロスプラットフォーム・VELO-78）
+
+.DESCRIPTION
+    scripts/lib/VelocixPreflight.ps1 の純粋関数を合成データで検証する
+    テストハーネス。Windows 固有情報を一切使わないため macOS / Linux の
+    pwsh 7 でも実行でき、CI (.github/workflows/windows-ci.yml) にも組み込める。
+
+    検証対象:
+      - Get-PreflightScopeGates      : スコープ → ゲート一覧
+      - Test-PreflightIPv4           : 測定先アドレスの構造検証
+      - Get-PreflightPortPlan        : Aggregate ポート範囲と MultiConn シンクの衝突
+      - Get-/Test-PreflightMember    : hashtable / PSCustomObject 両対応のメンバ取得
+      - New-PreflightReport          : PASS / FAIL / BLOCKED 3 値判定と終了コード
+        - 実行モード（MultiConn + -Reverse の併用不可）
+        - 測定先アドレス（未指定 / 不正形式 → FAIL）
+        - NIC 候補（2 本以上 / 1 本 / 0 本 / 未収集 / クエリ失敗）
+        - 到達性 probe（到達 / 到達不能 / スキップ / 未実行 / 結果不明）
+        - iperf3・multilan CLI の検出（3 値）
+        - ポート計画の衝突（iperf3 とシンクの同一ポート）
+        - G2 / B1〜B8 の Windows 固有条件（管理者・MSI・.NET・サービス・Tailscale）
+        - 成果物ディレクトリ（存在・書き込み可能性・スコープ外は無視）
+        - 終了コード（0 = 全 PASS / 1 = FAIL 優先 / 2 = BLOCKED のみ）
+
+    注意（誠実な報告）:
+      このテストは「preflight の判定ロジック」を検証するもので、Windows 実機での
+      NIC 検出・到達性確認・ゲート実施そのものを検証するものではない。実機ゲート
+      手順の正本は docs/ACCEPTANCE_RUNBOOK.md（preflight の位置づけは同 §11）。
+      期待値はすべて合成データ由来（実測値ではない）。
+
+.EXAMPLE
+    pwsh -File scripts/tests/Test-VelocixPreflight.ps1
+    pwsh -File scripts/tests/Test-VelocixPreflight.ps1 -Verbose
+
+.NOTES
+    作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
+    実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
+    終了コード: 0 = 全パス / 1 = 失敗あり。
+#>
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot '../lib/VelocixPreflight.ps1')
+
+$script:Pass = 0
+$script:Fail = 0
+
+function Assert-True {
+    param([bool]$Condition, [string]$Name)
+    if ($Condition) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Name)
+    $eq = ($null -eq $Expected -and $null -eq $Actual) -or ($null -ne $Expected -and $null -ne $Actual -and $Expected -eq $Actual)
+    if ($eq) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (期待: '$Expected' / 実際: '$Actual')" -ForegroundColor Red
+    }
+}
+
+# Item 部分一致でチェックを 1 件返す（存在しなければ $null）
+function Find-Check {
+    param($Report, [string]$ItemMatch)
+    $hits = @($Report.Checks | Where-Object { $_.Item -like "*$ItemMatch*" })
+    if ($hits.Count -eq 0) { return $null }
+    return $hits[0]
+}
+
+# 完全な Windows 事実（全チェック PASS する合成データ）
+function New-SyntheticWinFacts {
+    return @{
+        IsWindows         = $true
+        IsAdmin           = $true
+        NicCandidates     = @(
+            @{ Name = 'Ethernet'; IfIndex = 12; IPv4 = '192.168.1.10'; LinkSpeedMbps = 10000 },
+            @{ Name = 'Ethernet 2'; IfIndex = 13; IPv4 = '192.168.1.11'; LinkSpeedMbps = 10000 }
+        )
+        Iperf3Found       = $true
+        Iperf3Path        = 'iperf3'
+        CliFound          = $true
+        CliPath           = 'multilan.exe'
+        ServerIp          = '192.168.0.53'
+        ServerPort        = 5201
+        SinkPort          = 5301
+        ReachabilityProbes = @(
+            @{ Label = 'iperf3'; Host = '192.168.0.53'; Port = 5201; Ok = $true; Skipped = $false; Error = $null; Remediation = '' },
+            @{ Label = 'sink'; Host = '192.168.0.53'; Port = 5301; Ok = $true; Skipped = $false; Error = $null; Remediation = '' },
+            @{ Label = 'dl'; Host = '192.168.0.53'; Port = 5201; Ok = $true; Skipped = $false; Error = $null; Remediation = '' }
+        )
+        DotNet10Runtime   = $true
+        MsiPaths          = @('C:\dist\VELOCIX-1.0.0-x64.msi')
+        ServiceRegistered = $true
+        ServiceStatus     = 'Running'
+        TailscaleUp       = $true
+        ArtifactDirs      = @(
+            @{ Gate = 'M1-download'; Path = 'artifacts\m1-download'; Exists = $true; Writable = $true },
+            @{ Gate = 'M1-iperf3'; Path = 'artifacts'; Exists = $true; Writable = $true },
+            @{ Gate = 'G2'; Path = 'artifacts\g2'; Exists = $true; Writable = $true },
+            @{ Gate = 'B1-B8'; Path = 'artifacts\longrun'; Exists = $true; Writable = $true }
+        )
+    }
+}
+
+Write-Host '=== lib/VelocixPreflight.ps1 ロジック検証（合成データ）===' -ForegroundColor Cyan
+
+# ---------------------------------------------------------------------------
+# Get-PreflightScopeGates
+# ---------------------------------------------------------------------------
+Assert-Equal 4 @(Get-PreflightScopeGates -Scope 'All').Count 'All → 4 ゲート'
+Assert-Equal 2 @(Get-PreflightScopeGates -Scope 'M1').Count 'M1 → 2 ゲート'
+Assert-Equal 'M1-download' @(Get-PreflightScopeGates -Scope 'M1-download')[0] 'M1-download → 1 ゲート'
+Assert-Equal 'G2' @(Get-PreflightScopeGates -Scope 'G2')[0] 'G2 → 1 ゲート'
+Assert-Equal 'B1-B8' @(Get-PreflightScopeGates -Scope 'B')[0] 'B → B1-B8'
+
+# ---------------------------------------------------------------------------
+# Test-PreflightIPv4（構造検証のみ — 到達性は probe の役割）
+# ---------------------------------------------------------------------------
+Assert-True (Test-PreflightIPv4 -Value '192.168.0.53') 'IPv4 妥当 → true'
+Assert-True (Test-PreflightIPv4 -Value '0.0.0.0') '0.0.0.0 → 構造としては妥当'
+Assert-True (Test-PreflightIPv4 -Value '255.255.255.255') '255.255.255.255 → 妥当'
+Assert-True (-not (Test-PreflightIPv4 -Value 'not-an-ip')) '非 IP → false'
+Assert-True (-not (Test-PreflightIPv4 -Value '999.168.0.1')) 'オクトット 999 → false'
+Assert-True (-not (Test-PreflightIPv4 -Value '192.168.0')) '3 オクトット → false'
+Assert-True (-not (Test-PreflightIPv4 -Value '192.168.0.1.5')) '5 オクトット → false'
+Assert-True (-not (Test-PreflightIPv4 -Value '')) '空文字 → false'
+Assert-True (-not (Test-PreflightIPv4 -Value $null)) 'null → false'
+
+# ---------------------------------------------------------------------------
+# Get-PreflightPortPlan（Aggregate の NIC 別ポート + シンク衝突）
+# ---------------------------------------------------------------------------
+$plan1 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 2
+Assert-True $plan1.Valid '5201-5202 + sink 5301 → 衝突なし'
+Assert-Equal 2 $plan1.Iperf3Ports.Count '2 NIC → iperf3 ポート 2 本'
+$plan2 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5202 -NicCount 2
+Assert-True (-not $plan2.Valid) 'sink 5202 = NIC1 の iperf3 ポート → 衝突'
+Assert-Equal 1 $plan2.SinkConflicts.Count '冲突 1 件'
+$plan3 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 0
+Assert-Equal 1 $plan3.Iperf3Ports.Count 'NIC 0 本でもポート 1 本（下限）'
+
+# ---------------------------------------------------------------------------
+# Get-/Test-PreflightMember（hashtable / PSCustomObject 両対応 — 回帰テスト）
+# NOTE: hashtable の要素は .PSObject.Properties に現れない。この取り違えは
+#       probe（Ok=$true）を FAIL に誤分類させる実バグだった（VELO-78 実装時）。
+# ---------------------------------------------------------------------------
+$ht = @{ Ok = $true; Label = 'x' }
+$po = [PSCustomObject]@{ Ok = $true; Label = 'x' }
+Assert-True (Test-PreflightMemberExists -InputObject $ht -Name 'Ok') 'hashtable: メンバ存在 → true'
+Assert-True (Test-PreflightMemberExists -InputObject $po -Name 'Ok') 'PSCustomObject: メンバ存在 → true'
+Assert-True (-not (Test-PreflightMemberExists -InputObject $ht -Name 'Nope')) 'hashtable: 不在 → false'
+Assert-True (-not (Test-PreflightMemberExists -InputObject $po -Name 'Nope')) 'PSCustomObject: 不在 → false'
+Assert-True (Get-PreflightMember -InputObject $ht -Name 'Ok') 'hashtable: Ok 値取得'
+Assert-True (Get-PreflightMember -InputObject $po -Name 'Ok') 'PSCustomObject: Ok 値取得'
+Assert-Equal $null (Get-PreflightMember -InputObject $ht -Name 'Nope') 'hashtable: 不在 → null'
+Assert-Equal $null (Get-PreflightMember -InputObject $null -Name 'Ok') 'null 入力 → null（クラッシュしない）'
+
+# ---------------------------------------------------------------------------
+# New-PreflightReport: 全 PASS シナリオ（hashtable 事実と PSCustomObject 事実）
+# ---------------------------------------------------------------------------
+$facts = New-SyntheticWinFacts
+$rAll = New-PreflightReport -Scope 'All' -Facts $facts -Mode 'Both' -Reverse $false
+Assert-Equal 0 $rAll.Counts.FAIL '全 PASS 事実: FAIL 0'
+Assert-Equal 0 $rAll.Counts.BLOCKED '全 PASS 事実: BLOCKED 0'
+Assert-Equal 0 $rAll.ExitCode '全 PASS → 終了コード 0'
+Assert-Equal 'READY' $rAll.Verdict '全 PASS → READY'
+$modeChk = Find-Check $rAll '実行モード（Mode'
+Assert-Equal 'PASS' $modeChk.Result '実行モード検査が存在し PASS'
+
+# PSCustomObject 版の probe / ディレクトリ（実行スクリプトの形状）でも同結果
+$factsPo = New-SyntheticWinFacts
+$factsPo['ReachabilityProbes'] = @(
+    [PSCustomObject]@{ Label = 'iperf3'; Host = '192.168.0.53'; Port = 5201; Ok = $true; Skipped = $false },
+    [PSCustomObject]@{ Label = 'sink'; Host = '192.168.0.53'; Port = 5301; Ok = $true; Skipped = $false }
+)
+$factsPo['ArtifactDirs'] = @(
+    [PSCustomObject]@{ Gate = 'M1-download'; Path = 'a'; Exists = $true; Writable = $true },
+    [PSCustomObject]@{ Gate = 'M1-iperf3'; Path = 'b'; Exists = $true; Writable = $true },
+    [PSCustomObject]@{ Gate = 'G2'; Path = 'c'; Exists = $true; Writable = $true },
+    [PSCustomObject]@{ Gate = 'B1-B8'; Path = 'd'; Exists = $true; Writable = $true }
+)
+$rPo = New-PreflightReport -Scope 'All' -Facts $factsPo -Mode 'Both' -Reverse $false
+Assert-Equal 0 $rPo.Counts.FAIL 'PSCustomObject 事実: FAIL 0（hashtable と同判定）'
+Assert-Equal 0 $rPo.ExitCode 'PSCustomObject 事実: 終了コード 0'
+
+# ---------------------------------------------------------------------------
+# 終了コードの優先順位: FAIL（1）が BLOCKED（2）より優先
+# ---------------------------------------------------------------------------
+$f1 = New-SyntheticWinFacts
+$f1.Remove('ServerIp')            # → 測定先未指定 FAIL
+$f1.Remove('ReachabilityProbes')  # → probe 未実行 BLOCKED（FAIL と同居させる）
+$r1 = New-PreflightReport -Scope 'All' -Facts $f1 -Mode 'Both'
+Assert-True ($r1.Counts.FAIL -ge 1) 'ServerIp 未指定 → FAIL あり'
+Assert-True ($r1.Counts.BLOCKED -ge 1) '同時に BLOCKED も存在'
+Assert-Equal 1 $r1.ExitCode 'FAIL + BLOCKED → 終了コード 1（FAIL 優先）'
+Assert-Equal 'NOT_READY' $r1.Verdict 'FAIL → NOT_READY'
+
+# BLOCKED のみ（FAIL なし）→ 終了コード 2
+$f2 = New-SyntheticWinFacts
+$f2.Remove('ReachabilityProbes')   # probe 未実行 → BLOCKED（FAIL にはしない）
+$f2.Remove('NicCandidates')        # NIC 未収集 → BLOCKED
+$r2 = New-PreflightReport -Scope 'All' -Facts $f2 -Mode 'Both'
+Assert-Equal 0 $r2.Counts.FAIL 'BLOCKED のみシナリオ: FAIL 0'
+Assert-True ($r2.Counts.BLOCKED -ge 2) 'BLOCKED 2 件以上'
+Assert-Equal 2 $r2.ExitCode 'BLOCKED のみ → 終了コード 2'
+Assert-Equal 'PARTIALLY_EVALUATED' $r2.Verdict 'BLOCKED のみ → PARTIALLY_EVALUATED'
+
+# ---------------------------------------------------------------------------
+# 非 Windows（macOS / Linux での診断完走 — BLOCKED 側へ落ちるだけ）
+# ---------------------------------------------------------------------------
+$rNonWin = New-PreflightReport -Scope 'All' -Facts @{ IsWindows = $false } -Mode 'Single'
+$nicChk = Find-Check $rNonWin 'NIC 候補'
+Assert-Equal 'BLOCKED' $nicChk.Result '非 Windows: NIC 候補 → BLOCKED（FAIL ではない）'
+$ipChk = Find-Check $rNonWin '測定先アドレス'
+Assert-Equal 'FAIL' $ipChk.Result '非 Windows でも ServerIp 未指定 → FAIL（評価可能項目）'
+$g2Chk = Find-Check $rNonWin '管理者権限（UAC'
+Assert-Equal 'BLOCKED' $g2Chk.Result '非 Windows: G2 管理者 → BLOCKED'
+$bChk = Find-Check $rNonWin 'SCM 登録サービス'
+Assert-Equal 'BLOCKED' $bChk.Result '非 Windows: サービス登録 → BLOCKED'
+Assert-True ($rNonWin.Checks.Count -gt 5) '非 Windows でも診断は完走（チェック生成）'
+
+# ---------------------------------------------------------------------------
+# 実行モード（M1-iperf3: MultiConn + Reverse は併用不可）
+# ---------------------------------------------------------------------------
+$rMC = New-PreflightReport -Scope 'M1-iperf3' -Facts $facts -Mode 'MultiConn' -Reverse $true
+$mcChk = Find-Check $rMC '実行モードの整合'
+Assert-Equal 'FAIL' $mcChk.Result 'MultiConn + -Reverse → FAIL（upload のみ）'
+Assert-True ($mcChk.Remediation.Length -gt 0) 'MultiConn 衝突は remediation 付き'
+$rUp = New-PreflightReport -Scope 'M1-iperf3' -Facts $facts -Mode 'Both' -Reverse $false
+$upChk = Find-Check $rUp '実行モード（Mode'
+Assert-Equal 'PASS' $upChk.Result 'Mode=Both upload → PASS'
+Assert-True ($upChk.Detail -match 'Upload') 'Detail に方向（Upload）を表示'
+$rDl = New-PreflightReport -Scope 'M1-iperf3' -Facts $facts -Mode 'Single' -Reverse $true
+$dlChk = Find-Check $rDl '実行モード（Mode'
+Assert-Equal 'PASS' $dlChk.Result 'Single -Reverse → PASS（Single は download 可）'
+Assert-True ($dlChk.Detail -match 'Download') 'Detail に方向（Download）を表示'
+
+# ---------------------------------------------------------------------------
+# 測定先アドレス
+# ---------------------------------------------------------------------------
+$fBad = New-SyntheticWinFacts
+$fBad['ServerIp'] = '192.168.0.999'
+$rBad = New-PreflightReport -Scope 'M1' -Facts $fBad -Mode 'Both'
+$badIp = Find-Check $rBad '測定先アドレス'
+Assert-Equal 'FAIL' $badIp.Result '不正 IPv4 → FAIL'
+$fNone = New-SyntheticWinFacts
+$fNone['ServerIp'] = ''
+$rNone = New-PreflightReport -Scope 'M1' -Facts $fNone -Mode 'Both'
+$noneIp = Find-Check $rNone '測定先アドレス'
+Assert-Equal 'FAIL' $noneIp.Result '空文字 ServerIp → FAIL'
+
+# ---------------------------------------------------------------------------
+# NIC 候補（2 本以上が M1 の条件）
+# ---------------------------------------------------------------------------
+$nic2 = Find-Check (New-PreflightReport -Scope 'M1' -Facts $facts -Mode 'Both') 'NIC 候補'
+Assert-Equal 'PASS' $nic2.Result '候補 2 本 → PASS'
+$fNic1 = New-SyntheticWinFacts
+$fNic1['NicCandidates'] = @(@{ Name = 'Ethernet'; IfIndex = 12; IPv4 = '192.168.1.10' })
+$nic1 = Find-Check (New-PreflightReport -Scope 'M1' -Facts $fNic1 -Mode 'Both') 'NIC 候補'
+Assert-Equal 'FAIL' $nic1.Result '候補 1 本 → FAIL'
+$fNic0 = New-SyntheticWinFacts
+$fNic0['NicCandidates'] = @()
+$nic0 = Find-Check (New-PreflightReport -Scope 'M1' -Facts $fNic0 -Mode 'Both') 'NIC 候補'
+Assert-Equal 'FAIL' $nic0.Result '候補 0 本 → FAIL'
+$fNicN = New-SyntheticWinFacts
+$fNicN['NicCandidates'] = @(
+    @{ Name = 'A'; IfIndex = 1; IPv4 = '10.0.0.1' },
+    @{ Name = 'B'; IfIndex = 2; IPv4 = '10.0.0.2' },
+    @{ Name = 'C'; IfIndex = 3; IPv4 = '10.0.0.3' }
+)
+$nic3 = Find-Check (New-PreflightReport -Scope 'M1' -Facts $fNicN -Mode 'Both') 'NIC 候補'
+Assert-Equal 'PASS' $nic3.Result '候補 3 本 → PASS（2 本以上）'
+$fNicErr = New-SyntheticWinFacts
+$fNicErr['NicCandidates'] = $null
+$fNicErr['NicQueryError'] = 'Get-NetAdapter が見つからない'
+$nicErr = Find-Check (New-PreflightReport -Scope 'M1' -Facts $fNicErr -Mode 'Both') 'NIC 候補'
+Assert-Equal 'BLOCKED' $nicErr.Result 'NIC クエリ失敗 → BLOCKED'
+
+# ---------------------------------------------------------------------------
+# 到達性 probe（3 値 + 結果不明の扱い）
+# ---------------------------------------------------------------------------
+$fProbeFail = New-SyntheticWinFacts
+$fProbeFail['ReachabilityProbes'] = @(
+    @{ Label = 'iperf3'; Host = '192.168.0.53'; Port = 5201; Ok = $false; Skipped = $false; Error = 'タイムアウト（3 秒）'; Remediation = 'サーバー側で iperf3 -s を起動' }
+)
+$rPF = New-PreflightReport -Scope 'M1-iperf3' -Facts $fProbeFail -Mode 'Single'
+$pf = Find-Check $rPF '到達性 — iperf3'
+Assert-Equal 'FAIL' $pf.Result 'probe 到達不能 → FAIL'
+Assert-True ($pf.Detail -match '5201') 'FAIL detail にポートを含む'
+Assert-True ($pf.Remediation -match 'iperf3 -s') 'FAIL remediation は probe 由来'
+$fProbeSkip = New-SyntheticWinFacts
+$fProbeSkip['ReachabilityProbes'] = @(
+    @{ Label = 'sink'; Host = '192.168.0.53'; Port = 5301; Ok = $false; Skipped = $true; Error = $null; Remediation = '' }
+)
+$rPS = New-PreflightReport -Scope 'M1-iperf3' -Facts $fProbeSkip -Mode 'Single'
+$psk = Find-Check $rPS '到達性 — sink'
+Assert-Equal 'BLOCKED' $psk.Result 'probe スキップ → BLOCKED（FAIL ではない）'
+$fProbeUnknown = New-SyntheticWinFacts
+$fProbeUnknown['ReachabilityProbes'] = @(
+    @{ Label = 'x'; Host = '10.0.0.1'; Port = 1 }   # Ok / Skipped とも不在
+)
+$rPU = New-PreflightReport -Scope 'M1-iperf3' -Facts $fProbeUnknown -Mode 'Single'
+$pu = Find-Check $rPU '到達性 — x'
+Assert-Equal 'BLOCKED' $pu.Result 'probe 結果不明（Ok 不在）→ BLOCKED（PASS/FAIL にしない）'
+
+# ---------------------------------------------------------------------------
+# iperf3 / multilan CLI 検出（3 値）
+# ---------------------------------------------------------------------------
+$fIp = New-SyntheticWinFacts
+$fIp['Iperf3Found'] = $false
+$fIp['Iperf3Path'] = 'iperf3'
+$ipChk2 = Find-Check (New-PreflightReport -Scope 'M1-iperf3' -Facts $fIp -Mode 'Single') 'iperf3 実行ファイル'
+Assert-Equal 'FAIL' $ipChk2.Result 'iperf3 未検出 → FAIL'
+$fIpU = New-SyntheticWinFacts
+$fIpU.Remove('Iperf3Found')
+$ipChk3 = Find-Check (New-PreflightReport -Scope 'M1-iperf3' -Facts $fIpU -Mode 'Single') 'iperf3 実行ファイル'
+Assert-Equal 'BLOCKED' $ipChk3.Result 'iperf3 未収集 → BLOCKED'
+$fCli = New-SyntheticWinFacts
+$fCli['CliFound'] = $false
+$cliChk = Find-Check (New-PreflightReport -Scope 'M1-download' -Facts $fCli -Mode 'Single') 'multilan CLI'
+Assert-Equal 'FAIL' $cliChk.Result 'CLI 未検出 → FAIL'
+
+# ---------------------------------------------------------------------------
+# ポート計画の衝突（iperf3 と MultiConn シンク）
+# ---------------------------------------------------------------------------
+$fPort = New-SyntheticWinFacts
+$fPort['SinkPort'] = 5202   # NIC1 の Aggregate ポートと衝突
+$rPort = New-PreflightReport -Scope 'M1-iperf3' -Facts $fPort -Mode 'MultiConn'
+$portChk = Find-Check $rPort 'ポート計画'
+Assert-Equal 'FAIL' $portChk.Result 'シンクポート衝突 → FAIL'
+$fPortU = New-SyntheticWinFacts
+$fPortU.Remove('ServerPort')
+$rPortU = New-PreflightReport -Scope 'M1-iperf3' -Facts $fPortU -Mode 'Single'
+$portU = Find-Check $rPortU 'ポート計画'
+Assert-Equal 'BLOCKED' $portU.Result 'ポート入力揃わず → BLOCKED'
+
+# ---------------------------------------------------------------------------
+# G2（Windows 実機ゲート）: 管理者 / MSI / .NET の 3 値
+# ---------------------------------------------------------------------------
+$fG2 = New-SyntheticWinFacts
+$rG2 = New-PreflightReport -Scope 'G2' -Facts $fG2
+Assert-Equal 'PASS' (Find-Check $rG2 '管理者権限（UAC').Result 'G2: 管理者 → PASS'
+Assert-Equal 'PASS' (Find-Check $rG2 'MSI').Result 'G2: MSI 検出 → PASS'
+Assert-Equal 'PASS' (Find-Check $rG2 '.NET 10').Result 'G2: .NET 10 → PASS'
+$fG2b = New-SyntheticWinFacts
+$fG2b['IsAdmin'] = $false
+$fG2b['MsiPaths'] = @()
+$fG2b['DotNet10Runtime'] = $false
+$rG2b = New-PreflightReport -Scope 'G2' -Facts $fG2b
+Assert-Equal 'BLOCKED' (Find-Check $rG2b '管理者権限（UAC').Result 'G2: 非管理者 → BLOCKED（実施手段が環境にない）'
+Assert-Equal 'FAIL' (Find-Check $rG2b 'MSI').Result 'G2: MSI なし → FAIL'
+Assert-Equal 'FAIL' (Find-Check $rG2b '.NET 10').Result 'G2: .NET なし → FAIL'
+$fG2c = New-SyntheticWinFacts
+$fG2c['IsAdmin'] = $null
+$fG2c['MsiPaths'] = $null
+$fG2c['DotNet10Runtime'] = $null
+$rG2c = New-PreflightReport -Scope 'G2' -Facts $fG2c
+Assert-Equal 'BLOCKED' (Find-Check $rG2c '管理者権限（UAC').Result 'G2: 管理者不明 → BLOCKED'
+Assert-Equal 'BLOCKED' (Find-Check $rG2c 'MSI').Result 'G2: MSI 未探索 → BLOCKED'
+Assert-Equal 'BLOCKED' (Find-Check $rG2c '.NET 10').Result 'G2: .NET 未検出 → BLOCKED'
+
+# ---------------------------------------------------------------------------
+# B1〜B8: サービス登録 / 管理者（B3/B5）/ .NET / Tailscale（B4）
+# ---------------------------------------------------------------------------
+$fB = New-SyntheticWinFacts
+$rB = New-PreflightReport -Scope 'B' -Facts $fB
+Assert-Equal 'PASS' (Find-Check $rB 'SCM 登録サービス').Result 'B: サービス登録 → PASS'
+Assert-Equal 'PASS' (Find-Check $rB 'Tailscale').Result 'B: Tailscale Up → PASS'
+$fBb = New-SyntheticWinFacts
+$fBb['ServiceRegistered'] = $false
+$fBb['TailscaleUp'] = $false
+$fBb['IsAdmin'] = $false
+$rBb = New-PreflightReport -Scope 'B' -Facts $fBb
+Assert-Equal 'FAIL' (Find-Check $rBb 'SCM 登録サービス').Result 'B: サービス未登録 → FAIL'
+Assert-True ((Find-Check $rBb 'SCM 登録サービス').Remediation -match 'B2/B4/B6/B8') 'B: 未登録の remediation にコンソールモード範囲'
+Assert-Equal 'FAIL' (Find-Check $rBb 'Tailscale').Result 'B: Tailscale Down → FAIL（B4 条件未充足）'
+Assert-Equal 'BLOCKED' (Find-Check $rBb '管理者権限（B3/B5').Result 'B: 非管理者 → BLOCKED（B3/B5 のみ必須）'
+
+# ---------------------------------------------------------------------------
+# 成果物ディレクトリ（存在・書き込み可能性・スコープ外は無視）
+# ---------------------------------------------------------------------------
+$fDir = New-SyntheticWinFacts
+$fDir['ArtifactDirs'] = @(
+    @{ Gate = 'M1-iperf3'; Path = 'artifacts'; Exists = $false; Writable = $null },
+    @{ Gate = 'G2'; Path = 'artifacts\g2'; Exists = $true; Writable = $false },
+    @{ Gate = 'B1-B8'; Path = 'artifacts\longrun'; Exists = $true; Writable = $null }
+)
+$rDir = New-PreflightReport -Scope 'All' -Facts $fDir -Mode 'Single'
+$dirMissing = Find-Check $rDir '成果物ディレクトリ — artifacts$'
+if ($null -eq $dirMissing) { $dirMissing = Find-Check $rDir '成果物ディレクトリ — artifacts' }
+Assert-Equal 'FAIL' $dirMissing.Result 'ディレクトリ存在しない → FAIL'
+$dirRo = Find-Check $rDir 'artifacts\\g2'
+if ($null -eq $dirRo) { $dirRo = Find-Check $rDir 'g2' }
+Assert-Equal 'FAIL' $dirRo.Result '書き込み不能 → FAIL'
+$dirBlocked = Find-Check $rDir 'longrun'
+Assert-Equal 'BLOCKED' $dirBlocked.Result '書き込み検査スキップ（Writable null）→ BLOCKED'
+# スコープ外ゲートのディレクトリは検査しない（Gate タグで filter する —
+# Item 部分一致だと G2 自身の 'artifacts\g2' に誤マッチするため）
+$rDirG2 = New-PreflightReport -Scope 'G2' -Facts $fDir -Mode 'Single'
+$outside = @($rDirG2.Checks | Where-Object { $_.Gate -ne 'G2' -and $_.Item -like '*成果物ディレクトリ*' })
+Assert-Equal 0 $outside.Count 'スコープ外（B/M1）のディレクトリ検査は出力しない'
+$g2Dir = @($rDirG2.Checks | Where-Object { $_.Item -like '*成果物ディレクトリ*' })
+Assert-Equal 1 $g2Dir.Count 'スコープ内（G2）のディレクトリ検査は 1 件'
+
+# ---------------------------------------------------------------------------
+# スコープ filter: G2 スコープでは M1 チェックを生成しない
+# ---------------------------------------------------------------------------
+$rScopeG2 = New-PreflightReport -Scope 'G2' -Facts $facts -Mode 'Both'
+$m1Checks = @($rScopeG2.Checks | Where-Object { $_.Gate -eq 'M1' -or $_.Gate -eq 'M1-iperf3' -or $_.Gate -eq 'M1-download' })
+Assert-Equal 0 $m1Checks.Count 'Scope=G2 → M1 チェックなし'
+$bChecks = @($rScopeG2.Checks | Where-Object { $_.Gate -eq 'B1-B8' })
+Assert-Equal 0 $bChecks.Count 'Scope=G2 → B チェックなし'
+$rScopeB = New-PreflightReport -Scope 'B' -Facts $facts
+$m1InB = @($rScopeB.Checks | Where-Object { $_.Gate -like 'M1*' })
+Assert-Equal 0 $m1InB.Count 'Scope=B → M1 チェックなし'
+
+# ---------------------------------------------------------------------------
+# 空事実（最悪入力）でもクラッシュしない — 診断は完走し FAIL/BLOCKED に落ちる
+# ---------------------------------------------------------------------------
+$rEmpty = New-PreflightReport -Scope 'All' -Facts @{} -Mode 'Both'
+Assert-True ($rEmpty.Checks.Count -gt 0) '空事実: チェックは生成される（クラッシュしない）'
+Assert-Equal 1 $rEmpty.ExitCode '空事実: ServerIp 未指定 FAIL → 終了コード 1'
+$rEmptyWin = New-PreflightReport -Scope 'All' -Facts @{ IsWindows = $true; ServerIp = '10.0.0.1'; ServerPort = 5201; SinkPort = 5301 } -Mode 'Both'
+Assert-True ($rEmptyWin.Counts.BLOCKED -gt 0) '事実部分指定: 不明項目は BLOCKED'
+Assert-True ($rEmptyWin.Counts.FAIL -eq 0) '事実部分指定: 確認不能項目を FAIL にしない'
+
+# ---------------------------------------------------------------------------
+# 結果
+# ---------------------------------------------------------------------------
+Write-Host ''
+Write-Host "=== 結果: PASS $script:Pass / FAIL $script:Fail ===" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+Write-Host '注: このテストは合成データによるロジック検証です。Windows 実機での NIC 検出・'
+Write-Host '    到達性・ゲート実施の検証ではなく、実機手順の正本は docs/ACCEPTANCE_RUNBOOK.md §11。'
+
+if ($script:Fail -gt 0) { exit 1 }
+exit 0

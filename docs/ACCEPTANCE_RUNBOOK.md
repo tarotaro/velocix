@@ -124,6 +124,10 @@ dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
 
 ### 1.4 推奨実行順序
 
+> **各ゲート実施前に preflight（§11.1）を 1 コマンドで実行する**（読み取り専用・
+> トラフィックなし）。FAIL / BLOCKED の項目を解消（または解除条件を記録）してから
+> 実施する。ゲート完了後の成果物は §11.2 の静的バリデーションにかけてから報告する。
+
 1. **G2（§2）** — サービスを SCM に登録する。B3/B5 は登録済みサービスが前提、B1/B2 等は
    G2 で登録したサービスに attach して実行する方が自然。
 2. **B1〜B8（§6）** — サービス登録済み状態で実施。B1 は 5〜24 時間と長時間なので
@@ -594,6 +598,9 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
    生 JSON/CSV の突き合わせと数値再計算）。
 6. いずれかのゲートが FAIL した場合は、原因の切り分け（VALIDATION_PLAN §4 の順序）と
    今後の対応を報告し、独断で後続ゲート（特に WFP 系）に進まない。
+7. 報告前に成果物を `scripts/validate-artifacts.ps1`（§11.2）で静的検査し、レポート
+   （§11.3 の形式）を添付する。ERROR ありの成果物をエビデンスとして提出しない
+   （整合性 PASS はゲート判定 PASSではない — §11.2）。
 
 ## 8. 本 runbook の対象外（別ゲート — ここでは実施しない）
 
@@ -904,6 +911,103 @@ curl.exe --proxy http://127.0.0.1:18080 -o NUL http://192.168.0.53:8080/<large-f
    通常スリープと違う）。`powercfg /a` の結果を証跡に残し、差異は「未検証」のまま記録する。
 - **レイテンシの定量基準は未確定**: 本節初実施が最初の観測であり、「即時」のしきい値は
    実施結果として定義する（事前の数字を捏造しない）。
+
+## 11. 実施前 preflight と成果物静的バリデーション（VELO-78）
+
+> **位置づけ**: 残存ゲート（M1 download / M1 iperf3 / G2 / B1〜B8）を**実施する前**に
+> 1 コマンドで実施可能性を確認する読み取り専用ツール群。いかなるゲート status も
+> 書き換えず、実測（トラフィック生成）も Windows 設定変更も**行わない**。
+> 判定ロジックは macOS / Linux の pwsh でもクロスプラットフォームにテスト済み
+> （`scripts/tests/Test-VelocixPreflight.ps1` / `Test-VelocixArtifactCheck.ps1`・CI 組み込み済み）。
+> **Windows 実機での実行記録はまだない**（初実施は各ゲート実施時 — 誠実な報告）。
+
+### 11.1 preflight — 実施前 1 コマンド診断（`scripts/preflight-acceptance.ps1`）
+
+```powershell
+# 全ゲート分（既定スコープ All）。測定先は明示指定（§1.1 の測定先ルール）:
+pwsh -File scripts/preflight-acceptance.ps1 -ServerIp <受信側 IPv4>
+
+# ゲート単位の診断（§1.4 の順序で実施する前にそれぞれ実行）:
+pwsh -File scripts/preflight-acceptance.ps1 -Scope G2
+pwsh -File scripts/preflight-acceptance.ps1 -Scope M1 -ServerIp <受信側 IPv4>
+pwsh -File scripts/preflight-acceptance.ps1 -Scope B
+
+# 到達性 probe をスキップする（TCP 接続確認なし — スキップした probe は
+# BLOCKED として報告され、PASS にはならない）:
+pwsh -File scripts/preflight-acceptance.ps1 -Scope M1 -ServerIp <受信側 IPv4> -SkipReachability
+
+# JSON レポート保存（issue 添付用・§7.2）:
+pwsh -File scripts/preflight-acceptance.ps1 -Scope All -ServerIp <受信側 IPv4> `
+    -ReportPath artifacts\preflight\preflight.json
+```
+
+検査項目と判定（3 値）:
+
+| 項目 | PASS | FAIL | BLOCKED |
+|---|---|---|---|
+| 実行モード整合 | Mode と方向の併用が可（MultiConn + -Reverse は不可） | 併用不可の組み合わせ指定 | — |
+| 測定先アドレス | 明示指定 + IPv4 構造妥当 | 未指定 / 不正形式 | — |
+| NIC 候補 | 2 本以上（Up・IPv4・候補判定） | 1 本以下と確定 | 未収集 / クエリ失敗 |
+| 到達性 probe | 到達（TCP 接続成功・明示指定あてのみ） | 到達不能（remediation 付き） | スキップ / 未実行 / 結果不明 |
+| iperf3 / multilan CLI | 検出 | 不在と確定 | 未探索 |
+| ポート計画 | iperf3 ポート範囲とシンクポート非衝突 | 衝突（VELO-27: 同一ポート共有は 2 本目が失敗） | 入力揃わず |
+| G2 / B の Windows 固有条件 | 管理者・MSI・.NET 10・サービス登録・Tailscale が要件充足 | 要件未充足と確定（MSI 不在・サービス未登録・Tailscale Down） | 権限不足 / 非 Windows / 未確認 |
+| 成果物ディレクトリ | 存在 + 書き込み可 | 存在しない / 書き込み不能（作成コマンドを remediation 提示） | 書き込み検査スキップ |
+
+終了コード（`$LASTEXITCODE`）:
+
+| コード | 意味 | 次の action |
+|---|---|---|
+| 0 | 全項目 PASS（READY） | ゲートを実施してよい |
+| 1 | FAIL あり（BLOCKED より優先） | 各「修正/解除」行を解消してから実施 |
+| 2 | FAIL なし・BLOCKED のみ（PARTIALLY_EVALUATED） | BLOCKED の解除条件（各項目の「修正/解除」行・§11.1 表）が揃うまで完全評価不可。やむなく部分実施する場合も BLOCKED 項目は**未検証のまま**記録する（§7.3） |
+
+**未実施を PASS と書かない**: preflight の PASS は「実施環境が揃っている」であり、
+ゲート自体の PASS ではない。ゲート判定の正本は §2〜§6 の各スクリプト出力（§7.4）。
+
+### 11.2 成果物静的バリデーション（`scripts/validate-artifacts.ps1`）
+
+ゲート実施後に `artifacts\` へ保存した JSON / CSV / JSONL の**整合性**を
+読み取り専用で検査する（数値の再計算は独立レビュー §7.5 の役割 — ここでは行わない）:
+
+```powershell
+# artifacts\ 全体（既定）:
+pwsh -File scripts/validate-artifacts.ps1
+
+# 特定のファイル / ディレクトリ:
+pwsh -File scripts/validate-artifacts.ps1 -Path artifacts\velocix-verify_*.json, artifacts\longrun
+
+# JSON レポート保存（issue 添付用）:
+pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifact-validation.json
+```
+
+検出する問題（ERROR = 証跡として信頼できない → exit 1）:
+
+- **欠落フィールド / カラム**（`MISSING_FIELD` / `MISSING_COLUMN`）— ゲート判定の根拠
+  になる項目が記録されていない。
+- **不正な verdict / enum**（`INVALID_VERDICT` / `INVALID_ENUM`）— 許容値外の判定や
+  三値検査結果（PASS / FAIL / NOT_OBSERVABLE）。
+- **単独測定と合算測定の混同**（`MODE_CONFLICT`）— Single のみの results にゲート PASS、
+  `down_single_*` 命名に複数 NIC の PerNic 等。測定**方向**（Upload / Download）と
+  **NIC** 構成、判定**根拠**（Checks / SendCheckCounts / RunsComplete）は成果物ごとに
+  区別して表示・報告する。
+- **不完全な証跡の PASS 扱い禁止**（`INCONSISTENT_PASS`）— 記録された verdict が PASS
+  系でも、根拠（チェック失敗・送出検証 FAIL・run 未完了・評価未実施）が伴う場合は
+  ERROR。WARN は「要確認」であり exit を変更しない。未知のファイル形式も WARN のみ。
+
+終了コード: 0 = ERROR なし（整合） / 1 = ERROR あり。**ここでの PASS は「成果物の
+整合性」であり、ゲート判定の PASS ではない**（判定の正本は §7.4）。
+
+### 11.3 成果物の保存形式（preflight / バリデーション結果）
+
+- 保存先: `artifacts\preflight\`（gitignore 済み・§7.1）。命名:
+  `preflight_<scope>_<yyyyMMdd_HHmmss>.json`（-ReportPath 使用時）、
+  `artifact-validation_<yyyyMMdd_HHmmss>.json`。
+- ゲート実施の PR / issue には preflight レポートとバリデーションレポートを**添付**する
+  （§7.2 の zip 一式に含む。コンソール出力はコピペ可だが JSON が正本）。
+- レポートには実施環境（OS・権限・実行コマンド）と exit code を記録する。
+  非 Windows（macOS / Linux）で実行した場合は「ロジックテスト」であり実機
+  preflight でないことを明記する（§7.3 — 未実施を成功と書かない）。
 
 ## 付録A: 現状判定サマリーと再現手順（PR #43 / Codex-mac・VELO-49 記録）
 

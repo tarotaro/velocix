@@ -132,6 +132,32 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixIpc.ps1
 
+      # VELO-78: 受入 preflight の判定ロジック検証（docs/ACCEPTANCE_RUNBOOK.md §11.1）。
+      #   scripts/lib/VelocixPreflight.ps1 の純粋関数を合成事実で検証する（OS 中立・
+      #   読み取り専用・ネットワーク/トラフィックなし）。PASS / FAIL / BLOCKED の
+      #   3 値判定・終了コード（0/1/2）・単独/合算モード整合・ポート計画衝突・
+      #   不完全な事実を PASS にしない分類を含む。
+      # 注意: これは「preflight の判定ロジック」の検証であり、Windows 実機での
+      #       NIC 検出・到達性確認・ゲート実施の検証ではない（実機ゲートは
+      #       docs/ACCEPTANCE_RUNBOOK.md の各ゲート章）。macOS / Linux の pwsh でも
+      #       同一のロジックテストが完走する（クロスプラットフォーム）。
+      - name: Preflight logic tests (scripts/tests/Test-VelocixPreflight.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixPreflight.ps1
+
+      # VELO-78: 受入ゲート成果物の静的バリデーション ロジック検証
+      #   （docs/ACCEPTANCE_RUNBOOK.md §11.2）。
+      #   scripts/lib/VelocixArtifactCheck.ps1 の純粋関数を合成フィクスチャで検証する
+      #   （OS 中立・読み取り専用・ネットワーク/トラフィックなし）。欠落フィールド・
+      #   不正 verdict/enum・単独/合算測定の混同・不完全な証跡の PASS 扱い禁止
+      #   （INCONSISTENT_PASS）の分類を含む。
+      # 注意: これは「成果物検査ロジック」の検証であり、Windows 実機で生成された
+      #       成果物の数値の再計算・独立レビューの検証ではない（runbook §7.5）。
+      #       ここでの PASS は「成果物の整合性」であり、ゲート判定の PASS ではない。
+      - name: Artifact validation logic tests (scripts/tests/Test-VelocixArtifactCheck.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixArtifactCheck.ps1
+
       # VELO-9: リリースマニフェスト検証（docs/RELEASE_AND_INSTALL.md セクション 9）。
       #   1. 検証ロジックの単体テスト（合成データ・実リポジトリ統合スモーク）。
       #   2. マニフェスト ↔ リポジトリ実物の静的整合（読み取り専用）。

@@ -1,0 +1,592 @@
+<#
+.SYNOPSIS
+    VELOCIX — lib/VelocixArtifactCheck.ps1 のロジック検証（クロスプラットフォーム・VELO-78）
+
+.DESCRIPTION
+    scripts/lib/VelocixArtifactCheck.ps1 の純粋関数を合成フィクスチャで検証する
+    テストハーネス。Windows 固有情報を一切使わないため macOS / Linux の
+    pwsh 7 でも実行でき、CI (.github/workflows/windows-ci.yml) にも組み込める。
+
+    検証対象（issue VELO-78 の完了条件に対応）:
+      - Get-/Resolve-ArtifactKind       : ファイル名パターン + 中身 sniff による種別解決
+      - Test-VelocixVerifyArtifact      : 欠落フィールド / 不正 verdict / 単独・合算混同 /
+                                          不完全証跡の PASS 扱い禁止（INCONSISTENT_PASS）
+      - Test-VelocixPernicCsvArtifact   : CSV カラム欠落 / 三値 enum 検証
+      - Test-LongRun*Artifact           : summary / events / intervals / samples の検査
+      - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
+      - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
+      - Test-NicStatisticsDiagnosisArtifact
+      - Test-MultilanBenchmarkArtifact  : 測定方向・PerNic・命名ヒント（single/agg）の検査
+      - Test-ArtifactText               : ディスパッチ + unknown は WARN のみ
+      - Get-ArtifactVerdict             : ERROR → FAIL / WARN のみ → PASS
+      - Extract                         : 測定方向・NIC・判定根拠の区別報告
+
+    注意（誠実な報告）:
+      このテストは「成果物検査ロジック」を検証するもので、Windows 実機での
+      成果物生成そのもの・数値の再計算・独立レビュー（runbook §7.5）を
+      検証するものではない。期待値はすべて合成フィクスチャ由来（実測値ではない）。
+      ここでの PASS は「成果物の整合性」であり、ゲート判定の PASS ではない。
+
+.EXAMPLE
+    pwsh -File scripts/tests/Test-VelocixArtifactCheck.ps1
+    pwsh -File scripts/tests/Test-VelocixArtifactCheck.ps1 -Verbose
+
+.NOTES
+    作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
+    実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
+    終了コード: 0 = 全パス / 1 = 失敗あり。
+#>
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot '../lib/VelocixArtifactCheck.ps1')
+
+$script:Pass = 0
+$script:Fail = 0
+
+function Assert-True {
+    param([bool]$Condition, [string]$Name)
+    if ($Condition) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Name)
+    $eq = ($null -eq $Expected -and $null -eq $Actual) -or ($null -ne $Expected -and $null -ne $Actual -and $Expected -eq $Actual)
+    if ($eq) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (期待: '$Expected' / 実際: '$Actual')" -ForegroundColor Red
+    }
+}
+
+# Code 一致の finding が 1 件以上あるか
+function Test-HasCode {
+    param($Findings, [string]$Code)
+    return (@($Findings | Where-Object { $_.Code -eq $Code }).Count -gt 0)
+}
+
+# Code + Level 一致の finding があるか
+function Test-HasFinding {
+    param($Findings, [string]$Level, [string]$Code)
+    return (@($Findings | Where-Object { $_.Code -eq $Code -and $_.Level -eq $Level }).Count -gt 0)
+}
+
+Write-Host '=== lib/VelocixArtifactCheck.ps1 ロジック検証（合成フィクスチャ）===' -ForegroundColor Cyan
+
+# ---------------------------------------------------------------------------
+# Get-ArtifactKind（ファイル名パターン）
+# ---------------------------------------------------------------------------
+Assert-Equal 'velocix-verify' (Get-ArtifactKind -FileName 'velocix-verify_20261222_101010.json') 'velocix-verify_<stamp>.json'
+Assert-Equal 'velocix-verify-pernic' (Get-ArtifactKind -FileName 'velocix-verify_pernic_20261222.csv') 'velocix-verify_pernic_<stamp>.csv'
+Assert-Equal 'longrun-summary' (Get-ArtifactKind -FileName 'longrun_summary_20261222.json') 'longrun_summary_<stamp>.json'
+Assert-Equal 'longrun-events' (Get-ArtifactKind -FileName 'longrun_events_20261222.csv') 'longrun_events_<stamp>.csv'
+Assert-Equal 'longrun-intervals' (Get-ArtifactKind -FileName 'longrun_intervals_20261222.csv') 'longrun_intervals_<stamp>.csv'
+Assert-Equal 'longrun-samples' (Get-ArtifactKind -FileName 'longrun_samples_20261222.jsonl') 'longrun_samples_<stamp>.jsonl'
+Assert-Equal 'verify-browser-proxy' (Get-ArtifactKind -FileName 'verify-browser-proxy.json') 'verify-browser-proxy.json'
+Assert-Equal 'nic-inventory' (Get-ArtifactKind -FileName 'nic-inventory_20261222.json') 'nic-inventory_<stamp>.json'
+Assert-Equal 'nic-statistics-diagnosis' (Get-ArtifactKind -FileName 'nic-statistics-diagnosis_20261222.json') 'nic-statistics-diagnosis'
+Assert-Equal 'candidate-json' (Get-ArtifactKind -FileName 'whatever.json') 'その他の .json は candidate'
+Assert-Equal 'candidate-csv' (Get-ArtifactKind -FileName 'whatever.csv') 'その他の .csv は candidate'
+Assert-Equal 'unknown' (Get-ArtifactKind -FileName 'notes.txt') '.txt は unknown'
+Assert-Equal 'velocix-verify' (Get-ArtifactKind -FileName 'C:\artifacts\velocix-verify_x.json') 'パス付きでもファイル名で判定'
+
+# ---------------------------------------------------------------------------
+# Resolve-ArtifactKind（中身 sniff — multilan benchmark ダンプ）
+# ---------------------------------------------------------------------------
+$benchJson = @'
+{
+  "StartedAtUtc": "2026-12-22T10:00:00Z",
+  "DurationSeconds": 30,
+  "Host": "192.168.0.53",
+  "Port": 5201,
+  "Strategy": "RoundRobin",
+  "Direction": "Download",
+  "MeasurementBasis": "AppBytes",
+  "Totals": {
+    "TotalBytesSent": 0,
+    "TotalBytesReceived": 3750000000,
+    "TotalTransferredBytes": 3750000000,
+    "TotalMbitsPerSecond": 1000.0,
+    "TotalConnectionsEstablished": 16
+  },
+  "PerNic": [
+    {
+      "NicName": "Ethernet",
+      "LocalAddress": "192.168.1.10",
+      "InterfaceIndex": 12,
+      "ConnectionsPlanned": 8,
+      "ConnectionsEstablished": 8,
+      "UnicastInterfaceApplied": true,
+      "BytesSent": 0,
+      "BytesReceived": 1875000000,
+      "TransferredBytes": 1875000000,
+      "Direction": "Download",
+      "MbitsPerSecond": 500.0,
+      "Errors": []
+    },
+    {
+      "NicName": "Ethernet 2",
+      "LocalAddress": "192.168.1.11",
+      "InterfaceIndex": 13,
+      "ConnectionsPlanned": 8,
+      "ConnectionsEstablished": 8,
+      "UnicastInterfaceApplied": true,
+      "BytesSent": 0,
+      "BytesReceived": 1875000000,
+      "TransferredBytes": 1875000000,
+      "Direction": "Download",
+      "MbitsPerSecond": 500.0,
+      "Errors": []
+    }
+  ]
+}
+'@
+Assert-Equal 'multilan-benchmark' (Resolve-ArtifactKind -FileName 'run-dump.json' -Text $benchJson) 'StartedAtUtc+PerNic+Direction → multilan-benchmark'
+Assert-Equal 'unknown' (Resolve-ArtifactKind -FileName 'run-dump.json' -Text '{"foo":1}') 'マーカーなし → unknown'
+Assert-Equal 'velocix-verify' (Resolve-ArtifactKind -FileName 'velocix-verify_x.json' -Text $benchJson) '名前パターンは sniff より優先'
+
+# ---------------------------------------------------------------------------
+# velocix-verify JSON — 整合した PASS 成果物（Gate の正本形状）
+# ---------------------------------------------------------------------------
+$verifyGood = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 3, "Reverse": false },
+  "Candidates": [
+    { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
+    { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
+  ],
+  "Gate": {
+    "Evaluated": true,
+    "Verdict": "PASS",
+    "Checks": [
+      { "Item": "Aggregate 平均 >= 1.8x", "Pass": true, "Result": "PASS", "Detail": "2.1x" },
+      { "Item": "反復の CoV <= 0.1", "Pass": true, "Result": "PASS", "Detail": "0.02" }
+    ],
+    "CandidateNicCount": 2,
+    "SendCheckCounts": { "PASS": 6, "FAIL": 0, "NOT_OBSERVABLE": 0 },
+    "RunsComplete": true
+  },
+  "Results": [
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 }
+  ]
+}
+'@
+$rGood = Test-VelocixVerifyArtifact -Text $verifyGood -FileName 'velocix-verify_20261222.json'
+Assert-Equal 'velocix-verify' $rGood.Kind '種別 = velocix-verify'
+Assert-Equal 0 $rGood.Findings.Count '整合 PASS 成果物 → finding 0'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rGood.Findings) '整合 PASS 成果物 → 整合性 PASS'
+# Extract — 測定方向・NIC・判定根拠の区別（完了条件）
+Assert-Equal 'Upload' $rGood.Extract.Direction 'Extract: 測定方向'
+Assert-Equal 'Both' $rGood.Extract.Mode 'Extract: Mode'
+Assert-Equal 2 $rGood.Extract.NicCount 'Extract: NIC 数（Candidates）'
+Assert-Equal 3 $rGood.Extract.ResultRows 'Extract: results 行数'
+Assert-True ($rGood.Extract.Basis -match 'Gate\.Verdict=PASS') 'Extract: 判定根拠に verdict'
+Assert-True ($rGood.Extract.Basis -match 'SendCheckCounts') 'Extract: 判定根拠に SendCheckCounts'
+Assert-True ($rGood.Extract.Basis -match 'RunsComplete') 'Extract: 判定根拠に RunsComplete'
+
+# 欠落フィールド
+$rNoRuns = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"RunsComplete": true', '"RunsX": true'))
+Assert-True (Test-HasFinding $rNoRuns.Findings 'ERROR' 'MISSING_FIELD') 'Gate.RunsComplete 欠落 → MISSING_FIELD ERROR'
+
+# 不正 verdict
+$rBadVerdict = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Verdict": "PASS"', '"Verdict": "GREEN"'))
+Assert-True (Test-HasFinding $rBadVerdict.Findings 'ERROR' 'INVALID_VERDICT') '不正 verdict → INVALID_VERDICT ERROR'
+
+# INCONSISTENT_PASS — 不完全な証跡を PASS 扱いしない（5 形状）
+$rEval = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Evaluated": true', '"Evaluated": false'))
+Assert-True (Test-HasFinding $rEval.Findings 'ERROR' 'INCONSISTENT_PASS') 'Evaluated=false + PASS → INCONSISTENT_PASS'
+$rNoChecks = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Checks": [', '"ChecksX": ['))
+Assert-True (Test-HasFinding $rNoChecks.Findings 'ERROR' 'INCONSISTENT_PASS') 'Checks 欠落 + PASS → INCONSISTENT_PASS'
+$rFailCheck = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Pass": true, "Result": "PASS", "Detail": "0.02"', '"Pass": false, "Result": "FAIL", "Detail": "0.3"'))
+Assert-True (Test-HasFinding $rFailCheck.Findings 'ERROR' 'INCONSISTENT_PASS') 'Pass=false の check + PASS → INCONSISTENT_PASS'
+$rSendFail = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"FAIL": 0, "NOT_OBSERVABLE": 0', '"FAIL": 1, "NOT_OBSERVABLE": 1'))
+Assert-True (Test-HasFinding $rSendFail.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts FAIL/NOT_OBSERVABLE + PASS → INCONSISTENT_PASS'
+$rIncomplete = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"RunsComplete": true', '"RunsComplete": false'))
+Assert-True (Test-HasFinding $rIncomplete.Findings 'ERROR' 'INCONSISTENT_PASS') 'RunsComplete=false + PASS → INCONSISTENT_PASS'
+
+# 単独測定と合算測定の混同（Single のみの results にゲート PASS）
+# NOTE: 行頭 LFごと削除しないと直前行の末尾カンマが残し JSON が壊れる。
+$noAggLine = "`n" + '    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 }'
+$rSingleOnly = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($noAggLine, ''))
+Assert-True (Test-HasFinding $rSingleOnly.Findings 'ERROR' 'MODE_CONFLICT') 'PASS + Single のみ → MODE_CONFLICT ERROR（単独/合算混同）'
+
+# verdict ↔ CandidateNicCount の整合（Get-M1GateVerdict: PASS は 2 本のみ）
+$rNic3 = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"CandidateNicCount": 2', '"CandidateNicCount": 3'))
+Assert-True (Test-HasFinding $rNic3.Findings 'ERROR' 'VERDICT_NIC_COUNT_MISMATCH') 'PASS + NIC 3 本 → VERDICT_NIC_COUNT_MISMATCH ERROR'
+$rNote2 = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Verdict": "PASS"', '"Verdict": "PASS_WITH_NOTE"'))
+Assert-True (Test-HasFinding $rNote2.Findings 'WARN' 'VERDICT_NIC_COUNT_MISMATCH') 'PASS_WITH_NOTE + NIC 2 本 → WARN（unexpected）'
+
+# Direction の行内矛盾
+$rDirConflict = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Nic": "Ethernet", "Direction": "Upload"', '"Nic": "Ethernet", "Direction": "Download (-R)"'))
+Assert-True (Test-HasFinding $rDirConflict.Findings 'ERROR' 'DIRECTION_CONFLICT') '行 Direction ≠ Parameters.Direction → DIRECTION_CONFLICT'
+
+# 不正 enum（Mode / 三値 SendCheck）
+$rBadMode = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Mode": "Single", "Nic": "Ethernet"', '"Mode": "Both", "Nic": "Ethernet"'))
+Assert-True (Test-HasFinding $rBadMode.Findings 'ERROR' 'INVALID_ENUM') 'Results.Mode 不正 → INVALID_ENUM'
+$rBadSend = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3', '"SendCheck": "MAYBE", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3'))
+Assert-True (Test-HasFinding $rBadSend.Findings 'ERROR' 'INVALID_ENUM') 'SendCheck 不正 → INVALID_ENUM'
+
+# Single 行の Nic 欠落
+$rNoNic = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Mode": "Single", "Nic": "Ethernet",', '"Mode": "Single",'))
+Assert-True (Test-HasFinding $rNoNic.Findings 'ERROR' 'MISSING_FIELD') 'Single 行の Nic 欠落 → MISSING_FIELD'
+
+# パース不能
+$rBroken = Test-VelocixVerifyArtifact -Text '{ "GeneratedAt": '
+Assert-True (Test-HasFinding $rBroken.Findings 'ERROR' 'UNPARSEABLE_JSON') '壊れた JSON → UNPARSEABLE_JSON ERROR'
+Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rBroken.Findings) '壊れた JSON → 整合性 FAIL'
+
+# 補助 WARN: MultiConn + Reverse / Both 不完全 / download データなし
+$mcNote = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Parameters": { "Mode": "MultiConn", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 1, "Reverse": true },
+  "Candidates": [],
+  "Gate": { "Evaluated": false, "Verdict": "NOT_EVALUATED", "Checks": [], "CandidateNicCount": 2, "SendCheckCounts": null, "RunsComplete": false },
+  "Results": [
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.0 }
+  ]
+}
+'@
+$rMc = Test-VelocixVerifyArtifact -Text $mcNote
+Assert-True (Test-HasFinding $rMc.Findings 'WARN' 'MODE_NOTE') 'MultiConn + Reverse → WARN MODE_NOTE'
+$bothIncomplete = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 3, "Reverse": false },
+  "Candidates": [],
+  "Gate": { "Evaluated": false, "Verdict": "NOT_EVALUATED", "Checks": [], "CandidateNicCount": 2, "SendCheckCounts": null, "RunsComplete": false },
+  "Results": [
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 }
+  ]
+}
+'@
+$rBi = Test-VelocixVerifyArtifact -Text $bothIncomplete
+Assert-True (Test-HasFinding $rBi.Findings 'WARN' 'MODE_INCOMPLETE') 'Mode=Both + Single のみ → WARN MODE_INCOMPLETE（run 不完全）'
+$dlNoData = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Parameters": { "Mode": "Single", "Direction": "Download (-R)", "ServerIp": "192.168.0.53", "Runs": 1, "Reverse": true },
+  "Candidates": [],
+  "Gate": { "Evaluated": false, "Verdict": "NOT_EVALUATED", "Checks": [], "CandidateNicCount": 2, "SendCheckCounts": null, "RunsComplete": false },
+  "Results": [
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Download (-R)", "SendCheck": "NOT_OBSERVABLE", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0 }
+  ]
+}
+'@
+$rDl = Test-VelocixVerifyArtifact -Text $dlNoData
+Assert-True (Test-HasFinding $rDl.Findings 'WARN' 'NO_TRANSFER_DATA') 'download で RecvGbps ゼロ → WARN NO_TRANSFER_DATA（PASS の証跡にならない）'
+Assert-Equal 'Download (-R)' $rDl.Extract.Direction 'Extract: download 方向'
+
+# ---------------------------------------------------------------------------
+# velocix-verify_pernic CSV
+# ---------------------------------------------------------------------------
+$pernicGood = @'
+Mode,Direction,Run,Nic,ifIndex,ServerPort,AppMB,Gbps,CounterSource,BytesSentDelta,BytesReceivedDelta,Ratio,SendCheck,Reason
+Single,Upload,1,Ethernet,12,5201,860.5,2.3,NIC,902000000,0,1.05,PASS,ok
+Single,Upload,1,Ethernet 2,13,5201,820.1,2.2,NIC,859000000,0,1.04,PASS,ok
+Aggregate,Upload,1,Ethernet,12,5201,1700.2,4.5,NIC,1780000000,0,1.04,PASS,ok
+'@
+$rPernic = Test-VelocixPernicCsvArtifact -Text $pernicGood -FileName 'velocix-verify_pernic_20261222.csv'
+Assert-Equal 0 $rPernic.Findings.Count '整合 pernic CSV → finding 0'
+Assert-Equal 2 $rPernic.Extract.NicCount 'Extract: 一意 NIC 数'
+Assert-Equal 'Upload' $rPernic.Extract.Direction 'Extract: 方向'
+$rPernicCol = Test-VelocixPernicCsvArtifact -Text ($pernicGood.Replace(',Ratio,', ',RatioX,')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicCol.Findings 'ERROR' 'MISSING_COLUMN') 'カラム欠落 → MISSING_COLUMN'
+$rPernicEnum = Test-VelocixPernicCsvArtifact -Text ($pernicGood.Replace(',PASS,ok', ',MAYBE,ok')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicEnum.Findings 'ERROR' 'INVALID_ENUM') 'SendCheck 不正 → INVALID_ENUM'
+$rPernicMode = Test-VelocixPernicCsvArtifact -Text ($pernicGood.Replace('Single,Upload,1,Ethernet,12', 'Both,Upload,1,Ethernet,12')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicMode.Findings 'ERROR' 'INVALID_ENUM') 'Mode 不正 → INVALID_ENUM'
+$rPernicEmpty = Test-VelocixPernicCsvArtifact -Text ($pernicGood.Split("`n")[0]) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicEmpty.Findings 'WARN' 'EMPTY_ARTIFACT') 'ヘッダのみ → WARN EMPTY_ARTIFACT'
+$rPernicNoText = Test-VelocixPernicCsvArtifact -Text '' -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicNoText.Findings 'ERROR' 'UNPARSEABLE_CSV') '空ファイル → UNPARSEABLE_CSV ERROR'
+
+# ---------------------------------------------------------------------------
+# longrun summary / events / intervals / samples
+# ---------------------------------------------------------------------------
+$longrunGood = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Verdict": "PASS",
+  "Checks": [
+    { "Item": "有効な観測サンプル（IPC 成功 1 件以上）", "Pass": true, "Detail": "サンプル 3600 件" },
+    { "Item": "IPC 可用性 >= 99 %", "Pass": true, "Detail": "100 %" }
+  ],
+  "Notes": [],
+  "Mode": "managed",
+  "Parameters": { "DurationSec": 3600, "MinAvailabilityPercent": 99 },
+  "ServiceExitCode": 0,
+  "Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0 },
+  "Throughput": [],
+  "Artifacts": {
+    "Samples": "artifacts\\longrun\\longrun_samples_x.jsonl",
+    "Events": "artifacts\\longrun\\longrun_events_x.csv",
+    "Intervals": "artifacts\\longrun\\longrun_intervals_x.csv",
+    "Summary": "artifacts\\longrun\\longrun_summary_x.json",
+    "ServiceLog": null,
+    "ServiceLogErr": null
+  },
+  "Caveats": []
+}
+'@
+$rLr = Test-LongRunSummaryArtifact -Text $longrunGood -FileName 'longrun_summary_20261222.json'
+Assert-Equal 0 $rLr.Findings.Count '整合 longrun summary → finding 0'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rLr.Findings) '整合 longrun summary → 整合性 PASS'
+$rLrVerdict = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Verdict": "PASS"', '"Verdict": "PARTIAL"')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrVerdict.Findings 'ERROR' 'INVALID_VERDICT') 'longrun verdict PARTIAL → INVALID_VERDICT（2 値のみ）'
+$rLrMode = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Mode": "managed"', '"Mode": "daemon"')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrMode.Findings 'ERROR' 'INVALID_ENUM') 'longrun Mode 不正 → INVALID_ENUM'
+# 明示的な別フィクスチャ（文字列置換より崩れない）
+$rLrBadPass2 = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Verdict": "PASS",
+  "Checks": [ { "Item": "IPC 可用性", "Pass": false, "Detail": "95 %" } ],
+  "Notes": [],
+  "Mode": "managed",
+  "Parameters": { "DurationSec": 3600 },
+  "Summary": { "SampleCount": 100, "OkSampleCount": 95, "AvailabilityPercent": 95.0 },
+  "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
+}
+'@
+$rLrBP = Test-LongRunSummaryArtifact -Text $rLrBadPass2 -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrBP.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + Pass=false → INCONSISTENT_PASS'
+$rLrFailNote = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Notes": []', '"Notes": ["FAIL: IPC 可用性 — 95 %"]')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrFailNote.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + FAIL note → INCONSISTENT_PASS'
+$rLrNoSum = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"SampleCount": 3600', '"SampleCountX": 3600')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrNoSum.Findings 'ERROR' 'MISSING_FIELD') 'Summary.SampleCount 欠落 → MISSING_FIELD'
+
+$eventsGood = @'
+Index,TimestampUtc,Type,Severity,Detail,From,To,Nic,DurationSec,Count,Explained
+1,2026-12-22T10:05:00Z,ipc-fail,Warning,IPC read timeout,,,Ethernet,30,1,True
+2,2026-12-22T10:06:00Z,nic-flap,Info,NIC down,,,Ethernet,,1,False
+'@
+$rEv = Test-LongRunEventsCsvArtifact -Text $eventsGood -FileName 'longrun_events_x.csv'
+Assert-Equal 0 $rEv.Findings.Count '整合 events CSV → finding 0'
+Assert-Equal 2 $rEv.Extract.ResultRows 'Extract: events 行数'
+$rEvCol = Test-LongRunEventsCsvArtifact -Text ($eventsGood.Split("`n")[0].Replace(',Explained', ',ExplainedX')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rEvCol.Findings 'ERROR' 'MISSING_COLUMN') 'events カラム欠落 → MISSING_COLUMN'
+$rEvEmpty = Test-LongRunEventsCsvArtifact -Text '' -FileName 'x.csv'
+Assert-True (Test-HasFinding $rEvEmpty.Findings 'ERROR' 'UNPARSEABLE_CSV') 'events 空ファイル → UNPARSEABLE_CSV ERROR'
+$rEvHeader = Test-LongRunEventsCsvArtifact -Text ($eventsGood.Split("`n")[0]) -FileName 'x.csv'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rEvHeader.Findings) 'events ヘッダのみ → 整合 PASS（0 行は正常形状）'
+$rEvDup = Test-LongRunEventsCsvArtifact -Text ($eventsGood + "`n1,2026-12-22T10:07:00Z,ipc-fail,Warning,dup,,,Ethernet,30,1,") -FileName 'x.csv'
+Assert-True (Test-HasFinding $rEvDup.Findings 'WARN' 'DUPLICATE_INDEX') 'events Index 重複 → WARN'
+
+$intervalsGood = @'
+FromUtc,ToUtc,Seconds,BytesDelta,Gbps,Valid,Note
+2026-12-22T10:00:00Z,2026-12-22T10:01:00Z,60,750000000,100.0,True,
+2026-12-22T10:01:00Z,2026-12-22T10:02:00Z,60,0,0.0,False,counter reset
+'@
+$rInt = Test-LongRunIntervalsCsvArtifact -Text $intervalsGood -FileName 'longrun_intervals_x.csv'
+Assert-Equal 0 $rInt.Findings.Count '整合 intervals CSV → finding 0'
+$rIntBad = Test-LongRunIntervalsCsvArtifact -Text ($intervalsGood.Replace(',True,', ',Yes,')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rIntBad.Findings 'ERROR' 'INVALID_ENUM') 'intervals Valid 不正 → INVALID_ENUM'
+$rIntCol = Test-LongRunIntervalsCsvArtifact -Text ($intervalsGood.Split("`n")[0].Replace(',Note', ',NoteX')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rIntCol.Findings 'ERROR' 'MISSING_COLUMN') 'intervals カラム欠落 → MISSING_COLUMN'
+
+$samplesGood = @'
+{"seq":1,"timestampUtc":"2026-12-22T10:00:00Z","ipcOk":true,"status":"Running"}
+{"seq":2,"timestampUtc":"2026-12-22T10:00:30Z","ipcOk":false,"ipcError":"read timeout","status":"Unknown"}
+{"seq":3,"timestampUtc":"2026-12-22T10:01:00Z","ipcOk":true,"status":"Running"}
+'@
+$rSm = Test-LongRunSamplesJsonlArtifact -Text $samplesGood -FileName 'longrun_samples_x.jsonl'
+Assert-Equal 0 $rSm.Findings.Count '整合 samples JSONL → finding 0'
+Assert-True ($rSm.Extract.Basis -match 'ipcOk=2') 'Extract: ipcOk 件数'
+Assert-True ($rSm.Extract.Basis -match 'ipcFail=1') 'Extract: ipcFail 件数'
+$rSmBroken = Test-LongRunSamplesJsonlArtifact -Text ($samplesGood + "`n{ broken") -FileName 'x.jsonl'
+Assert-True (Test-HasFinding $rSmBroken.Findings 'ERROR' 'UNPARSEABLE_JSONL') 'samples 壊れた行 → UNPARSEABLE_JSONL'
+$rSmNoSeq = Test-LongRunSamplesJsonlArtifact -Text '{"timestampUtc":"x","ipcOk":true}' -FileName 'x.jsonl'
+Assert-True (Test-HasFinding $rSmNoSeq.Findings 'ERROR' 'MISSING_FIELD') 'samples seq 欠落 → MISSING_FIELD'
+$rSmNoErr = Test-LongRunSamplesJsonlArtifact -Text '{"seq":1,"timestampUtc":"x","ipcOk":false}' -FileName 'x.jsonl'
+Assert-True (Test-HasFinding $rSmNoErr.Findings 'WARN' 'MISSING_IPC_ERROR') 'samples 失敗理由欠落 → WARN MISSING_IPC_ERROR'
+$rSmEmpty = Test-LongRunSamplesJsonlArtifact -Text '' -FileName 'x.jsonl'
+Assert-True (Test-HasFinding $rSmEmpty.Findings 'ERROR' 'UNPARSEABLE_JSONL') 'samples 空 → UNPARSEABLE_JSONL ERROR'
+
+# ---------------------------------------------------------------------------
+# verify-browser-proxy.json
+# ---------------------------------------------------------------------------
+$proxyGood = @'
+{
+  "Url": "http://example.com/",
+  "Connections": 8,
+  "Repeat": 3,
+  "Results": [
+    { "Mode": "direct", "Connections": 8, "Seconds": 5.0, "AppBytes": 12500000, "Mbps": 20.0, "PerNic": [] },
+    { "Mode": "proxy", "Connections": 8, "Seconds": 5.0, "AppBytes": 25000000, "Mbps": 40.0, "PerNic": [] }
+  ],
+  "Summary": [
+    { "Mode": "direct", "Runs": 3, "AvgMbps": 20.0, "MedianMbps": 20.0, "StdDevMbps": 0.5 },
+    { "Mode": "proxy", "Runs": 3, "AvgMbps": 40.0, "MedianMbps": 40.0, "StdDevMbps": 0.4 }
+  ],
+  "SettingsUnchanged": true,
+  "SettingsBefore": "",
+  "SettingsAfter": ""
+}
+'@
+$rPx = Test-BrowserProxyArtifact -Text $proxyGood -FileName 'verify-browser-proxy.json'
+Assert-Equal 0 $rPx.Findings.Count '整合 browser-proxy → finding 0'
+$rPxChanged = Test-BrowserProxyArtifact -Text ($proxyGood.Replace('"SettingsUnchanged": true', '"SettingsUnchanged": false')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rPxChanged.Findings 'ERROR' 'SETTINGS_CHANGED') 'SettingsUnchanged=false → SETTINGS_CHANGED ERROR（安全境界）'
+$rPxNoRes = Test-BrowserProxyArtifact -Text ($proxyGood.Replace('"Results": [', '"ResultsX": [')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rPxNoRes.Findings 'ERROR' 'MISSING_FIELD') 'Results 欠落 → MISSING_FIELD'
+$rPxMode = Test-BrowserProxyArtifact -Text ($proxyGood.Replace('"Mode": "direct"', '"Mode": "vpn"')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rPxMode.Findings 'ERROR' 'INVALID_ENUM') 'Mode 不正 → INVALID_ENUM'
+$rPxSummary = @'
+{
+  "Url": "http://example.com/", "Connections": 8, "Repeat": 1,
+  "Results": [ { "Mode": "proxy", "Connections": 8, "Seconds": 5.0, "AppBytes": 1, "Mbps": 1.0, "PerNic": [] } ],
+  "Summary": [ { "Mode": "proxy-1nic", "Runs": 1, "AvgMbps": 1.0 } ],
+  "SettingsUnchanged": true
+}
+'@
+$rPxSum = Test-BrowserProxyArtifact -Text $rPxSummary -FileName 'x.json'
+Assert-True (Test-HasFinding $rPxSum.Findings 'WARN' 'SUMMARY_MODE_MISMATCH') 'Summary/Results mode 不整合 → WARN'
+
+# ---------------------------------------------------------------------------
+# nic-inventory / nic-statistics-diagnosis
+# ---------------------------------------------------------------------------
+$nicGood = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Summary": { "TotalCount": 5, "CandidateCount": 2 },
+  "Adapters": [
+    { "Name": "Ethernet", "Candidate": true },
+    { "Name": "Ethernet 2", "Candidate": true },
+    { "Name": "vEthernet (WSL)", "Candidate": false }
+  ]
+}
+'@
+$rNic = Test-NicInventoryArtifact -Text $nicGood -FileName 'nic-inventory_20261222.json'
+Assert-Equal 0 $rNic.Findings.Count '整合 nic-inventory → finding 0'
+Assert-Equal 2 $rNic.Extract.NicCount 'Extract: candidate NIC 数'
+$rNicMismatch = Test-NicInventoryArtifact -Text ($nicGood.Replace('"CandidateCount": 2', '"CandidateCount": 3')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rNicMismatch.Findings 'WARN' 'COUNT_MISMATCH') 'CandidateCount 不整合 → WARN'
+$rNicNoGen = Test-NicInventoryArtifact -Text ($nicGood.Replace('"GeneratedAt"', '"GeneratedAtX"')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rNicNoGen.Findings 'ERROR' 'MISSING_FIELD') 'GeneratedAt 欠落 → MISSING_FIELD'
+
+$diagGood = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "StatisticsPlan": { "Primary": "NetAdapter" },
+  "PerfCounterClass": { "Available": true },
+  "Adapters": [ { "Name": "Ethernet" } ]
+}
+'@
+$rDiag = Test-NicStatisticsDiagnosisArtifact -Text $diagGood -FileName 'nic-statistics-diagnosis_20261222.json'
+Assert-Equal 0 $rDiag.Findings.Count '整合 diagnosis → finding 0'
+$rDiagNoPlan = Test-NicStatisticsDiagnosisArtifact -Text ($diagGood.Replace('"StatisticsPlan"', '"StatisticsPlanX"')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rDiagNoPlan.Findings 'ERROR' 'MISSING_FIELD') 'StatisticsPlan 欠落 → MISSING_FIELD'
+
+# ---------------------------------------------------------------------------
+# multilan benchmark ダンプ（M1 download 経路）
+# ---------------------------------------------------------------------------
+$rBm = Test-MultilanBenchmarkArtifact -Text $benchJson -FileName 'down_agg_run1.json'
+Assert-Equal 0 $rBm.Findings.Count '整合 benchmark download → finding 0'
+Assert-Equal 'Download' $rBm.Extract.Direction 'Extract: 測定方向 Download'
+Assert-Equal 'Aggregate' $rBm.Extract.Mode 'Extract: 命名ヒントから Mode=Aggregate'
+Assert-Equal 2 $rBm.Extract.NicCount 'Extract: PerNic NIC 数'
+# トップレベルの Direction のみ置換（PerNic 行は Download のまま → 方向矛盾も併発）。
+# MeasurementBasis に続くもの = トップレベル行のみ（regex で文脈指定）。
+$rBmDirText = $benchJson -replace '"Direction": "Download",(\s*"MeasurementBasis")', '"Direction": "Sideways",$1'
+$rBmDir = Test-MultilanBenchmarkArtifact -Text $rBmDirText -FileName 'x.json'
+Assert-True (Test-HasFinding $rBmDir.Findings 'ERROR' 'INVALID_ENUM') 'Direction 不正 → INVALID_ENUM'
+Assert-True (Test-HasFinding $rBmDir.Findings 'ERROR' 'DIRECTION_CONFLICT') 'トップレベル/PerNic の Direction 矛盾 → DIRECTION_CONFLICT'
+$rBmNoPerNic = Test-MultilanBenchmarkArtifact -Text ($benchJson.Replace('"PerNic": [', '"PerNicX": [')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rBmNoPerNic.Findings 'ERROR' 'MISSING_FIELD') 'PerNic 欠落 → MISSING_FIELD'
+$rBmEmptyPerNic = @'
+{
+  "StartedAtUtc": "2026-12-22T10:00:00Z", "DurationSeconds": 30, "Host": "h", "Port": 5201,
+  "Strategy": "RoundRobin", "Direction": "Upload",
+  "Totals": { "TotalBytesSent": 0, "TotalBytesReceived": 0 },
+  "PerNic": []
+}
+'@
+$rBmE = Test-MultilanBenchmarkArtifact -Text $rBmEmptyPerNic -FileName 'x.json'
+Assert-True (Test-HasFinding $rBmE.Findings 'ERROR' 'NO_PER_NIC_DATA') 'PerNic 空 → NO_PER_NIC_DATA ERROR'
+# PerNic 行の Direction がトップレベルと矛盾（明示フィクスチャ —
+# 既存行に Direction キーを重複追加すると JSON 重複キーで曖昧になるため）
+$benchDirConflict = @'
+{
+  "StartedAtUtc": "2026-12-22T10:00:00Z", "DurationSeconds": 30, "Host": "h", "Port": 5201,
+  "Strategy": "RoundRobin", "Direction": "Download", "MeasurementBasis": "AppBytes",
+  "Totals": { "TotalBytesSent": 0, "TotalBytesReceived": 1875000000 },
+  "PerNic": [
+    { "NicName": "Ethernet", "InterfaceIndex": 12, "BytesSent": 0, "BytesReceived": 1875000000, "Direction": "Upload", "Errors": [] }
+  ]
+}
+'@
+$rBmRowDir = Test-MultilanBenchmarkArtifact -Text $benchDirConflict -FileName 'x.json'
+Assert-True (Test-HasFinding $rBmRowDir.Findings 'ERROR' 'DIRECTION_CONFLICT') 'PerNic 行 Direction 矛盾 → DIRECTION_CONFLICT'
+$rBmErr = Test-MultilanBenchmarkArtifact -Text ($benchJson.Replace('"Errors": []', '"Errors": ["connect timeout"]')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rBmErr.Findings 'WARN' 'PER_NIC_ERRORS') 'PerNic Errors → WARN'
+$rBmZero = Test-MultilanBenchmarkArtifact -Text ($benchJson.Replace('"TotalBytesReceived": 3750000000', '"TotalBytesReceived": 0')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rBmZero.Findings 'WARN' 'NO_TRANSFER_DATA') 'download + TotalBytesReceived=0 → WARN（PASS 証跡にならない）'
+# 命名ヒント: single 命名に複数 NIC → ERROR（単独/合算混同）
+$rBmSingle2 = Test-MultilanBenchmarkArtifact -Text $benchJson -FileName 'down_single_Ethernet_run1.json'
+Assert-True (Test-HasFinding $rBmSingle2.Findings 'ERROR' 'MODE_CONFLICT') 'single 命名 + PerNic 2 NIC → MODE_CONFLICT ERROR'
+# agg 命名に 1 NIC → WARN（1 NIC 版は明示フィクスチャ）
+$bench1Nic = @'
+{
+  "StartedAtUtc": "2026-12-22T10:00:00Z", "DurationSeconds": 30, "Host": "h", "Port": 5201,
+  "Strategy": "RoundRobin", "Direction": "Upload", "MeasurementBasis": "AppBytes",
+  "Totals": { "TotalBytesSent": 1875000000, "TotalBytesReceived": 0 },
+  "PerNic": [
+    { "NicName": "Ethernet", "InterfaceIndex": 12, "BytesSent": 1875000000, "BytesReceived": 0, "Direction": "Upload", "Errors": [] }
+  ]
+}
+'@
+$rBmAgg1 = Test-MultilanBenchmarkArtifact -Text $bench1Nic -FileName 'down_agg_run1.json'
+Assert-True (Test-HasFinding $rBmAgg1.Findings 'WARN' 'MODE_CONFLICT') 'agg 命名 + PerNic 1 NIC → WARN MODE_CONFLICT'
+$rBmUpload = Test-MultilanBenchmarkArtifact -Text $bench1Nic -FileName 'up_single_Ethernet_run1.json'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rBmUpload.Findings) '整合 upload single → 整合性 PASS'
+
+# ---------------------------------------------------------------------------
+# Test-ArtifactText ディスパッチ + Get-ArtifactVerdict
+# ---------------------------------------------------------------------------
+$rUnknown = Test-ArtifactText -FileName 'notes.txt' -Text 'hello'
+Assert-Equal 'unknown' $rUnknown.Kind '未知拡張子 → unknown'
+Assert-True (Test-HasFinding $rUnknown.Findings 'WARN' 'UNKNOWN_ARTIFACT') 'unknown → WARN のみ'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rUnknown.Findings) 'WARN のみ → 整合性 PASS（ERROR にしない）'
+$rUnknownEmpty = Test-ArtifactText -FileName 'notes.txt' -Text ''
+Assert-Equal 0 $rUnknownEmpty.Findings.Count 'unknown 空テキスト → finding 0'
+$rSniff = Test-ArtifactText -FileName 'run-dump.json' -Text $benchJson
+Assert-Equal 'multilan-benchmark' $rSniff.Kind '中身 sniff で種別解決（名前なし .json）'
+$rDispatchVerify = Test-ArtifactText -FileName 'velocix-verify_20261222.json' -Text $verifyGood
+Assert-Equal 'velocix-verify' $rDispatchVerify.Kind 'ディスパッチ: velocix-verify'
+$rDispatchLr = Test-ArtifactText -FileName 'longrun_summary_20261222.json' -Text $longrunGood
+Assert-Equal 'longrun-summary' $rDispatchLr.Kind 'ディスパッチ: longrun-summary'
+
+# Get-ArtifactVerdict の判定
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings @()) 'finding 0 → PASS'
+$warnOnly = @(New-ArtifactFinding -Level 'WARN' -Code 'X' -Message 'w')
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $warnOnly) 'WARN のみ → PASS'
+$withError = @($warnOnly + (New-ArtifactFinding -Level 'ERROR' -Code 'Y' -Message 'e'))
+Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $withError) 'ERROR 1 件 → FAIL'
+
+# ---------------------------------------------------------------------------
+# 結果
+# ---------------------------------------------------------------------------
+Write-Host ''
+Write-Host "=== 結果: PASS $script:Pass / FAIL $script:Fail ===" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+Write-Host '注: このテストは合成フィクスチャによる検査ロジックの検証です。実機で生成された'
+Write-Host '    成果物の再実行・数値の再計算は独立レビュー（docs/ACCEPTANCE_RUNBOOK.md §7.5）が正本。'
+
+if ($script:Fail -gt 0) { exit 1 }
+exit 0
