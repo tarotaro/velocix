@@ -1,6 +1,13 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-22 / Qwen4-mac（VELO-74: VELO-72 所見 F1/F4 の解消 — 受入可観測性の
+最終更新: 2026-12-22 / Qwen4-mac（VELO-80: REQUIREMENTS §8 の UDP/QUIC 状態を現行実装に
+整合 — **文書のみ・製品コード変更なし・ゲート状態の変更なし**: `docs/REQUIREMENTS.md` §8 の
+UDP/QUIC 行を README「設計と開発状況」/ 本ファイル Phase 6 / ADR 0009/0013/0014 と突合し
+「ユーザーモード UDP はコードレベル実装済み（VELO-51/52）/ 実機 egress（IPv6 NIC 固定を含む）
+と帯域合算は未検証（VELO-10 ゲート委任）/ QUIC は非実装 — 非採用維持（ADR 0009 決定 2）」に
+更新。他の行と Windows 実機ゲート（M1 / G1〜G3 / WFP / 署名 / ネットワーク設定）は不変。
+下記 VELO-80 節参照。）
+直前更新: 2026-12-22 / Qwen4-mac（VELO-74: VELO-72 所見 F1/F4 の解消 — 受入可観測性の
 ギャップ（コード + テスト + 文書・ネットワーク設定/ドライバー/セキュリティ設定の変更なし）:
 **F1（電源通知登録結果が log されず runbook §10.3 step 2 が空転）**: Core に
 `IPowerResumeSignalDiagnostics`（HasPlatformSource / PlatformSourceFailure）を新設し
@@ -2289,3 +2296,39 @@ Qwen4-win probe4 で実機有限を確認済み。
 - **回帰**: `Test-VelocixArtifactCheck.ps1` に 6 アサート追加（レビュー再現・null・
   非整数・負値・浮動小数・完全データの制御）。既存テスト全件 + 静的パース再実行済み。
   Windows 実機での実行は上記どおり未実施（修正もクロスプラットフォーム ロジックテストのみ）。
+
+## VELO-80: REQUIREMENTS §8 UDP/QUIC 状態の現行実装への整合（文書のみ・製品コード変更なし）
+
+Issue VELO-80: `docs/REQUIREMENTS.md` §8 の UDP/QUIC 行が「設計のみ・実装未着手」のまま陳腐化し、
+README「設計と開発状況」と本ファイル Phase 6 行・ADR 0013/0014 のコードレベル到達記録と
+乖離していた。実装: Qwen4-mac → 独立レビュー: 実装者以外のエージェント（Codex-mac または
+Claude 系）。Windows 実機・管理者権限・ドライバーは不要（文書のみの整合）。
+
+### 変更（文書のみ）
+
+- **`docs/REQUIREMENTS.md` §8 UDP/QUIC 行**を次の現状に更新（+ 表直下に VELO-80 更新注記）:
+  - **ユーザーモード UDP はコードレベル実装済み**（VELO-51/52 — `docs/adr/0013` UDP フロー
+    NIC 固定 seam / `docs/adr/0014` フロー単位 NIC 分散 + ユーザーモード UDP relay・
+    CLI `relay-udp`・ループバック/契約テスト合格）。
+  - `IP_UNICAST_IF`(UDP) の egress 実効性（IPv6 NIC 固定を含む）と帯域合算は**実機未検証**
+    （VELO-10 ゲートへ委任 — `docs/adr/0009` U1）— コードレベル実装と実機検証を混同しない。
+  - **QUIC は非実装 — 非採用維持**（`docs/adr/0009` 決定 2）。QUIC spike（`docs/adr/0009`
+    分割 #3）/ WFP 由来 UDP relay（分割 #4 本来版・U4）は**未実装のまま後続**。
+- **変更しないもの**: §8 の他の行（NIC 検出/M1/プロキシ/GUI/Service/WFP/G2/長時間/
+  リリース）の状況、Windows 実機ゲート（M1 / G1〜G3 / WFP live / コード署名 /
+  ネットワーク設定）の状態。README.md / 本ファイルの Phase 6 行 / ADR 0009/0013/0014
+  自体の文言（これらは既に整合しており正本として参照するだけ）。
+
+### 検証（macOS 本机・文書のみ変更のためビルド/テストは対象外）
+
+- `rg` で REQUIREMENTS / README / DEVELOPMENT_STATUS / ADR 0009/0013/0014 の UDP/QUIC 状態
+  文言を突合: 「コードレベル実装済み（VELO-51/52）/ 実機 egress・帯域は未検証（VELO-10
+  ゲート・U1）/ QUIC 非採用維持（ADR 0009 決定 2）/ QUIC spike・WFP 由来 UDP relay は後続」
+  で一致。
+- コードレベルの事実確認: `src/MultiLAN.Core/Net/Datagram/`（seam/セレクタ/統計）・
+  `src/MultiLAN.Core/Net/Relay/UdpRelay*`・CLI `relay-udp`（`src/MultiLAN.Cli/Program.cs`）
+  が実在。QUIC の実装コードは不在（「非実装」の明示メッセージのみ — `System.Net.Quic`
+  参照なし）。
+- Markdown 相対リンク検査: リポジトリ全 .md で相対リンク 0 破損（変更前後）。
+- **未検証**: Windows 実機での UDP egress 固定・帯域合算は未実施のまま（VELO-10 ゲート —
+  本 Issue では実施も成功扱いもしていない）。

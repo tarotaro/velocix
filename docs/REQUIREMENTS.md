@@ -164,9 +164,15 @@
 | GUI（§4） | コードレベル実装済み。Windows 実機での実行・描画品質は**未検証** |
 | Windows Service（§4/§5） | コードレベル実装済み。G2 は **PARTIAL**（インストール/サービス開始/GUI接続を確認・G2-b/c 等未実施 — runbook §2/付録B） |
 | WFP 透過リダイレクト（§4） | 設計境界 + コードレベル実装済み・live 未検証。**G3 は未着手**（G1+M1 前提 — `docs/adr/0012`） |
-| UDP/QUIC（§4） | 設計のみ（`docs/adr/0009`/`0013`/`0014`）。実装・実機検証とも**未着手** |
+| UDP/QUIC（§4） | **ユーザーモード UDP はコードレベル実装済み**（VELO-51/52・`docs/adr/0013` UDP フロー NIC 固定 seam / `docs/adr/0014` フロー単位 NIC 分散 + ユーザーモード UDP relay・CLI `relay-udp`・ループバック/契約テスト合格）。`IP_UNICAST_IF`(UDP) の egress 実効性（IPv6 NIC 固定を含む）と帯域合算は**実機未検証**（VELO-10 ゲートへ委任 — `docs/adr/0009` U1）。**QUIC は非実装 — 非採用維持**（`docs/adr/0009` 決定 2）。QUIC spike / WFP 由来 UDP relay は後続（未実装） |
 | 長時間運転・スリープ復帰・NIC 抜き差し等（§6） | B1〜B8・電源復帰実機検証は**すべて未実施**（runbook §6/§9/§10） |
 | リリース（署名・MSI・マニュアル）（§5/§7） | MSI パッケージング + 静的検査は CI レベルで実施済み。**G1 コード署名未着手・実機インストール検証は PARTIAL** |
+
+> **更新（VELO-80・2026-12-22）**: 上表の UDP/QUIC 行を現行実装と正本文書
+> （`README.md`「設計と開発状況」/ `DEVELOPMENT_STATUS.md` Phase 6 /
+> `docs/adr/0009`/`0013`/`0014`）に整合 — UDP seam/relay のコードレベル実装と
+> 実機未検証（egress・帯域・IPv6 NIC 固定）、QUIC 非採用の境界を明示した。
+> 他の行の状況と Windows 実機ゲート（M1 / G1〜G3 / WFP / 署名 / ネットワーク設定）は変更しない。
 
 ## 9. 予定リポジトリ構成と実構成の乖離（記録）
 
