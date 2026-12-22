@@ -160,16 +160,21 @@ public class SystemPowerResumeSignalTests
         // Smoke test for the production wiring: on Windows the real notification source
         // (hidden window + pump thread + registrations) is constructed and released; on
         // other OSes no source is wired and the signal simply never fires. Either way
-        // construct + subscribe + dispose must not throw. Whether the OS ever raises a
-        // power event is NOT asserted (that needs real sleep/resume on Windows hardware —
-        // docs/ACCEPTANCE_RUNBOOK.md §10); the periodic re-detection remains the fallback
-        // by design (docs/adr/0016).
+        // construct + subscribe + dispose must not throw, and dispose is idempotent.
+        //
+        // The notification count is deliberately NOT asserted. On real Windows the OS can
+        // deliver a WM_POWERBROADCAST at any time after the registrations — e.g. a
+        // PBT_POWERSETTINGCHANGE for GUID_CONSOLE_DISPLAY_STATE, which ADR 0016 (決定 2.3)
+        // notes also fires on ordinary display-idle cycles — and one dispatched between
+        // the subscription and Dispose legitimately raises Resumed. A zero-count assertion
+        // would race those OS events and flake on CI (as it did on the VELO-80 / PR #68
+        // Windows CI run). Whether the OS ever raises a resume on a given machine stays
+        // the docs/ACCEPTANCE_RUNBOOK.md §10 real-machine gate; the periodic re-detection
+        // remains the fallback by design (docs/adr/0016).
         using var signal = new SystemPowerResumeSignal();
-        int notifications = 0;
-        signal.Resumed += (_, _) => notifications++;
+        signal.Resumed += (_, _) => { }; // subscribing must not throw; delivery is up to the OS
         signal.Dispose();
         signal.Dispose(); // idempotent
-        Assert.Equal(0, notifications); // nothing is required to fire for the contract to hold
     }
 
     // ---- SDK-constant contract tests (internal source; pinned so an edit is caught) ----
