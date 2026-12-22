@@ -71,6 +71,13 @@ VELOCIX Network Accelerator の変更履歴。
 - **実機受入・観測ツール**: `scripts/nic-inventory.ps1` / `accept-physical-nics.ps1`（物理 NIC 受入）、
   `scripts/verify-bandwidth.ps1`（M1 正本 iperf3 経路）、`scripts/verify-browser-proxy.ps1`、
   `scripts/observe-longrun.ps1`（B1〜B8 観測ハーネス）。
+- **実施前 preflight・成果物静的バリデーション（VELO-78）**: `scripts/preflight-acceptance.ps1`
+  （残存ゲート実施前の読み取り専用 1 コマンド診断・PASS/FAIL/BLOCKED 3 値・終了コード 0/1/2・
+  `scripts/lib/VelocixPreflight.ps1`）、`scripts/validate-artifacts.ps1`（成果物 JSON/CSV/JSONL の
+  整合性検査・単独/合算混同と不完全証跡の PASS 扱い禁止・`scripts/lib/VelocixArtifactCheck.ps1`）。
+  いずれもゲート status の書き換えない。判定ロジックはクロスプラットフォームテスト済み
+  （`scripts/tests/Test-VelocixPreflight.ps1` / `Test-VelocixArtifactCheck.ps1`・CI 組み込み）。
+  **Windows 実機での実行記録はなし**（手順は `docs/ACCEPTANCE_RUNBOOK.md` §11）。
 - **文書（VELO-76・本コミット）**: `CHANGELOG.md`（本書）、`docs/USER_MANUAL.md`、
   `docs/NETWORK_DESIGN.md`、`docs/DRIVER_DESIGN.md`、`docs/SECURITY.md`、`docs/TEST_PLAN.md`、
   `docs/PERFORMANCE.md` を追加（いずれも参照整理文書 — 設計・受入状態の正本は既存文書）。

@@ -135,6 +135,9 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 
 ## 6. スクリプトの使い方（要約）
 
+> 実施前 preflight と成果物静的バリデーション（VELO-78・読み取り専用）は
+> `docs/ACCEPTANCE_RUNBOOK.md` §11 を参照。
+
 ```powershell
 # 0. 事前準備（LAN 内サーバー側・別マシン）:
 #    iperf3 サーバー（NIC 数ぶん・Aggregate は NIC ごとに別ポート）:

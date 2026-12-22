@@ -2234,3 +2234,58 @@ Parser 構文チェック合格。**Windows CI（windows-ci.yml・commit `82a88d
 LongRun 127/127・package-msi 合格。Codex-win 再レビュー（APPROVED 更新）待ち —
 同方向アプローチは Codex-win 実機で検証済み（`4d990b7` 37/37）、読み取り側は
 Qwen4-win probe4 で実機有限を確認済み。
+
+## VELO-78: 残存ゲート 実施前 preflight + 成果物静的バリデーション（ツール + テスト + 文書・製品コード変更なし）
+
+**内容**（`docs/ACCEPTANCE_RUNBOOK.md` §11・CHANGELOG [Unreleased] 参照）:
+
+- `scripts/preflight-acceptance.ps1`（新規・読み取り専用）: 残存ゲート（M1 download /
+  M1 iperf3 / G2 / B1〜B8）実施前の 1 コマンド診断。NIC 候補・iperf3/CLI 検出・測定先
+  アドレス・ポート計画（iperf3 × MultiConn シンク衝突）・到達性 probe（明示指定の TCP 接続確認のみ・`-SkipReachability` 可）・成果物ディレクトリ・実行モード整合を
+  PASS / FAIL / BLOCKED の 3 値で報告。終了コード 0 = 全 PASS / 1 = FAIL あり /
+  2 = BLOCKED のみ。`-ReportPath` で JSON 保存（issue 添付用）。判定ロジックは
+  `scripts/lib/VelocixPreflight.ps1`（純粋関数・hashtable / PSCustomObject 両対応）。
+- `scripts/validate-artifacts.ps1`（新規・読み取り専用）: ゲート成果物
+  （JSON/CSV/JSONL）の静的整合検査。欠落フィールド/カラム・不正 verdict/enum・
+  単独/合算測定の混同（`MODE_CONFLICT`・single/agg 命名ヒント込み）・不完全な証跡の
+  PASS 扱い禁止（`INCONSISTENT_PASS`）を ERROR として検出し、測定方向・NIC・判定根拠を
+  区別して報告。終了コード 0 = ERROR なし / 1 = ERROR あり。判定ロジックは
+  `scripts/lib/VelocixArtifactCheck.ps1`（純粋関数）。未知のファイル形式は WARN のみ。
+- いずれも**ゲート status の書き換えない・実測しない・Windows 設定を変更しない**。
+  `verify-bandwidth.ps1` / `observe-longrun.ps1` の成功条件は**変更なし**。
+- CI: `windows-ci.yml` に `Test-VelocixPreflight.ps1` / `Test-VelocixArtifactCheck.ps1`
+  ステージ追加（build-test ジョブ・既存ロジックテストと同じ誠実な境界注記付き）。
+- 文書: `docs/ACCEPTANCE_RUNBOOK.md` §11（実行例・終了コード・解除条件・成果物保存形式）
+  + §1.4 / §7 相互参照、`docs/VALIDATION_PLAN.md` §6 ポインタ、`CHANGELOG.md` エントリ。
+
+### 検証ログ（この環境 = macOS / pwsh 7.7.1）
+
+- `Test-VelocixPreflight.ps1` **97/97 合格**（合成事実: 3 値判定・終了コード 0/1/2・
+  MultiConn+Reverse 併用不可・ポート衝突・非 Windows は BLOCKED 側へ落ちる・
+  hashtable/PSCustomObject 回帰・空入力の完走）。`Test-VelocixArtifactCheck.ps1`
+  **112/112 合格**（合成フィクスチャ: 全ゲート成果物の整合 PASS + 各 ERROR/WARN 分類 +
+  INCONSISTENT_PASS 5 形状 + single/agg 混同）。負制御（偽アサート注入 → exit 1）確認済み。
+- `preflight-acceptance.ps1` macOS 実行走査: 全スコープで診断完走（PASS 4 / FAIL 5 /
+  BLOCKED 10 → exit 1・JSON レポート生成）、`-Scope G2` + 成果物ディレクトリ作成時は
+  FAIL 0 / BLOCKED 3 → exit 2。`validate-artifacts.ps1`: 整合ファイルのみ → exit 0、
+  壊れた longrun summary 混在 → exit 1（INCONSISTENT_PASS 検出）。
+- `scripts/` 全 .ps1 構文チェック（build.ps1 [1/3] と同じ静的パース）合格。
+- **未検証**: Windows 実機での preflight 実行（NIC 検出・到達性・管理者/G2/B 固有条件の
+  実評価）と、実機ゲートが生成した本物成果物での `validate-artifacts.ps1` 実行は
+  **未実施**（10GbE 受信側・iperf3 サーバー・実機・管理者権限が必要 — 各ゲート実施時が
+  初実施）。macOS での走査は「ロジックと終了コード」の検証であり実機 preflight の
+  代替ではない（runbook §11・§7.3 のルールどおり未実施を未実施と記録）。
+
+### 独立レビュー修正（Codex-mac レビュー・2026-12-22）
+
+- **修正**: `validate-artifacts` の `Gate.SendCheckCounts` 内部検証の穴 —
+  オブジェクトが存在しても内部必須フィールド（`FAIL` / `NOT_OBSERVABLE`）が欠落すると
+  `[int]$null = 0` となり `Gate.Verdict=PASS` が `INCONSISTENT_PASS` なしで通っていた
+  （Codex-mac 再現: `{ "PASS": 6 }`）。併せて (a) `SendCheckCounts: null` + PASS、
+  (b) 非整数値（旧実装は `[int]` キャストで検査全体をクラッシュ）、(c) 負値・浮動小数も
+  証跡不完全として `INCONSISTENT_PASS` ERROR 化。PASS 証跡として必要なフィールド
+  （Evaluated / Checks / SendCheckCounts 3 フィールド非負整数 / RunsComplete /
+  Single+Aggregate 両行）を lib 冒頭コメントに明示。
+- **回帰**: `Test-VelocixArtifactCheck.ps1` に 6 アサート追加（レビュー再現・null・
+  非整数・負値・浮動小数・完全データの制御）。既存テスト全件 + 静的パース再実行済み。
+  Windows 実機での実行は上記どおり未実施（修正もクロスプラットフォーム ロジックテストのみ）。
