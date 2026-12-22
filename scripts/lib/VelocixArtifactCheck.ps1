@@ -14,8 +14,16 @@
       - **単独測定と合算測定の混同**（Mode/Direction の不整合、Single のみの
        results にゲート PASS、single 命名のファイルに複数 NIC 等）を診断する。
       - **不完全な証跡を PASS 扱いしない**: 記録された verdict が PASS 系でも、
-        根拠（Checks / SendCheckCounts / RunsComplete / Evaluated）が
-        不完全なら INCONSISTENT_PASS として ERROR にする。
+        根拠が不完全なら INCONSISTENT_PASS として ERROR にする。
+        velocix-verify の PASS 証跡として必要なフィールド:
+        - `Gate.Evaluated` = true
+        - `Gate.Checks` が非空かつ全項目 `Pass` = true
+        - `Gate.SendCheckCounts` に `PASS` / `FAIL` / `NOT_OBSERVABLE` の
+          3 フィールドが揃い、いずれも非負整数で `FAIL` = 0 かつ
+          `NOT_OBSERVABLE` = 0（生成元は評価時に 3 フィールドすべてを書く —
+          内部フィールドの欠落・null・不正値も証跡不完全 — VELO-78 レビュー修正）
+        - `Gate.RunsComplete` = true
+        - `Results` に Single と Aggregate の両行（単独/合算混同禁止）
       - 各ファイルの**測定方向・NIC・判定根拠**を Extract として報告する
         （完了条件「成果物検査が測定方向・NIC・判定根拠を区別する」）。
 
@@ -323,13 +331,48 @@ function Test-VelocixVerifyArtifact {
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                     -Message "velocix-verify: Gate.Verdict=$verdict but $($failedChecks.Count) check(s) have Pass=false: $items"))
         }
+        # SendCheckCounts 内部検証（VELO-78 独立レビュー修正 — Codex-mac）:
+        # PASS 証跡には PASS / FAIL / NOT_OBSERVABLE の 3 フィールドが揃り、
+        # いずれも非負整数でなければならない（生成元 verify-bandwidth.ps1 の
+        # Get-M1GateChecks は評価時に 3 フィールドすべてを必ず書き、未評価時の
+        # み null を書く）。欠落・null・不正な型/値は証跡不完全 → INCONSISTENT_PASS。
+        # 旧実装の穴: [int]$null = 0 となり内部フィールド欠落（再現: { "PASS": 6 }）
+        # や null が黙って通っており、非整数値は [int] キャストで検査全体を
+        # クラッシュさせていた。
         $sendCounts = Get-ArtifactJsonField -Object $gate -Name 'SendCheckCounts'
-        if ($null -ne $sendCounts) {
-            $failCount = [int](Get-ArtifactJsonField -Object $sendCounts -Name 'FAIL')
-            $notObsCount = [int](Get-ArtifactJsonField -Object $sendCounts -Name 'NOT_OBSERVABLE')
-            if ($failCount -gt 0 -or $notObsCount -gt 0) {
+        if ($null -eq $sendCounts) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                    -Message "velocix-verify: Gate.Verdict=$verdict but Gate.SendCheckCounts is null/missing — PASS evidence requires SendCheckCounts {PASS, FAIL, NOT_OBSERVABLE}"))
+        }
+        else {
+            $countFields = @('PASS', 'FAIL', 'NOT_OBSERVABLE')
+            $missingFields = @()
+            $invalidFields = @()
+            $counts = @{}
+            foreach ($key in $countFields) {
+                $value = Get-ArtifactJsonField -Object $sendCounts -Name $key
+                if ($null -eq $value) { $missingFields += $key; continue }
+                # 型: 整数 CLR 型のみ受理（ConvertFrom-Json は JSON 整数を
+                # Int32/Int64 等として返す）。文字列・ブール・浮動小数は証跡に
+                # ならない — -or の短絡で非整数値では -lt 評価前に弾く（クラッシュ防止）。
+                $isInteger = ($value -is [byte] -or $value -is [sbyte] -or $value -is [short] -or
+                        $value -is [ushort] -or $value -is [int] -or $value -is [uint16] -or
+                        $value -is [uint32] -or $value -is [long] -or $value -is [ulong])
+                if (-not $isInteger -or $value -lt 0) { $invalidFields += "$key='$value'"; continue }
+                $counts[$key] = [long]$value
+            }
+            if ($missingFields.Count -gt 0) {
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                        -Message "velocix-verify: Gate.Verdict=$verdict but SendCheckCounts shows FAIL=$failCount / NOT_OBSERVABLE=$notObsCount (incomplete evidence must not be PASS)"))
+                        -Message "velocix-verify: Gate.Verdict=$verdict but Gate.SendCheckCounts is missing field(s) $($missingFields -join '/') — PASS evidence requires all of PASS/FAIL/NOT_OBSERVABLE"))
+            }
+            if ($invalidFields.Count -gt 0) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Gate.Verdict=$verdict but Gate.SendCheckCounts has invalid value(s) $($invalidFields -join ', ') — must be non-negative integers"))
+            }
+            if ($missingFields.Count -eq 0 -and $invalidFields.Count -eq 0 -and
+                ($counts['FAIL'] -gt 0 -or $counts['NOT_OBSERVABLE'] -gt 0)) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Gate.Verdict=$verdict but SendCheckCounts shows FAIL=$($counts['FAIL']) / NOT_OBSERVABLE=$($counts['NOT_OBSERVABLE']) (incomplete evidence must not be PASS)"))
             }
         }
         $runsComplete = Get-ArtifactJsonField -Object $gate -Name 'RunsComplete'

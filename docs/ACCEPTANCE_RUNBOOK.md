@@ -992,8 +992,10 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
   **NIC** 構成、判定**根拠**（Checks / SendCheckCounts / RunsComplete）は成果物ごとに
   区別して表示・報告する。
 - **不完全な証跡の PASS 扱い禁止**（`INCONSISTENT_PASS`）— 記録された verdict が PASS
-  系でも、根拠（チェック失敗・送出検証 FAIL・run 未完了・評価未実施）が伴う場合は
-  ERROR。WARN は「要確認」であり exit を変更しない。未知のファイル形式も WARN のみ。
+  系でも、根拠（チェック失敗・送出検証 FAIL・run 未完了・評価未実施・送出検証カウント
+  （`SendCheckCounts`）の必須フィールド欠落・null・不正値）が伴う場合は ERROR。
+  PASS 証跡として必要なフィールドの一覧は `scripts/lib/VelocixArtifactCheck.ps1`
+  冒頭コメント。WARN は「要確認」であり exit を変更しない。未知のファイル形式も WARN のみ。
 
 終了コード: 0 = ERROR なし（整合） / 1 = ERROR あり。**ここでの PASS は「成果物の
 整合性」であり、ゲート判定の PASS ではない**（判定の正本は §7.4）。

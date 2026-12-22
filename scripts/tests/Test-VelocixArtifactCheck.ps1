@@ -217,6 +217,25 @@ $rFailCheck = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Pass": tru
 Assert-True (Test-HasFinding $rFailCheck.Findings 'ERROR' 'INCONSISTENT_PASS') 'Pass=false の check + PASS → INCONSISTENT_PASS'
 $rSendFail = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"FAIL": 0, "NOT_OBSERVABLE": 0', '"FAIL": 1, "NOT_OBSERVABLE": 1'))
 Assert-True (Test-HasFinding $rSendFail.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts FAIL/NOT_OBSERVABLE + PASS → INCONSISTENT_PASS'
+
+# VELO-78 独立レビュー修正回帰（Codex-mac 再現）: SendCheckCounts オブジェクトが存在
+# しても内部必須フィールド（PASS / FAIL / NOT_OBSERVABLE）の欠落・null・不正値は
+# 証跡不完全 → INCONSISTENT_PASS（旧実装は [int]$null = 0 で通し、非整数は
+# [int] キャストでクラッシュしていた）。
+$scc = '"SendCheckCounts": { "PASS": 6, "FAIL": 0, "NOT_OBSERVABLE": 0 }'
+$rScMissing = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($scc, '"SendCheckCounts": { "PASS": 6 }'))
+Assert-True (Test-HasFinding $rScMissing.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts から FAIL/NOT_OBSERVABLE 欠落 + PASS → INCONSISTENT_PASS（レビュー再現 { "PASS": 6 }）'
+$rScNull = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($scc, '"SendCheckCounts": null'))
+Assert-True (Test-HasFinding $rScNull.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts null + PASS → INCONSISTENT_PASS'
+$rScBadType = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($scc, '"SendCheckCounts": { "PASS": 6, "FAIL": "zero", "NOT_OBSERVABLE": 0 }'))
+Assert-True (Test-HasFinding $rScBadType.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts 非整数値 → INCONSISTENT_PASS（クラッシュしない）'
+$rScNeg = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($scc, '"SendCheckCounts": { "PASS": 6, "FAIL": -1, "NOT_OBSERVABLE": 0 }'))
+Assert-True (Test-HasFinding $rScNeg.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts 負値 → INCONSISTENT_PASS'
+$rScFloat = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($scc, '"SendCheckCounts": { "PASS": 6.5, "FAIL": 0, "NOT_OBSERVABLE": 0 }'))
+Assert-True (Test-HasFinding $rScFloat.Findings 'ERROR' 'INCONSISTENT_PASS') 'SendCheckCounts 浮動小数 → INCONSISTENT_PASS'
+# 制御: 3 フィールド揃いの非負整数（FAIL=0 / NOT_OBSERVABLE=0）は INCONSISTENT_PASS にしない
+$scControl = @($rGood.Findings | Where-Object { $_.Code -eq 'INCONSISTENT_PASS' })
+Assert-Equal 0 $scControl.Count '制御: 完全な SendCheckCounts → INCONSISTENT_PASS なし'
 $rIncomplete = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"RunsComplete": true', '"RunsComplete": false'))
 Assert-True (Test-HasFinding $rIncomplete.Findings 'ERROR' 'INCONSISTENT_PASS') 'RunsComplete=false + PASS → INCONSISTENT_PASS'
 

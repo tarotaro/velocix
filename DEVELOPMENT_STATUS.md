@@ -2275,3 +2275,17 @@ Qwen4-win probe4 で実機有限を確認済み。
   **未実施**（10GbE 受信側・iperf3 サーバー・実機・管理者権限が必要 — 各ゲート実施時が
   初実施）。macOS での走査は「ロジックと終了コード」の検証であり実機 preflight の
   代替ではない（runbook §11・§7.3 のルールどおり未実施を未実施と記録）。
+
+### 独立レビュー修正（Codex-mac レビュー・2026-12-22）
+
+- **修正**: `validate-artifacts` の `Gate.SendCheckCounts` 内部検証の穴 —
+  オブジェクトが存在しても内部必須フィールド（`FAIL` / `NOT_OBSERVABLE`）が欠落すると
+  `[int]$null = 0` となり `Gate.Verdict=PASS` が `INCONSISTENT_PASS` なしで通っていた
+  （Codex-mac 再現: `{ "PASS": 6 }`）。併せて (a) `SendCheckCounts: null` + PASS、
+  (b) 非整数値（旧実装は `[int]` キャストで検査全体をクラッシュ）、(c) 負値・浮動小数も
+  証跡不完全として `INCONSISTENT_PASS` ERROR 化。PASS 証跡として必要なフィールド
+  （Evaluated / Checks / SendCheckCounts 3 フィールド非負整数 / RunsComplete /
+  Single+Aggregate 両行）を lib 冒頭コメントに明示。
+- **回帰**: `Test-VelocixArtifactCheck.ps1` に 6 アサート追加（レビュー再現・null・
+  非整数・負値・浮動小数・完全データの制御）。既存テスト全件 + 静的パース再実行済み。
+  Windows 実機での実行は上記どおり未実施（修正もクロスプラットフォーム ロジックテストのみ）。
