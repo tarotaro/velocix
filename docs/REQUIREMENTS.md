@@ -159,7 +159,7 @@
 | 要求領域 | 現行状況（2026-12-21・runbook §0.1 と整合） |
 |---|---|
 | 物理 NIC 検出・NIC 指定 TCP・CLI 計測（§2/§3） | コードレベル実装済み。upload 方向の CLI 受入ゲートは **PASS**（2026-12-18・VELO-10/26・合算比 1.967x/2.00x — upload 記録の範囲は CLI 受入経路） |
-| 帯域合算の正本定量ゲート（M1・§6） | **PASS（2026-12-22・VELO-10・runbook 付録F）** — 正本 `verify-bandwidth.ps1` upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x（両方向 `Verdict=PASS`・NIC カウンタ 24 checks・pktmon は非管理者で NOT_OBSERVABLE → フォールバック受理）。4.0〜4.7Gbps 目標圏への到達は LAN 内実測の記録であって保証値ではない |
+| 帯域合算の正本定量ゲート（M1・§6） | **PARTIAL（2026-12-22 に実施・定量中核 PASS — VELO-10・runbook 付録F）** — 正本 `verify-bandwidth.ps1` upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x（両方向 `Verdict=PASS`・NIC カウンタ 24 checks・pktmon は非管理者で NOT_OBSERVABLE → フォールバック受理）— ただし **T2b（MultiConn）・T7（スリープ復帰後）・30秒×5回反復 CoV は未実施（9 条件は未充足・付録F.2/F.6）**。4.0〜4.7Gbps 目標圏への到達は LAN 内実測の記録であって保証値ではない |
 | ブラウザ・一般通信向けプロキシ（主機能・§4） | Windows 実機で Chrome/Edge の 2 NIC 分散を NIC カウンターで確認済み。**合計帯域の向上は未検証**。残受入項目は PARTIAL/BLOCKED（runbook §0.1/§5） |
 | GUI（§4） | コードレベル実装済み。Windows 実機での実行・描画品質は**未検証** |
 | Windows Service（§4/§5） | コードレベル実装済み。G2 は **PARTIAL**（インストール/サービス開始/GUI接続を確認・G2-b/c 等未実施 — runbook §2/付録B） |
@@ -174,9 +174,10 @@
 > 実機未検証（egress・帯域・IPv6 NIC 固定）、QUIC 非採用の境界を明示した。
 > 他の行の状況と Windows 実機ゲート（M1 / G1〜G3 / WFP / 署名 / ネットワーク設定）は変更しない。
 
-> **更新（VELO-82・2026-12-22）**: 上表の M1 行を VELO-10 の 2026-12-22 実機証跡
-> （runbook **付録F** — upload/download 両方向 `Verdict=PASS`）に整合。他の行の状況は
-> 変更しない（G2 PARTIAL・G1/G3 未着手・B1〜B8 未実施・GUI 未検証はそのまま）。
+> **更新（VELO-82・2026-12-22・2026-12-23 レビュー後是正）**: 上表の M1 行を VELO-10 の
+> 2026-12-22 実機証跡（runbook **付録F** — upload/download 両方向 `Verdict=PASS`・
+> 定量中核。9 条件は PARTIAL: T2b/T7/30秒×5回未実施 — 付録F.2/F.6）に整合。
+> 他の行の状況は変更しない（G2 PARTIAL・G1/G3 未着手・B1〜B8 未実施・GUI 未検証はそのまま）。
 > この節はスナップショットである性質は変えない — 正本は runbook §0.1。
 
 ## 9. 予定リポジトリ構成と実構成の乖離（記録）

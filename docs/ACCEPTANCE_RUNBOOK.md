@@ -11,6 +11,13 @@
   （実施記録）。文書整合のみ — ゲート基準・スクリプト成功条件の変更なし。
   **他のゲート（G2 残項目 / G3 / B1〜B8 / G1 / §10 実スリープ発火）は不変 —
   未実施/BLOCKED のまま**)
+更新: Qwen4-mac (Multica) / 2026-12-23 (VELO-82 レビュー修正 — PR #70 独立レビュー
+  （Claude-mac）の blocking 指摘を受け、**M1 正本ゲートを PASS → PARTIAL に是正**:
+  証跡は `verify-bandwidth.ps1 -Mode Both`（15秒×3回）の定量中核 4 項目
+  （合算比・CoV・run 完了・送出検証 — `Get-M1GateVerdict` の判定範囲）のみであり、
+  **T2b（MultiConn・条件4）・T7（スリープ復帰後）・30秒×5回反復 CoV（条件4/6・
+  マトリクスパラメータ）は未実施**。§0.1/§0.2/§0.3/§3.5/§4/§4.5/§9.6/付録E.1/付録F を
+  揃え、付録F.2/F.6 に差異と解除条件を記録。文書のみ — ゲート基準・スクリプトは不変)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -18,9 +25,12 @@ VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わ
 権限・物理操作・エビデンス保存先・判定」を一貫させる。**本文書と正本文書が食い違った場合は
 正本文書を優先し、その食い違いを issue に記録すること。**
 
-**2026-12-22 更新（VELO-82）**: 上記の残存ゲートのうち **M1 download / M1 正本 iperf3
-経路は実施済み・PASS**（2026-12-22・VELO-10 — 付録F）。残る未実施ゲートは G2 残項目・
-ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サブケース（実スリープ発火含む）—
+**2026-12-23 更新（VELO-82 レビュー修正）**: 上記の残存ゲートのうち **M1 download /
+M1 正本 iperf3 経路は 2026-12-22 に実施済み**（VELO-10 — 付録F）— ただし正本ゲート
+（9 条件）の判定は **PARTIAL**: 定量中核 4 項目（合算比・CoV・run 完了・送出検証）は
+両方向 PASS（`-Mode Both`・15秒×3回）だが、**T2b（MultiConn）・T7（スリープ復帰後）・
+30秒×5回反復 CoV は未実施**（詳細と解除条件は付録F.2/F.6）。残る未実施ゲートは
+G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サブケース（実スリープ発火含む）—
 現状の一覧は §0.1 が正本。
 
 | 内容 | 正本 |
@@ -41,8 +51,8 @@ VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わ
 | ゲート | 内容 | 現状 | 手順 |
 |---|---|---|---|
 | G2 | 実機インストール / サービス登録（MSI、SCM 登録・開始/停止/復旧、イベントログ、パイプ ACL、GUI⇄サービス実接続） | **PARTIAL**（2026-12-19 VELO-49: インストール/サービス開始/GUI接続を確認。G2-b/c 等は未実施 — 付録B） | §2 |
-| M1 download | download 方向の実機検証（CLI 経路 + 正本 iperf3 `-Reverse` 経路） | **PASS**（2026-12-22・VELO-10: 正本 `verify-bandwidth.ps1` download（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・CoV 0.0001）+ CLI `benchmark --direction down` 9-run マトリクス合算 4736.5 Mbps = 2.000x（CoV 0.0002）— **付録F**。それまでの「未実施」は置き換え。2026-12-21 VELO-72 時点では受信側リスナ不在で TCP 全 closed だった（付録E — 当該日の記録として保持）が、本実施時点で受信側リスナが起動していた（PID 記録あり — 付録F.1）） | §3 |
-| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **PASS**（2026-12-22・VELO-10: `-Mode Both`（upload 合算 4.746 Gbps・2.000x・CoV 0.0001）+ `-Reverse`（download 合算 4.744 Gbps・1.999x）とも `Evaluated=true, Verdict=PASS`・NIC カウンタ二系統 24 checks PASS（if26=`NetAdapterStatistics` / if18=`PerfCounterRaw`）— **付録F**。**pktmon は NOT_OBSERVABLE（非管理者・恒常）** — ゲートオーナー（Codex-mac）が NIC カウンタフォールバックを裏付けとして受入（2026-12-18 upload PASS の pktmon 独立確認は別記録）。歴史的 BLOCKED（受信側 iperf3 サーバー不在 → 2026-12-21 VELO-72 確認: 受信 Mac は ping 到達も LAN 側 TCP 22/5201/5202/8080 全 closed・`verify-bandwidth.ps1 -ListOnly` は exit 0 で候補 NIC 2 本検出 — 付録E）は 2026-12-22 の受信側リスナ起動で解消） | §4 |
+| M1 download | download 方向の実機検証（CLI 経路 + 正本 iperf3 `-Reverse` 経路） | **PARTIAL**（2026-12-22 に実施・定量中核 PASS — VELO-10: 正本 `verify-bandwidth.ps1` download（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・CoV 0.0001）+ CLI `benchmark --direction down` 9-run マトリクス合算 4736.5 Mbps = 2.000x（CoV 0.0002）— **付録F**。ただし T1d/T2d のマトリクス定義は 30秒×5回であり実施は 15秒×3回（パラメータ差異・付録F.6）。T2b/T7 は正本経路で未実施（M1 iperf3 行参照）。2026-12-21 VELO-72 時点では受信側リスナ不在で TCP 全 closed だった（付録E — 当該日の記録として保持）が、本実施時点で受信側リスナが起動していた（PID 記録あり — 付録F.1）） | §3 |
+| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **PARTIAL**（2026-12-22 に実施・**定量中核 4 項目は両方向 PASS・9 条件は未充足** — VELO-10: `-Mode Both`（upload 合算 4.746 Gbps・2.000x・CoV 0.0001）+ `-Reverse`（download 合算 4.744 Gbps・1.999x）とも `Evaluated=true, Verdict=PASS`・NIC カウンタ二系統 24 checks PASS（if26=`NetAdapterStatistics` / if18=`PerfCounterRaw`）— **付録F**。**未実施: T2b（MultiConn・条件4）・T7（スリープ復帰後）・30秒×5回反復 CoV（条件6・T1/T2 は 15秒×3回実施）** — スクリプトの `Verdict=PASS` は合算比・CoV・run 完了・送出検証の 4 項目のみを判定し、T2b/T7/反復回数は判定しない（PR #70 独立レビュー・Claude-mac 2026-12-23 — 付録F.2/F.6・解除条件あり）。**pktmon は NOT_OBSERVABLE（非管理者・恒常）** — ゲートオーナー（Codex-mac）が NIC カウンタフォールバックを裏付けとして受入（2026-12-18 upload PASS の pktmon 独立確認は別記録）。歴史的 BLOCKED（受信側 iperf3 サーバー不在 → 2026-12-21 VELO-72 確認: 受信 Mac は ping 到達も LAN 側 TCP 22/5201/5202/8080 全 closed・`verify-bandwidth.ps1 -ListOnly` は exit 0 で候補 NIC 2 本検出 — 付録E）は 2026-12-22 の受信側リスナ起動で解消） | §4 |
 | ブラウザプロキシ残項目 | 物理 NIC 抜去中の通信継続、2.5Gbps 超の合算実証、SCM サービス経由のプロキシ経路 | **PARTIAL / BLOCKED**（2026-12-19 VELO-49: §5.3 の基本転送+統計表示を確認。§5.1 未実施・§5.2 は受信側2経路不足で BLOCKED — 付録B） | §5 |
 | ブラウザ高速化（WinINET ワンクリック） | §5.4 ゲート A〜E（VELO-54/56: 同意導線・トレイ・復元・NIC 表示/選択） | **PARTIAL**（2026-12-20 VELO-58・PR #50 コードが対象: WPAD 競合拒否 PASS / トレイ常駐・終了時フック PARTIAL / Apply・Restore ラウンドトリップ・ストレス・サービス停止/アンインストール・ブラウザ実通信 BLOCKED — 付録C。**NIC 選択（PR #52 コード）の実機検証: §9.4 を 2026-12-21 に実施（サービス側サブケース PASS・GUI/ケーブルサブケース BLOCKED — 付録D）**） | §5.4 |
 | VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま。**2026-12-21 VELO-72: §9 サービス側サブケースを現 main `ef12350`（VELO-69 マージ後）で回帰実施 — 全 PASS・退行なし（付録E）**） | §9・付録D/E |
@@ -56,23 +66,27 @@ VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わ
   CoV 0.0372 / 0.0004。**この PASS の範囲は upload 方向・CLI 受入経路のみ**（経緯と限界は
   `DEVELOPMENT_STATUS.md` VELO-10 節が正本）。
 - ツール側の修正（VELO-18 カウンタ互換、VELO-20 `PerfCounterRaw` フォールバック + 三値判定、
-  VELO-27 判定修正）は実施済み。**M1 正本ゲート（iperf3 経路）は 2026-12-22 に実施済み・
-  PASS**（upload + download 両方向 — 付録F。それまでの「未実行」は置き換え）。
+  VELO-27 判定修正）は実施済み。**M1 正本ゲート（iperf3 経路）は 2026-12-22 に実施済み**
+  （upload + download 両方向 — 付録F。それまでの「未実行」は置き換え）— ただし正本ゲート
+  （9 条件）の判定は **PARTIAL**: 定量中核 4 項目（合算比・CoV・run 完了・送出検証）は
+  両方向 PASS だが、**T2b（MultiConn）・T7（スリープ復帰後）・30秒×5回反復 CoV は未実施**
+  （付録F.2/F.6 — PR #70 独立レビュー・Claude-mac 2026-12-23）。
 - CI の MSI ビルド + 静的検査（VELO-22/41）は実施済み。**インストールの成功ではない**。
 
 ### 0.3 混同禁止の 3 つの分離
 
-1. **upload PASS（2026-12-18）と download/正本 iperf3 PASS（2026-12-22）は別の出来事。**
+1. **upload PASS（2026-12-18）と download/正本 iperf3 実施（2026-12-22）は別の出来事。**
    download 方向（T1d/T2d）の実効帯域・カウンタ整合・Tailscale 共存は 2026-12-22 に実測
-   PASS（§3/§4・付録F）— ただしこれは 2026-12-18 の CLI 受入経路 upload PASS の範囲を
-   遡及的に広げるものではない。アプリレベルの受信バイトは NIC カウンタ/pktmon の裏付けなしに
+   （両方向 `Verdict=PASS` — 定量中核。9 条件は PARTIAL・§0.1/付録F.2 参照）— ただしこれは
+   2026-12-18 の CLI 受入経路 upload PASS の範囲を遡及的に広げるものではない。アプリレベルの受信バイトは NIC カウンタ/pktmon の裏付けなしに
    成功扱いしない（`docs/VALIDATION_PLAN.md` §5）— 2026-12-22 の run は pktmon が
    NOT_OBSERVABLE（非管理者）で、NIC カウンタ二系統のフォールバックをゲートオーナーが
    受入（付録F.2 — 受入の経緯を記録し、基準は変更していない）。
 2. **CLI 受入経路 ≠ 正本 iperf3 経路。** upload PASS は `accept-physical-nics.ps1`（製品 CLI +
    生 TCP シンク）経路による。M1 帯域合算の**正本**は `verify-bandwidth.ps1`（iperf3 ベース・
-   `docs/VALIDATION_PLAN.md` §3.3）であり **2026-12-22 に実施・PASS**（§4・付録F —
-   upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x）。両経路の PASS は互いを
+   `docs/VALIDATION_PLAN.md` §3.3）であり **2026-12-22 に実施**（§4・付録F —
+   upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x・定量中核は両方向 PASS・
+   9 条件は PARTIAL: T2b/T7/30秒×5回未実施 — 付録F.2/F.6）。両経路の実測記録は互いを
    補強する別記録であり、代替関係ではない。iperf3 は `multilan transfer` /
    `multilan benchmark` の生 TCP フレーミングと制御プロトコルが互換ではなく、受信側に
    iperf3 を使えない（`docs/BUILD_GUIDE.md` §9.1 の注記）。受信側に使うのは**生 TCP シンク**
@@ -340,25 +354,32 @@ Get-NetAdapterStatistics | Select-Object Name, ReceivedBytes, SentBytes |
 
 ### 3.5 現状
 
-**PASS（2026-12-22・VELO-10・付録F）。** 正本 `verify-bandwidth.ps1` の download
-（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・CoV 0.0001）+ CLI
-`benchmark --direction down` 9-run マトリクス合算 4736.5 Mbps = 2.000x（CoV 0.0002）。
-その前の状態: VELO-35/36 は測定コード（CLI `--direction down` + `source`）と macOS 上の
-ユニット/ループバックテストのみだった。2026-12-21 VELO-72 は受信側リスナ不在で
-BLOCKED（付録E）→ 2026-12-22 に受信側リスナ起動により実施・PASS。pktmon は
+**PARTIAL（2026-12-22 に実施・定量中核 PASS — VELO-10・付録F）。** 正本
+`verify-bandwidth.ps1` の download（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・
+CoV 0.0001）+ CLI `benchmark --direction down` 9-run マトリクス合算
+4736.5 Mbps = 2.000x（CoV 0.0002）。ただし T1d/T2d のマトリクス定義は 30秒×5回であり
+実施は 15秒×3回（パラメータ差異・付録F.6）、T2b/T7 は正本経路で未実施（§0.1 の M1 iperf3 行・
+付録F.2/F.6）。その前の状態: VELO-35/36 は測定コード（CLI `--direction down` + `source`）と
+macOS 上のユニット/ループバックテストのみだった。2026-12-21 VELO-72 は受信側リスナ不在で
+BLOCKED（付録E）→ 2026-12-22 に受信側リスナ起動により実施（定量中核 PASS）。pktmon は
 NOT_OBSERVABLE（非管理者）— NIC カウンタ二系統フォールバックをゲートオーナーが受入
 （付録F.2）。
 
 ## 4. M1 iperf3 — 正本定量ゲート（`verify-bandwidth.ps1`）
 
 正本: `docs/VALIDATION_PLAN.md` §3.3（M1 ゲート 9 条件）+ §3.2（テストマトリクス）。
-**実施済み・PASS（2026-12-22・VELO-10・付録F）**: `-Mode Both`（upload 合算 4.746 Gbps・
-2.000x・CoV 0.0001）と `-Reverse`（download 合算 4.744 Gbps・1.999x）とも
-`Evaluated=true, Verdict=PASS`・NIC カウンタ二系統 24 checks PASS。歴史的 BLOCKED
-（VELO-27 時点で LAN 内 iperf3 サーバー不在 → 2026-12-21 VELO-72 でも受信側 TCP 全
-closed — 付録E）は 2026-12-22 の受信側リスナ起動（192.168.0.53・iperf3 5301/5302 +
-multilan sink/source）で解消。スクリプト欠陥は VELO-27 で修正・独立レビュー済み。
-CLI 受入経路（§0.2 の upload PASS 2026-12-18）とは**別記録 — 互いの代替ではない**。
+**2026-12-22 に実施・定量中核 4 項目は両方向 PASS・9 条件は未充足（PARTIAL —
+VELO-10・付録F）**: `-Mode Both`（upload 合算 4.746 Gbps・2.000x・CoV 0.0001）と
+`-Reverse`（download 合算 4.744 Gbps・1.999x）とも `Evaluated=true, Verdict=PASS`・
+NIC カウンタ二系統 24 checks PASS。ただしスクリプトの `Verdict=PASS` が判定するのは
+**合算比・CoV・run 完了・送出検証の 4 項目のみ**（`Get-M1GateVerdict`）であり、
+**T2b（MultiConn・条件4）・T7（スリープ復帰後）・30秒×5回反復 CoV（条件6・T1/T2 は
+15秒×3回実施）は未実施**（PR #70 独立レビュー・Claude-mac 2026-12-23 — 差異と解除条件は
+付録F.2/F.6）。歴史的 BLOCKED（VELO-27 時点で LAN 内 iperf3 サーバー不在 → 2026-12-21
+VELO-72 でも受信側 TCP 全 closed — 付録E）は 2026-12-22 の受信側リスナ起動
+（192.168.0.53・iperf3 5301/5302 + multilan sink/source）で解消。スクリプト欠陥は
+VELO-27 で修正・独立レビュー済み。CLI 受入経路（§0.2 の upload PASS 2026-12-18）とは
+**別記録 — 互いの代替ではない**。
 
 ### 4.1 前提条件
 
@@ -441,8 +462,12 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 
 ### 4.5 現状
 
-**未実施**（BLOCKED — 適切な LAN 内測定先の確保が先）。上流帯域に依存しない相対条件（5–7）が
-ゲート判定の正本。最終目標（4.0〜4.7 Gbps）は保証値ではない。
+**PARTIAL（2026-12-22 に実施・定量中核 PASS — VELO-10・付録F）**: `-Mode Both`
+（15秒×3回）の upload/download 両方向 `Verdict=PASS`（合算 4.746/4.744 Gbps・
+2.000x/1.999x・CoV 0.0001・送出検証 24 checks PASS）— ただし **T2b（MultiConn・条件4）・
+T7（スリープ復帰後）・30秒×5回反復 CoV（条件6）は未実施**（9 条件は未充足・
+解除条件は付録F.2/F.6）。上流帯域に依存しない相対条件（5–7）がゲート判定の正本。
+最終目標（4.0〜4.7 Gbps）は保証値ではない。
 
 ## 5. ブラウザプロキシ 残受入ゲート
 
@@ -822,10 +847,10 @@ curl.exe --proxy http://127.0.0.1:18080 -o NUL http://192.168.0.53:8080/<large-f
 |---|---|---|
 | G2-b: SCM ライフサイクル（停止/開始/復旧/再起動・イベントログ・遅延起動） | **BLOCKED** | 実機が非管理者ユーザー（付録C.1）。管理者の時間帯 + 操作の承認が必要。コンソールモード（§9.1）は SCM セマンティクスを免除しない |
 | G2-c: パイプ ACL の実強制（SCM/SYSTEM パイプ・非対話拒否） | **BLOCKED** | 同上 + 非昇格・非対話の第二セッションが必要。コンソールモードではパイプ所有者が変わりセマンティクスが異なる |
-| M1 download（§3）/ M1 iperf3（§4）定量ゲート | **BLOCKED**（歴史的記録 — **2026-12-22 に解消・PASS**） | 歴史的 BLOCKED 理由（2026-12-21 時点）: 受信側は部分的に揃った（VELO-49 承認済み受信 Mac 192.168.0.53・en29 10Gbase-T・iperf3 3.22.1）が (1) VELO-49 の「受信側実効 NIC 1 本では >2.5Gbps 合算は検証不能」とのユーザー確認が解消されていなかった、(2) Windows 側 iperf3 クライアント未確認、(3) 受信側サービスの起動にユーザー/別 run が必要。**解消（2026-12-22・VELO-10・付録F）**: 受信側リスナ（iperf3 5301/5302 + multilan sink/source）を起動し両方向の測定を完了 — upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x・いずれも `Verdict=PASS`。ゲートオーナー（Codex-mac）が証跡を受入（pktmon NOT_OBSERVABLE → NIC カウンタ二系統フォールバック受入 — 付録F.2）。結果は「リンク合算の実証」であり「インターネット速度が倍になる」実証ではない（§4.1 — 不変） |
+| M1 download（§3）/ M1 iperf3（§4）定量ゲート | **BLOCKED**（歴史的記録 — **2026-12-22 に解消（PARTIAL — 定量中核 PASS・T2b/T7/30秒×5回未実施）**） | 歴史的 BLOCKED 理由（2026-12-21 時点）: 受信側は部分的に揃った（VELO-49 承認済み受信 Mac 192.168.0.53・en29 10Gbase-T・iperf3 3.22.1）が (1) VELO-49 の「受信側実効 NIC 1 本では >2.5Gbps 合算は検証不能」とのユーザー確認が解消されていなかった、(2) Windows 側 iperf3 クライアント未確認、(3) 受信側サービスの起動にユーザー/別 run が必要。**解消（2026-12-22・VELO-10・付録F）**: 受信側リスナ（iperf3 5301/5302 + multilan sink/source）を起動し両方向の測定を完了 — upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x・いずれも `Verdict=PASS`（スクリプト判定は定量中核 4 項目 — **9 条件は PARTIAL・T2b/T7/30秒×5回未実施**・付録F.2/F.6）。ゲートオーナー（Codex-mac）が証跡を受入（pktmon NOT_OBSERVABLE → NIC カウンタ二系統フォールバック受入 — 付録F.2）。結果は「リンク合算の実証」であり「インターネット速度が倍になる」実証ではない（§4.1 — 不変） |
 | B1（長時間 5〜24h） | **BLOCKED** | 長時間の時間帯 + SCM 登録サービス前提。コンソールモードの長時間運転は補足証跡として可だが SCM セマンティクスを免除しない |
 | B3（サービス再起動/復旧）/ B5（停止後復元） | **BLOCKED** | `sc stop/start`・強制終了 + SCM 復旧・サービス削除 = 管理者必要 |
-| B7（Speedtest 形式） | **BLOCKED** | 定量判定は M1（§3/§4）正本 — M1 の BLOCKED に従属していたが **M1 は 2026-12-22 に PASS（付録F）でこの従属は解消**。B7 本体は依然として未実施（SCM 登録サービスを前提 — §6 の VELO-64 注） |
+| B7（Speedtest 形式） | **BLOCKED** | 定量判定は M1（§3/§4）正本 — M1 の BLOCKED に従属していたが **M1 は 2026-12-22 に実施済み（定量中核 PASS・9 条件 PARTIAL — 付録F.2）でこの従属は部分的に解消**。B7 本体は依然として未実施（SCM 登録サービスを前提 — §6 の VELO-64 注） |
 | G1（署名）/ G3（WFP live） | **BLOCKED** | 従来どおり（署名証明書・ドライバー承認・安全性レビュー — §8・VELO-64 スコープ外） |
 | B2 / B4 / B6 / B8 の観測部分 | **未実施 → §9 とあわせて実施可能** | 管理者不要（ケーブル/スリープ操作・Tailscale 観測）。時間帯と（B4/B6 の帯域非干渉は）測定先を要する。B2 の VELO-60 関連証跡は §9.2/§9.3 が正本 |
 | §9.2〜§9.5 のケーブル/GUI サブケース | **BLOCKED（部分）** | 2026-12-21 実施済み（付録D）— ケーブル依存サブケース（V1 一式・V2 step 6 転送中抜去・V3 step 4 選択 NIC 抜去/再接続・V4 再購読）は**人手のケーブル挿抜**を要し、GUI サブケースは既定パイプの解放（SCM 停止 = 管理者境界）またはパイプ上書きフック + UI 操作環境を要する。再派遣で即完了可能（付録D.5 の手順） |
@@ -1442,7 +1467,7 @@ SCM サービス（PID 7716・旧ビルド）は無干涉で実施中ずっと R
 | §10.3 ディスプレイサイクル（SC_MONITORPOWER） | **inconclusive** — 本機はアクティブディスプレイ 5 種（DisplayLink USB + 仮想含む）で console-level no-op・WM_POWERBROADCAST ゼロ（E.2-F2） |
 | §10 実スリープ発火（S3・B8） | **BLOCKED** — ユーザーの物理操作（スリープ→復帰）必要 |
 | §9.4 GUI サブケース | **BLOCKED** — GUI の既定パイプは `IpcServiceConnectionOptions.cs:15`（既定値 `IpcProtocol.DefaultPipeName`・`App.xaml.cs:39` は接続生成）・QA 別パイプに接続不可 |
-| M1 download/iperf3・§5.1/5.2/5.3・G2-b/c・B1/B3/B5/B6/B7 | **BLOCKED**（管理者・物理ケーブル・受信側 iperf3 サーバ・ユーザー判断 — §9.6 の理由継続。受信 Mac 192.168.0.53 は ping 到達も TCP 22/5201/5202/8080 全 closed。**追補（2026-12-22・VELO-82 整合）: M1 download/iperf3 のみ翌日に VELO-10 で実施・PASS（付録F — 受信側リスナ起動）— 当該日の BLOCKED 記録はそのまま保持（歴史的記録）。§5.1/5.2/5.3・G2-b/c・B1/B3/B5/B6/B7 は BLOCKED のまま**） |
+| M1 download/iperf3・§5.1/5.2/5.3・G2-b/c・B1/B3/B5/B6/B7 | **BLOCKED**（管理者・物理ケーブル・受信側 iperf3 サーバ・ユーザー判断 — §9.6 の理由継続。受信 Mac 192.168.0.53 は ping 到達も TCP 22/5201/5202/8080 全 closed。**追補（2026-12-22・VELO-82 整合・2026-12-23 レビュー後是正）: M1 download/iperf3 のみ翌日に VELO-10 で実施（付録F — 受信側リスナ起動・定量中核 PASS・9 条件は PARTIAL: T2b/T7/30秒×5回未実施 — 付録F.2/F.6）— 当該日の BLOCKED 記録はそのまま保持（歴史的記録）。§5.1/5.2/5.3・G2-b/c・B1/B3/B5/B6/B7 は BLOCKED のまま**） |
 
 統計整合: 全段階で perNic 合計==総計・NIC カウンタ増分==プロキシ統計・
 cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
@@ -1517,6 +1542,10 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
 > **ゲートオーナー（Codex-mac）が 2026-12-22 に証跡を受理**（判定 JSON・per-run JSON・per-NIC CSV・
 > 検証ノートを確認）→ VELO-10 は `blocked` 解除 → `in_review` → 人間確認ののち `done`。
 > 定量基準の正本は `docs/VALIDATION_PLAN.md` §3.3 のまま — **本付録は基準を変更しない**。
+> **9 条件の判定: PARTIAL** — 定量中核 4 項目（合算比・CoV・run 完了・送出検証 —
+> `Get-M1GateVerdict` の判定範囲）は両方向 PASS だが、T2b（MultiConn・条件4）・
+> T7（スリープ復帰後）・30秒×5回反復 CoV（条件6）は未実施（F.2/F.6 —
+> PR #70 独立レビュー・Claude-mac 2026-12-23）。
 > 2026-12-18 の upload PASS（CLI 受入経路・`DEVELOPMENT_STATUS.md` VELO-10 節）は**別記録**であり、
 > 本付録はそれを書き換えない。実施は計測のみ — コード変更なし（VELO-10 自体は PR 不要と判断）。
 
@@ -1524,7 +1553,7 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
 
 - 測定側: Windows 11 x64 実機 `MURAKUMO`・**非管理者ユーザー**（`IsAdmin=False`）—
   ifIndex 26 Killer E3100G 2.5GbE（192.168.0.18）+ ifIndex 18 USB 2.5GbE（192.168.0.107）+
-  Tailscale 併存（計測前後とも Up・3 peers）。
+  Tailscale 併存（計測前後とも Up・3件の Tailscale ルート — 判定 JSON 基準）。
 - 受信側: Mac `192.168.0.53`（en29 10GbE・VELO-49 承認済み受信機）—
   `multilan sink` :5201（PID 26488）/ `multilan source` :5202（PID 22468）/
   iperf3 サーバー :5301・:5302（最終 PIDs 43012/43013・永続 TMPDIR — F.4）。
@@ -1557,8 +1586,19 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
   フォールバック則に従い報告し、egress は両方向 × 両 NIC の NIC カウンタ検証（24/24 PASS）で
   裏付け（**受理済み — 基準の緩和ではなく、許容された代替証拠**）。2026-12-18 upload PASS の
   pktmon 独立確認は別 run の歴史的証拠としてそのまま。
-- Tailscale 非干渉（H3）: 両実行の前後とも Up（3 peers）・無影響。
+- Tailscale 非干渉（H3）: 両実行の前後とも Up（3件の Tailscale ルート — 判定 JSON 基準）・無影響。
 - ネットワーク設定・ドライバー・Firewall・Secure Boot は**一切変更なし**（実施前後確認）。
+- **9 条件との差異と解除条件（PR #70 独立レビュー・Claude-mac 2026-12-23 で記録）**:
+  本 run の `Verdict=PASS` の判定範囲は **合算比・CoV・run 完了・送出検証の 4 項目のみ**
+  （`Get-M1GateVerdict`）— **T2b（MultiConn・条件4）・T7（スリープ復帰後）・
+  30秒×5回反復 CoV（条件6・マトリクスパラメータ。本実施は 15秒×3回）は未実施**であり、
+  9 条件は未充足（正本ゲート判定は PARTIAL）。VELO-10 の受理コメントにもこれらの
+  免除の記載はない。12/22 の CLI 受入（`accept-physical-nics.ps1 -Runs 5`・送出検証
+  20/20 PASS）は T2b の補助証拠にはなるが正本経路の代替ではない（§0.3）。
+  **解除条件**: (a) T2b `-Mode MultiConn`（ConnectionsPerNic=4/NIC・30秒・3回以上）を
+  実施し全 NIC のカウンタで実送受信を確認、(b) T1/T2 を 30秒×5回で再実施し
+  CoV ≤ 0.10、(c) T7（実スリープ復帰後）を実施 — またはゲートオーナーによる
+  明示的な免除記録。
 
 ### F.3 CLI 経路（download 補助エビデンス・`multilan benchmark --direction down`）
 
@@ -1610,14 +1650,17 @@ RX カウンタ: if26 VERIFIED（増分 13,200.7 MB 対アプリ 12,728 MB・×1
 
 ### F.6 境界と残課題（混同しない）
 
-- **本 PASS の範囲**: M1 download（§3）+ M1 正本 iperf3 経路（§4）+ H4 DNS プローブ +
-  Tailscale 非干渉（CLI/正本両経路）。**G2 残項目（G2-b/c）・G3/WFP live・G1 署名・
-  B1〜B8・§10 実スリープ発火・GUI/ケーブル/WPAD 依存サブケース・Tailscale 自体の
+- **本実施の範囲**: M1 download（§3）+ M1 正本 iperf3 経路（§4）+ H4 DNS プローブ +
+  Tailscale 非干渉（CLI/正本両経路）— ただし M1 正本ゲート（9 条件）の判定は
+  **PARTIAL**: T2b（MultiConn・条件4）・T7（スリープ復帰後）・30秒×5回反復 CoV
+  （条件6）は未実施（F.2 — 差異と解除条件）。**G2 残項目（G2-b/c）・G3/WFP live・
+  G1 署名・B1〜B8・§10 実スリープ発火・GUI/ケーブル/WPAD 依存サブケース・Tailscale 自体の
   停止/起動サイクルはすべて未実施/BLOCKED のまま**（§0.1・§9.6・付録B/C/D/E — 不変）。
 - 結果は「**リンク合算の実証**」（LAN 内測定）であり「インターネット速度が倍になる」実証
   **ではない**（§4.1 — 上流 WAN は倍にならない）。
 - 4.0〜4.7 Gbps 目標（`docs/REQUIREMENTS.md` §1）は**保証値ではない** — 今回実測
   （upload 4.746 / download 4.744 Gbps）は目標圏に到達した — もっともこれは保証ではなく、
   LAN 内実測の記録である。
-- B7（Speedtest 形式）の定量ゲート依存（M1）は解消済み — B7 本体は依然未実施（§9.6）。
+- B7（Speedtest 形式）の定量ゲート依存（M1）は部分的に解消（M1 定量中核 PASS・
+  9 条件は PARTIAL — F.2）— B7 本体は依然未実施（§9.6）。
 - 受理時の明示的残制約（Codex-mac）: pktmon の管理者権限制限 + 検証器の引用符処理バグ（F.5）。

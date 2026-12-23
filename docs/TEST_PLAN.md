@@ -110,7 +110,8 @@ M1 ゲート（2 NIC 構成の合算実証）は以下を**すべて**満たす�
 ## 5. 現在の状態（スナップショットのポインタ — 正本は runbook §0.1）
 
 - 実施済み: upload 方向の CLI 受入ゲート（PASS・範囲限定）、**M1 正本 iperf3 経路 +
-  download 方向（2026-12-22 に PASS — 両方向 `Verdict=PASS`・付録F）**、G2 の一部（PARTIAL）、
+  download 方向（2026-12-22 に実施 — 両方向 `Verdict=PASS`・定量中核 PASS・
+  9 条件は PARTIAL: T2b/T7/30秒×5回未実施 — 付録F.2/F.6）**、G2 の一部（PARTIAL）、
   ブラウザプロキシの分散確認、VELO-60/56 差分のサービス側サブケース（PASS）、
   VELO-69 の登録パス（PASS）。
 - 未実施 / BLOCKED: 2.5Gbps 超の合算実証、

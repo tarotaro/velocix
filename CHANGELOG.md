@@ -61,7 +61,7 @@ VELOCIX Network Accelerator の変更履歴。
   QUIC は非採用維持（`docs/adr/0009`）。実機での egress 実効性は未検証。
 - **download 方向のユーザーモード測定**: CLI `benchmark --direction down` + `source`
   サブコマンド（VELO-35・macOS の決定論的テストで検証・**実機 download 帯域は
-  2026-12-22 に VELO-10 で実測・PASS** — 下記「検証済み」節・`docs/ACCEPTANCE_RUNBOOK.md` 付録F）。
+  2026-12-22 に VELO-10 で実測（CLI 経路合算 2.000x）** — 下記「検証済み」節・`docs/ACCEPTANCE_RUNBOOK.md` 付録F）。
 - **リリース基盤（G4 の一部）**: WiX v5 MSI 定義（`installer/wix/`・`ServiceInstall`/`ServiceControl`・
   メジャーアップグレード/ロールバック）、マージ publish（`scripts/publish-components.ps1`）、
   リリース publish パイプライン（`scripts/build-release.ps1`）、成果物前提の静的検査
@@ -91,11 +91,13 @@ VELOCIX Network Accelerator の変更履歴。
   NIC カウンタ + pktmon の二系統証拠）: 合算比 1.967x ≥ 1.8x（5 run・CoV 0.0372）、
   1 GB/接続再測定 2.00x / 4.696 Gbps（CoV 0.0004）。**当該 run の範囲は upload 方向・
   CLI 受入経路のみ。**
-- **M1 正本定量ゲート（iperf3 経路）+ download 方向 PASS**（2026-12-22・VELO-10・
-  `docs/ACCEPTANCE_RUNBOOK.md` **付録F**）: 正本 `verify-bandwidth.ps1` で
-  upload 合算 4.746 Gbps・2.000x / download 合算 4.744 Gbps・1.999x（両方向
-  `Evaluated=true, Verdict=PASS`・NIC カウンタ二系統 24 checks PASS）。pktmon は
-  非管理者で NOT_OBSERVABLE → NIC カウンタフォールバックをゲートオーナー受理。
+- **M1 正本定量ゲート（iperf3 経路）+ download 方向 — 2026-12-22 に実施・定量中核 PASS**
+  （9 条件は PARTIAL — VELO-10・`docs/ACCEPTANCE_RUNBOOK.md` **付録F**）: 正本
+  `verify-bandwidth.ps1` で upload 合算 4.746 Gbps・2.000x / download 合算
+  4.744 Gbps・1.999x（両方向 `Evaluated=true, Verdict=PASS`・NIC カウンタ二系統
+  24 checks PASS）— ただし **T2b（MultiConn）・T7（スリープ復帰後）・30秒×5回反復
+  CoV は未実施**（付録F.2/F.6 — PR #70 独立レビュー）。pktmon は非管理者で
+  NOT_OBSERVABLE → NIC カウンタフォールバックをゲートオーナー受理。
   H4 DNS 復元プローブも初実行成功。**「リンク合算の実証」（LAN 内測定）であり、
   インターネット速度の向上保証ではない。**
 - NIC 検出・候補フィルタの正しさ、`bind` + `IP_UNICAST_IF` による送出 NIC の実測確認、
@@ -114,10 +116,12 @@ VELOCIX Network Accelerator の変更履歴。
 ### 未検証（Windows 実機ゲート — 未実施/BLOCKED・成功扱いにしない）
 
 - ~~**M1 定量ゲートの正本 iperf3 経路**（`verify-bandwidth.ps1`・T1/T2/T2b・9 条件）~~ →
-  **2026-12-22 に実施・PASS**（上記「検証済み」節・runbook 付録F — pktmon の独立確認は
+  **2026-12-22 に実施・定量中核 PASS（9 条件は PARTIAL — T2b/T7/30秒×5回未実施**・
+  上記「検証済み」節・runbook 付録F.2/F.6 — pktmon の独立確認は
   2026-12-18 upload run が唯一の実績）。
 - ~~**download 方向の実機検証**（T1d/T2d・実効帯域・カウンタ整合・Tailscale 共存）~~ →
-  **2026-12-22 に実施・PASS**（runbook 付録F — Tailscale 非干渉含む）。
+  **2026-12-22 に実施・定量中核 PASS**（runbook 付録F — Tailscale 非干渉含む・
+  マトリクス定義の 30秒×5回は 15秒×3回で実施 — 付録F.6）。
 - **2.5Gbps を超える合計帯域の向上実証**（ブラウザ・一般通信とも。許可済み・十分な測定先が未確保）。
 - **G1 コード署名**（未着手・証明書調達必要）、**G3 WFP live 検証**（ドライバー導入・署名・
   live WFP 登録・実トラフィック誘導・HVCI/Secure Boot 互換 — すべて未実施）。

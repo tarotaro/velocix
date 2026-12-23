@@ -136,8 +136,12 @@
 4. WFP 透過リダイレクトは**設計境界 + managed コードのみ**（`docs/DRIVER_DESIGN.md`）。
    実トラフィックは誘導されない。
 5. UDP/QUIC: UDP seam + relay はコードレベル（実機未検証・診断用）。QUIC 非採用。
-6. 帯域合算の**正本定量ゲート（iperf3 経路）は未実行**、download 方向は未検証、
-   2.5Gbps 超の合算実証は BLOCKED（測定先未確保）。upload・CLI 受入経路の PASS と
+6. 帯域合算の**正本定量ゲート（iperf3 経路）は 2026-12-22 に実施済み** —
+   定量中核 4 項目（合算比・CoV・run 完了・送出検証）は upload/download 両方向 PASS・
+   upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x だが、9 条件は **PARTIAL**
+   （T2b/T7/30秒×5回反復 CoV は未実施 — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）。
+   download 方向は検証済み（定量中核）。**ブラウザ・一般通信の 2.5Gbps 超の合計帯域
+   向上実証は依然 BLOCKED**（測定先未確保）。upload・CLI 受入経路の PASS と
    混同しないこと（`docs/ACCEPTANCE_RUNBOOK.md` §0.3）。
 
 ## 11. 検証への参照
