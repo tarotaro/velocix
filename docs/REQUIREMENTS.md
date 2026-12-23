@@ -180,6 +180,14 @@
 > 他の行の状況は変更しない（G2 PARTIAL・G1/G3 未着手・B1〜B8 未実施・GUI 未検証はそのまま）。
 > この節はスナップショットである性質は変えない — 正本は runbook §0.1。
 
+> **更新（VELO-93・2026-12-24・tooling のみ — ゲート状態は変更なし）**: M1 行の
+> **状況は変更しない**（T2b/T7/30秒×5回反復 CoV は実機でなお未実施・9 条件 PARTIAL のまま）。
+> 解除条件 (a)(b)(c)（付録F.2）に対応する**機械判定 tooling** を実装した:
+> `verify-bandwidth.ps1` の `Acceptance` ブロック（T2b / T7 / 反復充足 — 未実施を
+> PASS にしない）、T7 証跡スキーマ（`-T7EvidenceFile`）、`validate-artifacts.ps1` の
+> 偽 PASS 検出 + M1 受入構成チェック（runbook §4.2/§4.4/§11.2）。実機での再実施と
+> 独立レビュー（runbook §7.5）が解除の経路として残る。
+
 ## 9. 予定リポジトリ構成と実構成の乖離（記録）
 
 VELO-2 指示書は `docs/` に REQUIREMENTS / ARCHITECTURE / NETWORK_DESIGN / DRIVER_DESIGN /

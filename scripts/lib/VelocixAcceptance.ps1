@@ -31,6 +31,12 @@
       - Get-DirectionalCounterOutcome  : 前後スナップショットから方向別検証を三値判定（VELO-27）
       - Get-Iperf3AggregatePorts       : Aggregate の NIC 別 iperf3 ポート割り当て（VELO-27）
       - Get-M1GateVerdict              : M1 ゲート総合判定（PASS/PASS_WITH_NOTE/PARTIAL/FAIL・VELO-27）
+      - Get-IterationStats             : 反復系列の統計（平均・標準偏差・CoV・試行数）+
+                                         必要反復数充足判定（VELO-93）
+      - Get-T2bDistributionStats       : T2b（MultiConn）同一宛先への接続単位分散統計（VELO-93）
+      - Get-T2bVerdict                 : T2b 判定（PASS/FAIL/PARTIAL/NOT_EXECUTED・VELO-93）
+      - Get-T7EvidenceOutcome          : T7（スリープ復帰後）証跡のスキーマ検証 + 判定（VELO-93）
+      - Get-M1AcceptanceVerdict        : M1 受入総合判定（中核ゲート + 反復充足 + T2b + T7・VELO-93）
       - Get-AdapterStatisticsGetterText : Invoke-AdapterStatisticsSnapshot に注入する
                                          カウンタ取得ガッターの本文テキストを返す
                                          （Get-NetAdapterStatistics → 生パフォーマンス
@@ -53,6 +59,17 @@
       USB NIC（統計インスタンスなし）のカウンタ取得フォールバック
       （Win32_PerfRawData_Tcpip_NetworkInterface）と送出検証の
       PASS / FAIL / NOT_OBSERVABLE 分類を追加。
+    修正: Qwen4-mac (Multica) / 2026-12-24 (VELO-93) —
+      M1 受入の機械判定ヘルパーを追加（T2b / T7 / 反復充足）。
+      正本基準は docs/VALIDATION_PLAN.md §3.2（テストマトリクス）/
+      §3.3（9 条件）。Get-M1GateVerdict（中核 4 項目）は変更しない —
+      新関数は「中核ゲート + T2b + T7 + 反復充足」を組み合わせる
+      受入判定層であり、未実施を PASS にしないことが不変条件。
+    修正: Qwen4-mac (Multica) / 2026-12-24 (VELO-93 再レビュー) —
+      Get-T2bVerdict に MinSentRatio criteria（条件 7: >= 0.9 — 実行時
+      -MinSentRatio の緩和で PASS 化しない）を追加。Get-T7EvidenceOutcome
+      は NicsBefore の空配列を INVALID / 2 本未満を PARTIAL にする
+      （T7 手順は 2 NIC × 4 接続 — runbook §4.2）。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
     除外パターンは verify-bandwidth.ps1 のリストを踏襲（PR #1 でレビュー済み）。
     プロジェクト側の AdapterFilter（C#）はこれより広いパターンリストを持つため、
@@ -1003,4 +1020,491 @@ function Get-M1GateVerdict {
     if ($outcomes.Count -eq 0 -or $unobservableCount -gt 0) { return 'PARTIAL' }
     if ($CandidateCount -eq 2) { return 'PASS' }
     return 'PASS_WITH_NOTE'
+}
+
+# ---------------------------------------------------------------------------
+# VELO-93: M1 受入の機械判定ヘルパー（T2b / T7 / 反復充足）
+# 正本基準: docs/VALIDATION_PLAN.md §3.2（テストマトリクス）/ §3.3（9 条件）。
+# ゲート条件 4 = T2b、条件 6 = 5 回反復の CoV <= 0.10、条件 7 = 送出検証。
+# いずれの関数も「未実施 / 不足を PASS にしない」ことが不変条件。
+# すべて純粋関数 — OS 情報・ネットワーク・ファイルシステムへのアクセスなし。
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    反復系列の統計（平均・標準偏差・CoV・試行数）+ 必要反復数充足判定。
+.DESCRIPTION
+    verify-bandwidth.ps1 の Acceptance.Iterations と回帰テスト用（VELO-93）。
+    保存項目は issue VELO-93 の要件どおり 平均 / 標準偏差 / CoV / 試行数
+    （+ 中央値 / Min / Max / 必要反復数 / 充足フラグ）。
+      - Count < 2            → StdDev / CoV は $null（変動は定義できない）。
+        Get-Cov の契約（要素数 < 2 → 0）は「ゲート側で Runs 要件と併用する」
+        設計だが、この関数では $null で「評価不能」を明示する（0 と誤読防止）。
+      - 平均 <= 0（Count>=2） → CoV は $null（Get-Cov 契約）。
+      - RunsSufficient = Count >= RequiredCount
+        （VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復 — 条件 6）。
+    丸め: Mean/Median/Min/Max/StdDev は小数 3 桁、CoV は小数 4 桁
+    （Get-StatisticsSummary と同じ規約）。
+    純粋関数。
+#>
+function Get-IterationStats {
+    param(
+        [double[]]$Values,
+        [int]$RequiredCount = 5
+    )
+    $v = @($Values)
+    if ($v.Count -eq 0) {
+        return [PSCustomObject]@{
+            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null
+            RequiredCount = $RequiredCount; RunsSufficient = $false
+        }
+    }
+    $mean = ($v | Measure-Object -Average).Average
+    $stdDev = $null
+    $cov = $null
+    if ($v.Count -ge 2) {
+        $var = (($v | ForEach-Object { ($_ - $mean) * ($_ - $mean) } | Measure-Object -Sum).Sum) / ($v.Count - 1)
+        $stdDev = [math]::Round([math]::Sqrt($var), 3)
+        $cov = Get-Cov $v   # 平均 <= 0 → $null（Get-Cov 契約）
+        if ($null -ne $cov) { $cov = [math]::Round($cov, 4) }
+    }
+    return [PSCustomObject]@{
+        Count  = $v.Count
+        Mean   = [math]::Round($mean, 3)
+        Median = [math]::Round((Get-Median $v), 3)
+        StdDev = $stdDev
+        Min    = [math]::Round(($v | Measure-Object -Minimum).Minimum, 3)
+        Max    = [math]::Round(($v | Measure-Object -Maximum).Maximum, 3)
+        CoV    = $cov
+        RequiredCount   = $RequiredCount
+        RunsSufficient  = ($v.Count -ge $RequiredCount)
+    }
+}
+
+<#
+.SYNOPSIS
+    T2b（MultiConn）の接続単位分散統計 + 正転送充足（同一宛先への分散証跡）。
+.DESCRIPTION
+    入力は同一宛先 server:port への各接続の転送量（BytesWritten または Gbps）。
+    「同一宛先への複数接続が NIC ごとに分散され、全 NIC で実転送が確認できる」
+    （H2b / M1 ゲート条件 4）を機械検査可能な証跡にする:
+      - AllPositive    : 全接続 > 0（待機接続なし = 分散が成立）
+      - ImbalanceRatio : Max / Min（Min > 0 の場合のみ。それ以外は $null）。
+        参考情報でありしきい値ではない — VALIDATION_PLAN はバランス閾値を
+        定義していないため閾値を勝手に追加しない（記録し、独立レビュー
+        §7.5 で評価する）。
+      - Count < 2      → StdDev / CoV は $null（Get-IterationStats と同じ規約）
+    純粋関数。
+#>
+function Get-T2bDistributionStats {
+    param([double[]]$Values)
+    $v = @($Values)
+    if ($v.Count -eq 0) {
+        return [PSCustomObject]@{
+            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null
+            ImbalanceRatio = $null; AllPositive = $false
+        }
+    }
+    $mean = ($v | Measure-Object -Average).Average
+    $min = ($v | Measure-Object -Minimum).Minimum
+    $max = ($v | Measure-Object -Maximum).Maximum
+    $stdDev = $null
+    $cov = $null
+    if ($v.Count -ge 2) {
+        $var = (($v | ForEach-Object { ($_ - $mean) * ($_ - $mean) } | Measure-Object -Sum).Sum) / ($v.Count - 1)
+        $stdDev = [math]::Round([math]::Sqrt($var), 3)
+        $cov = Get-Cov $v
+        if ($null -ne $cov) { $cov = [math]::Round($cov, 4) }
+    }
+    return [PSCustomObject]@{
+        Count  = $v.Count
+        Mean   = [math]::Round($mean, 3)
+        Median = [math]::Round((Get-Median $v), 3)
+        StdDev = $stdDev
+        Min    = [math]::Round($min, 3)
+        Max    = [math]::Round($max, 3)
+        CoV    = $cov
+        ImbalanceRatio = $(if ($min -gt 0) { [math]::Round($max / $min, 3) } else { $null })
+        AllPositive    = (@($v | Where-Object { $_ -le 0 }).Count -eq 0)
+    }
+}
+
+<#
+.SYNOPSIS
+    T2b（MultiConn）の判定: PASS / FAIL / PARTIAL / NOT_EXECUTED（VELO-93）。
+.DESCRIPTION
+    M1 ゲート条件 4（VALIDATION_PLAN §3.3）: 「同一宛先への複数接続が NIC ごとに
+    分散され、全 NIC のカウンタで実送受信が確認できる（H2b）」。
+    T2b マトリクスパラメータ（§3.2）: ConnectionsPerNic=4/NIC・30 秒・3 回以上。
+    判定順序（実測失敗が不足より優先 — 三値哲学: 未実施≠失敗≠成功）:
+      - 未実行                                   → NOT_EXECUTED（PASS にしない）
+      - NIC 未転送 / 接続エラー / 待機接続 /
+        送出検証 FAIL                            → FAIL
+      - criteria 未充足（NIC 数 < RequiredNicCount /
+        接続数/NIC < RequiredConnectionsPerNic /
+        継続時間 < RequiredDurationSec /
+        MinSentRatio < RequiredMinSentRatio）   → PARTIAL
+      - 反復 < RequiredRuns（既定 3）            → PARTIAL（反復不足）
+      - 送出検証 NOT_OBSERVABLE or 検証材料なし  → PARTIAL（成功扱いしない）
+      - すべて満たす                             → PASS
+    VELO-93 レビュー修正: criteria（NicCount / ConnectionsPerNic / DurationSec /
+    MinSentRatio）を判定に組み込んだ。既定値 0 は「未提示 = 未充足」として
+    扱う — 通常実行（-DurationSec 5 / -ConnectionsPerNic 1 / 候補 NIC 1 本 /
+    -MinSentRatio 0.1 の緩和）での偽 PASS を防ぐ。呼び出し側は実行時
+    パラメータで緩めない固定値を渡すこと。
+    純粋関数。
+#>
+function Get-T2bVerdict {
+    param(
+        [bool]$Executed,
+        [int]$Runs = 0,
+        [int]$RequiredRuns = 3,
+        [bool]$AllNicsCarried = $true,
+        [bool]$AllConnectionsCarried = $true,
+        [AllowEmptyCollection()][string[]]$SendOutcomes = @(),
+        # VELO-93 レビュー修正: T2b criteria（VALIDATION_PLAN §3.2 / §3.3 条件 4）。
+        # 既定 0 = 未提示 → 未充足（PASS にならない）。Required* は固定値で渡す。
+        [int]$NicCount = 0,
+        [int]$RequiredNicCount = 2,
+        [int]$ConnectionsPerNic = 0,
+        [int]$RequiredConnectionsPerNic = 4,
+        [double]$DurationSec = 0,
+        [double]$RequiredDurationSec = 30,
+        # VELO-93 再レビュー修正（Claude-mac）: 送出検証のしきい値（条件 7:
+        # >= 0.9）。実行時 -MinSentRatio を緩めた実行では SendCheck 自体が
+        # 甘くなるため、固定基準未満なら PASS にしない。既定 0 = 未提示 →
+        # 未充足（安全側 — 他 criteria と同じ規約）。Required* は固定値で渡す。
+        [double]$MinSentRatio = 0,
+        [double]$RequiredMinSentRatio = 0.9
+    )
+    if (-not $Executed) { return 'NOT_EXECUTED' }
+    $outcomes = @($SendOutcomes)
+    $failCount = @($outcomes | Where-Object { $_ -eq 'FAIL' }).Count
+    $unobservableCount = @($outcomes | Where-Object { $_ -eq 'NOT_OBSERVABLE' }).Count
+    if (-not $AllNicsCarried -or -not $AllConnectionsCarried -or $failCount -gt 0) { return 'FAIL' }
+    # criteria 未充足 → PARTIAL（測定は行われたが M1 基準未達 — PASS にしない）
+    if ($NicCount -lt $RequiredNicCount -or
+        $ConnectionsPerNic -lt $RequiredConnectionsPerNic -or
+        $DurationSec -lt $RequiredDurationSec -or
+        $MinSentRatio -lt $RequiredMinSentRatio) { return 'PARTIAL' }
+    if ($Runs -lt $RequiredRuns) { return 'PARTIAL' }
+    if ($outcomes.Count -eq 0 -or $unobservableCount -gt 0) { return 'PARTIAL' }
+    return 'PASS'
+}
+
+<#
+.SYNOPSIS
+    値を数値として解釈する（数値型はそのまま・文字列は不変カルチャで解析）。
+    解釈不能なら $null（VELO-93 レビュー修正 — [double] キャストの例外と
+    カルチャ依存を避けて構文検証で拒否できるにする）。純粋関数。
+#>
+function Get-VelocixNumericOrNull {
+    param($Value)
+    if ($Value -is [double] -or $Value -is [single] -or $Value -is [long] -or
+        $Value -is [int] -or $Value -is [decimal] -or $Value -is [byte]) {
+        return [double]$Value
+    }
+    if ($null -eq $Value) { return $null }
+    $s = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($s)) { return $null }
+    $d = 0.0
+    if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float,
+            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$d)) {
+        return $d
+    }
+    return $null
+}
+
+<#
+.SYNOPSIS
+    T7（スリープ復帰後）証跡 JSON の構造 + 意味検証（VELO-93）。
+.DESCRIPTION
+    T7（VALIDATION_PLAN §3.2: 8 接続 / 60 秒 / 1 回）は物理的なスリープ→復帰
+    操作を要するため verify-bandwidth.ps1 本体では実施しない。運用者が
+    runbook §10 / §4.2 の手順で証跡 JSON を作成し -T7EvidenceFile で添付する。
+    期待スキーマ（SchemaVersion 1）:
+      { Executed, ResumedAt, SleepStartedAt?,
+        Redetect { Ok, NicsBefore[], NicsAfter[], Missing[] },
+        Resend   { Ok, ServerIp, Mode, Connections, DurationSec,
+                   BytesWritten, Gbps, SendCheck },
+        Notes? }
+    戻り値 [PSCustomObject]@{ Valid; Verdict; Errors[]; SpecMatch }:
+      - INVALID : 構造不足（Executed が bool の true でない / ResumedAt 欠落・
+                  解析不能 / Redetect・Resend 欠落 / NicsBefore・NicsAfter・
+                  Missing 欠落 / NicsBefore が空（復帰前の NIC 記録なし） /
+                  Ok が bool でない / SendCheck 不正 enum /
+                  Connections・DurationSec < 1 / 数値フィールドの解釈不能）
+                  — 証跡として使えない
+      - FAIL    : 構造は正しいが実測失敗（Redetect.Ok=false / Missing 非空 /
+                  NicsAfter に NicsBefore からの NIC 消失 / NicsAfter 空 /
+                  Resend.Ok=false / SendCheck=FAIL / 転送量ゼロ）
+      - PARTIAL : SendCheck=NOT_OBSERVABLE or SpecMatch=false or
+                  NicsBefore が 2 本未満（T7 手順は 2 NIC × 4 接続 —
+                  runbook §4.2。1 本でも PASS にしない — 再レビュー修正）
+                  （T7 マトリクスパラメータ 8 接続 / 60 秒 未達）
+      - PASS    : すべて満たす
+    Valid = (Verdict -ne 'INVALID')。SpecMatch は構造判定から独立して報告する。
+    未実行（Evidence なし）は本関数の対象外 — 呼び出し側が NOT_EXECUTED を
+    記録する（PASS にしないことが不変条件）。
+    VELO-93 レビュー修正（偽 PASS 防止）:
+      - Executed / Redetect.Ok / Resend.Ok は厳密な [bool] 型を要求する
+        （[bool] キャストは文字列 "false" を $true に化けさせる — 拒否する）。
+      - ResumedAt は不変カルチャで解析する（CurrentCulture 依存のparse
+        失敗・誤parseをなくす。'Z' サフィックスは datetimeoffset で補完）。
+      - NicsBefore / NicsAfter / Missing は必須フィールド（欠落は INVALID —
+        旧実装は @($null).Count = 1 の trap で NicsAfter 欠落を見逃した）。
+      - NicsBefore → NicsAfter の NIC 消失を Missing が空でも FAIL にする
+        （2 本 → 1 本 + Missing:[] の偽 PASS をふさぐ）。
+      - 数値フィールドは Get-VelocixNumericOrNull で解釈する（例外ではなく
+        INVALID として報告）。
+    純粋関数。
+#>
+function Get-T7EvidenceOutcome {
+    param([AllowNull()][object]$Evidence)
+
+    if ($null -eq $Evidence) {
+        return [PSCustomObject]@{ Valid = $false; Verdict = 'INVALID'; Errors = @('evidence is null'); SpecMatch = $false }
+    }
+
+    # --- 構造検証（INVALID 対象） ---
+    $errors = [System.Collections.Generic.List[string]]::new()
+    # 厳密 bool: [bool] キャストは "false" 文字列を $true に化けさせるため不可
+    if (-not ($Evidence.PSObject.Properties['Executed'] -and $Evidence.Executed -is [bool] -and $Evidence.Executed)) {
+        $errors.Add('Executed が厳密な bool の true でない（未指定 / 非 bool / false）')
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$Evidence.ResumedAt)) {
+        $errors.Add('ResumedAt が未指定')
+    }
+    else {
+        # 不変カルチャで解析（CurrentCulture 依存をなくす — VELO-93 レビュー修正）
+        $resumedAt = [datetime]::MinValue
+        $parsed = [datetime]::TryParse([string]$Evidence.ResumedAt, [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::None, [ref]$resumedAt)
+        if (-not $parsed) {
+            # 'Z' / offset 付きは datetimeoffset で補完（ISO 8601）
+            $dto = [datetimeoffset]::MinValue
+            $parsed = [datetimeoffset]::TryParse([string]$Evidence.ResumedAt, [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::None, [ref]$dto)
+            if ($parsed) { $resumedAt = $dto.UtcDateTime }
+        }
+        if (-not $parsed) {
+            $errors.Add("ResumedAt を日付として解析できない: '$($Evidence.ResumedAt)'")
+        }
+    }
+    $rd = $Evidence.Redetect
+    if ($null -eq $rd) { $errors.Add('Redetect が未指定') }
+    else {
+        if (-not ($rd.PSObject.Properties['Ok'] -and $rd.Ok -is [bool])) {
+            $errors.Add('Redetect.Ok が厳密な bool 型ではない（未指定 / 非 bool）')
+        }
+        foreach ($f in @('NicsBefore', 'NicsAfter', 'Missing')) {
+            if (-not $rd.PSObject.Properties[$f]) { $errors.Add("Redetect.$f が未指定（必須フィールド）") }
+        }
+        # VELO-93 再レビュー修正（Claude-mac）: NicsBefore が空 = 復帰前の NIC
+        # 記録なし → 再検出を確認できない → INVALID（手書き JSON の記入漏れで
+        # 起こり得る。フィールドの「欠落」とは別に「空配列 / null」も拒否する）。
+        $nbForStruct = $rd.NicsBefore
+        if ($rd.PSObject.Properties['NicsBefore'] -and
+            $(if ($null -eq $nbForStruct) { 0 } else { @($nbForStruct).Count }) -eq 0) {
+            $errors.Add('Redetect.NicsBefore が空（復帰前の NIC 記録なし — 再検出を確認できない）')
+        }
+    }
+    $rs = $Evidence.Resend
+    if ($null -eq $rs) {
+        $errors.Add('Resend が未指定')
+    }
+    else {
+        if (-not ($rs.PSObject.Properties['Ok'] -and $rs.Ok -is [bool])) {
+            $errors.Add('Resend.Ok が厳密な bool 型ではない（未指定 / 非 bool）')
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$rs.SendCheck)) { $errors.Add('Resend.SendCheck が未指定') }
+        elseif (@('PASS', 'FAIL', 'NOT_OBSERVABLE') -notcontains [string]$rs.SendCheck) {
+            $errors.Add("Resend.SendCheck が不正な値: '$($rs.SendCheck)'")
+        }
+        foreach ($f in @('Connections', 'DurationSec', 'BytesWritten', 'Gbps')) {
+            if ($null -eq (Get-VelocixNumericOrNull -Value $rs.$f)) {
+                $errors.Add("Resend.$f が数値として解釈できない: '$($rs.$f)'")
+            }
+        }
+        $connNum = Get-VelocixNumericOrNull -Value $rs.Connections
+        $durNum = Get-VelocixNumericOrNull -Value $rs.DurationSec
+        if ($null -ne $connNum -and $connNum -lt 1) { $errors.Add('Resend.Connections が 1 未満') }
+        if ($null -ne $durNum -and $durNum -lt 1) { $errors.Add('Resend.DurationSec が 1 未満') }
+    }
+    if ($errors.Count -gt 0) {
+        return [PSCustomObject]@{ Valid = $false; Verdict = 'INVALID'; Errors = @($errors); SpecMatch = $false }
+    }
+
+    # --- 意味判定（FAIL > PARTIAL > PASS） ---
+    $connVal = Get-VelocixNumericOrNull -Value $rs.Connections
+    $durVal = Get-VelocixNumericOrNull -Value $rs.DurationSec
+    $specMatch = ($connVal -ge 8) -and ($durVal -ge 60)
+
+    $failReasons = [System.Collections.Generic.List[string]]::new()
+    if (-not $rd.Ok) { $failReasons.Add('Redetect.Ok が true ではない（復帰後の再検出失敗）') }
+    $missingNics = @($rd.Missing | ForEach-Object { [string]$_ })
+    if ($missingNics.Count -gt 0) { $failReasons.Add("復帰後の NIC 欠落: $($missingNics -join ', ')") }
+    $nicsBefore = @($rd.NicsBefore | ForEach-Object { [string]$_ })
+    $nicsAfter = @($rd.NicsAfter | ForEach-Object { [string]$_ })
+    if ($nicsAfter.Count -eq 0) { $failReasons.Add('Redetect.NicsAfter が空') }
+    # NIC 消失（Missing が空でも検出 — NicsBefore にあって NicsAfter にないもの）
+    $lostNics = @($nicsBefore | Where-Object { $nicsAfter -notcontains $_ })
+    if ($lostNics.Count -gt 0) { $failReasons.Add("復帰後に NIC が消滅: $($lostNics -join ', ')（NicsBefore $($nicsBefore.Count) 本 → NicsAfter $($nicsAfter.Count) 本）") }
+    if (-not $rs.Ok) { $failReasons.Add('Resend.Ok が true ではない（再送出失敗）') }
+    $bytesVal = Get-VelocixNumericOrNull -Value $rs.BytesWritten
+    $gbpsVal = Get-VelocixNumericOrNull -Value $rs.Gbps
+    if ($bytesVal -le 0 -and $gbpsVal -le 0) { $failReasons.Add('再送出の転送量がない（BytesWritten/Gbps）') }
+    if ([string]$rs.SendCheck -eq 'FAIL') { $failReasons.Add('Resend.SendCheck=FAIL（再送出検証失敗）') }
+    if ($failReasons.Count -gt 0) {
+        return [PSCustomObject]@{ Valid = $true; Verdict = 'FAIL'; Errors = @($failReasons); SpecMatch = $specMatch }
+    }
+
+    $partialReasons = [System.Collections.Generic.List[string]]::new()
+    if ([string]$rs.SendCheck -eq 'NOT_OBSERVABLE') { $partialReasons.Add('Resend.SendCheck=NOT_OBSERVABLE（成功扱いしない）') }
+    if (-not $specMatch) { $partialReasons.Add('T7 マトリクスパラメータ（8 接続 / 60 秒）未達') }
+    # VELO-93 再レビュー修正（Claude-mac）: NicsBefore が 1 本でも PASS にしない
+    # （T7 手順は 2 NIC × 4 接続 — runbook §4.2。空は構造段で INVALID のため
+    # ここでは 1 本の場合のみ到来するが、< 2 で判定する）。
+    if ($nicsBefore.Count -lt 2) {
+        $partialReasons.Add("Redetect.NicsBefore が $($nicsBefore.Count) 本のみ（< 2 — T7 手順は 2 NIC × 4 接続、runbook §4.2）")
+    }
+    if ($partialReasons.Count -gt 0) {
+        return [PSCustomObject]@{ Valid = $true; Verdict = 'PARTIAL'; Errors = @($partialReasons); SpecMatch = $specMatch }
+    }
+    return [PSCustomObject]@{ Valid = $true; Verdict = 'PASS'; Errors = @(); SpecMatch = $specMatch }
+}
+
+<#
+.SYNOPSIS
+    M1 受入総合判定（VELO-93）: 中核ゲート + 反復充足 + T2b + T7 の組み合わせ。
+.DESCRIPTION
+    戻り値 [PSCustomObject]@{ Verdict; Reasons[] }。
+    Verdict ∈ PASS / PARTIAL / FAIL / NOT_EVALUATED。
+    範囲: verify-bandwidth.ps1 の「単一成果物（1 実行）で判定できる範囲」。
+    M1 9 条件の完全充足は upload / download / MultiConn / T7 の成果物一式から
+    構成される（runbook §4.4 / 付録F.2・Get-M1AcceptanceComposition）—
+    この関数はその構成は行わない。
+    判定順序（実測失敗 > 未実施・不足 > 充足 — 未実施を PASS にしない）:
+      1. FAIL: CoreVerdict=FAIL / T2b=FAIL / T7=FAIL /
+         いずれかの反復群で CoV > MaxCoV（Count>=2）/
+         CoV 未定義（Count>=2 かつ平均<=0 等）
+      2. PARTIAL: 中核が NOT_EVALUATED / PASS_WITH_NOTE / PARTIAL、
+         T2b / T7 が PASS 以外（NOT_EXECUTED / PARTIAL / INVALID / 不正・空・
+         未指定の値 — whitelist 方式: 'PASS' 以外のすべてを不足として扱う）、
+         Iterations が空（反復データなし — 充足の証跡がない）、
+         いずれかの反復群で RunsSufficient=false または DurationSufficient=false
+      3. PASS: すべて満たす（Reasons は空）
+    Iterations の各要素は Get-IterationStats 出力 + Group / DurationSufficient
+    を持つオブジェクト（Group / Count / CoV / RunsSufficient / DurationSufficient /
+    RequiredCount を防御的に読む）。
+    VELO-93 レビュー修正: T2b / T7 の判定値は blacklist（NOT_EXECUTED /
+    PARTIAL / INVALID のみ不足扱い）ではなく whitelist（'PASS' のみ充足）で
+    評価する。空文字列・null・unknown 値の PASS 化を防ぐ。Iterations 空も
+    不足として扱う（旧実装はループが回らず PASS になり得た）。
+    純粋関数。
+#>
+function Get-M1AcceptanceVerdict {
+    param(
+        [string]$CoreVerdict = 'NOT_EVALUATED',
+        [object[]]$Iterations = @(),
+        [string]$T2bVerdict = 'NOT_EXECUTED',
+        [string]$T7Verdict = 'NOT_EXECUTED',
+        [double]$MaxCoV = 0.10,
+        [AllowEmptyCollection()][string[]]$ExtraReasons = @()
+    )
+    $reasons = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in @($ExtraReasons)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$r)) { $reasons.Add([string]$r) }
+    }
+
+    $groupLabel = {
+        param($g)
+        if ($g.PSObject.Properties['Group']) { [string]$g.Group } else { '反復' }
+    }
+
+    # 1) 実測失敗 → FAIL
+    $measuredFail = $false
+    if ($CoreVerdict -eq 'FAIL') { $reasons.Add('定量中核ゲート FAIL'); $measuredFail = $true }
+    if ($T2bVerdict -eq 'FAIL') { $reasons.Add('T2b（MultiConn）FAIL'); $measuredFail = $true }
+    if ($T7Verdict -eq 'FAIL') { $reasons.Add('T7（スリープ復帰後）FAIL'); $measuredFail = $true }
+    foreach ($g in @($Iterations)) {
+        $label = & $groupLabel $g
+        $count = 0
+        if ($g.PSObject.Properties['Count']) { $count = [int]$g.Count }
+        if ($count -ge 2) {
+            $covProp = $g.PSObject.Properties['CoV']
+            if ($null -eq $covProp -or $null -eq $covProp.Value) {
+                $reasons.Add("${label}: CoV 未定義（平均<=0 またはデータ欠損）— 成功扱いしない")
+                $measuredFail = $true
+            }
+            elseif ([double]$covProp.Value -gt $MaxCoV) {
+                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 4)) > $MaxCoV")
+                $measuredFail = $true
+            }
+        }
+    }
+    if ($measuredFail) {
+        return [PSCustomObject]@{ Verdict = 'FAIL'; Reasons = @($reasons) }
+    }
+
+    # 2) 未実施 / 不足 → PARTIAL（PASS にしない）
+    $incomplete = $false
+    switch ($CoreVerdict) {
+        'NOT_EVALUATED' { $reasons.Add('定量中核ゲート未評価（Single+Aggregate がこの実行に揃わない）'); $incomplete = $true }
+        'PASS_WITH_NOTE' { $reasons.Add('定量中核ゲート PASS_WITH_NOTE（候補 NIC が 2 本以外 — 1.8x は 2 NIC 基準）'); $incomplete = $true }
+        'PARTIAL' { $reasons.Add('定量中核ゲート PARTIAL（送出検証 NOT_OBSERVABLE 等）'); $incomplete = $true }
+        default {
+            if ($CoreVerdict -ne 'PASS' -and $CoreVerdict -ne 'FAIL') {
+                $reasons.Add("定量中核ゲート verdict が不正: $CoreVerdict")
+                $incomplete = $true
+            }
+        }
+    }
+    # T2b / T7 は whitelist 方式（'PASS' 以外 — 空・unknown 含む — を不足扱い。
+    # VELO-93 レビュー修正: blacklist だと不正値・空値が見逃されて PASS になり得た）
+    if ($T2bVerdict -eq 'NOT_EXECUTED') {
+        $reasons.Add('T2b 未実施（M1 ゲート条件 4 に必須 — -Mode MultiConn で実行）'); $incomplete = $true
+    }
+    elseif ($T2bVerdict -eq 'PARTIAL' -or $T2bVerdict -eq 'INVALID') {
+        $reasons.Add("T2b $T2bVerdict（反復不足または未確認）"); $incomplete = $true
+    }
+    elseif ($T2bVerdict -ne 'PASS') {
+        $reasons.Add("T2b verdict が不正・空・未指定: '$T2bVerdict' — 充足扱いしない"); $incomplete = $true
+    }
+    if ($T7Verdict -eq 'NOT_EXECUTED') {
+        $reasons.Add('T7 未実施（スリープ復帰証跡なし — runbook §10 の手順で証跡を作成し -T7EvidenceFile で添付）'); $incomplete = $true
+    }
+    elseif ($T7Verdict -eq 'PARTIAL' -or $T7Verdict -eq 'INVALID') {
+        $reasons.Add("T7 $T7Verdict（NOT_OBSERVABLE / マトリクスパラメータ未達 / 証跡欠損）"); $incomplete = $true
+    }
+    elseif ($T7Verdict -ne 'PASS') {
+        $reasons.Add("T7 verdict が不正・空・未指定: '$T7Verdict' — 充足扱いしない"); $incomplete = $true
+    }
+    # 反復データなしは充足の証跡がない（VELO-93 レビュー修正 — 旧実装はループが
+    # 回らずに PASS になり得た）
+    if (@($Iterations).Count -eq 0) {
+        $reasons.Add('反復データなし（Iterations 空）— 充足の証跡がない'); $incomplete = $true
+    }
+    foreach ($g in @($Iterations)) {
+        $label = & $groupLabel $g
+        if ($g.PSObject.Properties['RunsSufficient'] -and -not [bool]$g.RunsSufficient) {
+            $req = 0
+            if ($g.PSObject.Properties['RequiredCount']) { $req = [int]$g.RequiredCount }
+            $cnt = 0
+            if ($g.PSObject.Properties['Count']) { $cnt = [int]$g.Count }
+            $reasons.Add("${label}: 反復不足（$cnt < $req 回）"); $incomplete = $true
+        }
+        if ($g.PSObject.Properties['DurationSufficient'] -and -not [bool]$g.DurationSufficient) {
+            $reasons.Add("${label}: 測定時間不足（マトリクスパラメータ未達）"); $incomplete = $true
+        }
+    }
+    if ($incomplete) {
+        return [PSCustomObject]@{ Verdict = 'PARTIAL'; Reasons = @($reasons) }
+    }
+
+    # 3) すべて満たす → PASS（中核が PASS のこと）
+    if ($CoreVerdict -ne 'PASS') {
+        return [PSCustomObject]@{ Verdict = 'PARTIAL'; Reasons = @($reasons) }
+    }
+    return [PSCustomObject]@{ Verdict = 'PASS'; Reasons = @($reasons) }
 }

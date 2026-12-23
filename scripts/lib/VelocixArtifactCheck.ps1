@@ -24,8 +24,23 @@
           内部フィールドの欠落・null・不正値も証跡不完全 — VELO-78 レビュー修正）
         - `Gate.RunsComplete` = true
         - `Results` に Single と Aggregate の両行（単独/合算混同禁止）
+      - **Acceptance ブロックの偽 PASS 禁止（VELO-93）**: verify-bandwidth.ps1
+        の `Acceptance`（T2b / T7 / 反復充足 — docs/VALIDATION_PLAN.md
+        §3.2/§3.3）が存在する場合、記録された PASS 主張と証跡の一致を検査する:
+        - `Acceptance.T2b` / `Acceptance.T7` の Verdict が PASS 系なのに
+          `Executed` が true でない（未実行フラグの PASS 化）→ ERROR
+        - `Acceptance.Verdict` = PASS なのに中核ゲート未 PASS / 反復不足
+          （`Count` < `RequiredCount`・`RunsSufficient` / `DurationSufficient`
+          が false）/ CoV > 閾値 / `Reasons` 非空 → ERROR
+        - `Gate.Checks` の項目で `Result` = PASS なのに `Pass` = false → ERROR
+        Acceptance ブロック自体の欠落（VELO-93 以前の成果物）は WARN のみ —
+        中核ゲートの証跡としては引き続き有効（完全な M1 受入は構成されない）。
       - 各ファイルの**測定方向・NIC・判定根拠**を Extract として報告する
         （完了条件「成果物検査が測定方向・NIC・判定根拠を区別する」）。
+      - **M1 受入の構成チェック（VELO-93・Get-M1AcceptanceComposition）**:
+        複数の velocix-verify 成果物から「中核 upload / 中核 download / T2b /
+        T7」の証跡の有無を項目別に報告する（runbook §4.4 / 付録F.2 の解除条件
+        の機械チェック。ファイル単位の verdict は変更しない）。
 
     判定モデル:
       - finding は ERROR / WARN の 2 準位。
@@ -61,8 +76,63 @@
     更新: VELO-84 — Get-ArtifactCsvColumns の引用符対応パース（Export-Csv 形状の
       ヘッダによる MISSING_COLUMN 偽陽性の解消）+ 終端引用符なしヘッダの偽 PASS
       防止（独立レビュー指摘 — 2026-12-23）。
+    更新: VELO-93 — velocix-verify の Acceptance ブロック（T2b / T7 / 反復充足）
+      検査と M1 受入構成チェック（Get-M1AcceptanceComposition）を追加。
+      正本基準: docs/VALIDATION_PLAN.md §3.2/§3.3・runbook §4.4 / 付録F.2。
+    更新: VELO-93 レビュー修正（Claude-mac 独立レビュー）— 偽 PASS 穴の塞ぎ:
+      固定基準値（5/3 回・30 秒・CoV 0.10・2 NIC・4 接続/NIC）で判定し成果物の
+      自己申告値を信用しない / Acceptance PASS に T2b・T7 の PASS を必須化 /
+      T7 Evidence を Get-T7EvidenceOutcome で再検証して記録 verdict と突合 /
+      MultiConn 行の必須フィールド（PerNic >= 2 NIC 等）検査 / Iterations の
+      Mode グループ網羅検査 / 構成チェックは ERROR finding ありの成果物を
+      OK 証跡から除外 + CoV 超過・Acceptance FAIL を中核 OK に使わない /
+      Basis の Checks 数値化（.Count リテラル出力の修正）。
+    更新: VELO-93 再レビュー修正（Claude-mac 再レビュー）— 残る偽 OK 2 件の塞ぎ:
+      緩和された実行時しきい値（Parameters.MinAggregationRatio < 1.8 /
+      MinSentRatio < 0.9）に支えられた Gate / T2b / Acceptance の PASS 主張を
+      ERROR（RELAXED_THRESHOLD_PASS）化し構成チェックの OK から除外 /
+      T2b criteria に MinSentRatio（条件 7）を追加（欠落も未充足）/
+      Executed フラグの厳密 bool 化（"false" 文字列の PASS 化を防止）/
+      Iterations の Count と Results 行数の突合 + Single 群の候補 NIC
+      カバー検査 / MultiConn 行の DurationSec 突合。
+      T7 の NicsBefore 空・1 本は Get-T7EvidenceOutcome 側（INVALID /
+      PARTIAL）で塞ぎ、再検証の突合 ERROR が記録 PASS を弾く。
+    更新: VELO-93 再々レビュー修正（Claude-mac 再々レビュー）— 静寂閾値の
+      緩和（Parameters.QuietThresholdMB > 1.0 / QuietRelativePercent > 0.5 —
+      条件 7）に支えられた Gate / Acceptance の PASS 主張を
+      RELAXED_THRESHOLD_PASS（ERROR）化。T2b は静寂確認を使わないため対象外。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
+
+# ---------------------------------------------------------------------------
+# VELO-93: 判定ロジックの共有と固定基準値
+# ---------------------------------------------------------------------------
+# T7 証跡の再検証（Get-T7EvidenceOutcome）を validate-artifacts.ps1 で使うため、
+# 純粋関数ライブラリ VelocixAcceptance.ps1 を共有する（関数定義のみ・副作用なし）。
+. (Join-Path $PSScriptRoot 'VelocixAcceptance.ps1')
+
+# VELO-93 レビュー修正（Claude-mac 独立レビュー）: バリデーターは成果物が
+# 自己申告する RequiredCount / RequiredRuns / MaxCoV / DurationSufficient を
+# 基準として使わない。判定は以下の固定値（docs/VALIDATION_PLAN.md §3.2 /
+# §3.3 条件 4・6）で行う。自己申告値が異なる場合は WARN（情報）のみ —
+# 判定は変わらない（実行時パラメータで緩めた成果物の偽 PASS をふさぐ）。
+$script:VelocixM1RequiredRuns = 5               # T1/T2/T1d/T2d: 5 回反復
+$script:VelocixM1MultiConnRequiredRuns = 3      # T2b: 3 回以上
+$script:VelocixM1RequiredDurationSec = 30       # 30 秒
+$script:VelocixM1MaxCoV = 0.10                  # 条件 6: CoV <= 0.10
+$script:VelocixM1RequiredNicCount = 2           # T2b: NIC ごと分散（>= 2 NIC）
+$script:VelocixM1RequiredConnectionsPerNic = 4  # T2b: ConnectionsPerNic=4/NIC
+# VELO-93 再レビュー修正（Claude-mac）: 送出・合算のしきい値も固定基準。
+# 実行時 -MinSentRatio / -MinAggregationRatio の緩和で受入 PASS にならない
+# ようにする（runbook §4.4 — 条件 5: 合算比 >= 1.8 / 条件 7: 送出比 >= 0.9）。
+$script:VelocixM1MinAggregationRatio = 1.8      # 条件 5: Aggregate >= 1.8x 最速単独
+$script:VelocixM1MinSentRatio = 0.9             # 条件 7: 送出検証比 >= 0.9
+# VELO-93 再々レビュー修正（Claude-mac）: 静寂閾値も固定基準（条件 7 — Single
+# 測定で対象外 NIC の増分 <= max(1 MB, 転送量 x 0.5%)）。実行時
+# -QuietThresholdMB / -QuietRelativePercent の緩和（値を大きくする方向）で
+# QuietCheck 自体が甘くなるため、PASS 主張の根拠にしない（runbook §4.4）。
+$script:VelocixM1QuietThresholdMB = 1.0         # 条件 7: 静寂閾値の固定 MB 側
+$script:VelocixM1QuietRelativePercent = 0.5     # 条件 7: 静寂閾値の転送量比側 %
 
 # ---------------------------------------------------------------------------
 # 共通ヘルパー
@@ -472,6 +542,561 @@ function Test-VelocixVerifyArtifact {
         }
     }
 
+    # -----------------------------------------------------------------------
+    # VELO-93: Acceptance ブロック（T2b / T7 / 反復充足）— 偽 PASS 禁止
+    # 正本: docs/VALIDATION_PLAN.md §3.2/§3.3 + runbook §4.4 / 付録F.2。
+    # Acceptance ブロック自体の欠落（VELO-93 以前の成果物）は WARN のみ —
+    # 中核ゲートの証跡として引き続き有効。ただし根拠のない PASS 主張は常に ERROR。
+    # -----------------------------------------------------------------------
+    $accVerdictOut = $null
+    $accPass = $false   # Acceptance 欠落時にも参照可能にする（後段の緩和閾値検査）
+    $t2bVerdictOut = $null
+    $t7VerdictOut = $null
+    $iterSufficientOut = $null
+    $iterCovOkOut = $null
+    $acceptance = Get-ArtifactJsonField -Object $json -Name 'Acceptance'
+
+    # CoV 検査の閾値 — 固定 0.10（VALIDATION_PLAN 条件 6）。
+    # VELO-93 レビュー修正: 成果物自己申告の Parameters.MaxCoV を閾値として
+    # 使わない（-MaxCoV を緩めた実行の CoV 超過が PASS 化するのを防ぐ）。
+    # 自己申告値が固定基準と異なる場合は WARN（情報）だけを出す。
+    $maxCovThreshold = $script:VelocixM1MaxCoV
+    if ($null -ne $parameters) {
+        $pmc = Get-ArtifactJsonField -Object $parameters -Name 'MaxCoV'
+        if ($null -ne $pmc) {
+            $parsedCov = 0.0
+            if ([double]::TryParse([string]$pmc, [ref]$parsedCov) -and $parsedCov -ne $maxCovThreshold) {
+                $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                        -Message "velocix-verify: Parameters.MaxCoV=$pmc differs from the fixed M1 criterion ($maxCovThreshold) — acceptance is judged at the fixed threshold (relaxing the runtime knob must not relax acceptance)"))
+            }
+        }
+    }
+
+    # Checks の内部矛盾（Result=PASS なのに Pass=false）— verdict に関係なく検査
+    # 注意: Get-ArtifactJsonArray の結果を @() で包まないこと — この関数は配列を
+    # 単一のパイプライン項目として返すため、@(Func) は「配列の配列」（1 要素）に
+    # なり走査が壊れる。直接代入（または (Func)）で受け取る（VELO-93）。
+    $gateChecksAll = Get-ArtifactJsonArray -Object $gate -Name 'Checks'
+    $checkIndex = 0
+    foreach ($chk in $gateChecksAll) {
+        $checkIndex++
+        if ([string](Get-ArtifactJsonField -Object $chk -Name 'Result') -eq 'PASS' -and
+            -not [bool](Get-ArtifactJsonField -Object $chk -Name 'Pass')) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_CHECK' `
+                    -Message "velocix-verify: Gate.Checks[$checkIndex] has Result=PASS but Pass=false (internal contradiction)"))
+        }
+    }
+
+    # Gate.AggregateCoV と CoV チェック PASS の矛盾（記録値からの直接検査）
+    $aggCovRecorded = if ($null -ne $gate) { Get-ArtifactJsonField -Object $gate -Name 'AggregateCoV' } else { $null }
+    if ($null -ne $aggCovRecorded) {
+        $aggCovNum = 0.0
+        if ([double]::TryParse([string]$aggCovRecorded, [ref]$aggCovNum) -and $aggCovNum -gt $maxCovThreshold) {
+            foreach ($chk in $gateChecksAll) {
+                $itemText = [string](Get-ArtifactJsonField -Object $chk -Name 'Item')
+                if ($itemText -like '*CoV*' -and [string](Get-ArtifactJsonField -Object $chk -Name 'Result') -eq 'PASS') {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'COV_THRESHOLD' `
+                            -Message "velocix-verify: CoV check Result=PASS but Gate.AggregateCoV=$aggCovRecorded > $maxCovThreshold (threshold breach must not be PASS)"))
+                }
+            }
+        }
+    }
+
+    if ($null -eq $acceptance) {
+        # VELO-93 以前の成果物: 中核ゲートの証跡として引き続き有効（WARN のみ）
+        $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'ACCEPTANCE_MISSING' `
+                -Message 'velocix-verify: Acceptance block missing (pre-VELO-93 artifact) — usable as core-gate evidence only; cannot support full M1 acceptance (T2b / T7 / 30s x 5-run CoV — runbook 付録F.2 解除条件)'))
+    }
+    else {
+        Add-MissingFieldFindings -Object $acceptance -Context 'velocix-verify Acceptance' `
+            -Fields @('Verdict', 'RequiredRuns', 'Iterations', 'T2b', 'T7') -Findings $findings
+
+        # VELO-93 レビュー修正: 自己申告の充足基準（RequiredRuns / RequiredDurationSec /
+        # T2bRequiredRuns / MaxCoV）と固定基準値の突合。判定は固定値で行い、
+        # 差異は WARN（情報）のみ — 緩めた自己申告で判定を変えない。
+        foreach ($spec in @(
+                @{ Field = 'RequiredRuns'; Fixed = $script:VelocixM1RequiredRuns }
+                @{ Field = 'RequiredDurationSec'; Fixed = $script:VelocixM1RequiredDurationSec }
+                @{ Field = 'T2bRequiredRuns'; Fixed = $script:VelocixM1MultiConnRequiredRuns }
+                @{ Field = 'MaxCoV'; Fixed = $script:VelocixM1MaxCoV }
+            )) {
+            $selfReported = Get-ArtifactJsonField -Object $acceptance -Name $spec.Field
+            if ($null -ne $selfReported) {
+                $num = 0.0
+                if ([double]::TryParse([string]$selfReported, [ref]$num) -and $num -ne [double]$spec.Fixed) {
+                    $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                            -Message "velocix-verify: Acceptance.$($spec.Field)=$selfReported differs from the fixed M1 criterion ($($spec.Fixed)) — acceptance is judged at the fixed threshold"))
+                }
+            }
+        }
+
+        $accVerdictOut = [string](Get-ArtifactJsonField -Object $acceptance -Name 'Verdict')
+        $accPass = ($accVerdictOut -eq 'PASS')
+        $validAccVerdicts = @('PASS', 'PARTIAL', 'FAIL', 'NOT_EVALUATED')
+        if ($accVerdictOut -and $validAccVerdicts -notcontains $accVerdictOut) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INVALID_VERDICT' `
+                    -Message "velocix-verify: Acceptance.Verdict '$accVerdictOut' is not one of $($validAccVerdicts -join '/')"))
+        }
+
+        # --- T2b（MultiConn: 同一宛先への接続単位分散 — 条件 4） -------------
+        $t2b = Get-ArtifactJsonField -Object $acceptance -Name 'T2b'
+        if ($null -eq $t2b) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'ACCEPTANCE_SCHEMA' `
+                    -Message 'velocix-verify: Acceptance.T2b missing (M1 gate condition 4 evidence block)'))
+        }
+        else {
+            $t2bVerdictOut = [string](Get-ArtifactJsonField -Object $t2b -Name 'Verdict')
+            $validT2bVerdicts = @('PASS', 'FAIL', 'PARTIAL', 'NOT_EXECUTED')
+            if ($t2bVerdictOut -and $validT2bVerdicts -notcontains $t2bVerdictOut) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INVALID_ENUM' `
+                        -Message "velocix-verify: Acceptance.T2b.Verdict '$t2bVerdictOut' is not one of $($validT2bVerdicts -join '/')"))
+            }
+            # 未実行フラグの PASS 化（VELO-93 回帰要点）
+            # 厳密 bool: [bool] キャストは "false" 文字列を $true に化けさせる
+            # ため不可（VELO-93 再レビュー指摘 — Get-T7EvidenceOutcome と同じ規約）。
+            $t2bExecVal = Get-ArtifactJsonField -Object $t2b -Name 'Executed'
+            if ($t2bVerdictOut -eq 'PASS' -and -not ($t2bExecVal -is [bool] -and $t2bExecVal)) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message 'velocix-verify: Acceptance.T2b.Verdict=PASS but T2b.Executed is not strictly true (not-executed must not be PASS)'))
+            }
+            if ($t2bVerdictOut -eq 'PASS') {
+                # 反復充足（T2b マトリクス: 3 回以上 — VALIDATION_PLAN §3.2）。
+                # VELO-93 レビュー修正: 必要回数は固定値（成果物の自己申告
+                # RequiredRuns を信用しない）。
+                $t2bRuns = 0
+                $tr = Get-ArtifactJsonField -Object $t2b -Name 'Runs'
+                if ($null -ne $tr) { $t2bRuns = [int]$tr }
+                $t2bRequired = $script:VelocixM1MultiConnRequiredRuns
+                if ($t2bRuns -lt $t2bRequired) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INSUFFICIENT_RUNS' `
+                            -Message "velocix-verify: Acceptance.T2b.Verdict=PASS but Runs=$t2bRuns < fixed RequiredRuns=$t2bRequired (T2b requires >= $t2bRequired runs)"))
+                }
+                # VELO-93 レビュー修正: T2b criteria（NIC 数 / 接続数/NIC /
+                # 継続時間）を固定基準値で検査する（通常実行の偽 PASS を防ぐ —
+                # -ConnectionsPerNic 1 / -DurationSec 5 / 候補 NIC 1 本）。
+                $t2bConnPerNic = Get-ArtifactJsonField -Object $t2b -Name 'ConnectionsPerNic'
+                if ($null -eq $t2bConnPerNic -or [int]$t2bConnPerNic -lt $script:VelocixM1RequiredConnectionsPerNic) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: T2b PASS but ConnectionsPerNic='$t2bConnPerNic' < fixed criterion $($script:VelocixM1RequiredConnectionsPerNic) (VALIDATION_PLAN §3.2)"))
+                }
+                $t2bDurSec = Get-ArtifactJsonField -Object $t2b -Name 'DurationSec'
+                if ($null -eq $t2bDurSec -or [double]$t2bDurSec -lt $script:VelocixM1RequiredDurationSec) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: T2b PASS but DurationSec='$t2bDurSec' < fixed criterion $($script:VelocixM1RequiredDurationSec)s (VALIDATION_PLAN §3.2)"))
+                }
+                $t2bNicCount = Get-ArtifactJsonField -Object $t2b -Name 'NicCount'
+                if ($null -eq $t2bNicCount) { $t2bNicCount = $candidates.Count }
+                if ([int]$t2bNicCount -lt $script:VelocixM1RequiredNicCount) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: T2b PASS but NicCount=$t2bNicCount < fixed criterion $($script:VelocixM1RequiredNicCount) (per-NIC distribution requires >= 2 NICs)"))
+                }
+                # VELO-93 再レビュー修正（Claude-mac）: 送出検証のしきい値（条件 7）
+                # も固定 0.9。実行時 -MinSentRatio の緩和では SendCheck 自体が
+                # 甘くなるため PASS にしない。フィールド欠落も未充足扱い
+                # （ConnectionsPerNic / DurationSec と同じ規約 — 基準を証明できない）。
+                $t2bMinSentRaw = Get-ArtifactJsonField -Object $t2b -Name 'MinSentRatio'
+                $t2bMinSent = Get-VelocixNumericOrNull -Value $t2bMinSentRaw
+                if ($null -eq $t2bMinSent -or $t2bMinSent -lt $script:VelocixM1MinSentRatio) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: T2b PASS but MinSentRatio='$t2bMinSentRaw' < fixed criterion $($script:VelocixM1MinSentRatio) (condition 7 — a relaxed send-verification threshold must not support PASS)"))
+                }
+                # 同一宛先への接続単位分散の証跡（Results の MultiConn 行）
+                $mcRows = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'MultiConn' })
+                if ($mcRows.Count -eq 0) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message 'velocix-verify: Acceptance.T2b.Verdict=PASS but Results has no MultiConn rows (per-connection distribution evidence missing)'))
+                }
+                else {
+                    # VELO-93 レビュー修正: T2b.Runs と Results の MultiConn 行数の
+                    # 突合（ブロック記録と実証跡の不一致 = 偽 PASS）
+                    if ($t2bRuns -ne $mcRows.Count) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                -Message "velocix-verify: T2b PASS but T2b.Runs=$t2bRuns != MultiConn row count in Results ($($mcRows.Count)) (block record disagrees with evidence)"))
+                    }
+                    $mcRowIndex = 0
+                    foreach ($mcRow in $mcRows) {
+                        $mcRowIndex++
+                        $mcErr = Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionErrors'
+                        if ($null -ne $mcErr -and [int]$mcErr -gt 0) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has ConnectionErrors=$mcErr"))
+                        }
+                        # VELO-93 レビュー修正: 証跡必須フィールドの欠落を拒否する
+                        # （旧実装はフィールド欠落を黙って通していた）
+                        if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'AllConnectionsCarried')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no AllConnectionsCarried field (distribution evidence incomplete)"))
+                        }
+                        elseif (-not [bool](Get-ArtifactJsonField -Object $mcRow -Name 'AllConnectionsCarried')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] AllConnectionsCarried is not true (idle/errored connections present)"))
+                        }
+                        if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'ConnectionDistribution')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no ConnectionDistribution field (distribution evidence incomplete)"))
+                        }
+                        elseif (-not [bool](Get-ArtifactJsonField -Object (Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionDistribution') -Name 'AllPositive')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] ConnectionDistribution.AllPositive is not true (distribution not established)"))
+                        }
+                        # PerNic: 必須 + 2 NIC 以上の接続分散（1 NIC 集中の偽 PASS を防ぐ）
+                        if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'PerNic')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no PerNic field (per-NIC distribution evidence incomplete)"))
+                        }
+                        else {
+                            $mcPerNic = Get-ArtifactJsonArray -Object $mcRow -Name 'PerNic'
+                            if ($mcPerNic.Count -lt $script:VelocixM1RequiredNicCount) {
+                                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                        -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] PerNic has only $($mcPerNic.Count) NIC(s) (< $($script:VelocixM1RequiredNicCount) — connections concentrated on one NIC)"))
+                            }
+                            foreach ($pn in $mcPerNic) {
+                                $pnSend = [string](Get-ArtifactJsonField -Object $pn -Name 'SendCheck')
+                                if ($pnSend -ne 'PASS') {
+                                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                            -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] PerNic SendCheck='$pnSend' (all must be PASS)"))
+                                }
+                            }
+                        }
+                        # VELO-93 再レビュー修正（推奨項目）: MultiConn 行の
+                        # 実測継続時間を固定 30 秒と突合する（ブロック記録が
+                        # 30 秒でも行が 5 秒なら矛盾 — 内部矛盾 / 生成後の編集で
+                        # 起こる偽 PASS をふさぐ）。欠落も未充足扱い。
+                        $mcRowDurRaw = Get-ArtifactJsonField -Object $mcRow -Name 'DurationSec'
+                        $mcRowDur = Get-VelocixNumericOrNull -Value $mcRowDurRaw
+                        if ($null -eq $mcRowDur -or $mcRowDur -lt $script:VelocixM1RequiredDurationSec) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] DurationSec='$mcRowDurRaw' < fixed criterion $($script:VelocixM1RequiredDurationSec)s (row-level duration must meet the criterion)"))
+                        }
+                    }
+                }
+            }
+        }
+        # MultiConn 行があるのに T2b が未実行記録 → 矛盾（実施したが記録していない）
+        # 厳密 bool（"false" 文字列を $true に化けさせない — 再レビュー指摘）。
+        $mcRowsExist = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'MultiConn' })
+        if ($mcRowsExist.Count -gt 0 -and $null -ne $t2b) {
+            $t2bExecRecorded = Get-ArtifactJsonField -Object $t2b -Name 'Executed'
+            if (-not ($t2bExecRecorded -is [bool] -and $t2bExecRecorded)) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Results has $($mcRowsExist.Count) MultiConn row(s) but Acceptance.T2b.Executed is not strictly true (executed but not recorded)"))
+            }
+        }
+
+        # --- T7（スリープ復帰後の再検出・再送出） -----------------------------
+        $t7 = Get-ArtifactJsonField -Object $acceptance -Name 'T7'
+        if ($null -eq $t7) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'ACCEPTANCE_SCHEMA' `
+                    -Message 'velocix-verify: Acceptance.T7 missing (post-sleep-resume evidence block — record NOT_EXECUTED when not executed)'))
+        }
+        else {
+            $t7VerdictOut = [string](Get-ArtifactJsonField -Object $t7 -Name 'Verdict')
+            $validT7Verdicts = @('PASS', 'FAIL', 'PARTIAL', 'NOT_EXECUTED')
+            if ($t7VerdictOut -and $validT7Verdicts -notcontains $t7VerdictOut) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INVALID_ENUM' `
+                        -Message "velocix-verify: Acceptance.T7.Verdict '$t7VerdictOut' is not one of $($validT7Verdicts -join '/')"))
+            }
+            # 未実行フラグの PASS 化（VELO-93 回帰要点 — T7 は物理的なスリープ復帰操作を要する）
+            # 厳密 bool: [bool] キャストは "false" 文字列を $true に化けさせるため不可
+            # （再レビュー指摘 — Get-T7EvidenceOutcome と同じ規約）。
+            $t7ExecVal = Get-ArtifactJsonField -Object $t7 -Name 'Executed'
+            if ($t7VerdictOut -eq 'PASS' -and -not ($t7ExecVal -is [bool] -and $t7ExecVal)) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message 'velocix-verify: Acceptance.T7.Verdict=PASS but T7.Executed is not strictly true (sleep-resume not executed must not be PASS)'))
+            }
+            if ($t7VerdictOut -eq 'PASS') {
+                $t7Ev = Get-ArtifactJsonField -Object $t7 -Name 'Evidence'
+                if ($null -eq $t7Ev) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message 'velocix-verify: Acceptance.T7.Verdict=PASS but T7.Evidence is missing (post-sleep-resume redetect/resend evidence required)'))
+                }
+                else {
+                    Add-MissingFieldFindings -Object $t7Ev -Context 'velocix-verify Acceptance.T7.Evidence' `
+                        -Fields @('ResumedAt', 'Redetect', 'Resend') -Findings $findings
+                    $t7Rd = Get-ArtifactJsonField -Object $t7Ev -Name 'Redetect'
+                    if ($null -ne $t7Rd) {
+                        if (-not [bool](Get-ArtifactJsonField -Object $t7Rd -Name 'Ok')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message 'velocix-verify: T7 PASS but Evidence.Redetect.Ok is not true (post-resume redetection failed)'))
+                        }
+                        $t7Missing = Get-ArtifactJsonArray -Object $t7Rd -Name 'Missing'
+                        if ($t7Missing.Count -gt 0) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T7 PASS but NICs missing after resume: $($t7Missing -join ', ')"))
+                        }
+                    }
+                    $t7Rs = Get-ArtifactJsonField -Object $t7Ev -Name 'Resend'
+                    if ($null -ne $t7Rs) {
+                        $t7Send = [string](Get-ArtifactJsonField -Object $t7Rs -Name 'SendCheck')
+                        if ($t7Send -and @('PASS', 'FAIL', 'NOT_OBSERVABLE') -notcontains $t7Send) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INVALID_ENUM' `
+                                    -Message "velocix-verify: T7 Evidence.Resend.SendCheck '$t7Send' is not one of PASS/FAIL/NOT_OBSERVABLE"))
+                        }
+                        if ($t7Send -ne 'PASS') {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T7 PASS but Evidence.Resend.SendCheck='$t7Send' (must be PASS)"))
+                        }
+                        if (-not [bool](Get-ArtifactJsonField -Object $t7Rs -Name 'Ok')) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message 'velocix-verify: T7 PASS but Evidence.Resend.Ok is not true (resend failed)'))
+                        }
+                    }
+                }
+            }
+            # VELO-93 レビュー修正: Evidence を Get-T7EvidenceOutcome（生成元と同一の
+            # 純粋関数）で再検証し、記録された verdict と比較する。項目単位の
+            # 上記検査は [bool] キャストの隙（文字列 "false" 等）や NIC 消失
+            # （NicsBefore → NicsAfter）を取りこぼすため、再検証をcatch-allとする。
+            $t7EvRecheck = Get-ArtifactJsonField -Object $t7 -Name 'Evidence'
+            if ($t7VerdictOut -and $null -ne $t7EvRecheck) {
+                $t7Recomputed = Get-T7EvidenceOutcome -Evidence $t7EvRecheck
+                if ($t7Recomputed.Verdict -ne $t7VerdictOut) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: Acceptance.T7.Verdict='$t7VerdictOut' but re-validating Evidence with Get-T7EvidenceOutcome yields '$($t7Recomputed.Verdict)' ($($t7Recomputed.Errors -join ' / ')) — recorded verdict disagrees with evidence"))
+                }
+            }
+        }
+
+        # --- Iterations（平均 / 標準偏差 / CoV / 試行数 + 充足） --------------
+        $iters = Get-ArtifactJsonArray -Object $acceptance -Name 'Iterations'
+        if ($iters.Count -eq 0) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'ACCEPTANCE_SCHEMA' `
+                    -Message 'velocix-verify: Acceptance.Iterations missing or empty'))
+            if ($accPass) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message 'velocix-verify: Acceptance.Verdict=PASS but Iterations is empty (no iteration evidence)'))
+            }
+        }
+        else {
+            $iterSufficientOut = $true
+            $iterCovOkOut = $true
+            $groupIndex = 0
+            foreach ($g in $iters) {
+                $groupIndex++
+                Add-MissingFieldFindings -Object $g -Context "velocix-verify Acceptance.Iterations[$groupIndex]" `
+                    -Fields @('Group', 'Count', 'Mean', 'StdDev', 'CoV', 'RequiredCount', 'RunsSufficient', 'DurationSufficient') -Findings $findings
+                $gLabel = [string](Get-ArtifactJsonField -Object $g -Name 'Group')
+                $gCount = 0
+                $gc = Get-ArtifactJsonField -Object $g -Name 'Count'
+                if ($null -ne $gc) { $gCount = [int]$gc }
+                $gRequired = 0
+                $gr = Get-ArtifactJsonField -Object $g -Name 'RequiredCount'
+                if ($null -ne $gr) { $gRequired = [int]$gr }
+                $gRunsSuf = Get-ArtifactJsonField -Object $g -Name 'RunsSufficient'
+                $gDurSuf = Get-ArtifactJsonField -Object $g -Name 'DurationSufficient'
+                # VELO-93 レビュー修正: 充足は固定基準値で判定する（成果物の
+                # 自己申告 RequiredCount / RunsSufficient / DurationSufficient を
+                # 信用しない）。必要回数は Mode 別（MultiConn 3 / それ以外 5）、
+                # 継続時間は固定 30 秒（DurationSec フィールドと突合）。
+                $gMode = [string](Get-ArtifactJsonField -Object $g -Name 'Mode')
+                $gRequiredFixed = if ($gMode -eq 'MultiConn') { $script:VelocixM1MultiConnRequiredRuns } else { $script:VelocixM1RequiredRuns }
+                $gDurSec = Get-ArtifactJsonField -Object $g -Name 'DurationSec'
+                $gRunsOk = ($gCount -ge $gRequiredFixed)
+                $gDurOk = ($null -ne $gDurSec -and [double]$gDurSec -ge $script:VelocixM1RequiredDurationSec)
+                if (-not $gRunsOk -or -not $gDurOk) { $iterSufficientOut = $false }
+                # 自己申告 RequiredCount と固定基準の差異（WARN — 判定は固定値）
+                if ($gRequired -ne $gRequiredFixed) {
+                    $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                            -Message "velocix-verify: Iterations[$groupIndex] ($gLabel) RequiredCount=$gRequired differs from the fixed criterion ($gRequiredFixed) — judged at the fixed threshold"))
+                }
+                # RunsSufficient の内部矛盾（固定基準未達なのに true）
+                if ([bool]$gRunsSuf -and -not $gRunsOk) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: Iterations[$groupIndex] ($gLabel) RunsSufficient=true but Count=$gCount < fixed RequiredCount=$gRequiredFixed"))
+                }
+                $gCov = Get-ArtifactJsonField -Object $g -Name 'CoV'
+                $gCovOk = $true
+                if ($gCount -ge 2) {
+                    if ($null -eq $gCov) { $gCovOk = $false }
+                    elseif ([double]$gCov -gt $maxCovThreshold) { $gCovOk = $false }
+                }
+                if (-not $gCovOk) { $iterCovOkOut = $false }
+                if ($accPass) {
+                    # 5 回未満（MultiConn は 3 回未満）を PASS にしない（issue VELO-93
+                    # 回帰要点 + レビュー修正: 固定基準値で判定）
+                    if (-not [bool]$gRunsSuf -or -not $gRunsOk) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INSUFFICIENT_RUNS' `
+                                -Message "velocix-verify: Acceptance.Verdict=PASS but Iterations[$groupIndex] ($gLabel) has Count=$gCount / fixed RequiredCount=$gRequiredFixed / RunsSufficient=$gRunsSuf (insufficient runs must not be PASS)"))
+                    }
+                    if (-not [bool]$gDurSuf -or -not $gDurOk) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INSUFFICIENT_RUNS' `
+                                -Message "velocix-verify: Acceptance.Verdict=PASS but Iterations[$groupIndex] ($gLabel) DurationSec='$gDurSec' / DurationSufficient=$gDurSuf (fixed criterion: >= $($script:VelocixM1RequiredDurationSec)s — insufficient duration must not be PASS)"))
+                    }
+                    if (-not $gCovOk) {
+                        if ($null -eq $gCov) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'COV_THRESHOLD' `
+                                    -Message "velocix-verify: Acceptance.Verdict=PASS but Iterations[$groupIndex] ($gLabel) CoV is null (mean<=0 or data missing — must not be PASS)"))
+                        }
+                        else {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'COV_THRESHOLD' `
+                                    -Message "velocix-verify: Acceptance.Verdict=PASS but Iterations[$groupIndex] ($gLabel) CoV=$gCov > $maxCovThreshold (threshold breach must not be PASS)"))
+                        }
+                    }
+                }
+            }
+            # VELO-93 レビュー修正: Iterations のグループ網羅を Parameters.Mode と
+            # 突合する（Mode=Both なら Single + Aggregate 両方のグループが必要 —
+            # グループ欠落した実行の PASS 化を防ぐ）。
+            $coverMode = if ($null -ne $parameters) { [string](Get-ArtifactJsonField -Object $parameters -Name 'Mode') } else { $null }
+            $requiredModes = switch ($coverMode) {
+                'Both' { @('Single', 'Aggregate') }
+                'Single' { @('Single') }
+                'Aggregate' { @('Aggregate') }
+                'MultiConn' { @('MultiConn') }
+                default { @() }
+            }
+            if ($requiredModes.Count -gt 0) {
+                $itModes = @($iters | ForEach-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') }) | Select-Object -Unique
+                $missingModes = @($requiredModes | Where-Object { $itModes -notcontains $_ })
+                if ($missingModes.Count -gt 0) {
+                    if ($accPass) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                -Message "velocix-verify: Acceptance.Verdict=PASS but Parameters.Mode=$coverMode requires iteration group(s) [$($missingModes -join ', ')] and Acceptance.Iterations has only [$($itModes -join ', ')] (missing mode coverage must not be PASS)"))
+                    }
+                    else {
+                        $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'MODE_INCOMPLETE' `
+                                -Message "velocix-verify: Parameters.Mode=$coverMode expects iteration group(s) [$($missingModes -join ', ')] but Acceptance.Iterations has only [$($itModes -join ', ')] (run may be incomplete)"))
+                    }
+                }
+            }
+            # VELO-93 再レビュー修正（推奨項目）: Iterations 各群の Count と
+            # Results の行数を突合する（T2b.Runs と同じ突合 — ブロック記録と
+            # 実証跡の不一致での偽 PASS を防ぐ。IterationsSufficient は
+            # Acceptance != PASS でも構成チェックの中核 OK 入力になるため、
+            # verdict に関係なく検査する）。生成元の群は Results 行から作られる
+            # ため常に一致する — 不一致は手書き / 生成後の編集のみで起こる。
+            $reconSingleRows = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'Single' })
+            $reconAggRows = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'Aggregate' })
+            $reconMcRows = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'MultiConn' })
+            $reconIndex = 0
+            foreach ($g in $iters) {
+                $reconIndex++
+                $reconLabel = [string](Get-ArtifactJsonField -Object $g -Name 'Group')
+                $reconMode = [string](Get-ArtifactJsonField -Object $g -Name 'Mode')
+                $reconNic = Get-ArtifactJsonField -Object $g -Name 'Nic'
+                $reconCount = 0
+                $reconCountRaw = Get-ArtifactJsonField -Object $g -Name 'Count'
+                if ($null -ne $reconCountRaw) { $reconCount = [int]$reconCountRaw }
+                $reconExpected = $null
+                if ($reconMode -eq 'Aggregate') { $reconExpected = $reconAggRows.Count }
+                elseif ($reconMode -eq 'MultiConn') { $reconExpected = $reconMcRows.Count }
+                elseif ($reconMode -eq 'Single') {
+                    if ($null -ne $reconNic -and -not [string]::IsNullOrWhiteSpace([string]$reconNic)) {
+                        $reconExpected = @($reconSingleRows | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Nic') -eq [string]$reconNic }).Count
+                    }
+                    elseif ($accPass) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                -Message "velocix-verify: Acceptance.Verdict=PASS but Iterations[$reconIndex] ($reconLabel) has no Nic field — Single group row-count reconciliation impossible"))
+                    }
+                }
+                if ($null -ne $reconExpected -and $reconCount -ne $reconExpected) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: Iterations[$reconIndex] ($reconLabel) Count=$reconCount != evidence rows in Results ($reconExpected) (block record disagrees with evidence — same reconciliation as T2b.Runs)"))
+                }
+            }
+            # VELO-93 再レビュー修正（推奨項目）: 候補 NIC 2 本以上なら Single
+            # 反復群が全候補をカバーすることを要求する（2 NIC 候補で Single
+            # グループが 1 NIC 分だけの不完全な T1 マトリクスの偽 PASS 防止）。
+            if ($accPass -and $candidates.Count -ge 2) {
+                $singleGroups = @($iters | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'Single' })
+                if ($singleGroups.Count -gt 0) {
+                    $coveredNics = @($singleGroups | ForEach-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Nic') } |
+                        Where-Object { $_ }) | Select-Object -Unique
+                    $uncoveredNics = @($candidates | ForEach-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Name') } |
+                        Where-Object { $_ -and ($coveredNics -notcontains $_) })
+                    if ($uncoveredNics.Count -gt 0) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                -Message "velocix-verify: Acceptance.Verdict=PASS but Single iteration groups cover only [$($coveredNics -join ', ')] of $($candidates.Count) candidate NIC(s) — missing [$($uncoveredNics -join ', ')] (incomplete T1 matrix must not be PASS)"))
+                    }
+                }
+            }
+        }
+
+        # --- Acceptance.Verdict=PASS の中核ゲート / T2b / T7 / Reasons 整合 ----
+        if ($accPass) {
+            if ($verdict -ne 'PASS') {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Acceptance.Verdict=PASS but Gate.Verdict='$verdict' (core gate must be PASS for full acceptance)"))
+            }
+            # VELO-93 レビュー修正: Acceptance PASS には T2b と T7 の PASS も
+            # 必須（旧実装は中核ゲート + Reasons しか見ておらず、T2b/T7 が
+            # NOT_EXECUTED / FAIL / Verdict 欠落のまま PASS 主張しても通した）。
+            if ($t2bVerdictOut -ne 'PASS') {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Acceptance.Verdict=PASS but Acceptance.T2b.Verdict='$t2bVerdictOut' (T2b must be PASS — not-executed / partial / missing must not be PASS)"))
+            }
+            if ($t7VerdictOut -ne 'PASS') {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Acceptance.Verdict=PASS but Acceptance.T7.Verdict='$t7VerdictOut' (T7 must be PASS — not-executed / partial / missing must not be PASS)"))
+            }
+            $accReasons = Get-ArtifactJsonArray -Object $acceptance -Name 'Reasons'
+            if ($accReasons.Count -gt 0) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "velocix-verify: Acceptance.Verdict=PASS but Reasons is not empty ($($accReasons -join ' | '))"))
+            }
+        }
+    }
+
+    # -----------------------------------------------------------------------
+    # VELO-93 再レビュー修正（Claude-mac 必須 1）: 緩和された実行時しきい値に
+    # 支えられた PASS 主張 → ERROR。固定基準は MinAggregationRatio >= 1.8
+    # （条件 5）/ MinSentRatio >= 0.9・静寂閾値 max(1 MB, 転送量 x 0.5%)
+    # （条件 7）。実行時 -MinAggregationRatio / -MinSentRatio / -QuietThresholdMB /
+    # -QuietRelativePercent の緩和で受入判定を緩めない（runbook §4.4）。この
+    # 成果物の Gate / T2b / Acceptance の PASS 主張は信頼できない証跡 → ERROR
+    # （構成チェックは ERROR除外で OK 証跡から外す）。PASS 主張のない成果物は
+    # WARN（情報）のみ — 緩和したしきい値での「未達」記録自体は truthful。
+    # -----------------------------------------------------------------------
+    if ($null -ne $parameters) {
+        $pAggRatioRaw = Get-ArtifactJsonField -Object $parameters -Name 'MinAggregationRatio'
+        $pAggRatio = 0.0
+        if ($null -ne $pAggRatioRaw -and [double]::TryParse([string]$pAggRatioRaw, [ref]$pAggRatio) -and
+            $pAggRatio -lt $script:VelocixM1MinAggregationRatio) {
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                    -Message "velocix-verify: Parameters.MinAggregationRatio=$pAggRatioRaw < fixed M1 criterion $($script:VelocixM1MinAggregationRatio) (condition 5) — judged at the fixed threshold"))
+            if (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RELAXED_THRESHOLD_PASS' `
+                        -Message "velocix-verify: Gate/Acceptance PASS is supported by relaxed MinAggregationRatio=$pAggRatioRaw (< fixed criterion $($script:VelocixM1MinAggregationRatio)) — relaxing the runtime knob must not relax acceptance (runbook §4.4)"))
+            }
+        }
+        $pSentRatioRaw = Get-ArtifactJsonField -Object $parameters -Name 'MinSentRatio'
+        $pSentRatio = 0.0
+        if ($null -ne $pSentRatioRaw -and [double]::TryParse([string]$pSentRatioRaw, [ref]$pSentRatio) -and
+            $pSentRatio -lt $script:VelocixM1MinSentRatio) {
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                    -Message "velocix-verify: Parameters.MinSentRatio=$pSentRatioRaw < fixed M1 criterion $($script:VelocixM1MinSentRatio) (condition 7) — judged at the fixed threshold"))
+            if (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass -or $t2bVerdictOut -eq 'PASS') {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RELAXED_THRESHOLD_PASS' `
+                        -Message "velocix-verify: Gate/T2b/Acceptance PASS is supported by relaxed MinSentRatio=$pSentRatioRaw (< fixed criterion $($script:VelocixM1MinSentRatio)) — a relaxed send-verification threshold must not support PASS (runbook §4.4)"))
+            }
+        }
+        # VELO-93 再々レビュー修正（Claude-mac）: 静寂閾値（条件 7 — Single 測定の
+        # 対象外 NIC 増分 <= max(1 MB, 転送量 x 0.5%)）も固定基準。緩和は値を
+        # 大きくする方向（QuietThresholdMB > 1.0 / QuietRelativePercent > 0.5）。
+        # T2b は静寂確認を使わないため対象外（Gate / Acceptance の PASS 主張のみ）。
+        $pQuietThrRaw = Get-ArtifactJsonField -Object $parameters -Name 'QuietThresholdMB'
+        $pQuietThr = 0.0
+        $quietRelaxed = $false
+        if ($null -ne $pQuietThrRaw -and [double]::TryParse([string]$pQuietThrRaw, [ref]$pQuietThr) -and
+            $pQuietThr -gt $script:VelocixM1QuietThresholdMB) {
+            $quietRelaxed = $true
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                    -Message "velocix-verify: Parameters.QuietThresholdMB=$pQuietThrRaw > fixed M1 criterion $($script:VelocixM1QuietThresholdMB) (condition 7) — judged at the fixed threshold"))
+        }
+        $pQuietRelRaw = Get-ArtifactJsonField -Object $parameters -Name 'QuietRelativePercent'
+        $pQuietRel = 0.0
+        if ($null -ne $pQuietRelRaw -and [double]::TryParse([string]$pQuietRelRaw, [ref]$pQuietRel) -and
+            $pQuietRel -gt $script:VelocixM1QuietRelativePercent) {
+            $quietRelaxed = $true
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                    -Message "velocix-verify: Parameters.QuietRelativePercent=$pQuietRelRaw > fixed M1 criterion $($script:VelocixM1QuietRelativePercent) (condition 7) — judged at the fixed threshold"))
+        }
+        if ($quietRelaxed -and (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass)) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RELAXED_THRESHOLD_PASS' `
+                    -Message "velocix-verify: Gate/Acceptance PASS is supported by relaxed quiet thresholds (QuietThresholdMB=$pQuietThrRaw / QuietRelativePercent=$pQuietRelRaw vs fixed $($script:VelocixM1QuietThresholdMB) MB / $($script:VelocixM1QuietRelativePercent)%) — a relaxed quiet-NIC threshold must not support PASS (runbook §4.4)"))
+        }
+    }
+
     # 補助警告
     $paramMode = if ($null -ne $parameters) { [string](Get-ArtifactJsonField -Object $parameters -Name 'Mode') } else { $null }
     $paramReverse = if ($null -ne $parameters) { [bool](Get-ArtifactJsonField -Object $parameters -Name 'Reverse') } else { $false }
@@ -501,12 +1126,20 @@ function Test-VelocixVerifyArtifact {
     $sendCountsOut = Get-ArtifactJsonField -Object $gate -Name 'SendCheckCounts'
     $basis = if ($null -ne $gate) {
         "Gate.Verdict=$verdict; Evaluated=$(Get-ArtifactJsonField -Object $gate -Name 'Evaluated'); " +
-        "Checks=$(@(Get-ArtifactJsonArray -Object $gate -Name 'Checks').Count); " +
+        # 注: @() で包むと「配列の配列」の Count（常に 1）になる — 直接数える。
+        #     .Count は $() の内側に置く（外だとリテラル ".Count" が出力される —
+        #     VELO-93 レビュー修正）。
+        "Checks=$((Get-ArtifactJsonArray -Object $gate -Name 'Checks').Count); " +
         "RunsComplete=$(Get-ArtifactJsonField -Object $gate -Name 'RunsComplete'); " +
         "CandidateNicCount=$(Get-ArtifactJsonField -Object $gate -Name 'CandidateNicCount'); " +
         $(if ($null -ne $sendCountsOut) { "SendCheckCounts PASS=$(Get-ArtifactJsonField -Object $sendCountsOut -Name 'PASS')/FAIL=$(Get-ArtifactJsonField -Object $sendCountsOut -Name 'FAIL')/NOT_OBSERVABLE=$(Get-ArtifactJsonField -Object $sendCountsOut -Name 'NOT_OBSERVABLE')" } else { 'SendCheckCounts=<missing>' })
     }
     else { 'Gate=<missing>' }
+    # VELO-93: Acceptance（T2b / T7 / 反復充足）の判定根拠も併記する
+    $basis += $(if ($null -ne $acceptance) {
+            "; Acceptance=$accVerdictOut; T2b=$t2bVerdictOut; T7=$t7VerdictOut; IterationsSufficient=$iterSufficientOut"
+        }
+        else { '; Acceptance=<missing (pre-VELO-93)>' })
 
     $extract = [PSCustomObject]@{
         Verdict   = $verdict
@@ -514,9 +1147,146 @@ function Test-VelocixVerifyArtifact {
         Mode      = $paramMode
         NicCount  = $candidates.Count
         ResultRows = $results.Count
+        # VELO-93: M1 受入構成チェック（Get-M1AcceptanceComposition）の入力項目
+        AcceptanceVerdict    = $accVerdictOut
+        T2bVerdict           = $t2bVerdictOut
+        T7Verdict            = $t7VerdictOut
+        IterationsSufficient = $iterSufficientOut
+        # VELO-93 レビュー修正: CoV 充足（固定 0.10・Count>=2 の群のみ）も
+        # 構成チェックの入力にする（CoV 超過の成果物で中核 OK にならないように）
+        IterationsCovOk      = $iterCovOkOut
         Basis     = $basis
     }
     return [PSCustomObject]@{ Kind = 'velocix-verify'; Findings = @($findings); Extract = $extract }
+}
+
+# ---------------------------------------------------------------------------
+# VELO-93: M1 受入の構成チェック（複数成果物またぐ項目別証跡有無 — 情報的）
+# ---------------------------------------------------------------------------
+
+function Get-M1AcceptanceComposition {
+    <#
+    .SYNOPSIS
+        velocix-verify 成果物から M1 受入 4 項目（中核 upload / 中核 download /
+        T2b / T7）の証跡の有無を項目別に報告する（純粋関数・VELO-93）。
+    .DESCRIPTION
+        正本: docs/VALIDATION_PLAN.md §3.3（9 条件）・runbook §4.4 / 付録F.2。
+        M1 の完全受入は単一実行では成立しない（MultiConn は upload のみ、
+        T7 は物理スリープ操作）ため、upload / download / MultiConn / T7 の
+        成果物一式で構成される。本関数は Test-VelocixVerifyArtifact の Extract
+        出力（Entry = @{ File; Findings?; Extract }）を受け取り、項目ごとに
+        次の状態を返す:
+          - OK      : 機械判定できる証跡が充足（中核 = Gate PASS + 反復充足 +
+                      CoV 充足（固定 0.10）+ Acceptance verdict が FAIL でない、
+                      T2b / T7 = 対応 verdict が PASS）。ERROR finding を持つ
+                      成果物はどの項目の OK にも使わない（VELO-93 レビュー修正）
+          - GAP     : 証跡が欠落または未充足（判定可能な成果物はあるが基準未達）
+          - UNKNOWN : 判定可能な材料がない（VELO-93 以前の旧スキーマのみ —
+                      Acceptance ブロックなし → 機械判定不能）
+        Complete = 全 4 項目 OK。
+        注意: これは「証跡の存在」の検査であり、ゲート判定の PASS ではない
+        （正式なゲート PASS は独立レビュー — runbook §7.5）。ファイル単位の
+        verdict は変更しない。
+    .PARAMETER Entries
+        [PSCustomObject]@{ File; Extract } の配列（Extract は
+        Test-VelocixVerifyArtifact の出力）。velocix-verify 以外の種別は
+        呼び出し側で除外すること。
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Entries = @()
+    )
+
+    $items = [System.Collections.Generic.List[object]]::new()
+
+    # VELO-93 レビュー修正: ERROR finding を持つ成果物は OK の証跡に使わない
+    # （静的検査 ERROR = その成果物はゲート証跡として信頼できない — 旧実装は
+    # ERROR ある成果物の T2b/T7 verdict=PASS を数えて OK にしていた）。
+    # Findings プロパティのない Entry（旧い呼び出し形状）は ERROR なしとして扱う。
+    $usable = @($Entries | Where-Object {
+            $p = $_.PSObject.Properties['Findings']
+            (-not $p) -or (-not $p.Value) -or
+                (@($p.Value | Where-Object { [string]$_.Level -eq 'ERROR' }).Count -eq 0)
+        })
+
+    # 状態の意味（一貫性）:
+    #   - judgeable 材料があり充足         → OK
+    #   - judgeable 材料があるが未充足     → GAP（判定可能だが基準未達）
+    #   - 旧スキーマの材料のみ（中核項目） → UNKNOWN（機械判定不能）
+    #   - 中核項目で該当成果物ゼロ         → GAP（証跡欠落 — 実行が必要）
+    #   - T2b/T7 で Acceptance 付き成果物
+    #     ゼロ                            → UNKNOWN（旧スキーマか未実施のいずれか）
+    # --- 中核ゲート（upload / download 別）: Gate PASS + 反復充足 -----------
+    foreach ($dirName in @('Upload', 'Download')) {
+        $isDownload = ($dirName -eq 'Download')
+        $matching = @($Entries | Where-Object {
+                $d = [string]$_.Extract.Direction
+                if ($isDownload) { $d -like 'Download*' } else { ($d -ne '' -and $d -notlike 'Download*') }
+            })
+        $judgeable = @($matching | Where-Object { $null -ne $_.Extract.IterationsSufficient })
+        # VELO-93 レビュー修正: 中核 OK の条件に (a) ERROR finding なし（$usable）、
+        # (b) CoV 充足（固定 0.10 — IterationsCovOk）、(c) 成果物自身の
+        # Acceptance verdict が FAIL でないことを追加する（NIC ごと CoV 0.4 /
+        # Acceptance FAIL の成果物で core OK にならないように — 条件 6）。
+        # 注: $matching（方向 scoping）と $usable（ERROR なし）の積で数える —
+        #     片方だけだと他方向の成果物 / ERROR ありの成果物が混入する。
+        $okFiles = @($matching | Where-Object {
+                $usable -contains $_ -and
+                    [string]$_.Extract.Verdict -eq 'PASS' -and
+                    $true -eq $_.Extract.IterationsSufficient -and
+                    $true -eq $_.Extract.IterationsCovOk -and
+                    [string]$_.Extract.AcceptanceVerdict -ne 'FAIL'
+            })
+        if ($okFiles.Count -gt 0) {
+            $status = 'OK'
+            $detail = "Gate PASS + 反復充足（5 回 / 30 秒）: $(($okFiles | ForEach-Object { [System.IO.Path]::GetFileName($_.File) }) -join ', ')"
+        }
+        elseif ($judgeable.Count -gt 0) {
+            $status = 'GAP'
+            $detail = "Gate PASS + 反復充足（5 回 / 30 秒）の成果物がない（判定可能: $(($judgeable | ForEach-Object { [System.IO.Path]::GetFileName($_.File) }) -join ', ')）"
+        }
+        elseif ($matching.Count -gt 0) {
+            $status = 'UNKNOWN'
+            $detail = '旧スキーマの成果物のみ（Acceptance なし）— 反復充足を機械判定できない'
+        }
+        else {
+            $status = 'GAP'
+            $detail = "$dirName 向きの velocix-verify 成果物がない"
+        }
+        $items.Add([PSCustomObject]@{ Item = "core-$($dirName.ToLowerInvariant())"; Status = $status; Detail = $detail })
+    }
+
+    # --- T2b / T7: 項目別 verdict -------------------------------------------
+    # 判定可能材料 = Acceptance ブロックを持つ成果物（AcceptanceVerdict 非 null）。
+    foreach ($spec in @(
+            @{ Key = 't2b'; Label = 'T2b（MultiConn: 同一宛先への接続単位分散）' },
+            @{ Key = 't7'; Label = 'T7（スリープ復帰後の再検出・再送出）' }
+        )) {
+        $prop = if ($spec.Key -eq 't2b') { 'T2bVerdict' } else { 'T7Verdict' }
+        # VELO-93 レビュー修正: OK は ERROR finding なしの成果物だけで構成する
+        $passFiles = @($usable | Where-Object { [string]$_.Extract.$prop -eq 'PASS' })
+        $judgeableFiles = @($Entries | Where-Object { $null -ne $_.Extract.AcceptanceVerdict })
+        if ($passFiles.Count -gt 0) {
+            $status = 'OK'
+            $detail = "verdict=PASS: $(($passFiles | ForEach-Object { [System.IO.Path]::GetFileName($_.File) }) -join ', ')"
+        }
+        elseif ($judgeableFiles.Count -gt 0) {
+            $verdicts = @($judgeableFiles | ForEach-Object { [string]$_.Extract.$prop }) | Select-Object -Unique
+            $status = 'GAP'
+            $detail = "$($spec.Label) の証跡はあるが PASS なし（判定: $($verdicts -join '/')）"
+        }
+        else {
+            $status = 'UNKNOWN'
+            $detail = "$($spec.Label) のブロックを持つ成果物がない（VELO-93 以前か未実施）— 機械判定不能"
+        }
+        $items.Add([PSCustomObject]@{ Item = $spec.Key; Status = $status; Detail = $detail })
+    }
+
+    $complete = (@($items | Where-Object { $_.Status -ne 'OK' }).Count -eq 0)
+    return [PSCustomObject]@{
+        Items    = @($items)
+        Complete = $complete
+        Note     = '構成チェックは「証跡の存在」のみを検査する — ゲート判定の PASS ではない（正式なゲート PASS は独立レビュー・runbook §7.5）。'
+    }
 }
 
 # ---------------------------------------------------------------------------
