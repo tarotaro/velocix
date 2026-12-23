@@ -27,6 +27,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     private readonly PropertyChangedEventHandler _locHandler;
     private NicStatistics? _stats;
     private IpcNicInfo? _serviceNic;
+    private bool _isSelectedInService;
     private bool _canEditSelection;
     private bool _isChecked;
     private bool _suppressCheckedChanged;
@@ -51,7 +52,16 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// <summary>True for wireless (802.11) adapters — displayed, still excluded by default policy.</summary>
     public bool IsWireless => Nic.IsWireless;
 
-    public bool IsExplicitlySelectable => Nic.IsCandidate || Nic.IsExplicitlySelectable;
+    /// <summary>
+    /// True when the service would accept this NIC in an explicit selection. The service's
+    /// live view wins: the local inventory is only read at startup/manual refresh, so it goes
+    /// stale when Wi-Fi connects or drops, and an older service does not accept Wi-Fi at all.
+    /// </summary>
+    public bool IsExplicitlySelectable => Nic.IsCandidate
+        || (_serviceNic is { } s ? s.IsCandidate || s.IsExplicitlySelectable : Nic.IsExplicitlySelectable);
+
+    /// <summary>Excluded by default policy and not opted in through an explicit selection.</summary>
+    private bool ShowsAsExcluded => !Nic.IsCandidate && !(_isSelectedInService && Nic.IsWireless);
 
     /// <summary>OS-reported link speed, or a localized "unknown" when the OS did not report one.</summary>
     public string ReportedLinkSpeedText
@@ -69,7 +79,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     {
         get
         {
-            if (!Nic.IsCandidate)
+            if (ShowsAsExcluded)
                 return Nic.IsVirtual ? _loc.Get("Nic.Virtual") : _loc.Get("Nic.Excluded");
 
             // VELO-56: the service's health tracker decides eligibility for NEW connections;
@@ -95,7 +105,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     {
         get
         {
-            if (!Nic.IsCandidate)
+            if (ShowsAsExcluded)
                 return Nic.ExclusionReason.Length > 0
                     ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.ExclusionReason"), Nic.ExclusionReason)
                     : string.Empty;
@@ -172,10 +182,15 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// clears it (e.g. the NIC disappeared from the service's inventory or the service
     /// disconnected). Never treats "no information" as unhealthy.
     /// </summary>
-    public void UpdateServiceNic(IpcNicInfo? serviceNic)
+    /// <param name="serviceNic">The service's view of this NIC, or null when not reported.</param>
+    /// <param name="isSelectedInService">True when the service's explicit selection names this NIC.</param>
+    public void UpdateServiceNic(IpcNicInfo? serviceNic, bool isSelectedInService = false)
     {
-        if (ReferenceEquals(_serviceNic, serviceNic)) return;
+        if (ReferenceEquals(_serviceNic, serviceNic) && _isSelectedInService == isSelectedInService) return;
         _serviceNic = serviceNic;
+        _isSelectedInService = isSelectedInService;
+        OnPropertyChanged(nameof(IsExplicitlySelectable));
+        OnPropertyChanged(nameof(SelectionCheckBoxEnabled));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(StatusDetailText));
     }

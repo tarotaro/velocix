@@ -338,15 +338,15 @@ Win11 既定の WPAD 自動検出が競合となり Apply が安全に拒否さ�
   `NicSelectionPolicy` が候補インベントリへ射影してエンジン再構築に反映する（**新規接続のみ**に影響、
   確立済み接続は引き移らない、サービス再起動後は自動モードへ戻る）。切断/復旧は selection ∩ 現行候補の
   再計算で自動反映され、利用不可の選択 NIC は警告表示上も区別される（`ActiveNames` / `UnavailableNames`）。
-  Wi-Fi は行に表示される（`IsWireless` フラグ）が、候補分類は Core の既定ポリシー（除外）のまま変更しない。
+  Wi-Fi は自動モードでは除外のまま（`IsCandidate=false`）で、接続中のみ明示選択できる
+  （`IsExplicitlySelectable`、VELO-89）。明示選択時も有線と同じヘルス監視の対象となる。
 
 ### 7.5 残作業（未検証・未実装）
 
 1. ~~**複数 NIC 明示/自動選択 UI と結線**~~ — **VELO-56 継続 PR で実装済み**（§7.4 の
    「NIC の明示/自動選択」項、`nics.select` IPC + `NicSelectionPolicy` + ダッシュボードのチェックボックス
-   / 自動モード / 切断・復旧時の自動更新 / Wi-Fi 表示）。**未実装で残るもの**: (a) Wi-Fi の明示オプトイン
-   （候補分類の変更には Core の `AdapterFilter` ポリシー変更が要るため別作業。現状は表示のみ・既定除外）、
-   (b) Windows 実機での振る舞い検証（§7.6 項 7 — **未実施**。VELO-58 は PR #50 コードが対象のため
+   / 自動モード / 切断・復旧時の自動更新 / Wi-Fi 表示）。Wi-Fi の明示オプトインは VELO-89 で実装（実機未検証）。
+   **残るもの**: Windows 実機での振る舞い検証（§7.6 項 7 — **未実施**。VELO-58 は PR #50 コードが対象のため
    NIC 選択（PR #52 コード）の実機検証を含まない — 項 3 参照）。クロスプラットフォームのユニット /
    IPC 統合テストは `NicSelectionPolicyTests` / `NicSelectionIpcRequestTests` /
    `NicSelectionHostIntegrationTests` / `DashboardNicSelectionTests` で実施済み。

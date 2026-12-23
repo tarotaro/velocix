@@ -71,15 +71,25 @@ public sealed class NicHealthMonitor
     private static NicHealthObservation Map(AdapterInfo info)
     {
         NicBinding? binding = NicBinding.FromAdapterIPv4(info);
+        bool isLinkUp = info.Descriptor.OperationalStatus == OperationalStatus.Up;
+        bool isWireless = info.Descriptor.InterfaceType == NetworkInterfaceType.Wireless80211;
         return new NicHealthObservation
         {
             NicName = info.Name,
-            IsCandidate = info.IsCandidate,
-            IsLinkUp = info.Descriptor.OperationalStatus == OperationalStatus.Up,
+            // VELO-89: Wi-Fi is never an automatic candidate but can carry connections when
+            // explicitly selected, so it needs health too — an untracked NIC is always
+            // selectable and would keep receiving connections on a failing radio link.
+            // Tracking only gates eligibility; it never adds Wi-Fi to the automatic set.
+            IsCandidate = info.IsCandidate || info.IsExplicitlySelectable,
+            IsLinkUp = isLinkUp,
             LinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
             LocalAddress = binding?.LocalAddress.ToString() ?? string.Empty,
             InterfaceIndex = binding?.InterfaceIndex ?? info.Descriptor.IPv4InterfaceIndex,
-            ExclusionReason = info.ExclusionReason,
+            // For Wi-Fi the filter reports the default policy before the link state; when the
+            // link is what stopped it, say so.
+            ExclusionReason = isWireless && !isLinkUp
+                ? $"not up ({info.Descriptor.OperationalStatus})"
+                : info.ExclusionReason,
         };
     }
 }
