@@ -2,7 +2,9 @@
 
 最終更新: 2026-12-23 / Qwen4-mac（VELO-84: 成果物検証の引用符付き CSV ヘッダ
 パース偽陽性修正 — `Get-ArtifactCsvColumns` を引用符対応パースへ（`Export-Csv`
-出力の MISSING_COLUMN 偽陽性 — runbook 付録F.5）。**検証器ロジック + 回帰テストのみ・
+出力の MISSING_COLUMN 偽陽性 — runbook 付録F.5）+ 独立レビュー（Claude-mac）対応:
+終端引用符なしヘッダの偽 PASS 防止 + VELO-85 とのコンフリクト解消。
+**検証器ロジック + 回帰テストのみ・
 製品コード/ゲート基準/スクリプト成功条件/実機ゲート状態/ネットワーク設定の変更なし**。
 下記 VELO-84 節参照。）
 前回更新: 2026-12-23 / Claude-mac（VELO-83: Windows CI flake 修正 —
@@ -2574,18 +2576,32 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 
 - **修正**: `Split-ArtifactCsvLine` を新設（RFC 4180 準拠の引用符対応分割 — 引用符内の
   カンマを区切りと扱わない / `""` はリテラル `"` に復元 / 開始引用符の直前の空白は許容 /
-  終端引用符なしの行は例外にせず 1 フィールドとして扱う）。`Get-ArtifactCsvColumns` は
+  終端引用符なしの行は不正ヘッダとして行全体を 1 列扱いにする）。`Get-ArtifactCsvColumns` は
   これを使ってヘッダを解釈し、各フィールドの Trim 契約は旧実装のまま。**必須列の存在確認・
   列名の比較・エラー分類・終了コードの契約は不変**（`Add-MissingCsvColumnFindings` /
   `Get-ArtifactVerdict` / `validate-artifacts.ps1` の終了コード 0/1 はそのまま）。
-- **回帰テスト**（Test-VelocixArtifactCheck.ps1・+25 アサーション）: 引用符付き / 通常 /
-  空フィールド / 引用符内カンマ / `""` エスケープ / 混在 + CRLF / 終端引用符なし / 空入力の
-  直接検証、F.5 形状（実 `Export-Csv -UseQuotes Always` 出力）の pernic / events CSV の
-  エンドツーエンド、および**検出能力の緩和なしの制御**（引用符付きでも実際に列が欠落すれば
-  MISSING_COLUMN が従来どおり発火・不正ヘッダは偽 PASS にならない）。
-- **検証（macOS pwsh 7.7.1）**: Test-VelocixArtifactCheck 143/143。他 6 スイート
-  （Acceptance 162 / Ipc 42 / LongRun 127 / Preflight 97 / NicInventoryStatistics 48 /
-  ReleaseManifest 190）すべて exit 0。scripts 配下 .ps1 27 ファイルの静的パース OK。
+- **回帰テスト**（Test-VelocixArtifactCheck.ps1・+27 アサーション）: 引用符付き / 通常 /
+  空フィールド / 引用符内カンマ / `""` エスケープ / 混在 + CRLF / 引用符閉じ後の裸文字列 /
+  空入力の直接検証、F.5 形状（実 `Export-Csv -UseQuotes Always` 出力）の pernic / events
+  CSV のエンドツーエンド、および**検出能力の緩和なしの制御**（引用符付きでも実際に列が
+  欠落すれば MISSING_COLUMN が従来どおり発火・末尾閉じ引用符なしの壊れたヘッダは偽 PASS
+  にならない・EMPTY_ARTIFACT 経路維持）。
+- **独立レビュー対応（Claude-mac — PR #73）**: 末尾列の閉じ引用符が欠落したヘッダ
+  （`...,"SendCheck","Reason`）は全 14 列が揃ったように見えて偽 PASS になる経路を指摘された
+  （旧実装は引用符の誤読でファイルあたり 14 ERROR が出ていたため、結果としてこの破損も
+  止めていた）→ `Split-ArtifactCsvLine` で終端引用符なしの行を行全体 1 列として扱う修正
+  （→ 必須列すべて MISSING_COLUMN）+ 回帰テスト追加。レビュア提案のアサーションは修正前
+  実装で 2 件とも失敗（実際: PASS）し、修正後に通過 — 3 つの不正入力（ヘッダのみ /
+  +1 行 / +2 行）は `validate-artifacts.ps1` で exit 1 に戻り、正常な引用符付き CSV は
+  exit 0 のまま。「終端引用符なし」と名称されていたが入力では引用符が途中で閉じていた
+  既存テストは名称・入力を実態に一致するよう修正。軽微な引用符内空白（`" Mode "`）は
+  コードコメントに既知の境界として記録（Export-Csv 出力からは生じない形状 — レビュアに
+  よりマージ条件外と確認）。main の VELO-85（#72）との `DEVELOPMENT_STATUS.md`
+  コンフリクトは両節保持（VELO-85 節 → 空行 → VELO-84 節）で解消。
+- **検証（macOS pwsh 7.7.1）**: Test-VelocixArtifactCheck 145/145。他 6 スイート
+  （Acceptance 173 / Ipc 42 / LongRun 127 / Preflight 97 / NicInventoryStatistics 48 /
+  ReleaseManifest 190）すべて exit 0（VELO-85 マージ後 — VELO-85 が Acceptance に
+  +11 アサーション追加）。scripts 配下 .ps1 27 ファイルの静的パース OK。
   再現比較 — 同じ `Export-Csv` 出力で: 旧実装（修正前 main `f97ac66`）= ファイルあたり
   FAIL / 14 ERROR、新実装 = PASS / 0 ERROR。`validate-artifacts.ps1` を実 `Export-Csv`
   出力に対して実行し exit 0。**Windows CI（build-test ジョブ）での全スイートは PR で実行**。

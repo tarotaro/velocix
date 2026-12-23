@@ -59,7 +59,8 @@
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
     更新: VELO-84 — Get-ArtifactCsvColumns の引用符対応パース（Export-Csv 形状の
-      ヘッダによる MISSING_COLUMN 偽陽性の解消 — 2026-12-23）。
+      ヘッダによる MISSING_COLUMN 偽陽性の解消）+ 終端引用符なしヘッダの偽 PASS
+      防止（独立レビュー指摘 — 2026-12-23）。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
 
@@ -195,9 +196,12 @@ function Add-MissingFieldFindings {
 #   - フィールド開始前の引用符手前の空白は許容（寛容パース）。
 #   - 各フィールドは旧実装と同じく Trim する — 列名の存在確認・比較・エラー分類・
 #     終了コードの契約は変更しない（Add-MissingCsvColumnFindings 側は不変）。
-#   - 終端引用符なしの行は残りを 1 フィールドとして扱う（寛容パース・例外にしない。
-#     不正入力は MISSING_COLUMN / UNPARSEABLE_CSV の従来分類に残り、偽 PASS には
-#     ならない）。
+#   - 既知の境界（軽微 — VELO-84 独立レビュー所見・マージ条件外）: 引用符の内側に
+#     空白を含む列名（" Mode " 等）は Trim で Mode と一致するが、ConvertFrom-Csv の
+#     プロパティ名は空白残りの別名になる。Export-Csv 出力からは生じない形状。
+#   - 終端引用符なしの行は不正ヘッダとして扱う: 行全体を 1 フィールドとして返し、
+#     必須列すべてを MISSING_COLUMN にする（例外にしない — 独立レビュー指摘:
+#     閉じ引用符の脱落で全列が揃ったように見える偽 PASS を防ぐ）。
 function Split-ArtifactCsvLine {
     param([Parameter(Mandatory = $true)][string]$Line)
 
@@ -245,6 +249,7 @@ function Split-ArtifactCsvLine {
             $i++
         }
     }
+    if ($inQuotes) { return @($Line) }  # 終端引用符なし: 行全体を 1 列とし MISSING_COLUMN にする
     $fields.Add($sb.ToString().Trim())
     # NOTE: 配列を単一パイプライン項目として出す `return , $arr` は使わない。
     # @(Split-ArtifactCsvLine ...) の呼び出し側では配列が 1 要素のラップ配列に

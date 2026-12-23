@@ -13,7 +13,7 @@
                                           不完全証跡の PASS 扱い禁止（INCONSISTENT_PASS）
       - Test-VelocixPernicCsvArtifact   : CSV カラム欠落 / 三値 enum 検証
       - Get-ArtifactCsvColumns /        : CSV ヘッダの引用符対応パース（Export-Csv 形状 —
-        Split-ArtifactCsvLine           :   VELO-84 偽陽性修正の回帰・列欠落制御を含む）
+        Split-ArtifactCsvLine           :   VELO-84 偽陽性修正の回帰・列欠落/終端引用符なし制御を含む）
       - Test-LongRun*Artifact           : summary / events / intervals / samples の検査
       - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
       - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
@@ -35,7 +35,8 @@
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
-    更新: VELO-84 — 引用符付き CSV ヘッダパースの回帰テストを追加（2026-12-23）。
+    更新: VELO-84 — 引用符付き CSV ヘッダパースの回帰テスト + 独立レビュー指摘の
+     終端引用符なし回帰テストを追加（2026-12-23）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -387,7 +388,7 @@ Assert-Equal 14 $colsQuoted.Count '引用符付きヘッダ → 14 列（偽陽�
 Assert-Equal 'Mode' $colsQuoted[0] '引用符付きヘッダ → 先頭列に引用符文字が残らない'
 Assert-Equal 'Reason' $colsQuoted[13] '引用符付きヘッダ → 末尾列に引用符文字が残らない'
 
-# 直接検証: 引用符内のカンマ / "" エスケープ / 混在 + CRLF / 終端引用符なし
+# 直接検証: 引用符内のカンマ / "" エスケープ / 混在 + CRLF / 引用符閉じ後の裸文字列
 Assert-Columns @('Mode', 'Note,Detail', 'Run') `
     @(Get-ArtifactCsvColumns -Text '"Mode","Note,Detail","Run"') `
     '引用符内カンマ → 分割しない'
@@ -397,8 +398,9 @@ Assert-Columns @('Mo"de', 'X') `
 Assert-Columns @('Mode', 'Direction') `
     @(Get-ArtifactCsvColumns -Text "`"Mode`",Direction`r`nSingle,Upload") `
     '引用符・非引用符の混在 + CRLF'
-$colsBrokenQuote = @(Get-ArtifactCsvColumns -Text '"Mode,"Direction,Run')
-Assert-True ($colsBrokenQuote.Count -ge 1) '終端引用符なし → 例外にせず寛容パース（クラッシュしない）'
+$colsMidQuoteClose = @(Get-ArtifactCsvColumns -Text '"Mode,"Direction,Run')
+Assert-Columns @('Mode,Direction', 'Run') $colsMidQuoteClose `
+    '引用符閉じ後の裸文字列 → 同一フィールドにマージ（寛容パース・クラッシュしない）'
 
 # 空・不正入力（旧契約の維持）
 Assert-Equal 0 @(Get-ArtifactCsvColumns -Text $null).Count 'null → 0 列（旧契約維持）'
@@ -420,14 +422,21 @@ Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rPernicQuoted.Findings) '引
 Assert-Equal 3 $rPernicQuoted.Extract.ResultRows 'Extract: 引用符付き pernic 行数'
 Assert-Equal 2 $rPernicQuoted.Extract.NicCount 'Extract: 引用符付き pernic 一意 NIC 数'
 
+# 制御（VELO-84 独立レビュー — Claude-mac）: 実 Export-Csv 形状のヘッダから末尾の
+# 閉じ引用符のみ除去した壊れたヘッダは偽 PASS にならない（行全体を 1 列として扱い
+# 必須 14 列すべて MISSING_COLUMN になる）。
+$rPernicUnterminated = Test-VelocixPernicCsvArtifact -Text ($pernicQuotedGood.Split("`n")[0].TrimEnd().TrimEnd('"')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicUnterminated.Findings 'ERROR' 'MISSING_COLUMN') '末尾列の終端引用符なし → MISSING_COLUMN'
+Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rPernicUnterminated.Findings) '末尾列の終端引用符なし → 整合性 FAIL'
+
 # 制御: 検出能力の緩和なし — 引用符付きでも実際に列が欠落すれば MISSING_COLUMN が
 # 従来どおり発火する（ヘッダの "Ratio" のみ置換 — データ行は不変）。
 $rPernicQuotedCol = Test-VelocixPernicCsvArtifact -Text ($pernicQuotedGood.Replace('"Ratio"', '"RatioX"')) -FileName 'x.csv'
 Assert-True (Test-HasFinding $rPernicQuotedCol.Findings 'ERROR' 'MISSING_COLUMN') '引用符付き + 列欠落 → MISSING_COLUMN 従来どおり発火（緩和なし）'
 Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rPernicQuotedCol.Findings) '引用符付き + 列欠落 → 整合性 FAIL'
 
-# 制御: 不正なヘッダ（終端引用符なし）は偽 PASS にならない
-$rPernicBrokenQuote = Test-VelocixPernicCsvArtifact -Text '"Mode,"Direction,Run' -FileName 'x.csv'
+# 制御: 終端引用符なしの不正ヘッダは偽 PASS にならない（行全体を 1 列として扱う）
+$rPernicBrokenQuote = Test-VelocixPernicCsvArtifact -Text '"Mode,"Direction,"Run' -FileName 'x.csv'
 Assert-True (Test-HasFinding $rPernicBrokenQuote.Findings 'ERROR' 'MISSING_COLUMN') '終端引用符なしヘッダ → MISSING_COLUMN（偽 PASS にならない）'
 Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rPernicBrokenQuote.Findings) '終端引用符なしヘッダ → 整合性 FAIL'
 
