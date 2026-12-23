@@ -22,6 +22,8 @@
   実機でなお必要な手順・解除条件。**ゲート状態の変更なし**)
 更新: Claude-mac (Multica) / 2026-12-23 (VELO-88 — **付録G 新設**: 残存ゲートの実施試行と証跡レビュー。
   preflight は `NOT_READY`、サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない**)
+更新: Claude-mac (Multica) / 2026-12-24 (VELO-91 — **付録H 新設**: 非管理者観測の再試行と証跡レビュー。
+  preflight は `NOT_READY`、サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない**)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -50,7 +52,7 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
 
 ## 0. スコープと現状（誠実な報告 — 未検証を成功と書かない）
 
-### 0.1 統合対象（本 runbook がカバーする残存ゲート — 現状は 2026-12-22 時点・実施記録は付録B/C/D/E/F。2026-12-23 の VELO-88 試行（付録G）で状態が変わったゲートはない）
+### 0.1 統合対象（本 runbook がカバーする残存ゲート — 現状は 2026-12-22 時点・実施記録は付録B/C/D/E/F。2026-12-23 の VELO-88 試行（付録G）と 2026-12-24 の VELO-91 試行（付録H）で状態が変わったゲートはない）
 
 | ゲート | 内容 | 現状 | 手順 |
 |---|---|---|---|
@@ -1799,3 +1801,81 @@ PASS の読み方で注意が必要な項目:
 - 受入ツールのテスト 7 本（macOS・pwsh）: 全て合格、計 822 項目。QA 報告の Windows 実行は 872 項目 PASS だが、
   ログの添付がなく、差の 50 項目は確認できていない。
 - QA が報告した CLI `list --json` の物理 2.5GbE 2 本の検出（Killer E3100G / USB）も、出力の添付がなく未確認。
+
+## 付録H: VELO-91 非管理者観測の再試行と証跡レビュー（2026-12-24・Windows 11 実機・非管理者セッション）
+
+> 実施は Codex-win（02:32〜02:36 JST）、本付録の作成とレビューは Claude-mac。
+> Codex-win の文書コミット `b0ff790` は push されておらず、証跡ファイルも issue に添付されていない。
+> 本付録は**実行ログ（コマンドと標準出力）から書き起こした**もので、証跡ファイルの原本は確認していない。
+> **結論: 新たに PASS したゲートはない。帯域測定・管理者操作・ケーブル操作・スリープ操作は行っていない。**
+
+### H.1 環境
+
+- Windows 10.0.26300（Windows 11）、PowerShell 7.6.11、非管理者。
+- サービス `MultiLAN` は Running（LocalService・自動開始・`C:\Program Files\VELOCIX\MultiLAN.Service.exe`）。
+  PID 7832 は付録G と同じ。インストール済みバイナリの版は記録されていない。
+- `multilan list --json`（インストール済み CLI・exit 0）: 物理候補 2 本。Killer E3100G（ifIndex 26）と
+  USB Ethernet（ifIndex 18）、いずれも Up・2.5 Gbps・IPv4 あり。付録G.4 で未確認だった検出を実行ログで確認した。
+  **候補の検出だけであり、帯域や分散の証拠ではない。**
+
+### H.2 preflight
+
+```powershell
+pwsh -File scripts/preflight-acceptance.ps1 -Scope All -CliPath "C:\Program Files\VELOCIX\multilan.exe" -ReportPath artifacts/preflight-velo91-final.json
+```
+
+`NOT_READY`（exit 1）— PASS 11 / FAIL 2 / BLOCKED 5。同日の 3 回目の値で、1 回目は 6 / 7 / 5、2 回目は 10 / 3 / 5。
+差は CLI パスの指定と成果物ディレクトリの作成によるもので、ゲートの前提条件が改善したわけではない。
+
+| 判定 | 項目 | 根拠 |
+|---|---|---|
+| FAIL | 測定先アドレス | `-ServerIp` を指定せずに実行した（**実施側の指定漏れ**） |
+| FAIL | 未署名 MSI | `VELOCIX-*-x64.msi` が見つからない |
+| BLOCKED | NIC 候補の列挙 | NIC クエリが「アクセスは拒否されました」 |
+| BLOCKED | 測定先への到達性 | 測定先の指定がないため probe 未実行 |
+| BLOCKED | 管理者権限（G2） | 非管理者セッション |
+| BLOCKED | 管理者権限（B3/B5） | 同上 |
+| BLOCKED | Tailscale の状態 | `tailscale status` が tailscaled のパイプで Access is denied |
+
+付録G では `-ServerIp 192.168.0.53` を指定していたため、PASS / FAIL の件数は比較できない。
+
+### H.3 サービス観測
+
+```powershell
+pwsh -File scripts/observe-longrun.ps1 -Attach -ServicePid 7832 -DurationSec 35 -SampleIntervalSec 5 -OutputDir artifacts/longrun-velo91
+```
+
+ツール判定は `FAIL`（exit 1）: 7 サンプル中 IPC 成功 0 件、可用性 0 %、gap 1 件（最長 30 秒）。
+
+- プロセスの working set は 57.2〜57.3 MB で取得できた。**サービス異常の証拠ではなく、観測側が接続できなかった記録**である。
+- 「Error 状態の未観測」「予期しない再起動なし」の PASS は、付録G.2 と同じく IPC 成功 0 件では判定材料がない。
+- 接続失敗の理由（`ipcError`）は実行ログに出ておらず、samples JSONL の確認が必要。
+- 付録G.2 の切り分け（トークンの INTERACTIVE の有無、バイナリの版）は今回も行われていない。**原因は未確定のまま**。
+  `Get-CimInstance Win32_Service` も拒否されたため、版は `(Get-Item '<exe>').VersionInfo` で確認する。
+- `validate-artifacts.ps1`: 4 ファイル、ERROR 0 / WARN 0（exit 0）。証跡の整合性だけを示す。
+
+### H.4 ゲート別の状態
+
+受信側 Mac（`192.168.0.53`・承認済み）は使用可能である。レビュー時（02:47 JST 頃）に iperf3 が `:5201` / `:5202` で
+待ち受けており、起動は 12-23 19:24 JST なので今回の実施中も稼働していた。不足しているのは `:5301` のシンクだけである。
+
+| ゲート | 今回の判定 | ブロッカー | 解除条件 |
+|---|---|---|---|
+| T2b（MultiConn） | **BLOCKED** | NIC 列挙の拒否 + シンク `:5301` 不在 | `Get-NetAdapter` が動く非管理者の対話セッション + 受信側で `verify-bandwidth.ps1 -Sink -ListenPort 5301` |
+| 30秒 × 5回 CoV（T1/T2/T1d/T2d） | **BLOCKED** | NIC 列挙の拒否（正本スクリプトが `Get-NetAdapter` に依存） | 同セッションで `-ServerIp 192.168.0.53 -ServerPort 5201 -Mode Both -DurationSec 30 -Runs 5`、続けて `-Reverse`。シンクは不要 |
+| B2（NIC 抜き差し） | **BLOCKED** | IPC 接続不可 + ケーブル操作者なし | IPC に接続できるセッション + 人による各 NIC 3〜5 回の抜き差し |
+| B4（Tailscale 併存） | **BLOCKED** | IPC 接続不可 + Tailscale 状態の読み取り拒否 | 両方を読める対話セッション + `multilan transfer` の送信先シンク |
+| B6（多数接続） | **BLOCKED** | IPC 接続不可 + シンク不在 | IPC に接続できるセッション + 受信側シンクへ `multilan transfer --connections 100` |
+| B8 / T7（スリープ復帰） | **BLOCKED** | IPC 接続不可 + スリープ操作者なし | IPC に接続できるセッション + 人によるスリープ→復帰 |
+
+B1 / B3 / B5 / B7、G1、G2、G3 は対象外または管理者権限が必要なため、状態は付録G.3 から変わらない。
+
+### H.5 所見: `sink` / `source` の `--help` が待ち受けを開始する（未修正）
+
+- 実施中の `multilan source --help` は、ヘルプを表示せず `0.0.0.0:5201` で待ち受けを開始した。
+  コマンドは約 14 秒で終了し、直後の確認で `multilan` プロセスは残っていなかった。ネットワーク設定の変更は記録されていない。
+- macOS でも main `5aba198` で再現した（`source --port 45999 --help` が `*:45999` で待ち受け。確認後に停止）。
+- 原因: `src/MultiLAN.Cli/Program.cs` の `Main` は先頭の引数だけで `--help` を判定し、`CmdSink` / `CmdSource` は
+  余分なオプションを無視する。既定の bind が全インターフェースのため、意図せず LAN に公開される。
+- 最小修正案: `Main` でサブコマンドの振り分け前に `--help` / `-h` を検査し、使用方法を表示して 0 を返す。
+  修正は別 Issue の判断とする。それまでヘルプは `multilan --help` で確認する。

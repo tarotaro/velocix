@@ -1,6 +1,9 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-24 / Claude-mac（VELO-90: 電源通知の登録結果を API ごとに構造化して起動ログへ記録 —
+最終更新: 2026-12-24 / Claude-mac（VELO-91: 非管理者での Windows 受入観測の再試行を記録 —
+preflight `NOT_READY`・サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない・文書のみ**。
+詳細は `docs/ACCEPTANCE_RUNBOOK.md` 付録H。）
+前回更新: 2026-12-24 / Claude-mac（VELO-90: 電源通知の登録結果を API ごとに構造化して起動ログへ記録 —
 コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-90 節参照。）
 前回更新: 2026-12-23 / Claude-mac（VELO-88: 残存 Windows 受入ゲートの実施試行を記録 —
 preflight `NOT_READY`・サービス観測は IPC 接続拒否で成功 0 件。**新たに PASS したゲートはない・
@@ -2687,3 +2690,15 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   （追加前 697）。製品コードを 4 か所それぞれ壊し、いずれもテストが失敗することを確認（変更は復元済み）。
 - **未検証**: 分離後の P/Invoke 実装の Windows での動作（PR の Windows CI に委ねる）、実機での登録失敗の再現、
   **スリープ復帰の実発火（未実施）**。G1〜G3・B1〜B8 の状態は変更しない。
+
+## VELO-91: 非管理者での Windows 受入観測の再試行（文書のみ）
+
+- **実施**: Codex-win が Windows 11 実機の非管理者セッションで実行し、Claude-mac が実行ログをレビューした。
+  詳細・コマンド・解除条件は `docs/ACCEPTANCE_RUNBOOK.md` 付録H。
+- **結果**: preflight は `NOT_READY`（PASS 11 / FAIL 2 / BLOCKED 5）。サービス観測は 7 サンプル中 IPC 成功 0 件で `FAIL`
+  （観測側が接続できなかった記録で、サービス異常の証拠ではない）。CLI は物理 2.5GbE 候補 2 本を検出した。
+- **ゲート状態は不変**: T2b、30秒×5回、B2 / B4 / B6 / B8 はすべて BLOCKED。M1 と G2 は PARTIAL のまま。
+- **共通の障害**: 実施セッションで NIC クエリ・サービス IPC・Tailscale 状態の読み取りが成功しない。原因は未確定。
+- **所見（未修正）**: `multilan sink --help` / `source --help` がヘルプを出さず全インターフェースで待ち受けを開始する。
+  `source` は macOS でも再現した。最小修正案は付録H.5。
+- **未確認**: 証跡ファイルの原本（issue に未添付）と IPC 接続失敗の理由。
