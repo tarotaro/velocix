@@ -12,6 +12,8 @@
       - Test-VelocixVerifyArtifact      : 欠落フィールド / 不正 verdict / 単独・合算混同 /
                                           不完全証跡の PASS 扱い禁止（INCONSISTENT_PASS）
       - Test-VelocixPernicCsvArtifact   : CSV カラム欠落 / 三値 enum 検証
+      - Get-ArtifactCsvColumns /        : CSV ヘッダの引用符対応パース（Export-Csv 形状 —
+        Split-ArtifactCsvLine           :   VELO-84 偽陽性修正の回帰・列欠落/終端引用符なし制御を含む）
       - Test-LongRun*Artifact           : summary / events / intervals / samples の検査
       - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
       - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
@@ -33,6 +35,8 @@
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
+    更新: VELO-84 — 引用符付き CSV ヘッダパースの回帰テスト + 独立レビュー指摘の
+     終端引用符なし回帰テストを追加（2026-12-23）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -69,6 +73,26 @@ function Assert-Equal {
     else {
         $script:Fail++
         Write-Host "FAIL: $Name (期待: '$Expected' / 実際: '$Actual')" -ForegroundColor Red
+    }
+}
+
+# 列一覧の比較（個数 + 順序 + 内容・大小区別）。Assert-Equal の -eq は配列で
+# 要素一致のため部分一致でも通ることがあり、列一覧にはこちらを使う（VELO-84）。
+function Assert-Columns {
+    param([string[]]$Expected, [string[]]$Actual, [string]$Name)
+    $eq = ($null -ne $Expected -and $null -ne $Actual -and $Expected.Count -eq $Actual.Count)
+    if ($eq) {
+        for ($i = 0; $i -lt $Expected.Count; $i++) {
+            if ($Expected[$i] -cne $Actual[$i]) { $eq = $false; break }
+        }
+    }
+    if ($eq) {
+        $script:Pass++
+        Write-Verbose "PASS: $Name"
+    }
+    else {
+        $script:Fail++
+        Write-Host "FAIL: $Name (期待: '$($Expected -join '|')' / 実際: '$($Actual -join '|')')" -ForegroundColor Red
     }
 }
 
@@ -335,6 +359,101 @@ $rPernicEmpty = Test-VelocixPernicCsvArtifact -Text ($pernicGood.Split("`n")[0])
 Assert-True (Test-HasFinding $rPernicEmpty.Findings 'WARN' 'EMPTY_ARTIFACT') 'ヘッダのみ → WARN EMPTY_ARTIFACT'
 $rPernicNoText = Test-VelocixPernicCsvArtifact -Text '' -FileName 'x.csv'
 Assert-True (Test-HasFinding $rPernicNoText.Findings 'ERROR' 'UNPARSEABLE_CSV') '空ファイル → UNPARSEABLE_CSV ERROR'
+
+# ---------------------------------------------------------------------------
+# Get-ArtifactCsvColumns / Split-ArtifactCsvLine — 引用符付きヘッダ（VELO-84 回帰）
+# ---------------------------------------------------------------------------
+# runbook 付録F.5 / VELO-10 証跡検証の偽陽性再現: Export-Csv（Windows PowerShell
+# 5.1 は全フィールドを引用符で囲む）出力の "Mode","Direction",... ヘッダを単純
+# Split(',') が "Mode" 等の引用符付き列名と誤読し、必須 14 列すべてを「missing」と
+# 報告していた（28 ERROR / 2 FAIL — 両ファイルとも実データは完全）。引用符対応パース
+# で偽陽性を除去する。必須列の存在確認・列名の比較・エラー分類の契約は不変 —
+# 本セクションは「実際に列が欠落している場合に MISSING_COLUMN が従来どおり発火する
+# 制御」も含む（検出能力の緩和なし）。
+
+# 直接検証: 通常のヘッダ（旧契約の維持 — カンマ分割 + Trim）
+Assert-Columns @('Mode', 'Direction', 'Run') `
+    @(Get-ArtifactCsvColumns -Text "Mode,Direction,Run`nSingle,Upload,1") `
+    '通常ヘッダ → 3 列（旧契約維持）'
+Assert-Columns @('Mode', 'Direction') `
+    @(Get-ArtifactCsvColumns -Text " Mode , Direction ") `
+    '通常ヘッダの空白 → Trim（旧契約維持）'
+Assert-Columns @('A', '', 'B') `
+    @(Get-ArtifactCsvColumns -Text 'A,,B') `
+    '空フィールド → 空列として維持（旧契約維持）'
+
+# 直接検証: 全フィールド引用符（Export-Csv Windows PowerShell 5.1 形状 — F.5 再現）
+$colsQuoted = @(Get-ArtifactCsvColumns -Text '"Mode","Direction","Run","Nic","ifIndex","ServerPort","AppMB","Gbps","CounterSource","BytesSentDelta","BytesReceivedDelta","Ratio","SendCheck","Reason"')
+Assert-Equal 14 $colsQuoted.Count '引用符付きヘッダ → 14 列（偽陽性修正の核心）'
+Assert-Equal 'Mode' $colsQuoted[0] '引用符付きヘッダ → 先頭列に引用符文字が残らない'
+Assert-Equal 'Reason' $colsQuoted[13] '引用符付きヘッダ → 末尾列に引用符文字が残らない'
+
+# 直接検証: 引用符内のカンマ / "" エスケープ / 混在 + CRLF / 引用符閉じ後の裸文字列
+Assert-Columns @('Mode', 'Note,Detail', 'Run') `
+    @(Get-ArtifactCsvColumns -Text '"Mode","Note,Detail","Run"') `
+    '引用符内カンマ → 分割しない'
+Assert-Columns @('Mo"de', 'X') `
+    @(Get-ArtifactCsvColumns -Text '"Mo""de",X') `
+    '"" エスケープ → リテラル " に復元'
+Assert-Columns @('Mode', 'Direction') `
+    @(Get-ArtifactCsvColumns -Text "`"Mode`",Direction`r`nSingle,Upload") `
+    '引用符・非引用符の混在 + CRLF'
+$colsMidQuoteClose = @(Get-ArtifactCsvColumns -Text '"Mode,"Direction,Run')
+Assert-Columns @('Mode,Direction', 'Run') $colsMidQuoteClose `
+    '引用符閉じ後の裸文字列 → 同一フィールドにマージ（寛容パース・クラッシュしない）'
+
+# 空・不正入力（旧契約の維持）
+Assert-Equal 0 @(Get-ArtifactCsvColumns -Text $null).Count 'null → 0 列（旧契約維持）'
+Assert-Equal 0 @(Get-ArtifactCsvColumns -Text '').Count '空文字列 → 0 列（旧契約維持）'
+Assert-Equal 0 @(Get-ArtifactCsvColumns -Text "  `n  ").Count '空白のみ → 0 列（旧契約維持）'
+
+# エンドツーエンド: Export-Csv 形状の引用符ヘッダ pernic CSV（F.5 の 2 FAIL /
+# 28 ERROR を再現した形状）→ finding 0（偽陽性の解消）。データ行は引用符付き
+# カンマ値（"ok, verified"）も含む — 本文は ConvertFrom-Csv（引用符対応）のまま。
+$pernicQuotedGood = @'
+"Mode","Direction","Run","Nic","ifIndex","ServerPort","AppMB","Gbps","CounterSource","BytesSentDelta","BytesReceivedDelta","Ratio","SendCheck","Reason"
+"Single","Upload","1","Ethernet","12","5201","860.5","2.3","NIC","902000000","0","1.05","PASS","ok"
+"Single","Upload","1","Ethernet 2","13","5201","820.1","2.2","NIC","859000000","0","1.04","PASS","ok"
+"Aggregate","Upload","1","Ethernet","12","5201","1700.2","4.5","NIC","1780000000","0","1.04","PASS","ok, verified"
+'@
+$rPernicQuoted = Test-VelocixPernicCsvArtifact -Text $pernicQuotedGood -FileName 'velocix-verify_pernic_20261222.csv'
+Assert-Equal 0 $rPernicQuoted.Findings.Count '引用符付きヘッダ pernic CSV → finding 0（F.5 偽陽性の解消）'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rPernicQuoted.Findings) '引用符付きヘッダ pernic CSV → 整合性 PASS'
+Assert-Equal 3 $rPernicQuoted.Extract.ResultRows 'Extract: 引用符付き pernic 行数'
+Assert-Equal 2 $rPernicQuoted.Extract.NicCount 'Extract: 引用符付き pernic 一意 NIC 数'
+
+# 制御（VELO-84 独立レビュー — Claude-mac）: 実 Export-Csv 形状のヘッダから末尾の
+# 閉じ引用符のみ除去した壊れたヘッダは偽 PASS にならない（行全体を 1 列として扱い
+# 必須 14 列すべて MISSING_COLUMN になる）。
+$rPernicUnterminated = Test-VelocixPernicCsvArtifact -Text ($pernicQuotedGood.Split("`n")[0].TrimEnd().TrimEnd('"')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicUnterminated.Findings 'ERROR' 'MISSING_COLUMN') '末尾列の終端引用符なし → MISSING_COLUMN'
+Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rPernicUnterminated.Findings) '末尾列の終端引用符なし → 整合性 FAIL'
+
+# 制御: 検出能力の緩和なし — 引用符付きでも実際に列が欠落すれば MISSING_COLUMN が
+# 従来どおり発火する（ヘッダの "Ratio" のみ置換 — データ行は不変）。
+$rPernicQuotedCol = Test-VelocixPernicCsvArtifact -Text ($pernicQuotedGood.Replace('"Ratio"', '"RatioX"')) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicQuotedCol.Findings 'ERROR' 'MISSING_COLUMN') '引用符付き + 列欠落 → MISSING_COLUMN 従来どおり発火（緩和なし）'
+Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rPernicQuotedCol.Findings) '引用符付き + 列欠落 → 整合性 FAIL'
+
+# 制御: 終端引用符なしの不正ヘッダは偽 PASS にならない（行全体を 1 列として扱う）
+$rPernicBrokenQuote = Test-VelocixPernicCsvArtifact -Text '"Mode,"Direction,"Run' -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicBrokenQuote.Findings 'ERROR' 'MISSING_COLUMN') '終端引用符なしヘッダ → MISSING_COLUMN（偽 PASS にならない）'
+Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rPernicBrokenQuote.Findings) '終端引用符なしヘッダ → 整合性 FAIL'
+
+# 制御: 引用符付きヘッダのみ（0 行）は従来どおり WARN EMPTY_ARTIFACT（PASS 系の WARN）
+$rPernicQuotedHeaderOnly = Test-VelocixPernicCsvArtifact -Text ($pernicQuotedGood.Split("`n")[0]) -FileName 'x.csv'
+Assert-True (Test-HasFinding $rPernicQuotedHeaderOnly.Findings 'WARN' 'EMPTY_ARTIFACT') '引用符付きヘッダのみ → WARN EMPTY_ARTIFACT（経路維持）'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rPernicQuotedHeaderOnly.Findings) '引用符付きヘッダのみ → 整合性 PASS（WARN は FAIL にしない）'
+
+# エンドツーエンド: 引用符付きヘッダの longrun events CSV（同じヘッダパーサを使う
+# 2 件目の検査器 — F.5 と同じ Export-Csv 形状）
+$eventsQuoted = @'
+"Index","TimestampUtc","Type","Severity","Detail","From","To","Nic","DurationSec","Count","Explained"
+"1","2026-12-22T10:05:00Z","ipc-fail","Warning","IPC read timeout, retry","","","Ethernet","30","1","True"
+'@
+$rEvQuoted = Test-LongRunEventsCsvArtifact -Text $eventsQuoted -FileName 'longrun_events_x.csv'
+Assert-Equal 0 $rEvQuoted.Findings.Count '引用符付きヘッダ events CSV → finding 0'
+Assert-Equal 1 $rEvQuoted.Extract.ResultRows 'Extract: 引用符付き events 行数'
 
 # ---------------------------------------------------------------------------
 # longrun summary / events / intervals / samples

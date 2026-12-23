@@ -58,6 +58,9 @@
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
+    更新: VELO-84 — Get-ArtifactCsvColumns の引用符対応パース（Export-Csv 形状の
+      ヘッダによる MISSING_COLUMN 偽陽性の解消）+ 終端引用符なしヘッダの偽 PASS
+      防止（独立レビュー指摘 — 2026-12-23）。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
 
@@ -181,13 +184,90 @@ function Add-MissingFieldFindings {
     }
 }
 
-# CSV のヘッダー行のカラム名一覧（先頭の非空行をカンマ分割）。
+# CSV 1 行を引用符対応で分割する（RFC 4180 準拠の分割 — VELO-84）。
+# Export-Csv（Windows PowerShell 5.1 は全フィールドを引用符で囲む / pwsh 7 の
+# -UseQuotes Always も同じ形状）が "Mode","Direction",... のヘッダを書くため、
+# 単純な Split(',') では引用符付きの列名が "Mode" のように誤読され、必須列が
+# すべて「missing」と報告される偽陽性になる（runbook 付録F.5 / VELO-10 証跡検証
+# の 28 ERROR / 2 FAIL — velox-verify_pernic_*.csv）。
+# 規則:
+#   - "..." で囲まれたフィールド内のカンマは区切りとして扱わない。
+#   - 引用符内の "" はリテラル " のエスケープ（Export-Csv の escaping 方式）。
+#   - フィールド開始前の引用符手前の空白は許容（寛容パース）。
+#   - 各フィールドは旧実装と同じく Trim する — 列名の存在確認・比較・エラー分類・
+#     終了コードの契約は変更しない（Add-MissingCsvColumnFindings 側は不変）。
+#   - 既知の境界（軽微 — VELO-84 独立レビュー所見・マージ条件外）: 引用符の内側に
+#     空白を含む列名（" Mode " 等）は Trim で Mode と一致するが、ConvertFrom-Csv の
+#     プロパティ名は空白残りの別名になる。Export-Csv 出力からは生じない形状。
+#   - 終端引用符なしの行は不正ヘッダとして扱う: 行全体を 1 フィールドとして返し、
+#     必須列すべてを MISSING_COLUMN にする（例外にしない — 独立レビュー指摘:
+#     閉じ引用符の脱落で全列が揃ったように見える偽 PASS を防ぐ）。
+function Split-ArtifactCsvLine {
+    param([Parameter(Mandatory = $true)][string]$Line)
+
+    $fields = [System.Collections.Generic.List[string]]::new()
+    $sb = [System.Text.StringBuilder]::new()
+    $inQuotes = $false
+    $fieldStarted = $false  # 現フィールドに内容（引用符の開始を含む）が入り始めたか
+    $i = 0
+    $length = $Line.Length
+    while ($i -lt $length) {
+        $c = $Line[$i]
+        if ($inQuotes) {
+            if ($c -eq '"') {
+                if (($i + 1) -lt $length -and $Line[$i + 1] -eq '"') {
+                    [void]$sb.Append('"')  # "" → リテラル " （エスケープ）
+                    $i += 2
+                }
+                else {
+                    $inQuotes = $false     # 閉じ引用符
+                    $i++
+                }
+            }
+            else {
+                [void]$sb.Append($c)       # 引用符内: カンマもリテラル
+                $i++
+            }
+        }
+        elseif ($c -eq ',') {
+            $fields.Add($sb.ToString().Trim())
+            [void]$sb.Clear()
+            $fieldStarted = $false
+            $i++
+        }
+        elseif (-not $fieldStarted -and ($c -eq ' ' -or $c -eq "`t")) {
+            $i++                           # フィールド開始前の空白（Trim 契約と同等）
+        }
+        elseif (-not $fieldStarted -and $c -eq '"') {
+            $inQuotes = $true
+            $fieldStarted = $true
+            $i++
+        }
+        else {
+            [void]$sb.Append($c)
+            $fieldStarted = $true
+            $i++
+        }
+    }
+    if ($inQuotes) { return @($Line) }  # 終端引用符なし: 行全体を 1 列とし MISSING_COLUMN にする
+    $fields.Add($sb.ToString().Trim())
+    # NOTE: 配列を単一パイプライン項目として出す `return , $arr` は使わない。
+    # @(Split-ArtifactCsvLine ...) の呼び出し側では配列が 1 要素のラップ配列に
+    # なり（@() は単一項目を平坦化しない）、列名比較が壊れる（VELO-84 実装時の
+    # 回帰）。ToArray() はパイプラインで要素ごとに列挙されるため、呼び出し側の
+    # @() がそのまま平坦な列一覧になる。
+    return $fields.ToArray()
+}
+
+# CSV のヘッダー行のカラム名一覧（先頭の非空行を引用符対応で分割 — VELO-84）。
+# Export-Csv 形状の引用符付きヘッダ（"Mode","Direction",...）も正しい列名として
+# 解釈する。必須列の存在確認・列名の比較・エラー分類・終了コードの契約は不変。
 function Get-ArtifactCsvColumns {
     param([AllowNull()][string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
     $lines = @($Text -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($lines.Count -eq 0) { return @() }
-    return @($lines[0].Split(',') | ForEach-Object { $_.Trim() })
+    return @(Split-ArtifactCsvLine -Line $lines[0])
 }
 
 function Add-MissingCsvColumnFindings {
