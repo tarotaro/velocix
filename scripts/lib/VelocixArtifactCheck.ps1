@@ -97,6 +97,10 @@
       カバー検査 / MultiConn 行の DurationSec 突合。
       T7 の NicsBefore 空・1 本は Get-T7EvidenceOutcome 側（INVALID /
       PARTIAL）で塞ぎ、再検証の突合 ERROR が記録 PASS を弾く。
+    更新: VELO-93 再々レビュー修正（Claude-mac 再々レビュー）— 静寂閾値の
+      緩和（Parameters.QuietThresholdMB > 1.0 / QuietRelativePercent > 0.5 —
+      条件 7）に支えられた Gate / Acceptance の PASS 主張を
+      RELAXED_THRESHOLD_PASS（ERROR）化。T2b は静寂確認を使わないため対象外。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
 
@@ -123,6 +127,12 @@ $script:VelocixM1RequiredConnectionsPerNic = 4  # T2b: ConnectionsPerNic=4/NIC
 # ようにする（runbook §4.4 — 条件 5: 合算比 >= 1.8 / 条件 7: 送出比 >= 0.9）。
 $script:VelocixM1MinAggregationRatio = 1.8      # 条件 5: Aggregate >= 1.8x 最速単独
 $script:VelocixM1MinSentRatio = 0.9             # 条件 7: 送出検証比 >= 0.9
+# VELO-93 再々レビュー修正（Claude-mac）: 静寂閾値も固定基準（条件 7 — Single
+# 測定で対象外 NIC の増分 <= max(1 MB, 転送量 x 0.5%)）。実行時
+# -QuietThresholdMB / -QuietRelativePercent の緩和（値を大きくする方向）で
+# QuietCheck 自体が甘くなるため、PASS 主張の根拠にしない（runbook §4.4）。
+$script:VelocixM1QuietThresholdMB = 1.0         # 条件 7: 静寂閾値の固定 MB 側
+$script:VelocixM1QuietRelativePercent = 0.5     # 条件 7: 静寂閾値の転送量比側 %
 
 # ---------------------------------------------------------------------------
 # 共通ヘルパー
@@ -1030,11 +1040,12 @@ function Test-VelocixVerifyArtifact {
     # -----------------------------------------------------------------------
     # VELO-93 再レビュー修正（Claude-mac 必須 1）: 緩和された実行時しきい値に
     # 支えられた PASS 主張 → ERROR。固定基準は MinAggregationRatio >= 1.8
-    # （条件 5）/ MinSentRatio >= 0.9（条件 7）。実行時 -MinAggregationRatio /
-    # -MinSentRatio の緩和で受入判定を緩めない（runbook §4.4）。この成果物の
-    # Gate / T2b / Acceptance の PASS 主張は信頼できない証跡 → ERROR（構成
-    # チェックは ERROR除外で OK 証跡から外す）。PASS 主張のない成果物は WARN
-    # （情報）のみ — 緩和したしきい値での「未達」記録自体は truthful。
+    # （条件 5）/ MinSentRatio >= 0.9・静寂閾値 max(1 MB, 転送量 x 0.5%)
+    # （条件 7）。実行時 -MinAggregationRatio / -MinSentRatio / -QuietThresholdMB /
+    # -QuietRelativePercent の緩和で受入判定を緩めない（runbook §4.4）。この
+    # 成果物の Gate / T2b / Acceptance の PASS 主張は信頼できない証跡 → ERROR
+    # （構成チェックは ERROR除外で OK 証跡から外す）。PASS 主張のない成果物は
+    # WARN（情報）のみ — 緩和したしきい値での「未達」記録自体は truthful。
     # -----------------------------------------------------------------------
     if ($null -ne $parameters) {
         $pAggRatioRaw = Get-ArtifactJsonField -Object $parameters -Name 'MinAggregationRatio'
@@ -1058,6 +1069,31 @@ function Test-VelocixVerifyArtifact {
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RELAXED_THRESHOLD_PASS' `
                         -Message "velocix-verify: Gate/T2b/Acceptance PASS is supported by relaxed MinSentRatio=$pSentRatioRaw (< fixed criterion $($script:VelocixM1MinSentRatio)) — a relaxed send-verification threshold must not support PASS (runbook §4.4)"))
             }
+        }
+        # VELO-93 再々レビュー修正（Claude-mac）: 静寂閾値（条件 7 — Single 測定の
+        # 対象外 NIC 増分 <= max(1 MB, 転送量 x 0.5%)）も固定基準。緩和は値を
+        # 大きくする方向（QuietThresholdMB > 1.0 / QuietRelativePercent > 0.5）。
+        # T2b は静寂確認を使わないため対象外（Gate / Acceptance の PASS 主張のみ）。
+        $pQuietThrRaw = Get-ArtifactJsonField -Object $parameters -Name 'QuietThresholdMB'
+        $pQuietThr = 0.0
+        $quietRelaxed = $false
+        if ($null -ne $pQuietThrRaw -and [double]::TryParse([string]$pQuietThrRaw, [ref]$pQuietThr) -and
+            $pQuietThr -gt $script:VelocixM1QuietThresholdMB) {
+            $quietRelaxed = $true
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                    -Message "velocix-verify: Parameters.QuietThresholdMB=$pQuietThrRaw > fixed M1 criterion $($script:VelocixM1QuietThresholdMB) (condition 7) — judged at the fixed threshold"))
+        }
+        $pQuietRelRaw = Get-ArtifactJsonField -Object $parameters -Name 'QuietRelativePercent'
+        $pQuietRel = 0.0
+        if ($null -ne $pQuietRelRaw -and [double]::TryParse([string]$pQuietRelRaw, [ref]$pQuietRel) -and
+            $pQuietRel -gt $script:VelocixM1QuietRelativePercent) {
+            $quietRelaxed = $true
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
+                    -Message "velocix-verify: Parameters.QuietRelativePercent=$pQuietRelRaw > fixed M1 criterion $($script:VelocixM1QuietRelativePercent) (condition 7) — judged at the fixed threshold"))
+        }
+        if ($quietRelaxed -and (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass)) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RELAXED_THRESHOLD_PASS' `
+                    -Message "velocix-verify: Gate/Acceptance PASS is supported by relaxed quiet thresholds (QuietThresholdMB=$pQuietThrRaw / QuietRelativePercent=$pQuietRelRaw vs fixed $($script:VelocixM1QuietThresholdMB) MB / $($script:VelocixM1QuietRelativePercent)%) — a relaxed quiet-NIC threshold must not support PASS (runbook §4.4)"))
         }
     }
 

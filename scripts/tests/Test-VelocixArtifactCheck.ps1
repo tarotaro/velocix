@@ -324,7 +324,7 @@ Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rBroken.Findings) '壊れた
 $verifyFull = @'
 {
   "GeneratedAt": "2026-12-24T10:00:00",
-  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10, "MinSentRatio": 0.9, "MinAggregationRatio": 1.8 },
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10, "MinSentRatio": 0.9, "MinAggregationRatio": 1.8, "QuietThresholdMB": 1.0, "QuietRelativePercent": 0.5 },
   "Candidates": [
     { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
     { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
@@ -396,7 +396,7 @@ Assert-Equal $null $rGood.Extract.IterationsSufficient 'Extract: 旧スキーマ
 $verifyFullPass = @'
 {
   "GeneratedAt": "2026-12-24T10:00:00",
-  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10, "MinSentRatio": 0.9, "MinAggregationRatio": 1.8 },
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10, "MinSentRatio": 0.9, "MinAggregationRatio": 1.8, "QuietThresholdMB": 1.0, "QuietRelativePercent": 0.5 },
   "Candidates": [
     { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
     { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
@@ -613,6 +613,23 @@ Assert-True (Test-HasFinding $rIterNoNic.Findings 'ERROR' 'INCONSISTENT_PASS') '
 # (推奨 d) Single 反復群の候補 NIC カバー（不完全な T1 マトリクスの偽 PASS 防止）
 $rCoverage = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('{ "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },', ''))
 Assert-True (Test-HasFinding $rCoverage.Findings 'ERROR' 'INCONSISTENT_PASS') '候補 2 NIC に対し Single 群が Ethernet のみ → INCONSISTENT_PASS（推奨 d — 未カバー NIC Ethernet 2）'
+
+# ---------------------------------------------------------------------------
+# VELO-93 再々レビュー修正の回帰（Claude-mac 再々レビュー — 必須 1 件）
+#   条件 7: Single 測定で対象外 NIC の増分 <= max(1 MB, 転送量 x 0.5%)。
+#   -QuietThresholdMB / -QuietRelativePercent の緩和（値を大きくする方向）では
+#   QuietCheck 自体が緩むため、PASS 主張の根拠にしない。T2b は静寂確認を使わない
+#   ため対象外（Gate / Acceptance の PASS 主張のみを検査）。
+# ---------------------------------------------------------------------------
+$rQuietThr = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"QuietThresholdMB": 1.0', '"QuietThresholdMB": 100000'))
+Assert-True (Test-HasFinding $rQuietThr.Findings 'WARN' 'THRESHOLD_RELAXED') 'Parameters.QuietThresholdMB=100000 > 固定 1.0 → THRESHOLD_RELAXED WARN（再々レビュー — 静寂閾値の緩和）'
+Assert-True (Test-HasFinding $rQuietThr.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS') 'QuietThresholdMB=100000 のまま Gate PASS → RELAXED_THRESHOLD_PASS ERROR（再々レビュー — 対象外 NIC に大量転送でも QuietCheck=PASS になる）'
+$rQuietRel = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"QuietRelativePercent": 0.5', '"QuietRelativePercent": 100'))
+Assert-True (Test-HasFinding $rQuietRel.Findings 'WARN' 'THRESHOLD_RELAXED') 'Parameters.QuietRelativePercent=100 > 固定 0.5 → THRESHOLD_RELAXED WARN（再々レビュー）'
+Assert-True (Test-HasFinding $rQuietRel.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS') 'QuietRelativePercent=100 のまま Gate PASS → RELAXED_THRESHOLD_PASS ERROR（再々レビュー）'
+# 基準より厳しいしきい値 → 誤検出なし（finding 0）
+$rQuietStrict = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"QuietThresholdMB": 1.0, "QuietRelativePercent": 0.5', '"QuietThresholdMB": 0.5, "QuietRelativePercent": 0.1'))
+Assert-Equal 0 $rQuietStrict.Findings.Count '静寂閾値が基準より厳しい（0.5 MB / 0.1%）→ finding 0（再々レビュー — 誤検出なし）'
 
 # ---------------------------------------------------------------------------
 # VELO-93: Get-M1AcceptanceComposition — M1 受入の構成チェック（情報的）

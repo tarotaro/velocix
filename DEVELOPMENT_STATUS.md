@@ -3,8 +3,9 @@
 最終更新: 2026-12-24 / Qwen4-mac（VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の
 schema + validator + 回帰テスト + runbook 整合（`Acceptance` ブロック・`-T7EvidenceFile`・
 偽 PASS 検出・構成チェック）+ 独立レビュー（Claude-mac）指摘 6 + 軽微 3 の修正 +
-再レビュー指摘（必須 2 + 推奨 4）の修正 — 緩和された実行時しきい値
-（`-MinAggregationRatio` / `-MinSentRatio`）による受入 PASS 化の遮断・
+再レビュー指摘（必須 2 + 推奨 4）の修正 + 再々レビュー指摘（必須 1）の修正 —
+緩和された実行時しきい値（`-MinAggregationRatio` / `-MinSentRatio` /
+`-QuietThresholdMB` / `-QuietRelativePercent`）による受入 PASS 化の遮断・
 T7 `NicsBefore` 空 / 1 本の PASS 化の遮断。
 **tooling + テスト + 文書のみ — 実機ゲート状態は変更なし・
 T2b/T7/30秒×5回は実機でなお未実施**。下記 VELO-93 節参照。）
@@ -2827,4 +2828,26 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
      全 ps1 構文チェック緑・`validate-artifacts.ps1` の E2E smoke（緩和しきい値 +
      PASS 主張 → exit 1 / T7 `NicsBefore` 1 本の記録 PASS → exit 1 / 整合な
      full-PASS fixture → exit 0）確認済み。**実機ゲート状態は不変**
+     （T2b/T7/30秒×5回はなお未実施 — 付録F.2 の解除条件はそのまま）。
+- **再々レビュー修正（2026-12-24・Claude-mac 再々レビュー指摘 — 必須 1 件 — PR #82）**:
+   再レビューで「前回対象を 2 つのしきい値に限って挙げ、見落とした」と共有された
+   同種の抜け 1 件。判定を緩められるしきい値は計 5 つ（`MinSentRatio` /
+   `MinAggregationRatio` / `MaxCoV` / `QuietThresholdMB` / `QuietRelativePercent`）の
+   うち、残っていた静寂閾値 2 つ（条件 7: Single 測定で対象外 NIC の増分 <=
+   max(1 MB, 転送量 x 0.5%)）への対応。`MinSentRatio` と同じ扱い:
+   - `verify-bandwidth.ps1`: 緩和判定に `QuietThresholdMB > 1.0` /
+     `QuietRelativePercent > 0.5` を追加（固定基準定数
+     `$m1RequiredQuietThresholdMB` / `$m1RequiredQuietRelativePercent`）— 緩和実行では
+     Acceptance へ渡す中核 verdict を `PARTIAL` として記録。
+   - `VelocixArtifactCheck.ps1`: `Parameters.QuietThresholdMB` / `QuietRelativePercent`
+     を検査し、緩和 + Gate / Acceptance の PASS 主張 → `RELAXED_THRESHOLD_PASS`
+     （ERROR・構成チェックの OK からも除外）。差異のみ → `THRESHOLD_RELAXED`（WARN）。
+     T2b は静寂確認を使わないため対象外（T2b PASS 単独では ERROR にならない）。
+   - 文書: runbook §4.4（固定基準に静寂閾値 max(1 MB, 0.5%) を追加・緩和可能な
+     5 しきい値を列挙）/ §11.2（`RELAXED_THRESHOLD_PASS` の対象に静寂閾値を追加）。
+   - テスト: `Test-VelocixArtifactCheck.ps1` に回帰追加（`QuietThresholdMB=100000` /
+     `QuietRelativePercent=100` + PASS 主張 → ERROR・基準より厳しいしきい値 →
+     finding 0 の誤検出なし確認）— PASS 238 / FAIL 0・全 7 スイート緑・
+     全 ps1 構文チェック緑・`validate-artifacts.ps1` の E2E smoke（静寂閾値緩和 +
+     PASS 主張 → exit 1）確認済み。**実機ゲート状態は不変**
      （T2b/T7/30秒×5回はなお未実施 — 付録F.2 の解除条件はそのまま）。

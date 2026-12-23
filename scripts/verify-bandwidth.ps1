@@ -150,9 +150,13 @@ param(
 
     # F1: Single モードで対象外 NIC の増分がこれ以下 (MB) であることを要求。
     #     N3: 有効閾値は max(QuietThresholdMB, 対象転送量 x QuietRelativePercent%)
+    #     VELO-93: このノブを緩めても（値を大きくしても）M1 受入判定は緩めない —
+    #     受入は固定基準 1.0 MB（条件 7）で判定する（runbook §4.4）。
     [double]$QuietThresholdMB = 1.0,
 
     # N3: 対象外 NIC 静寂閾値の対象転送量比 (%)。QuietThresholdMB と大きい方を採用
+    #     VELO-93: このノブを緩めても（値を大きくしても）M1 受入判定は緩めない —
+    #     受入は固定基準 0.5%（条件 7）で判定する（runbook §4.4）。
     [double]$QuietRelativePercent = 0.5,
 
     # F2: MultiConn モードで NIC ごとの接続数
@@ -1148,17 +1152,20 @@ $aggSet = @($results | Where-Object { $_.Mode -eq 'Aggregate' })
 $coreVerdictForAcceptance = 'NOT_EVALUATED'
 
 # VELO-93 レビュー修正: M1 受入判定の固定基準値（VALIDATION_PLAN §3.2 / §3.3）。
-# 実行時パラメータ（-MaxCoV / -MinAggregationRatio / -MinSentRatio）を緩めた
-# 実行で受入判定が PASS にならないようにする（runbook §4.4「実行時パラ
-# メータの緩和で受入判定を緩めない」）。これらの実行時ノブは中核ゲート
-# (F3 / F1) の判定にのみ効き、受入判定（Get-M1AcceptanceVerdict /
-# Get-T2bVerdict / 静的バリデーション）は常に以下の固定値を使う。
+# 実行時パラメータ（判定を緩められる 5 つのしきい値: -MaxCoV / -MinAggregationRatio /
+# -MinSentRatio / -QuietThresholdMB / -QuietRelativePercent）を緩めた実行で受入判定が
+# PASS にならないようにする（runbook §4.4「実行時パラメータの緩和で受入判定を緩めない」）。
+# これらの実行時ノブは中核ゲート (F3 / F1) および行単位の QuietCheck の判定にのみ効き、
+# 受入判定（Get-M1AcceptanceVerdict / Get-T2bVerdict / 静的バリデーション）は常に
+# 以下の固定値を使う。
 $m1RequiredRuns = 5          # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復（条件 6: CoV <= 0.10）
 $m1RequiredDurationSec = 30  # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d/T2b は 30 秒
 $t2bRequiredRuns = 3         # VALIDATION_PLAN §3.2: T2b は 3 回以上（条件 4）
 $m1MaxCoV = 0.10                    # 条件 6: CoV <= 0.10（-MaxCoV は中核ゲート F3 の実行時ノブ）
 $m1RequiredMinAggregationRatio = 1.8  # 条件 5: Aggregate 平均 >= 1.8x 最速単独 NIC（-MinAggregationRatio は同 F3 のノブ）
 $m1RequiredMinSentRatio = 0.9         # 条件 7: 対象 NIC カウンタ増分 >= 0.9x アプリ転送量（-MinSentRatio は F1 のノブ）
+$m1RequiredQuietThresholdMB = 1.0     # 条件 7: 対象外 NIC 静寂閾値の固定 MB 側（-QuietThresholdMB は F1 のノブ — 緩和 = 値を大きくする）
+$m1RequiredQuietRelativePercent = 0.5 # 条件 7: 対象外 NIC 静寂閾値の転送量比側 %（-QuietRelativePercent は同 F1 のノブ）
 $t2bRequiredNicCount = 2            # VALIDATION_PLAN §3.2: T2b は NIC ごとに接続分散（>= 2 NIC）
 $t2bRequiredConnectionsPerNic = 4   # VALIDATION_PLAN §3.2: ConnectionsPerNic=4/NIC
 
@@ -1250,18 +1257,21 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     $gateResult.Verdict = $verdict
     $coreVerdictForAcceptance = $verdict
     # VELO-93 再レビュー修正（Claude-mac）: 実行時パラメータの緩和で受入判定を
-    # 緩めない。-MinAggregationRatio / -MaxCoV / -MinSentRatio を固定基準
-    # （1.8 / 0.10 / 0.9）より緩めた実行では、ゲートの数値条件は「緩和された
-    # しきい値で」満たされているだけ（送出検証チェックも -MinSentRatio の
-    # 影響を受ける）→ Acceptance へ引き渡す中核 verdict を PARTIAL として
-    # 記録する（runbook §4.4）。Gate 自体は実行時しきい値の verdict のまま
-    # （Gate は変更しない — 静的バリデーションも RELAXED_THRESHOLD_PASS で弾く）。
+    # 緩めない。判定を緩められる 5 つのしきい値（-MinAggregationRatio / -MaxCoV /
+    # -MinSentRatio / -QuietThresholdMB / -QuietRelativePercent）を固定基準
+    # （1.8 / 0.10 / 0.9 / 1.0 MB / 0.5%）より緩めた実行では、ゲートの数値条件
+    # と行単位の QuietCheck は「緩和されたしきい値で」満たされているだけ
+    # → Acceptance へ引き渡す中核 verdict を PARTIAL として記録する
+    # （runbook §4.4）。Gate 自体は実行時しきい値の verdict のまま（Gate は
+    # 変更しない — 静的バリデーションも RELAXED_THRESHOLD_PASS で弾く）。
     if (($verdict -eq 'PASS' -or $verdict -eq 'PASS_WITH_NOTE') -and
         ($MinAggregationRatio -lt $m1RequiredMinAggregationRatio -or
          $MaxCoV -gt $m1MaxCoV -or
-         $MinSentRatio -lt $m1RequiredMinSentRatio)) {
+         $MinSentRatio -lt $m1RequiredMinSentRatio -or
+         $QuietThresholdMB -gt $m1RequiredQuietThresholdMB -or
+         $QuietRelativePercent -gt $m1RequiredQuietRelativePercent)) {
         $coreVerdictForAcceptance = 'PARTIAL'
-        Write-Host ('  [注] 実行時しきい値（-MinAggregationRatio {0} / -MaxCoV {1} / -MinSentRatio {2}）が固定基準（{3} / {4} / {5}）から緩和 → Acceptance 中核判定は PARTIAL として記録（実行時ノブでの受入緩和なし — runbook §4.4）' -f $MinAggregationRatio, $MaxCoV, $MinSentRatio, $m1RequiredMinAggregationRatio, $m1MaxCoV, $m1RequiredMinSentRatio) -ForegroundColor Yellow
+        Write-Host ('  [注] 実行時しきい値（-MinAggregationRatio {0} / -MaxCoV {1} / -MinSentRatio {2} / -QuietThresholdMB {3} / -QuietRelativePercent {4}）が固定基準（{5} / {6} / {7} / {8} / {9}）から緩和 → Acceptance 中核判定は PARTIAL として記録（実行時ノブでの受入緩和なし — runbook §4.4）' -f $MinAggregationRatio, $MaxCoV, $MinSentRatio, $QuietThresholdMB, $QuietRelativePercent, $m1RequiredMinAggregationRatio, $m1MaxCoV, $m1RequiredMinSentRatio, $m1RequiredQuietThresholdMB, $m1RequiredQuietRelativePercent) -ForegroundColor Yellow
     }
     $gateResult.BestNic = $bestNic.Key
     $gateResult.BestSingleMeanGbps = $bestSingleMean

@@ -596,12 +596,16 @@ T7 証跡**の成果物一式で構成され、`scripts/validate-artifacts.ps1` 
 反復不足 / CoV 閾値超過 / T2b・T7 欠落（`INSUFFICIENT_RUNS` / `COV_THRESHOLD` /
 `ACCEPTANCE_SCHEMA`）、未実施フラグの PASS 化・Checks の内部矛盾（`INCONSISTENT_PASS` /
 `INCONSISTENT_CHECK`）。判定は**固定基準値**（5 / 3 回・30 秒・CoV 0.10・2 NIC・
-4 接続/NIC・合算比 1.8x・送出比 0.9 — VALIDATION_PLAN §3.2/§3.3）で行い、成果物の
-自己申告値（`RequiredRuns` / `MaxCoV` 等）は信用しない。**実行時パラメータの緩和で
-受入判定は緩めない**: 緩和されたしきい値（`Parameters.MinAggregationRatio` < 1.8 /
-`MinSentRatio` < 0.9 等）との差異は `THRESHOLD_RELAXED`（WARN）だが、その緩和された
-しきい値に支えられた Gate / T2b / Acceptance の PASS 主張は `RELAXED_THRESHOLD_PASS`
-（ERROR — 証跡として信頼できない・構成チェックの OK からも除外）。`Acceptance.Verdict=PASS` に
+4 接続/NIC・合算比 1.8x・送出比 0.9・静寂閾値 max(1 MB, 転送量 x 0.5%) —
+VALIDATION_PLAN §3.2/§3.3）で行い、成果物の自己申告値（`RequiredRuns` / `MaxCoV` 等）は
+信用しない。**実行時パラメータの緩和で受入判定は緩めない**: 判定を緩められるしきい値は
+`MinSentRatio`・`MinAggregationRatio`・`MaxCoV`・`QuietThresholdMB`・`QuietRelativePercent`
+の 5 つで、緩和されたしきい値（`Parameters.MinAggregationRatio` < 1.8 /
+`MinSentRatio` < 0.9 / `QuietThresholdMB` > 1.0 / `QuietRelativePercent` > 0.5 等）との
+差異は `THRESHOLD_RELAXED`（WARN）だが、その緩和されたしきい値に支えられた
+Gate / T2b / Acceptance の PASS 主張は `RELAXED_THRESHOLD_PASS`
+（ERROR — 証跡として信頼できない・構成チェックの OK からも除外。T2b は静寂確認を
+使わないため静寂閾値の対象外）。`Acceptance.Verdict=PASS` に
 T2b と T7 の PASS も必須。T7 の `Evidence` は生成元と同一の純粋関数
 （`Get-T7EvidenceOutcome`）で再検証し記録 verdict と突合する。
 VELO-93 以前の成果物（`Acceptance` なし）は WARN のみ
@@ -1219,8 +1223,11 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
   Single 群のカバー漏れ・T7 `Evidence` の再検証不一致〔`Get-T7EvidenceOutcome`〕）/
   `Gate.Checks` の `Result=PASS` なのに `Pass=false`（`INCONSISTENT_CHECK`）— いずれも ERROR。
   判定は固定基準値で行う（§4.4）。**緩和された実行時しきい値**（`Parameters.MinAggregationRatio`
-  < 1.8 / `MinSentRatio` < 0.9）との差異は `THRESHOLD_RELAXED`（WARN）だが、その緩和に
-  支えられた PASS 主張は `RELAXED_THRESHOLD_PASS`（ERROR — 構成チェックの OK からも除外）。
+  < 1.8 / `MinSentRatio` < 0.9 / `QuietThresholdMB` > 1.0 / `QuietRelativePercent` > 0.5）
+  との差異は `THRESHOLD_RELAXED`（WARN）だが、その緩和に
+  支えられた PASS 主張は `RELAXED_THRESHOLD_PASS`（ERROR — 構成チェックの OK からも除外。
+  静寂閾値の緩和は T2b の PASS 単独では ERROR にならない — T2b は静寂確認を使わないため、
+  Gate / Acceptance の PASS 主張のみを対象とする）。
   VELO-93 以前の成果物（`Acceptance` なし）は `ACCEPTANCE_MISSING`（WARN のみ —
   中核ゲートの証跡としては引き続き有効）。
 - **M1 受入の構成チェック**（`Get-M1AcceptanceComposition`・VELO-93）— velocix-verify
