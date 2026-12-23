@@ -193,7 +193,7 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 | 表示名 | `VELOCIX Network Accelerator Service` | manifest `service.displayName` |
 | 実行アカウント | `LocalService`（最小権限） | ARCHITECTURE §4。NIC 検出は読み取りのみで管理者不要。パイプ ACL はサービスプロセスがパイプ生成時に設定するため LocalService で動作可能（実機強制は G2） |
 | 起動種別 | automatic（MSI v1 = 標準自動起動） | MSI は `Start="auto"` で登録。**遅延起動（delayed-auto-start）は G2 の実機ハードニング項目**: ネイティブ `MsiServiceConfig DelayedAutoStart` は不具合が報告されているため MSI v1 では使わず、G2 で `sc config MultiLAN start= delayed-auto`（手順書）で調整する。GUI はサービス不在を許容するため起動順序のハード依存なし（セクション 3.4） |
-| 復旧 | 失敗時 restart | **実装済み（VELO-22）**: `util:ServiceConfig`（FirstFailure/SecondFailure=restart、60s 遅延、リセット 1 日）。`Program.cs` は開始失敗時に非ゼロ終了コードを返す設計（SCM 復旧が反応可能） |
+| 復旧 | 失敗時 restart | **実装済み（VELO-22）**: `util:ServiceConfig`（FirstFailure/SecondFailure=restart、60s 遅延、リセット 1 日）。開始失敗と IPC の再試行上限超過では、停止完了を SCM に報告せず終了コード 1 でプロセスを終了する（VELO-87・ADR 0004 §9。SCM の実復旧は G2 で未検証）。3 回目の失敗では再起動しない |
 | 登録機構 | **実装済み（VELO-22）**: WiX MSI の `ServiceInstall`/`ServiceControl`（ネイティブ テーブル・宣言的）。暫定の手動 `sc.exe`（`docs/BUILD_GUIDE.md` §7.2）も引き続き可 | MSI 定義は `installer/wix/Service.wxs`。**実機での実登録/開始/停止/復旧の検証は管理者ゲート G2。CI はテーブルを静的検査するのみでインストールしない** |
 
 ### 3.3 イベントログ

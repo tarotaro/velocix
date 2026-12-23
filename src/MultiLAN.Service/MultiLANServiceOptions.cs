@@ -54,7 +54,8 @@ public sealed class MultiLANServiceOptions
 
     /// <summary>
     /// Consecutive accept-loop faults tolerated before the host gives up and moves to
-    /// <see cref="MultiLAN.Core.Ipc.IpcServiceState.Error"/>. The counter resets on every
+    /// <see cref="MultiLAN.Core.Ipc.IpcServiceState.Error"/>, after which the service process
+    /// exits with code 1 (VELO-87). The counter resets on every
     /// successful accept, so only consecutive failures (a real fault) trip it.
     /// </summary>
     public int MaxAcceptLoopRetries { get; init; } = 5;

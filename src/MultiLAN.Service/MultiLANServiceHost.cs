@@ -81,6 +81,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     private readonly IPowerResumeSignal? _powerResumeSignal; // VELO-69; owned by the creator, never disposed here
 
     private volatile IpcServiceState _state = IpcServiceState.Stopped;
+    private volatile TaskCompletionSource _ipcFailed = NewIpcFailedSource();
     private CancellationTokenSource? _refreshLoopCts;
     private Task? _refreshLoop;
 
@@ -171,6 +172,14 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// <summary>Raised on every state transition.</summary>
     public event EventHandler<IpcServiceState>? StateChanged;
 
+    /// <summary>
+    /// Completes when the IPC server of the current start gave up for good (VELO-87). A
+    /// transient fault that a retry fixes, a client disconnect and a normal stop never
+    /// complete it. The host cannot recover from this by itself: the process owner is
+    /// expected to stop the host and exit abnormally. Renewed by every <see cref="StartAsync"/>.
+    /// </summary>
+    public Task IpcFailed => _ipcFailed.Task;
+
     /// <summary>The service-hosted local proxy (VELO-31). Disabled until enabled over IPC.</summary>
     public ProxyController Proxy => _proxy;
 
@@ -182,6 +191,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         if (_state is not (IpcServiceState.Stopped or IpcServiceState.Error))
             throw new InvalidOperationException($"Cannot start from state {_state}.");
 
+        _ipcFailed = NewIpcFailedSource();
         SetState(IpcServiceState.Starting);
         cancellationToken.ThrowIfCancellationRequested();
         _uptime.Restart();
@@ -555,7 +565,15 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             _logger.LogCritical("Transitioning to Error: the IPC server gave up");
             SetState(IpcServiceState.Error);
         }
+
+        // Signalled whatever the state is: the accept loop can give up before StartAsync has
+        // reached Running, and that failure must not be lost.
+        _ipcFailed.TrySetResult();
     }
+
+    // Asynchronous continuations: the signal is raised on the accept loop, which StopAsync awaits.
+    private static TaskCompletionSource NewIpcFailedSource()
+        => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private void SetState(IpcServiceState state)
     {

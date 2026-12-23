@@ -51,6 +51,7 @@
 ## 4. IPC セキュリティ（`docs/adr/0004` §8・`docs/adr/0011`）
 
 - 名前パイプ ACL: SYSTEM / Administrators = FullControl、INTERACTIVE = ReadWrite + Synchronize、
+  サービス自身の実行アカウント = ReadWrite + Synchronize + CreateNewInstance（VELO-87）、
   それ以外は拒否。実パイプ ACL の強制（非対話ユーザー拒否）は Windows 実機ゲート G2 の検証項目
   （非昇格ユーザーの ACL 不具合は VELO-31 で発見・修正済み — `docs/BROWSER_PROXY.md` §6.3）。
 - メッセージはスキーマ検証。サイズ上限は `IpcProtocol`（CI が定数と manifest を突合）。

@@ -285,9 +285,41 @@ public class MultiLANServiceHostTests
 
         Assert.Equal(IpcServiceState.Error, host.State);
         Assert.True(Volatile.Read(ref pipeCreations) > 1); // re-creations were attempted
+        await host.IpcFailed.WaitAsync(TimeSpan.FromSeconds(10)); // what makes the process exit (VELO-87)
 
         await host.StopAsync(); // must still stop cleanly from the Error state
         Assert.Equal(IpcServiceState.Stopped, host.State);
+    }
+
+    /// <summary>VELO-87: only an exhausted retry budget is fatal — nothing here may end the process.</summary>
+    [Fact]
+    public async Task RecoveredFaults_ClientDisconnects_AndStop_NeverSignalIpcFailure()
+    {
+        string pipeName = UniquePipeName();
+        int pipeCreations = 0;
+        Func<NamedPipeServerStream> flakyFactory = () =>
+            Interlocked.Increment(ref pipeCreations) is 2 or 3
+                ? throw new IOException("synthetic transient pipe fault")
+                : new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8);
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: new MutableAdapterSource(), pipeFactory: flakyFactory);
+        await host.StartAsync();
+
+        // More abrupt disconnects than the retry budget (5), across the two pipe faults.
+        for (int i = 0; i < 10; i++)
+        {
+            using var vanishing = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
+            await vanishing.ConnectAsync(10_000);
+        }
+
+        await using var client = CreateClient(pipeName);
+        await ConnectUntilInventoryLoadedAsync(client);
+        Assert.True(Volatile.Read(ref pipeCreations) > 3);
+        Assert.Equal(IpcServiceState.Running, host.State);
+
+        await host.StopAsync();
+        Assert.Equal(IpcServiceState.Stopped, host.State);
+        Assert.False(host.IpcFailed.IsCompleted);
     }
 
     // ---- NIC health (VELO-15) ----------------------------------------------------------------

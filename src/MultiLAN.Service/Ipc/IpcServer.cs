@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
@@ -29,7 +30,8 @@ namespace MultiLAN.Service.Ipc;
 /// </list>
 ///
 /// Access control: on Windows the pipe is created with an explicit ACL (SYSTEM and
-/// Administrators full control; interactive users read/write for GUI clients; everyone
+/// Administrators full control; interactive users read/write for GUI clients; the service's
+/// own account read/write plus creating further instances; everyone
 /// else denied). On Unix there is no pipe ACL API; the runtime's Unix domain socket file
 /// permissions apply, which is acceptable for the development/test use Unix mode serves —
 /// the production target is Windows (docs/adr/0004-service-host-and-ipc.md).
@@ -398,6 +400,16 @@ public sealed class IpcServer : IAsyncDisposable
         if (!OperatingSystem.IsWindows())
             return new NamedPipeServerStream(pipeName, PipeDirection.InOut, maxInstances);
 
+        using WindowsIdentity self = WindowsIdentity.GetCurrent();
+        return NamedPipeServerStreamAcl.Create(
+            pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte,
+            PipeOptions.None, 0, 0, CreatePipeSecurity(self.User!));
+    }
+
+    /// <summary>The production pipe ACL for a service running as <paramref name="serviceAccount"/>.</summary>
+    [SupportedOSPlatform("windows")]
+    public static PipeSecurity CreatePipeSecurity(SecurityIdentifier serviceAccount)
+    {
         // Windows ACL: SYSTEM + Administrators (full control) and interactive users
         // (read/write — GUI clients run in an interactive session). No Everyone rule ⇒
         // every other principal is denied. Hardening follow-up (per-user SID scoping,
@@ -418,9 +430,14 @@ public sealed class IpcServer : IAsyncDisposable
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier("S-1-5-4"), // NT AUTHORITY\INTERACTIVE (the GUI user)
             PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
-
-        return NamedPipeServerStreamAcl.Create(
-            pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte,
-            PipeOptions.None, 0, 0, security);
+        // The service's own account (LocalService when installed) must be able to create the next
+        // instance while a client is connected. Without this rule every connected client was an
+        // accept-loop fault, and one that stayed for a few seconds used up the retry budget —
+        // which ends the process (VELO-87; the fault was observed on a real machine, runbook D.6).
+        security.AddAccessRule(new PipeAccessRule(
+            serviceAccount,
+            PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance | PipeAccessRights.Synchronize,
+            AccessControlType.Allow));
+        return security;
     }
 }
