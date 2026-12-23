@@ -35,8 +35,10 @@ public class PowerResumeRegistrationLogTests
     /// </summary>
     private sealed class DiagnosticPowerResumeSignal : IPowerResumeSignal, IPowerResumeSignalDiagnostics
     {
-        public DiagnosticPowerResumeSignal(bool hasPlatformSource, string? platformSourceFailure)
+        public DiagnosticPowerResumeSignal(bool hasPlatformSource, string? platformSourceFailure,
+            params PowerNotificationRegistrationResult[] results)
         {
+            RegistrationResults = results;
             HasPlatformSource = hasPlatformSource;
             PlatformSourceFailure = platformSourceFailure;
         }
@@ -44,6 +46,7 @@ public class PowerResumeRegistrationLogTests
         public event EventHandler? Resumed;
         public bool HasPlatformSource { get; }
         public string? PlatformSourceFailure { get; }
+        public IReadOnlyList<PowerNotificationRegistrationResult> RegistrationResults { get; }
 
         /// <summary>Raises one resume notification (unused by these tests; keeps the seam complete).</summary>
         public void Raise() => Resumed?.Invoke(this, EventArgs.Empty);
@@ -186,5 +189,100 @@ public class PowerResumeRegistrationLogTests
             && e.Level != LogLevel.Debug);
 
         await host.StopAsync();
+    }
+
+    // ---- VELO-90: one structured line per native API -----------------------------------
+
+    private const string ApiResultMarker = "Power notification API result";
+
+    private static PowerNotificationRegistrationResult Ok(string api)
+        => new(api, PowerNotificationRegistrationStatus.Succeeded);
+
+    private static PowerNotificationRegistrationResult Failed(string api, int error)
+        => new(api, PowerNotificationRegistrationStatus.Failed, error);
+
+    [Fact]
+    public async Task Start_PartialFailure_LogsEachApiWithCodeAndFallbackState()
+    {
+        var logs = new CapturingLoggerFactory();
+        await using var host = await StartedHostAsync(new DiagnosticPowerResumeSignal(
+            true, "RegisterSuspendResumeNotification failed (Win32 error 5).",
+            Ok(PowerNotificationApis.RegisterWindowClass),
+            Ok(PowerNotificationApis.CreateWindow),
+            Failed(PowerNotificationApis.SuspendResume, 5),
+            Ok(PowerNotificationApis.PowerSetting)), logs);
+
+        IReadOnlyList<CapturedLogEntry> lines = logs.WithMessageContaining(ApiResultMarker);
+        Assert.Equal(4, lines.Count);
+        Assert.All(lines, l => Assert.Equal(true, l.Properties["PeriodicFallbackActive"]));
+
+        CapturedLogEntry failure = Assert.Single(lines, l => l.Level == LogLevel.Warning);
+        Assert.Equal(PowerNotificationApis.SuspendResume, failure.Properties["Api"]);
+        Assert.Equal(PowerNotificationRegistrationStatus.Failed, failure.Properties["Status"]);
+        Assert.Equal("5", failure.Properties["Win32Error"]);
+        Assert.Null(failure.Exception);
+        Assert.Equal(
+            "Power notification API result: Api=RegisterSuspendResumeNotification Status=Failed " +
+            "Win32Error=5 ExceptionType=none PeriodicFallbackActive=True", failure.Message);
+
+        // The other registration still delivers: the summary must not claim a total loss.
+        CapturedLogEntry summary = Assert.Single(logs.WithMessageContaining("Power notification registration"));
+        Assert.Contains("only partially available", summary.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("both-failed")]
+    [InlineData("second-threw")] // the pump thread is gone, and with it the first registration
+    [InlineData("message-loop-stopped")]
+    public async Task Start_FailureThatStopsBothPaths_IsReportedAsUnavailable(string scenario)
+    {
+        PowerNotificationRegistrationResult[] results = scenario switch
+        {
+            "both-failed" => [Failed(PowerNotificationApis.SuspendResume, 5), Failed(PowerNotificationApis.PowerSetting, 87)],
+            "second-threw" => [Ok(PowerNotificationApis.SuspendResume),
+                new(PowerNotificationApis.PowerSetting, PowerNotificationRegistrationStatus.Failed, ExceptionType: "EntryPointNotFoundException")],
+            _ => [Ok(PowerNotificationApis.SuspendResume), Ok(PowerNotificationApis.PowerSetting), Failed(PowerNotificationApis.MessageLoop, 6)],
+        };
+        var logs = new CapturingLoggerFactory();
+        await using var host = await StartedHostAsync(
+            new DiagnosticPowerResumeSignal(true, "synthetic failure.", results), logs);
+
+        CapturedLogEntry summary = Assert.Single(logs.WithMessageContaining("Power notification registration"));
+        Assert.Contains("re-detection is unavailable", summary.Message, StringComparison.Ordinal);
+        Assert.Equal(results.Count(r => r.Status == PowerNotificationRegistrationStatus.Failed),
+            logs.WithMessageContaining(ApiResultMarker).Count(l => l.Level == LogLevel.Warning));
+    }
+
+    [Fact]
+    public async Task Start_CleanRegistration_LogsApiResultsWithoutAnyWarning()
+    {
+        var logs = new CapturingLoggerFactory();
+        await using var host = await StartedHostAsync(new DiagnosticPowerResumeSignal(true, null,
+            Ok(PowerNotificationApis.SuspendResume), Ok(PowerNotificationApis.PowerSetting)), logs);
+
+        Assert.Equal(2, logs.WithMessageContaining(ApiResultMarker).Count(l => l.Level == LogLevel.Information));
+        Assert.DoesNotContain(logs.WithMessageContaining("Power notification"), l => l.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task RegistrationFailure_PeriodicFallbackStillDetectsAnAdapterChange()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        await using var host = new MultiLANServiceHost(
+            new MultiLANServiceOptions { PipeName = pipeName, NicRefreshInterval = TimeSpan.FromMilliseconds(50) },
+            adapterSource: source,
+            pipeFactory: TestPipeFactory(pipeName),
+            powerResumeSignal: new DiagnosticPowerResumeSignal(true, "synthetic failure.",
+                Failed(PowerNotificationApis.SuspendResume, 5), Failed(PowerNotificationApis.PowerSetting, 5)));
+        await host.StartAsync();
+        int callsAtStart = source.GetAdaptersCalls;
+
+        // No signal is ever raised: only the periodic refresh can enumerate again.
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (source.GetAdaptersCalls < callsAtStart + 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        Assert.True(source.GetAdaptersCalls >= callsAtStart + 2, "The periodic refresh did not run.");
+        Assert.Equal(IpcServiceState.Running, host.State);
     }
 }

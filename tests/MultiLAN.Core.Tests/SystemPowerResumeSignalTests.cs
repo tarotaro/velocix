@@ -219,4 +219,122 @@ public class SystemPowerResumeSignalTests
         Assert.Null(WindowsPowerNotificationSource.ClassifyPowerBroadcast(Code(0x000A)));
         Assert.Null(WindowsPowerNotificationSource.ClassifyPowerBroadcast(Code(0x9999)));
     }
+
+    // ---- VELO-90: registration outcomes through the native seam ------------------------
+    // Kept in this class: only one source may be active per process, and xunit runs the
+    // tests of one class sequentially.
+
+    /// <summary>Fake native API: fails (or throws in) the chosen calls, on any OS.</summary>
+    private sealed class FakeNativeApi : IPowerNotificationNativeApi
+    {
+        private readonly ManualResetEventSlim _quit = new(false);
+
+        public Dictionary<string, int> Errors { get; } = new();
+        public string? ThrowIn { get; init; }
+        public List<string> Released { get; } = new();
+
+        private bool Call(string api, out int error)
+        {
+            if (ThrowIn == api) throw new InvalidOperationException("secret-detail");
+            return !Errors.TryGetValue(api, out error);
+        }
+
+        private IntPtr Handle(string api, int value, out int error) => Call(api, out error) ? new IntPtr(value) : IntPtr.Zero;
+
+        public uint PrepareMessageQueue() => 1;
+        public bool RegisterWindowClass(out int e) => Call(PowerNotificationApis.RegisterWindowClass, out e);
+        public IntPtr CreateMessageWindow(out int e) => Handle(PowerNotificationApis.CreateWindow, 10, out e);
+        public IntPtr RegisterSuspendResume(IntPtr window, out int e) => Handle(PowerNotificationApis.SuspendResume, 11, out e);
+        public IntPtr RegisterPowerSetting(IntPtr window, out int e) => Handle(PowerNotificationApis.PowerSetting, 12, out e);
+
+        public bool RunMessageLoop(out int e)
+        {
+            if (!Call(PowerNotificationApis.MessageLoop, out e)) return false;
+            _quit.Wait(TimeSpan.FromSeconds(10));
+            return true;
+        }
+
+        public void PostQuit(uint threadId) => _quit.Set();
+        public void UnregisterPowerSetting(IntPtr registration) => Released.Add("setting");
+        public void UnregisterSuspendResume(IntPtr registration) => Released.Add("suspend");
+        public void DestroyMessageWindow(IntPtr window) => Released.Add("window");
+        public void UnregisterWindowClass() => Released.Add("class");
+    }
+
+    private static string Outcomes(SystemPowerResumeSignal signal)
+        => string.Join(' ', signal.RegistrationResults.Select(r => r.Status switch
+        {
+            PowerNotificationRegistrationStatus.Succeeded => "ok",
+            PowerNotificationRegistrationStatus.Failed => $"fail:{r.Win32Error?.ToString() ?? r.ExceptionType}",
+            _ => "-",
+        }));
+
+    [Fact]
+    public void Registration_AllSucceed_ReportsEachApi_AndReleasesEverything()
+    {
+        var native = new FakeNativeApi();
+        var signal = new SystemPowerResumeSignal(new WindowsPowerNotificationSource(native));
+
+        Assert.True(signal.HasPlatformSource);
+        Assert.Null(signal.PlatformSourceFailure);
+        Assert.Equal(
+            new[] { "RegisterClassExW", "CreateWindowExW", "RegisterSuspendResumeNotification", "RegisterPowerSettingNotification" },
+            signal.RegistrationResults.Select(r => r.Api));
+        Assert.Equal("ok ok ok ok", Outcomes(signal));
+
+        signal.Dispose();
+        Assert.Equal(new[] { "setting", "suspend", "window", "class" }, native.Released);
+    }
+
+    [Theory]
+    [InlineData(PowerNotificationApis.RegisterWindowClass, "fail:5 - - -")]
+    [InlineData(PowerNotificationApis.CreateWindow, "ok fail:5 - -")]
+    [InlineData(PowerNotificationApis.SuspendResume, "ok ok fail:5 ok")] // independent: the other is still attempted
+    [InlineData(PowerNotificationApis.PowerSetting, "ok ok ok fail:5")]
+    public void Registration_OneApiFails_IsClassifiedWithItsErrorCode(string api, string expected)
+    {
+        using var signal = new SystemPowerResumeSignal(
+            new WindowsPowerNotificationSource(new FakeNativeApi { Errors = { [api] = 5 } }));
+
+        Assert.Equal(expected, Outcomes(signal));
+        Assert.Equal($"{api} failed (Win32 error 5).", signal.PlatformSourceFailure);
+    }
+
+    [Fact]
+    public void Registration_BothNotificationsFail_NeitherFailureIsLost()
+    {
+        using var signal = new SystemPowerResumeSignal(new WindowsPowerNotificationSource(new FakeNativeApi
+        {
+            Errors = { [PowerNotificationApis.SuspendResume] = 5, [PowerNotificationApis.PowerSetting] = 87 },
+        }));
+
+        Assert.Equal("ok ok fail:5 fail:87", Outcomes(signal));
+        Assert.Equal(
+            "RegisterSuspendResumeNotification failed (Win32 error 5). RegisterPowerSettingNotification failed (Win32 error 87).",
+            signal.PlatformSourceFailure);
+    }
+
+    [Fact]
+    public void Registration_NativeCallThrows_IsContained_AndOnlyTheExceptionTypeIsKept()
+    {
+        var native = new FakeNativeApi { ThrowIn = PowerNotificationApis.PowerSetting };
+        using var signal = new SystemPowerResumeSignal(new WindowsPowerNotificationSource(native));
+
+        // Attach returns once the pump thread has cleaned up, so the state below is final.
+        Assert.Equal("ok ok ok fail:InvalidOperationException", Outcomes(signal));
+        Assert.DoesNotContain("secret-detail", signal.PlatformSourceFailure, StringComparison.Ordinal);
+        Assert.Contains("RegisterPowerSettingNotification", signal.PlatformSourceFailure, StringComparison.Ordinal);
+        Assert.Equal(new[] { "suspend", "window", "class" }, native.Released);
+    }
+
+    [Fact]
+    public void MessageLoopFailure_IsAddedToTheResults()
+    {
+        var signal = new SystemPowerResumeSignal(new WindowsPowerNotificationSource(
+            new FakeNativeApi { Errors = { [PowerNotificationApis.MessageLoop] = 6 } }));
+        signal.Dispose(); // joins the pump thread: the loop's outcome is recorded by then
+
+        Assert.Equal("ok ok ok ok fail:6", Outcomes(signal));
+        Assert.Equal("GetMessageW failed (Win32 error 6).", signal.PlatformSourceFailure);
+    }
 }

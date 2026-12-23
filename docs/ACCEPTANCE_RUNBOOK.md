@@ -981,6 +981,16 @@ curl.exe --proxy http://127.0.0.1:18080 -o NUL http://192.168.0.53:8080/<large-f
    - `Power notification source not wired ...`（Information）→ このプロセスに OS 電源
      ソースが存在しない（非 Windows 等）。本節は Windows 実機ゲートのため出現は
      異常 — 実施環境を再確認すること。
+
+   続けて、ネイティブ API ごとに 1 行の結果が出る（VELO-90 以降）。失敗は Warning、それ以外は Information:
+   ```
+   Power notification API result: Api=RegisterSuspendResumeNotification Status=Failed Win32Error=5 ExceptionType=none PeriodicFallbackActive=True
+   ```
+   - 証跡には `Status=Failed` の行の `Api`・`Win32Error`（または `ExceptionType`）・
+     `PeriodicFallbackActive` を転記する。`Status=NotAttempted` は、前段の失敗などで未実行の API。
+   - `FAILED` 行に `only partially available` とある場合は、2 種の登録の片方だけが失敗している。
+   - **イベントログには既定で Warning 以上しか記録されない**（.NET の既定フィルター）。登録成功の行は
+     コンソール出力で確認し、イベントログに行がないことを成功の証拠にしない。
 3. **周期とイベントの切り分けを可能にする観測**: `multilan statistics` / `multilan nics` を
    30 秒ごとに poll するか、§9 の QA ハーネス（`observe-longrun.ps1` の events CSV）をattachし、
    **タイムスタンプ付き**で記録する。証跡には各 poll の時刻を残す（レイテンシ判定に必要）。

@@ -45,4 +45,12 @@ public interface IPowerResumeSignalDiagnostics
     /// stopping) can only show up in subsequent reads. Must never throw.
     /// </summary>
     string? PlatformSourceFailure { get; }
+
+    /// <summary>
+    /// Per-API registration outcomes in call order (VELO-90), so a host can log which native
+    /// call failed and with which error code. Same read-time semantics as
+    /// <see cref="PlatformSourceFailure"/>. Empty when there is no platform source or the
+    /// implementation reports no detail. Must never throw.
+    /// </summary>
+    IReadOnlyList<PowerNotificationRegistrationResult> RegistrationResults => [];
 }

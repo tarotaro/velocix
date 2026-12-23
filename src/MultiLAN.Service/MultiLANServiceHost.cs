@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Pipes;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -363,6 +364,9 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// embedding) → Debug only: the production path always wires
     /// <see cref="SystemPowerResumeSignal"/>, so neither branch occurs in service/console runs.</item>
     /// </list>
+    /// VELO-90: when a platform source exists, one "Power notification API result" line per
+    /// native call follows (Warning for a failure) with the API, status, error code and
+    /// whether the periodic fallback is running as separate structured properties.
     /// This line reports the REGISTRATION outcome only — whether the OS ever delivers the
     /// messages stays the §10 real-sleep verification (docs/adr/0016 honest boundary).
     /// </summary>
@@ -391,13 +395,39 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         if (diagnostics.PlatformSourceFailure is { } failure)
         {
             _logger.LogWarning(
-                "Power notification registration FAILED: {Failure} Resume-triggered NIC re-detection is unavailable; the periodic NIC refresh remains the fallback (docs/adr/0016 — fail-safe by design)",
-                failure);
-            return;
+                "Power notification registration FAILED: {Failure} Resume-triggered NIC re-detection is {ResumePath}; the periodic NIC refresh remains the fallback (docs/adr/0016 — fail-safe by design)",
+                failure, IsResumePathPartiallyActive(diagnostics.RegistrationResults) ? "only partially available" : "unavailable");
+        }
+        else
+        {
+            _logger.LogInformation(
+                "Power notification registration succeeded (RegisterSuspendResumeNotification + RegisterPowerSettingNotification[console display state]); resume events trigger immediate NIC re-detection (periodic refresh remains the fallback)");
         }
 
-        _logger.LogInformation(
-            "Power notification registration succeeded (RegisterSuspendResumeNotification + RegisterPowerSettingNotification[console display state]); resume events trigger immediate NIC re-detection (periodic refresh remains the fallback)");
+        bool fallbackActive = _refreshLoop is { IsCompleted: false };
+        foreach (PowerNotificationRegistrationResult result in diagnostics.RegistrationResults)
+        {
+            _logger.Log(
+                result.Status == PowerNotificationRegistrationStatus.Failed ? LogLevel.Warning : LogLevel.Information,
+                "Power notification API result: Api={Api} Status={Status} Win32Error={Win32Error} ExceptionType={ExceptionType} PeriodicFallbackActive={PeriodicFallbackActive}",
+                result.Api, result.Status, result.Win32Error?.ToString(CultureInfo.InvariantCulture) ?? "none",
+                result.ExceptionType ?? "none", fallbackActive);
+        }
+    }
+
+    /// <summary>
+    /// True when exactly one of the two independent notification registrations failed: the
+    /// other still delivers. Any other failure (window, message loop) and any exception
+    /// (it ends the pump thread) stops both.
+    /// </summary>
+    private static bool IsResumePathPartiallyActive(IReadOnlyList<PowerNotificationRegistrationResult> results)
+    {
+        static bool IsNotification(PowerNotificationRegistrationResult result)
+            => result.Api is PowerNotificationApis.SuspendResume or PowerNotificationApis.PowerSetting;
+
+        return results.Any(r => IsNotification(r) && r.Status == PowerNotificationRegistrationStatus.Succeeded)
+            && results.All(r => r.ExceptionType is null
+                && (IsNotification(r) || r.Status == PowerNotificationRegistrationStatus.Succeeded));
     }
 
     /// <summary>

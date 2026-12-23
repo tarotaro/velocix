@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-23 / Claude-mac（VELO-88: 残存 Windows 受入ゲートの実施試行を記録 —
+最終更新: 2026-12-24 / Claude-mac（VELO-90: 電源通知の登録結果を API ごとに構造化して起動ログへ記録 —
+コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-90 節参照。）
+前回更新: 2026-12-23 / Claude-mac（VELO-88: 残存 Windows 受入ゲートの実施試行を記録 —
 preflight `NOT_READY`・サービス観測は IPC 接続拒否で成功 0 件。**新たに PASS したゲートはない・
 文書のみ**。ゲート別の状態と再開条件は `docs/ACCEPTANCE_RUNBOOK.md` 付録G。）
 前回更新: 2026-12-23 / Claude-mac（VELO-86: G2-b/c 相当のサービス・GUI フローのモックテスト追加 —
@@ -2667,3 +2669,21 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **テスト**: G2M-14（実プロセスで上限超過 → 終了コード 1・ポート解放 → 再起動後に再接続）、回復した障害と
   切断では終了しないことの回帰テストを追加。G2M-09/14 はホストの正常停止を経由しないことも確認する。
 - **未検証**: 実機での SCM 自動復旧とイベントログ。**G2 は PARTIAL、G2-b/c は BLOCKED のまま**。
+
+## VELO-90: 電源通知の登録結果を API ごとに記録（コード + テスト + 文書）
+
+- **背景**: 起動ログへの登録結果 1 行は VELO-74 で実装済みだった。残っていた問題は次の 4 点。
+  2 種の登録が両方失敗すると 2 件目が失われる。片方だけの失敗でも「unavailable」と記録される。
+  例外メッセージがそのままログに出る。失敗した API とエラーコードが文字列の中にしかない。
+- **変更**: 既存の 1 行（grep マーカーと行数）は維持し、その後に API ごとの
+  `Power notification API result` 行を追加した。`Api`・`Status`・`Win32Error`・`ExceptionType`・
+  `PeriodicFallbackActive` を構造化プロパティとして持つ。失敗は Warning、それ以外は Information。
+  例外は型名だけを記録する。
+- **テスト用の境界**: ネイティブ呼び出しを `IPowerNotificationNativeApi`（internal）に分離した。
+  P/Invoke の宣言は `GetMessage` に `SetLastError` を付けた以外は変更していない。
+- **維持したもの**: 登録に失敗してもサービスは起動し、周期再検出は動き続ける（テストで確認）。
+  GUI・CLI の表示と IPC は変更なし。
+- **検証（macOS・`DOTNET_ROLL_FORWARD=LatestMajor`）**: `dotnet test MultiLAN.sln -c Release` 711 合格 / 0 失敗
+  （追加前 697）。製品コードを 4 か所それぞれ壊し、いずれもテストが失敗することを確認（変更は復元済み）。
+- **未検証**: 分離後の P/Invoke 実装の Windows での動作（PR の Windows CI に委ねる）、実機での登録失敗の再現、
+  **スリープ復帰の実発火（未実施）**。G1〜G3・B1〜B8 の状態は変更しない。

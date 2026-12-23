@@ -30,8 +30,8 @@ namespace MultiLAN.Core.Detection;
 /// nor does this class claim to.
 ///
 /// <b>Fail-safe by construction.</b> Every native failure (window creation, either
-/// registration, the pump itself) is recorded in <see cref="Failure"/> and degrades to
-/// "no source": nothing here throws into the caller (the signal's constructor) or the
+/// registration, the pump itself) is recorded in <see cref="Failure"/> and, per API, in
+/// <see cref="RegistrationResults"/>, and degrades to "no source": nothing here throws into the caller (the signal's constructor) or the
 /// message pump, so a machine where power notifications cannot be wired still runs —
 /// the consumer's periodic re-detection fallback covers the gap.
 ///
@@ -100,6 +100,17 @@ internal sealed class WindowsPowerNotificationSource
 
     private static readonly WndProcDelegate WndProcHandler = WndProc; // Kept alive: the native side holds this function pointer.
 
+    private readonly IPowerNotificationNativeApi _native;
+    private readonly object _diagnosticsLock = new();
+    private readonly List<PowerNotificationRegistrationResult> _results = new()
+    {
+        new(PowerNotificationApis.RegisterWindowClass, PowerNotificationRegistrationStatus.NotAttempted),
+        new(PowerNotificationApis.CreateWindow, PowerNotificationRegistrationStatus.NotAttempted),
+        new(PowerNotificationApis.SuspendResume, PowerNotificationRegistrationStatus.NotAttempted),
+        new(PowerNotificationApis.PowerSetting, PowerNotificationRegistrationStatus.NotAttempted),
+    };
+    private string? _failure;
+
     private int _attachState; // 0 = idle, 1 = attached, 2 = detached (Interlocked).
     private Action<PowerBroadcastKind>? _handler;
     private Thread? _thread;
@@ -110,11 +121,59 @@ internal sealed class WindowsPowerNotificationSource
     private IntPtr _suspendResumeRegistration;
     private IntPtr _powerSettingRegistration;
 
+    internal WindowsPowerNotificationSource()
+        : this(new Win32Api())
+    {
+    }
+
+    /// <param name="native">The native calls; tests inject a fake (VELO-90).</param>
+    internal WindowsPowerNotificationSource(IPowerNotificationNativeApi native)
+        => _native = native ?? throw new ArgumentNullException(nameof(native));
+
     /// <summary>
-    /// Diagnostic describing why this source is not active (null = attached cleanly).
+    /// Diagnostic naming every recorded failure, in order (null = attached cleanly).
     /// Set on any native failure; the failure never propagates (fail-safe by design).
+    /// Safe to log: API names, Win32 error codes and exception type names only.
     /// </summary>
-    internal string? Failure { get; private set; }
+    internal string? Failure
+    {
+        get { lock (_diagnosticsLock) return _failure; }
+    }
+
+    /// <summary>Per-API outcomes, in call order (snapshot; VELO-90).</summary>
+    internal IReadOnlyList<PowerNotificationRegistrationResult> RegistrationResults
+    {
+        get { lock (_diagnosticsLock) return _results.ToArray(); }
+    }
+
+    private void AddFailure(string description)
+    {
+        lock (_diagnosticsLock)
+            _failure = _failure is null ? description : $"{_failure} {description}";
+    }
+
+    private void Record(PowerNotificationRegistrationResult result)
+    {
+        lock (_diagnosticsLock)
+        {
+            int index = _results.FindIndex(r => r.Api == result.Api);
+            if (index < 0) _results.Add(result);
+            else _results[index] = result;
+        }
+    }
+
+    /// <summary>Records the outcome of one native call; returns <paramref name="succeeded"/>.</summary>
+    private bool RecordCall(string api, bool succeeded, int win32Error)
+    {
+        if (succeeded)
+        {
+            Record(new(api, PowerNotificationRegistrationStatus.Succeeded));
+            return true;
+        }
+        Record(new(api, PowerNotificationRegistrationStatus.Failed, win32Error));
+        AddFailure($"{api} failed (Win32 error {win32Error}).");
+        return false;
+    }
 
     /// <summary>Wires the handler and starts the pump thread (bounded wait for readiness).</summary>
     internal void Attach(Action<PowerBroadcastKind> handler)
@@ -140,7 +199,7 @@ internal sealed class WindowsPowerNotificationSource
             // Degenerate path: the pump thread did not report within the bound. Leave the
             // source inactive (Failure records it); the background thread dies with the
             // process and the consumer's periodic fallback covers the gap.
-            Failure ??= "Power notification pump thread did not become ready within 5 s.";
+            AddFailure("Power notification pump thread did not become ready within 5 s.");
         }
     }
 
@@ -161,7 +220,7 @@ internal sealed class WindowsPowerNotificationSource
         uint threadId = _threadId;
         if (thread is not null && threadId != 0)
         {
-            try { PostThreadMessage(threadId, WmQuit, IntPtr.Zero, IntPtr.Zero); }
+            try { _native.PostQuit(threadId); }
             catch (Exception) { /* best-effort; the pump thread's own loop ends with the process */ }
             try { thread.Join(TimeSpan.FromSeconds(5)); }
             catch (AggregateException) { /* The pump contains its own failures. */ }
@@ -177,72 +236,52 @@ internal sealed class WindowsPowerNotificationSource
 
     private void Pump()
     {
+        string? currentApi = null; // the call in progress, so an exception can be attributed to it
         try
         {
-            _threadId = GetCurrentThreadId();
-
             // Force message-queue creation BEFORE signalling readiness: Detach's
             // PostThreadMessage(WM_QUIT) must always find a queue (a thread without a
             // queue is not guaranteed to receive posted messages).
-            PeekMessage(out _, IntPtr.Zero, 0, 0, PbNoRemove);
+            _threadId = _native.PrepareMessageQueue();
 
-            var classEx = new WndClassEx
-            {
-                cbSize = (uint)Marshal.SizeOf<WndClassEx>(),
-                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(WndProcHandler),
-                hInstance = GetModuleHandle(null),
-                lpszClassName = WindowClassName,
-            };
-            if (RegisterClassExW(ref classEx) == 0)
-            {
-                Failure = $"RegisterClassExW failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            currentApi = PowerNotificationApis.RegisterWindowClass;
+            _classRegistered = _native.RegisterWindowClass(out int error);
+            if (!RecordCall(currentApi, _classRegistered, error))
                 return;
-            }
-            _classRegistered = true;
 
             // Message-only window: HWND_MESSAGE parent, no style, never displayed.
-            _hwnd = CreateWindowExW(
-                0, WindowClassName, null, 0, 0, 0, 0, 0,
-                HwndMessage, IntPtr.Zero, classEx.hInstance, IntPtr.Zero);
-            if (_hwnd == IntPtr.Zero || _hwnd == HwndMessage)
-            {
-                Failure = $"CreateWindowExW failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            currentApi = PowerNotificationApis.CreateWindow;
+            _hwnd = _native.CreateMessageWindow(out error);
+            if (!RecordCall(currentApi, _hwnd != IntPtr.Zero, error))
                 return;
-            }
 
             // Suspend/resume family (the primary resume mechanism).
-            _suspendResumeRegistration = RegisterSuspendResumeNotification(_hwnd, DeviceNotifyWindowHandle);
-            if (_suspendResumeRegistration == IntPtr.Zero)
-                Failure = $"RegisterSuspendResumeNotification failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            currentApi = PowerNotificationApis.SuspendResume;
+            _suspendResumeRegistration = _native.RegisterSuspendResume(_hwnd, out error);
+            RecordCall(currentApi, _suspendResumeRegistration != IntPtr.Zero, error);
 
             // Power-setting changes (PBT_POWERSETTINGCHANGE for the console display state).
-            // A failure here degrades to "no setting-change notifications" — the
-            // suspend/resume family above still works, so the pump keeps running.
-            Guid displayState = ConsoleDisplayState;
-            _powerSettingRegistration = RegisterPowerSettingNotification(_hwnd, ref displayState, DeviceNotifyWindowHandle);
-            if (_powerSettingRegistration == IntPtr.Zero)
-                Failure ??= $"RegisterPowerSettingNotification failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            // The two registrations are independent: either one failing leaves the other
+            // working, so both are always attempted and the pump keeps running.
+            currentApi = PowerNotificationApis.PowerSetting;
+            _powerSettingRegistration = _native.RegisterPowerSetting(_hwnd, out error);
+            RecordCall(currentApi, _powerSettingRegistration != IntPtr.Zero, error);
 
             _ready!.Set(); // Attach unblocks: subscription attempt complete (success or recorded failure).
 
             // Message pump until WM_QUIT (posted by Detach) or a GetMessage error.
-            while (true)
-            {
-                int result = GetMessage(out MSG message, IntPtr.Zero, 0, 0);
-                if (result == 0) break; // WM_QUIT.
-                if (result == -1)
-                {
-                    Failure ??= "GetMessage failed; the power notification pump stopped.";
-                    break;
-                }
-                TranslateMessage(ref message);
-                DispatchMessage(ref message);
-            }
+            currentApi = PowerNotificationApis.MessageLoop;
+            if (!_native.RunMessageLoop(out error))
+                RecordCall(currentApi, succeeded: false, error);
         }
         catch (Exception ex)
         {
-            // Never throw on a background thread: record and degrade to "no source".
-            Failure ??= $"Power notification pump crashed: {ex.Message}";
+            // Never throw on a background thread: record and degrade to "no source". Only the
+            // exception type is kept — its message is not controlled here and reaches the log.
+            string exceptionType = ex.GetType().Name;
+            if (currentApi is not null)
+                Record(new(currentApi, PowerNotificationRegistrationStatus.Failed, ExceptionType: exceptionType));
+            AddFailure($"Power notification pump crashed in {currentApi ?? "message queue setup"} ({exceptionType}).");
         }
         finally
         {
@@ -256,25 +295,25 @@ internal sealed class WindowsPowerNotificationSource
     {
         if (_powerSettingRegistration != IntPtr.Zero)
         {
-            try { UnregisterPowerSettingNotification(_powerSettingRegistration); }
+            try { _native.UnregisterPowerSetting(_powerSettingRegistration); }
             catch (Exception) { /* best-effort; the process is tearing down */ }
             _powerSettingRegistration = IntPtr.Zero;
         }
         if (_suspendResumeRegistration != IntPtr.Zero)
         {
-            try { UnregisterSuspendResumeNotification(_suspendResumeRegistration); }
+            try { _native.UnregisterSuspendResume(_suspendResumeRegistration); }
             catch (Exception) { /* best-effort; the process is tearing down */ }
             _suspendResumeRegistration = IntPtr.Zero;
         }
         if (_hwnd != IntPtr.Zero)
         {
-            try { DestroyWindow(_hwnd); }
+            try { _native.DestroyMessageWindow(_hwnd); }
             catch (Exception) { /* best-effort */ }
             _hwnd = IntPtr.Zero;
         }
         if (_classRegistered)
         {
-            try { UnregisterClassW(WindowClassName, GetModuleHandle(null)); }
+            try { _native.UnregisterWindowClass(); }
             catch (Exception) { /* best-effort */ }
             _classRegistered = false;
         }
@@ -323,6 +362,76 @@ internal sealed class WindowsPowerNotificationSource
     // Signatures transcribed from the Windows SDK (winuser.h / libloaderapi.h); the
     // constants above are pinned by SystemPowerResumeSignalTests. Live delivery on real
     // hardware is the docs/ACCEPTANCE_RUNBOOK.md §10 gate — not verified by this change.
+
+    /// <summary>The production <see cref="IPowerNotificationNativeApi"/>: the P/Invokes below.</summary>
+    private sealed class Win32Api : IPowerNotificationNativeApi
+    {
+        public uint PrepareMessageQueue()
+        {
+            PeekMessage(out _, IntPtr.Zero, 0, 0, PbNoRemove);
+            return GetCurrentThreadId();
+        }
+
+        public bool RegisterWindowClass(out int win32Error)
+        {
+            var classEx = new WndClassEx
+            {
+                cbSize = (uint)Marshal.SizeOf<WndClassEx>(),
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(WndProcHandler),
+                hInstance = GetModuleHandle(null),
+                lpszClassName = WindowClassName,
+            };
+            bool registered = RegisterClassExW(ref classEx) != 0;
+            win32Error = registered ? 0 : Marshal.GetLastWin32Error();
+            return registered;
+        }
+
+        public IntPtr CreateMessageWindow(out int win32Error)
+        {
+            IntPtr module = GetModuleHandle(null);
+            return WithError(CreateWindowExW(
+                0, WindowClassName, null, 0, 0, 0, 0, 0,
+                HwndMessage, IntPtr.Zero, module, IntPtr.Zero), out win32Error);
+        }
+
+        public IntPtr RegisterSuspendResume(IntPtr window, out int win32Error)
+            => WithError(RegisterSuspendResumeNotification(window, DeviceNotifyWindowHandle), out win32Error);
+
+        public IntPtr RegisterPowerSetting(IntPtr window, out int win32Error)
+        {
+            Guid displayState = ConsoleDisplayState;
+            return WithError(
+                RegisterPowerSettingNotification(window, ref displayState, DeviceNotifyWindowHandle), out win32Error);
+        }
+
+        public bool RunMessageLoop(out int win32Error)
+        {
+            while (true)
+            {
+                int result = GetMessage(out MSG message, IntPtr.Zero, 0, 0);
+                if (result is 0 or -1)
+                {
+                    win32Error = result == 0 ? 0 : Marshal.GetLastWin32Error();
+                    return result == 0; // 0 = WM_QUIT
+                }
+                TranslateMessage(ref message);
+                DispatchMessage(ref message);
+            }
+        }
+
+        public void PostQuit(uint threadId) => PostThreadMessage(threadId, WmQuit, IntPtr.Zero, IntPtr.Zero);
+        public void UnregisterPowerSetting(IntPtr registration) => UnregisterPowerSettingNotification(registration);
+        public void UnregisterSuspendResume(IntPtr registration) => UnregisterSuspendResumeNotification(registration);
+        public void DestroyMessageWindow(IntPtr window) => DestroyWindow(window);
+        public void UnregisterWindowClass() => UnregisterClassW(WindowClassName, GetModuleHandle(null));
+
+        /// <summary>Captures the error of the call that just returned <paramref name="handle"/>.</summary>
+        private static IntPtr WithError(IntPtr handle, out int win32Error)
+        {
+            win32Error = handle == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+            return handle;
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WndClassEx
@@ -376,7 +485,7 @@ internal sealed class WindowsPowerNotificationSource
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnregisterPowerSettingNotification(IntPtr hNotify);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
 
     [DllImport("user32.dll")]

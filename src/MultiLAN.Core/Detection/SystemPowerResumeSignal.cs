@@ -101,6 +101,19 @@ public sealed class SystemPowerResumeSignal : IPowerResumeSignal, IPowerResumeSi
         _attach(OnSourceNotification);
     }
 
+    /// <summary>
+    /// Wires the given platform source (VELO-90): the production wiring with a fake native
+    /// API, so registration failures are testable on any OS.
+    /// </summary>
+    internal SystemPowerResumeSignal(WindowsPowerNotificationSource nativeSource)
+    {
+        ArgumentNullException.ThrowIfNull(nativeSource);
+        _nativeSource = nativeSource;
+        _attach = nativeSource.Attach;
+        _detach = nativeSource.Detach;
+        _attach(OnSourceNotification);
+    }
+
     /// <summary>Number of times the source raised any notification (diagnostics/tests).</summary>
     public int OsNotificationCount { get; private set; }
 
@@ -119,6 +132,13 @@ public sealed class SystemPowerResumeSignal : IPowerResumeSignal, IPowerResumeSi
     /// after construction; a later pump failure can only appear in subsequent reads.
     /// </summary>
     public string? PlatformSourceFailure => _nativeSource?.Failure;
+
+    /// <summary>
+    /// <see cref="IPowerResumeSignalDiagnostics.RegistrationResults"/>: the platform source's
+    /// per-API outcomes; empty without a platform source.
+    /// </summary>
+    public IReadOnlyList<PowerNotificationRegistrationResult> RegistrationResults
+        => _nativeSource?.RegistrationResults ?? [];
 
     private void OnSourceNotification(PowerBroadcastKind kind)
     {
