@@ -16,6 +16,13 @@
       - 不完全な証跡を PASS 扱いしない（INCONSISTENT_PASS — 記録された verdict が
         PASS 系でも根拠（Checks / SendCheckCounts / RunsComplete / Evaluated）が
         不完全なら ERROR）。
+      - VELO-93: velocix-verify の Acceptance ブロック（T2b / T7 / 反復充足）
+        の偽 PASS 検出（未実行フラグの PASS 化 / 5 回未満 / CoV 閾値超過 /
+        T2b・T7 欠落 — INSUFFICIENT_RUNS / COV_THRESHOLD / ACCEPTANCE_SCHEMA /
+        INCONSISTENT_CHECK）。旧スキーマ（Acceptance なし）は WARN のみ。
+      - VELO-93: M1 受入の構成チェック（Get-M1AcceptanceComposition — 中核
+        upload / 中核 download / T2b / T7 の項目別証跡有無。情報的であり
+        いかなる verdict も変更しない。runbook §4.4 / 付録F.2）。
       - 各ファイルの測定方向・NIC・判定根拠を Extract として報告。
 
     終了コード:
@@ -173,6 +180,35 @@ foreach ($file in $targets) {
     }
 }
 
+# --- VELO-93: M1 受入の構成チェック（成果物またぎ・情報的） -------------------
+# M1 の完全受入は単一実行では成立しない（MultiConn は upload のみ・T7 は物理
+# スリープ操作）ため、upload / download / MultiConn / T7 の証跡一式で構成される
+# （runbook §4.4 / 付録F.2）。ここでは項目別の証跡有無を報告するだけ —
+# いかなるファイルの verdict / ゲート status も変更しない。
+$verifyEntries = @($results | Where-Object { $_.Kind -eq 'velocix-verify' -and $null -ne $_.Extract } |
+        ForEach-Object { [PSCustomObject]@{ File = $_.File; Extract = $_.Extract } })
+$composition = $null
+if ($verifyEntries.Count -gt 0) {
+    $composition = Get-M1AcceptanceComposition -Entries $verifyEntries
+    Write-Host ''
+    Write-Host '=== M1 受入構成チェック (VELO-93 — 情報的・いかなる判定も変更しない) ===' -ForegroundColor Cyan
+    foreach ($item in $composition.Items) {
+        $itemColor = switch ($item.Status) {
+            'OK' { 'Green' }
+            'GAP' { 'Yellow' }
+            default { 'DarkGray' }
+        }
+        Write-Host ("  [{0}] {1}: {2}" -f $item.Status, $item.Item, $item.Detail) -ForegroundColor $itemColor
+    }
+    if ($composition.Complete) {
+        Write-Host '=> M1 受入 4 項目（中核 upload / 中核 download / T2b / T7）の証跡が揃っています。' -ForegroundColor Green
+    }
+    else {
+        Write-Host '=> M1 受入の証跡に欠落項目があります — 解除条件は runbook §4.4 / 付録F.2。' -ForegroundColor Yellow
+    }
+    Write-Host ("  注: {0}" -f $composition.Note) -ForegroundColor DarkGray
+}
+
 # --- サマリー ---
 $failFiles = @($results | Where-Object { $_.Verdict -eq 'FAIL' }).Count
 $passFiles = @($results | Where-Object { $_.Verdict -eq 'PASS' }).Count
@@ -206,6 +242,8 @@ if ($ReportPath) {
             Errors     = $errorCount
             Warns      = $warnCount
         }
+        # VELO-93: M1 受入構成チェック（velocix-verify 成果物がある場合のみ）
+        M1AcceptanceComposition = $composition
         Results     = $results
     }
     $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $ReportPath -Encoding UTF8

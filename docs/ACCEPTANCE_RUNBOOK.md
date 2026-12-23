@@ -474,6 +474,9 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 
 # 3. T2b: 単一宛先への接続単位分散（M1 ゲート必須 — F2。Sink のポートを指定する）
 .\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn -ServerPort 5301 -ConnectionsPerNic 4 -Runs 3
+#    → 成果物 JSON の Acceptance.T2b に接続単位の分散証跡（Connections / 分散統計 /
+#      NIC ごとの送出検証）が記録され、3 回以上・全 NIC 転送・送出 FAIL 0 でない限り
+#      Verdict=PASS にならない（VELO-93・§4.4）
 
 # 4. T1d/T2d: download 方向（§3.3 の判定基準）
 .\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode Both -Reverse -Runs 5
@@ -482,14 +485,54 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 # 6. 任意: T3 接続数スキャン / T4 長時間 5 分 / T6 NIC 抜・再挿入 / T7 スリープ復帰（B8 とも関連）
 ```
 
+**T7（スリープ復帰後）の証跡作成手順（VELO-93）** — `verify-bandwidth.ps1` 本体は物理的な
+スリープ復帰操作を実施しないため、T7 は実施後に証跡 JSON を作成し `-T7EvidenceFile` で
+添付する（未添付なら `Acceptance.T7` は `NOT_EXECUTED` のまま記録され、PASS にならない）:
+
+1. マシンをスリープ → 復帰させ、復帰時刻を記録する（`ResumedAt` — ISO 8601）。
+   復帰前后のアダプタ一覧（`Get-NetAdapter | Select Name, Status, ifIndex`）を
+   `NicsBefore` / `NicsAfter` として記録し、欠落 NIC があれば `Missing` に記録する。
+2. 復帰後に T7 マトリクスパラメータ（**8 接続 / 60 秒 / 1 回** — VALIDATION_PLAN §3.2）で
+   再送出を実施する: `.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn
+   -ServerPort 5301 -ConnectionsPerNic 4 -Runs 1 -DurationSec 60`（2 NIC × 4 接続 = 8 接続）。
+   送出検証（NIC カウンタ）の結果（PASS / FAIL / NOT_OBSERVABLE）を `SendCheck` として記録する。
+3. 以下のような証跡 JSON を作成する（スキーマ検証は `Get-T7EvidenceOutcome` —
+   構造不正は `verify-bandwidth.ps1` が例外で拒否する）:
+
+```json
+{
+  "SchemaVersion": 1,
+  "Executed": true,
+  "ResumedAt": "2026-12-24T10:00:00",
+  "SleepStartedAt": "2026-12-24T09:55:00",
+  "Redetect": { "Ok": true, "NicsBefore": ["Killer ..."], "NicsAfter": ["Killer ..."], "Missing": [] },
+  "Resend": {
+    "Ok": true, "ServerIp": "192.168.0.53", "Mode": "MultiConn",
+    "Connections": 8, "DurationSec": 60, "BytesWritten": 30000000000, "Gbps": 4.0,
+    "SendCheck": "PASS"
+  },
+  "Notes": "実施環境・権限・物理操作の記録"
+}
+```
+
+4. 添付して再実行（または既存の Both 実行に同梱する）:
+   `.\scripts\verify-bandwidth.ps1 ... -T7EvidenceFile artifacts\t7-evidence.json`
+
+判定: `Redetect.Ok=false` / NIC 欠落 / `Resend.Ok=false` / `SendCheck=FAIL` / 転送量ゼロ →
+**FAIL**。`SendCheck=NOT_OBSERVABLE` またはマトリクスパラメータ未達（8 接続 / 60 秒）→
+**PARTIAL**（成功扱いしない）。すべて充足して初めて **PASS**。スリープ復帰の instant 再検出
+（サービス側）との統合観測は §10（VELO-69）を参照。
+
 ### 4.3 エビデンス保存先
 
 `artifacts\`（スクリプト既定の `-OutputDir`）:
 
 - `velocix-verify_<stamp>.json` / `.csv` — 定量ゲート判定 (F3)・チェック一覧・数値・
-  実行パラメータ・候補 NIC（N2）
+  実行パラメータ・候補 NIC（N2）。JSON には VELO-93 以降 `Acceptance` ブロック
+  （`Gate` とは別の M1 受入判定 — T2b / T7 / 反復充足・§4.4）が含まれる
 - `velocix-verify_pernic_<stamp>.csv` — NIC ごとのカウンタ増分・比・Verified（三値）
 - `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
+- `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
 ### 4.4 判定（PASS / PARTIAL / FAIL）
 
@@ -512,6 +555,39 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 | PASS | 9 条件充足 + 送出検証 FAIL 0 件 + NOT_OBSERVABLE 0 件 |
 | PARTIAL | 測定は完了したが実失敗信号がなく NOT_OBSERVABLE あり / 候補 1 本のみ等の比較不完全。**PASS にしない** |
 | FAIL | 定量条件未達 / 送出（受信）検証失敗 / H3・H4 失敗 |
+
+**Acceptance ブロックによる機械判定（VELO-93）** — 上表の 9 条件のうち、単一実行の成果物
+から機械判定できる項目を `velocix-verify_<stamp>.json` の `Acceptance` ブロック
+（`Gate` とは独立・`Gate` の 4 項目判定は不変）に永続化する:
+
+- `Acceptance.Iterations` — グループごとの**平均 / 標準偏差 / CoV / 試行数**（+ 中央値 /
+  Min / Max / 必要反復数 / 充足フラグ）。Single は NIC ごと、Aggregate / MultiConn は
+  方向ごと。Single / Aggregate は **5 回 / 30 秒**（条件 6: CoV ≤ 0.10）、MultiConn は
+  **3 回 / 30 秒**が必要（VALIDATION_PLAN §3.2）。**5 回未満・30 秒未満を PASS にしない。**
+- `Acceptance.T2b` — 条件 4（同一宛先への接続単位分散）の証跡: 接続ごとの転送量
+  （`Results` の MultiConn 行 `Connections`）・分散統計・NIC ごとの送出検証。
+  未実施 → `NOT_EXECUTED`、反復不足 / NOT_OBSERVABLE → `PARTIAL`、
+  NIC 未転送 / 接続エラー / 待機接続 / 送出 FAIL → `FAIL`。
+- `Acceptance.T7` — スリープ復帰後の再検出・再送出（§4.2 の証跡手順・`-T7EvidenceFile`）。
+  証跡なし → `NOT_EXECUTED`（**未実施を PASS にしない**ことが不変条件）。
+- `Acceptance.Verdict` / `Reasons` — 中核ゲート + 反復充足 + T2b + T7 の組み合わせ
+  （実測失敗 > 未実施・不足 > 充足の順序。判定は `lib/VelocixAcceptance.ps1` の純粋関数 —
+  macOS/Linux のロジックテスト済み・CI 組み込み）。
+
+**判定範囲（Scope）**: `Acceptance.Verdict` は「単一実行で判定できる範囲」。MultiConn は
+upload のみ・T7 は物理スリープ操作を要するため、**単一実行では 9 条件は成立し得ない**
+（Both 実行でも T2b は `NOT_EXECUTED` のまま）。完全な M1 受入は **upload（`-Mode Both`・
+5 回 / 30 秒）/ download（`-Mode Both -Reverse`・5 回 / 30 秒）/ MultiConn（T2b・3 回以上）/
+T7 証跡**の成果物一式で構成され、`scripts/validate-artifacts.ps1` の**構成チェック**
+（`Get-M1AcceptanceComposition`・§11.2）が項目別（core-upload / core-download / t2b / t7）
+に証跡の有無を報告する（情報的 — いかなる verdict も変更しない）。付録F.2 の解除条件
+(a)(b)(c) はこの 4 項目と対応する。
+
+成果物の静的検査（`validate-artifacts.ps1`）は PASS 主張と証跡の一致も検査する（§11.2）:
+反復不足 / CoV 閾値超過 / T2b・T7 欠落（`INSUFFICIENT_RUNS` / `COV_THRESHOLD` /
+`ACCEPTANCE_SCHEMA`）、未実施フラグの PASS 化・Checks の内部矛盾（`INCONSISTENT_PASS` /
+`INCONSISTENT_CHECK`）。VELO-93 以前の成果物（`Acceptance` なし）は WARN のみ
+（`ACCEPTANCE_MISSING` — 中核ゲートの証跡としては引き続き有効）。
 
 帯域合算が実証できない場合は VALIDATION_PLAN §4 の切り分け順序に従い、**WFP ドライバに進まない**。
 
@@ -1113,6 +1189,17 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
   （`SendCheckCounts`）の必須フィールド欠落・null・不正値）が伴う場合は ERROR。
   PASS 証跡として必要なフィールドの一覧は `scripts/lib/VelocixArtifactCheck.ps1`
   冒頭コメント。WARN は「要確認」であり exit を変更しない。未知のファイル形式も WARN のみ。
+- **Acceptance ブロックの偽 PASS 禁止**（VELO-93・§4.4）— `Acceptance.Verdict=PASS`
+  なのに反復不足（`INSUFFICIENT_RUNS`）/ CoV 閾値超過（`COV_THRESHOLD`）/ T2b・T7・
+  Iterations 欠落（`ACCEPTANCE_SCHEMA`）/ 中核ゲート未 PASS・Reasons 非空・T2b/T7 の
+  未実施フラグ（`Executed=false`）での PASS 化・MultiConn 行との矛盾（`INCONSISTENT_PASS`）/
+  `Gate.Checks` の `Result=PASS` なのに `Pass=false`（`INCONSISTENT_CHECK`）— いずれも ERROR。
+  VELO-93 以前の成果物（`Acceptance` なし）は `ACCEPTANCE_MISSING`（WARN のみ —
+  中核ゲートの証跡としては引き続き有効）。
+- **M1 受入の構成チェック**（`Get-M1AcceptanceComposition`・VELO-93）— velocix-verify
+  成果物から「中核 upload / 中核 download / T2b / T7」の項目別証跡有無を報告する
+  （OK / GAP / UNKNOWN・runbook §4.4 / 付録F.2 の解除条件対応）。**情報的**であり
+  ファイル単位の verdict・終了コードを変更しない。
 
 終了コード: 0 = ERROR なし（整合） / 1 = ERROR あり。**ここでの PASS は「成果物の
 整合性」であり、ゲート判定の PASS ではない**（判定の正本は §7.4）。
@@ -1664,6 +1751,11 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
   実施し全 NIC のカウンタで実送受信を確認、(b) T1/T2 **および T1d/T2d（`-Reverse`）**を
   30秒×5回で再実施し、**両方向とも** CoV ≤ 0.10、(c) T7（実スリープ復帰後）を実施 —
   またはゲートオーナーによる明示的な免除記録。
+  ※ VELO-93（2026-12-24・tooling のみ・**ゲート状態は変更なし**）: 解除条件 (a)(b)(c)
+  対応の機械判定項目（`Acceptance` ブロック — T2b / T7 / 反復充足・§4.4）と成果物検査
+  （`validate-artifacts.ps1` の偽 PASS 検出 + 構成チェック・§11.2）が実装済み。
+  実機での再実施自体は**未実施**のまま — 本付録の記録（15秒×3回・T2b/T7 未実施）は
+  変更なし。新スキーマの成果物による再実施と独立レビュー（§7.5）が解除の経路。
 
 ### F.3 CLI 経路（download 補助エビデンス・`multilan benchmark --direction down`）
 

@@ -43,6 +43,21 @@
       ※ M1 ゲートは LAN 内 10GbE サーバー構成を前提とする。
         この検証は「リンク合算の実証」であり「インターネット速度が倍になる」実証ではない。
 
+    M1 受入判定 (VELO-93): 上記の定量中核ゲート（4 項目）に加え、結果 JSON の
+      Acceptance ブロックへ以下の機械判定項目を永続化する。未実施・不足を
+      PASS にしないことが不変条件（判定は lib/VelocixAcceptance.ps1 の純粋関数）:
+      - T2b（MultiConn）: 同一宛先への接続単位分散の証跡（接続ごとの転送量 +
+        分散統計 + NIC ごとの送出検証）。3 回以上 / 30 秒（VALIDATION_PLAN §3.2）。
+      - T7（スリープ復帰後）: 復帰後の再検出・再送出確認。スクリプト本体は
+        スリープ復帰操作を実施しないため、-T7EvidenceFile で証跡 JSON
+        （runbook §10 の手順）を添付しない限り NOT_EXECUTED として記録される。
+      - 反復（Iterations）: グループごとの平均 / 標準偏差 / CoV / 試行数。
+        Single は NIC ごと。Single/Aggregate は 5 回 / 30 秒（条件 6: CoV <= 0.10）、
+        MultiConn は 3 回 / 30 秒が必要（5 回未満を PASS にしない）。
+      ※ Acceptance の判定範囲は「単一実行で判定できる範囲」。9 条件の完全充足は
+        upload / download / MultiConn / T7 の成果物一式で構成する
+        （runbook §4.4 / 付録F.2・validate-artifacts.ps1 の構成チェック）。
+
     物理 NIC 判定 (F5): MSFT_NetAdapter の Virtual / ConnectorPresent / HardwareInterface
       プロパティを主判定に使い、名前文字列一致は補助とする。
       PhysicalMediaType は USB NIC で 802.3 を返さない個体があるため、
@@ -74,6 +89,11 @@
     単一宛先への複数接続を NIC 分散する機構を検証する (要: サーバー側で -Sink 起動)。
 
 .EXAMPLE
+    # VELO-93: T2b + T7 を同一成果物に記録する（T7 は runbook §10 の手順で
+    # 証跡 JSON を作成してから添付する。未添付なら T7 は NOT_EXECUTED のまま）:
+    .\verify-bandwidth.ps1 -ServerIp 192.168.1.50 -Mode MultiConn -ServerPort 5301 -ConnectionsPerNic 4 -Runs 3 -T7EvidenceFile .\artifacts\t7-evidence.json
+
+.EXAMPLE
     # LAN 内サーバー側 (事前準備・別マシン):
     .\verify-bandwidth.ps1 -Sink -ListenPort 5201
 
@@ -82,6 +102,11 @@
     Rev 2: Claude 独立レビュー (2026-12-16) の F1–F6 を反映。
     Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn に
       Connect 前の IPv4 IP_UNICAST_IF を適用）と N1–N5 を反映。
+    VELO-93 (2026-12-24, Qwen4-mac): Acceptance ブロック（T2b / T7 / 反復充足）
+      を追加 — 未実施を PASS にしない機械判定。判定ロジックは
+      lib/VelocixAcceptance.ps1 の純粋関数（macOS/Linux クロスプラットフォーム
+      テスト済み・CI 組み込み）。実機での受入実施自体は未行 —
+      runbook 付録F.2 の解除条件のまま。
     注意: 本スクリプトは macOS 環境で作成のため未実行。Windows 11 での初回実行時に
     アダプター除外パターン等が必要に応じて調整すること。
     第三者 Speedtest 等への自動大量通信は行わない。測定先は許可された iperf3 サーバーのみ。
@@ -140,7 +165,13 @@ param(
     # F2: TCP シンクモード (LAN 内サーバー側で多重接続を受け流す)
     [switch]$Sink,
 
-    [int]$ListenPort = 5201
+    [int]$ListenPort = 5201,
+
+    # VELO-93: T7（スリープ復帰後）証跡 JSON のパス（runbook §10 / §4.2 の手順で作成）。
+    #     未指定なら Acceptance.T7 は NOT_EXECUTED として記録される（PASS にはならない）。
+    #     スキーマと判定は lib/VelocixAcceptance.ps1 の Get-T7EvidenceOutcome（純粋関数・
+    #     クロスプラットフォームテスト済み）。構造不正の証跡は例外で拒否する。
+    [AllowNull()][string]$T7EvidenceFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -984,9 +1015,32 @@ if ($runModes -contains 'MultiConn') {
         $allNicsCarried = (@($perNic | Where-Object { $_.AppMB -le 0 }).Count -eq 0)
         $allVerified = (@($perNic | Where-Object { -not $_.Ok }).Count -eq 0) -and $allNicsCarried
 
+        # VELO-93 (T2b / H2b): 接続単位の分散証跡。同一宛先 server:port への各接続の
+        # 転送量を個別に記録する（NIC 別集計だけでは「待機接続」「偏重」を検査できない）。
+        # 合格判定は NIC ごとの送出検証（カウンタ）が主（F2）— 分散統計は証跡項目。
+        $connRecords = @($mcResults | ForEach-Object {
+            [PSCustomObject]@{
+                BindIp       = [string]$_.BindIp
+                IfIndex      = [int]$_.IfIndex
+                BytesWritten = [long]$_.BytesWritten
+                Gbps         = $(if ([double]$_.Seconds -gt 0) { [math]::Round(($_.BytesWritten * 8) / ([double]$_.Seconds * 1e9), 3) } else { $null })
+                Seconds      = [math]::Round([double]$_.Seconds, 2)
+                Error        = $(if ($_.Error) { [string]$_.Error } else { $null })
+            }
+        })
+        $expectedConnections = $candidates.Count * $ConnectionsPerNic
+        $connErrors = @($connRecords | Where-Object { $_.Error }).Count
+        $connZero = @($connRecords | Where-Object { -not $_.Error -and $_.BytesWritten -le 0 }).Count
+        # 全接続が確立し・エラーなし・全接続が転送中（待機接続なし）= 接続単位分散の成立
+        $allConnectionsCarried = ($connRecords.Count -eq $expectedConnections) -and ($connErrors -eq 0) -and ($connZero -eq 0)
+        $connDist = Get-T2bDistributionStats -Values @($connRecords | Where-Object { -not $_.Error } | ForEach-Object { [double]$_.BytesWritten })
+
         $elapsed = [math]::Max($DurationSec, 1)
         $aggGbps = [math]::Round(($totalBytes * 8) / ($elapsed * 1e9), 3)
         Write-Host ("  合計 {0:N2} Gbps (アプリ転送 {1:N1} MB) ※ 機構実証。スループット値は補助" -f $aggGbps, ($totalBytes / 1MB))
+        Write-Host ("  接続単位分散: 接続 {0}（期待 {1}）, エラー {2}, 待機 {3} — 全接続転送={4}, 分散 CoV={5}" -f `
+            $connRecords.Count, $expectedConnections, $connErrors, $connZero, $allConnectionsCarried,
+            $(if ($null -ne $connDist.CoV) { $connDist.CoV } else { 'n/a' }))
 
         $results += [PSCustomObject]@{
             Timestamp   = (Get-Date).ToString('s')
@@ -997,6 +1051,7 @@ if ($runModes -contains 'MultiConn') {
             IPv4        = $null
             Run         = $r
             ServerIp    = $ServerIp
+            ServerPort  = $ServerPort
             Streams     = ($candidates.Count * $ConnectionsPerNic)
             DurationSec = $DurationSec
             TotalGbps   = $aggGbps
@@ -1004,6 +1059,12 @@ if ($runModes -contains 'MultiConn') {
             PerNic      = $perNic
             AllNicsCarried = $allNicsCarried
             Verified    = $allVerified
+            # VELO-93: 同一宛先への接続単位分散の証跡（T2b 機械検査用）
+            Connections           = $connRecords
+            ExpectedConnections   = $expectedConnections
+            ConnectionErrors      = $connErrors
+            AllConnectionsCarried = $allConnectionsCarried
+            ConnectionDistribution = $connDist
         }
     }
 }
@@ -1055,6 +1116,10 @@ function Get-SingleThroughputGbps {
 
 $singleSet = @($results | Where-Object { $_.Mode -eq 'Single' })
 $aggSet = @($results | Where-Object { $_.Mode -eq 'Aggregate' })
+
+# VELO-93: 中核ゲート（4 項目）の verdict を Acceptance 判定へ引き渡すための変数。
+# Single+Aggregate が揃わない実行では NOT_EVALUATED のまま。
+$coreVerdictForAcceptance = 'NOT_EVALUATED'
 
 $gateResult = [PSCustomObject]@{
     Evaluated           = $false
@@ -1142,6 +1207,7 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     # N2: ゲート根拠の永続化
     $gateResult.Checks = $checks
     $gateResult.Verdict = $verdict
+    $coreVerdictForAcceptance = $verdict
     $gateResult.BestNic = $bestNic.Key
     $gateResult.BestSingleMeanGbps = $bestSingleMean
     $gateResult.SumSingleMeanGbps = $sumSingleMean
@@ -1157,6 +1223,200 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
 }
 elseif ($results.Count -gt 0) {
     Write-Host '  Single と Aggregate の両方が揃っていないため、合算比は評価できません。-Mode Both で実行してください。' -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------------------
+# VELO-93: M1 受入判定（Acceptance ブロック）— T2b / T7 / 反復充足
+# 正本基準: docs/VALIDATION_PLAN.md §3.2（テストマトリクス）/ §3.3（9 条件）。
+# このブロックの範囲は「単一実行（単一成果物）で判定できる範囲」。9 条件の完全
+# 充足は upload / download / MultiConn / T7 の成果物一式から構成する
+# （runbook §4.4 / 付録F.2・scripts/validate-artifacts.ps1 の構成チェック）。
+# 不変条件: 未実施・不足を PASS にしない（三値哲学 — Get-M1AcceptanceVerdict）。
+# 判定ロジックは lib/VelocixAcceptance.ps1 の純粋関数（macOS/Linux でテスト済み）。
+# ---------------------------------------------------------------------------
+Write-Host ''
+Write-Host '=== M1 受入判定 (VELO-93: T2b / T7 / 反復充足) ===' -ForegroundColor Cyan
+
+$m1RequiredRuns = 5          # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復（条件 6: CoV <= 0.10）
+$m1RequiredDurationSec = 30  # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d/T2b は 30 秒
+$t2bRequiredRuns = 3         # VALIDATION_PLAN §3.2: T2b は 3 回以上（条件 4）
+
+# --- 反復統計（平均 / 標準偏差 / CoV / 試行数 — グループごとに保存） ---------
+# グループ: Single は NIC ごと（T1 マトリクス）、Aggregate / MultiConn は方向ごと。
+$iterGroups = @()
+$singleValueProp = if ($direction -like 'Download*') { 'RecvGbps' } else { 'SentGbps' }
+
+function New-VelocixAcceptanceGroup {
+    param(
+        [string]$ModeName,
+        [string]$NicName,
+        [string]$DirName,
+        [object[]]$Rows,
+        [string]$ValueProp,
+        [int]$RequiredRuns,
+        [int]$RequiredDurationSec
+    )
+    $vals = @($Rows | ForEach-Object {
+            $p = $_.$ValueProp
+            if ($null -ne $p -and "$p" -ne '') { [double]$p }
+        })
+    $stats = Get-IterationStats -Values $vals -RequiredCount $RequiredRuns
+    $durSec = 0
+    if (@($Rows).Count -gt 0 -and $null -ne $Rows[0].DurationSec) { $durSec = [int]$Rows[0].DurationSec }
+    return [PSCustomObject]@{
+        Group               = "$ModeName/$NicName"
+        Mode                = $ModeName
+        Nic                 = $NicName
+        Direction           = $DirName
+        Count               = $stats.Count
+        Mean                = $stats.Mean
+        Median              = $stats.Median
+        StdDev              = $stats.StdDev
+        Min                 = $stats.Min
+        Max                 = $stats.Max
+        CoV                 = $stats.CoV
+        RequiredCount       = $stats.RequiredCount
+        RunsSufficient      = $stats.RunsSufficient
+        DurationSec         = $durSec
+        RequiredDurationSec = $RequiredDurationSec
+        DurationSufficient  = ($durSec -ge $RequiredDurationSec)
+    }
+}
+
+foreach ($nicName in (@($singleSet | ForEach-Object { $_.Nic }) | Select-Object -Unique)) {
+    $iterGroups += New-VelocixAcceptanceGroup -ModeName 'Single' -NicName $nicName -DirName $direction `
+        -Rows @($singleSet | Where-Object { $_.Nic -eq $nicName }) -ValueProp $singleValueProp `
+        -RequiredRuns $m1RequiredRuns -RequiredDurationSec $m1RequiredDurationSec
+}
+if ($aggSet.Count -gt 0) {
+    $iterGroups += New-VelocixAcceptanceGroup -ModeName 'Aggregate' -NicName 'ALL' -DirName $direction `
+        -Rows $aggSet -ValueProp 'TotalGbps' -RequiredRuns $m1RequiredRuns -RequiredDurationSec $m1RequiredDurationSec
+}
+$mcSet = @($results | Where-Object { $_.Mode -eq 'MultiConn' })
+if ($mcSet.Count -gt 0) {
+    $iterGroups += New-VelocixAcceptanceGroup -ModeName 'MultiConn' -NicName 'ALL' -DirName 'Upload' `
+        -Rows $mcSet -ValueProp 'TotalGbps' -RequiredRuns $t2bRequiredRuns -RequiredDurationSec $m1RequiredDurationSec
+}
+
+# --- T2b（MultiConn: 同一宛先への接続単位分散）------------------------------
+if ($mcSet.Count -gt 0) {
+    $mcSendOutcomes = @()
+    foreach ($row in $mcSet) {
+        foreach ($pn in @($row.PerNic)) { $mcSendOutcomes += [string]$pn.SendCheck }
+    }
+    $mcAllNicsCarried = (@($mcSet | Where-Object { -not $_.AllNicsCarried }).Count -eq 0)
+    $mcAllConnCarried = (@($mcSet | Where-Object { -not $_.AllConnectionsCarried }).Count -eq 0)
+    $t2bVerdictValue = Get-T2bVerdict -Executed $true -Runs $mcSet.Count -RequiredRuns $t2bRequiredRuns `
+        -AllNicsCarried $mcAllNicsCarried -AllConnectionsCarried $mcAllConnCarried -SendOutcomes $mcSendOutcomes
+    $t2bReason = switch ($t2bVerdictValue) {
+        'PASS' { '同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認（条件 4 充足）' }
+        'FAIL' { 'T2b 失敗: NIC 未転送 / 接続エラー / 待機接続 / 送出検証 FAIL のいずれか' }
+        'PARTIAL' { "T2b 部分充足: 反復不足（<$t2bRequiredRuns 回）または送出検証 NOT_OBSERVABLE" }
+        default { $t2bVerdictValue }
+    }
+    $t2bBlock = [PSCustomObject]@{
+        Executed              = $true
+        Verdict               = $t2bVerdictValue
+        Runs                  = $mcSet.Count
+        RequiredRuns          = $t2bRequiredRuns
+        ConnectionsPerNic     = $ConnectionsPerNic
+        ServerIp              = $ServerIp    # 同一宛先（H2b: 単一 server:port への分散）
+        ServerPort            = $ServerPort
+        AllNicsCarried        = $mcAllNicsCarried
+        AllConnectionsCarried = $mcAllConnCarried
+        PerRun                = @($mcSet | ForEach-Object {
+            [PSCustomObject]@{
+                Run                   = $_.Run
+                ConnectionCount       = @($_.Connections).Count
+                ExpectedConnections   = $_.ExpectedConnections
+                ConnectionErrors      = $_.ConnectionErrors
+                AllConnectionsCarried = $_.AllConnectionsCarried
+                Distribution          = $_.ConnectionDistribution
+            }
+        })
+        Reason                = $t2bReason
+    }
+}
+else {
+    $t2bBlock = [PSCustomObject]@{
+        Executed              = $false
+        Verdict               = 'NOT_EXECUTED'
+        Runs                  = 0
+        RequiredRuns          = $t2bRequiredRuns
+        ConnectionsPerNic     = $ConnectionsPerNic
+        ServerIp              = $null
+        ServerPort            = $null
+        AllNicsCarried        = $false
+        AllConnectionsCarried = $false
+        PerRun                = @()
+        Reason                = 'この実行で MultiConn モードを実施していない（M1 ゲート条件 4 に必須 — -Mode MultiConn で実行。VALIDATION_PLAN §3.2/§3.3）'
+    }
+}
+
+# --- T7（スリープ復帰後の再検出・再送出）------------------------------------
+# verify-bandwidth.ps1 本体はスリープ復帰操作を実施しない（物理操作 — runbook §10）。
+# 証跡 JSON が添付されない限り NOT_EXECUTED のまま記録し、PASS にしない。
+$t7Block = [PSCustomObject]@{
+    Executed  = $false
+    Verdict   = 'NOT_EXECUTED'
+    Procedure = 'docs/ACCEPTANCE_RUNBOOK.md §10（スリープ→復帰）+ docs/VALIDATION_PLAN.md T7（8 接続 / 60 秒 / 1 回）'
+    Reason    = 'verify-bandwidth.ps1 はスリープ復帰操作を実施しない。runbook §10 / §4.2 の手順で証跡 JSON を作成し -T7EvidenceFile で添付すること（未実行のまま PASS にならない）。'
+    Evidence  = $null
+}
+if ($T7EvidenceFile) {
+    if (-not (Test-Path -LiteralPath $T7EvidenceFile)) {
+        throw "T7 証跡ファイルが見つかりません: $T7EvidenceFile"
+    }
+    $t7Json = Get-Content -LiteralPath $T7EvidenceFile -Raw | ConvertFrom-Json
+    $t7Outcome = Get-T7EvidenceOutcome -Evidence $t7Json
+    if ($t7Outcome.Verdict -eq 'INVALID') {
+        throw ("T7 証跡がスキーマ不正です（受入判定に使えない — 修正して再添付してください）: " + ($t7Outcome.Errors -join ' / '))
+    }
+    $t7Block.Executed = $true
+    $t7Block.Verdict = $t7Outcome.Verdict
+    $t7Block.Reason = $(if ($t7Outcome.Errors.Count -gt 0) { $t7Outcome.Errors -join ' / ' } else { 'スリープ復帰後の再検出・再送出を確認' })
+    $t7Block.Evidence = $t7Json
+}
+
+# --- 総合判定（中核 + 反復充足 + T2b + T7）----------------------------------
+$accOutcome = Get-M1AcceptanceVerdict -CoreVerdict $coreVerdictForAcceptance -Iterations $iterGroups `
+    -T2bVerdict $t2bBlock.Verdict -T7Verdict $t7Block.Verdict -MaxCoV $MaxCoV
+
+foreach ($g in $iterGroups) {
+    $mark = if ($g.RunsSufficient -and $g.DurationSufficient) { 'OK' } else { 'NG' }
+    Write-Host ("  [{0}] 反復 {1}: {2} 回（必要 {3}）/ {4} 秒（必要 {5} 秒）/ CoV={6}" -f `
+        $mark, $g.Group, $g.Count, $g.RequiredCount, $g.DurationSec, $g.RequiredDurationSec,
+        $(if ($null -ne $g.CoV) { $g.CoV } else { 'n/a' }))
+}
+Write-Host ("  [{0}] T2b: {1} ({2}/{3} 回)" -f $t2bBlock.Verdict, $t2bBlock.Reason, $t2bBlock.Runs, $t2bBlock.RequiredRuns)
+Write-Host ("  [{0}] T7: {1}" -f $t7Block.Verdict, $t7Block.Reason)
+$accColor = switch ($accOutcome.Verdict) {
+    'PASS' { 'Green' }
+    'PARTIAL' { 'Yellow' }
+    'FAIL' { 'Red' }
+    default { 'Gray' }
+}
+Write-Host ("=> M1 受入判定（この実行の範囲）: {0}" -f $accOutcome.Verdict) -ForegroundColor $accColor
+foreach ($r in $accOutcome.Reasons) {
+    Write-Host ("   - {0}" -f $r) -ForegroundColor Yellow
+}
+if ($accOutcome.Verdict -ne 'PASS') {
+    Write-Host '  注: M1 9 条件の完全充足は upload / download / MultiConn / T7 の成果物一式で構成します（runbook §4.4 / 付録F.2）— この判定は単一実行で判定できる範囲です。' -ForegroundColor DarkGray
+}
+
+$acceptance = [PSCustomObject]@{
+    SchemaVersion       = 1
+    RequiredRuns        = $m1RequiredRuns
+    RequiredDurationSec = $m1RequiredDurationSec
+    T2bRequiredRuns     = $t2bRequiredRuns
+    MaxCoV              = $MaxCoV
+    CoreVerdict         = $coreVerdictForAcceptance
+    Iterations          = $iterGroups
+    T2b                 = $t2bBlock
+    T7                  = $t7Block
+    Verdict             = $accOutcome.Verdict
+    Reasons             = $accOutcome.Reasons
+    Scope               = '単一成果物（単一実行）で判定できる範囲。M1 9 条件の完全充足は upload / download / MultiConn / T7 の成果物一式で構成 — docs/ACCEPTANCE_RUNBOOK.md §4.4 / 付録F.2'
 }
 
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -1184,6 +1444,8 @@ $report = [PSCustomObject]@{
         MaxCoV               = $MaxCoV
         Reverse              = [bool]$Reverse
         IncludeWifi          = [bool]$IncludeWifi
+        # VELO-93: T7 証跡の添付元（未指定なら null — Acceptance.T7 は NOT_EXECUTED）
+        T7EvidenceFile       = $(if ($T7EvidenceFile) { $T7EvidenceFile } else { $null })
     }
     Candidates = @($candidates | Select-Object Name, ifIndex, IPv4, LinkSpeedMbps, Gateway)
     StatisticsSource = [PSCustomObject]@{
@@ -1196,6 +1458,9 @@ $report = [PSCustomObject]@{
     TailscaleBefore = $tailscaleBefore
     TailscaleAfter  = (Get-TailscaleState)
     Gate       = $gateResult
+    # VELO-93: M1 受入判定（T2b / T7 / 反復充足）— 中核ゲート (Gate) とは別に
+    # 「未実施を PASS にしない」機械判定項目を永続化する。
+    Acceptance = $acceptance
     Results    = $results
 }
 $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8

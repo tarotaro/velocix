@@ -18,6 +18,11 @@
       - Get-DirectionalCounterOutcome : iperf3 正本用の方向別三値判定（VELO-27）
       - Get-Iperf3AggregatePorts      : Aggregate の NIC 別 iperf3 ポート割り当て（VELO-27）
       - Get-M1GateVerdict             : M1 総合判定 PASS/PASS_WITH_NOTE/PARTIAL/FAIL（VELO-27）
+      - Get-IterationStats            : 反復統計 + 必要反復数充足（5 回未満の検出 — VELO-93）
+      - Get-T2bDistributionStats      : T2b 接続単位分散統計（同一宛先への分散証跡 — VELO-93）
+      - Get-T2bVerdict                : T2b 判定 PASS/FAIL/PARTIAL/NOT_EXECUTED（VELO-93）
+      - Get-T7EvidenceOutcome         : T7 証跡スキーマ検証 + 判定（VELO-93）
+      - Get-M1AcceptanceVerdict       : M1 受入総合判定（未実施・不足を PASS にしない — VELO-93）
       - Resolve-AdapterPerfCounterInstance : パフォーマンスカウンターインスタンスの厳密解決（VELO-20）
       - Get-AdapterStatisticsGetterText    : 共有ガッター本文の構造（VELO-20）
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計の正しさ
@@ -587,6 +592,198 @@ if ($h4Blocks.Count -eq 1) {
         Assert-Equal '192.0.2.1, 2001:db8::1' $joined 'H4: 複数アドレス → カンマ区切り'
     }
 }
+
+# ---------------------------------------------------------------------------
+# Get-IterationStats（反復統計 + 必要反復数充足 — VELO-93）
+#   issue VELO-93 回帰要点: 「5 回未満を PASS にしない」の統計側根拠。
+# ---------------------------------------------------------------------------
+$s = Get-IterationStats -Values @(2.0, 2.1, 1.9, 2.05, 1.95) -RequiredCount 5
+Assert-Equal 5 $s.Count '反復統計: 5 値 → Count=5'
+Assert-Equal 2.0 $s.Mean '反復統計: 平均 2.0'
+Assert-Equal 0.079 $s.StdDev '反復統計: 標本標準偏差 0.079（n-1）'
+Assert-Equal 0.0395 $s.CoV '反復統計: CoV 0.0395'
+Assert-Equal $true $s.RunsSufficient '反復統計: 5/5 → RunsSufficient'
+
+$s = Get-IterationStats -Values @(2.0, 2.1, 1.9) -RequiredCount 5
+Assert-Equal 3 $s.Count '反復統計: 3 値 → Count=3'
+Assert-Equal $false $s.RunsSufficient '反復統計: 3 < 5 → RunsSufficient=false（5 回未満）'
+
+$s = Get-IterationStats -Values @(2.0) -RequiredCount 5
+Assert-Equal $null $s.StdDev '反復統計: 1 値 → StdDev=null（変動は定義できない）'
+Assert-Equal $null $s.CoV '反復統計: 1 値 → CoV=null（0 と誤読させない）'
+Assert-Equal $false $s.RunsSufficient '反復統計: 1 < 5 → RunsSufficient=false'
+
+$s = Get-IterationStats -Values @() -RequiredCount 5
+Assert-Equal 0 $s.Count '反復統計: 空 → Count=0'
+Assert-Equal $false $s.RunsSufficient '反復統計: 0 回 → RunsSufficient=false'
+
+$s = Get-IterationStats -Values @(0.0, 0.0) -RequiredCount 2
+Assert-Equal $null $s.CoV '反復統計: 平均<=0 → CoV=null（Get-Cov 契約 — 成功扱いしない）'
+Assert-Equal $true $s.RunsSufficient '反復統計: 2/2 → RunsSufficient（統計は充足でも CoV は null）'
+
+# ---------------------------------------------------------------------------
+# Get-T2bDistributionStats（T2b 接続単位分散統計 — VELO-93）
+# ---------------------------------------------------------------------------
+$d = Get-T2bDistributionStats -Values @(100.0, 100.0, 0.0, 50.0)
+Assert-Equal 4 $d.Count 'T2b 分散: 4 接続 → Count=4'
+Assert-Equal $false $d.AllPositive 'T2b 分散: 待機接続（0）あり → AllPositive=false'
+Assert-Equal $null $d.ImbalanceRatio 'T2b 分散: Min=0 → ImbalanceRatio=null'
+
+$d = Get-T2bDistributionStats -Values @(100.0, 102.0)
+Assert-Equal $true $d.AllPositive 'T2b 分散: 全接続転送 → AllPositive=true'
+Assert-Equal 1.02 $d.ImbalanceRatio 'T2b 分散: ImbalanceRatio=Max/Min=1.02'
+Assert-Equal 1.414 $d.StdDev 'T2b 分散: StdDev=1.414（n-1）'
+
+$d = Get-T2bDistributionStats -Values @()
+Assert-Equal 0 $d.Count 'T2b 分散: 空 → Count=0'
+Assert-Equal $false $d.AllPositive 'T2b 分散: 空 → AllPositive=false'
+
+# ---------------------------------------------------------------------------
+# Get-T2bVerdict（T2b 判定 — VELO-93 / M1 ゲート条件 4）
+# ---------------------------------------------------------------------------
+Assert-Equal 'NOT_EXECUTED' (Get-T2bVerdict -Executed $false) 'T2b: 未実行 → NOT_EXECUTED（PASS にしない）'
+Assert-Equal 'PASS' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS')) 'T2b: 3 回 + 全 NIC 転送 + 送出 PASS → PASS'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 2 -SendOutcomes @('PASS', 'PASS')) 'T2b: 2 回 < 3 → PARTIAL（反復不足）'
+Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'FAIL')) 'T2b: 送出 FAIL → FAIL'
+Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -AllNicsCarried $false -SendOutcomes @('PASS')) 'T2b: NIC 未転送 → FAIL'
+Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -AllConnectionsCarried $false -SendOutcomes @('PASS')) 'T2b: 待機/エラー接続 → FAIL'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'NOT_OBSERVABLE')) 'T2b: NOT_OBSERVABLE → PARTIAL（成功扱いしない）'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @()) 'T2b: 送出検証材料なし → PARTIAL'
+
+# ---------------------------------------------------------------------------
+# Get-T7EvidenceOutcome（T7 証跡のスキーマ + 意味検証 — VELO-93）
+# ---------------------------------------------------------------------------
+$t7Good = [PSCustomObject]@{
+    Executed  = $true
+    ResumedAt = '2026-12-24T10:00:00'
+    Redetect  = [PSCustomObject]@{ Ok = $true; NicsBefore = @('Ethernet', 'Ethernet 2'); NicsAfter = @('Ethernet', 'Ethernet 2'); Missing = @() }
+    Resend    = [PSCustomObject]@{ Ok = $true; ServerIp = '192.168.0.53'; Mode = 'MultiConn'; Connections = 8; DurationSec = 60; BytesWritten = 30000000000; Gbps = 4.0; SendCheck = 'PASS' }
+}
+$o = Get-T7EvidenceOutcome -Evidence $t7Good
+Assert-Equal $true $o.Valid 'T7: 完全な証跡 → Valid'
+Assert-Equal 'PASS' $o.Verdict 'T7: 完全な証跡 → PASS'
+Assert-Equal $true $o.SpecMatch 'T7: 8 接続 / 60 秒 → SpecMatch'
+
+$o = Get-T7EvidenceOutcome -Evidence $null
+Assert-Equal $false $o.Valid 'T7: null 証跡 → INVALID'
+Assert-Equal 'INVALID' $o.Verdict 'T7: null 証跡 → INVALID（PASS にしない）'
+
+$o = Get-T7EvidenceOutcome -Evidence ([PSCustomObject]@{ Executed = $false; ResumedAt = '2026-12-24T10:00:00' })
+Assert-Equal 'INVALID' $o.Verdict 'T7: Executed=false → INVALID（未実施の PASS 化を構造で拒否）'
+
+$o = Get-T7EvidenceOutcome -Evidence ([PSCustomObject]@{ Executed = $true; ResumedAt = '昨日' })
+Assert-Equal 'INVALID' $o.Verdict 'T7: ResumedAt 解析不能 → INVALID'
+
+$o = Get-T7EvidenceOutcome -Evidence ([PSCustomObject]@{ Executed = $true; ResumedAt = '2026-12-24T10:00:00' })
+Assert-Equal 'INVALID' $o.Verdict 'T7: Redetect/Resend 欠落 → INVALID'
+Assert-True ($o.Errors.Count -ge 2) 'T7: 構造エラーを列挙'
+
+$oBadEnum = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; SendCheck = 'MAYBE' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oBadEnum).Verdict 'T7: SendCheck 不正 enum → INVALID'
+
+$oSmall = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 0; DurationSec = 0; BytesWritten = 1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oSmall).Verdict 'T7: Connections/DurationSec < 1 → INVALID'
+
+$oRedetectFail = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $false; NicsAfter = @(); Missing = @('Ethernet 2') }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; SendCheck = 'PASS' }
+}
+Assert-Equal 'FAIL' (Get-T7EvidenceOutcome -Evidence $oRedetectFail).Verdict 'T7: 再検出失敗 / NIC 欠落 → FAIL'
+
+$oResendFail = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A', 'B'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $false; Connections = 8; DurationSec = 60; BytesWritten = 0; Gbps = 0.0; SendCheck = 'FAIL' }
+}
+Assert-Equal 'FAIL' (Get-T7EvidenceOutcome -Evidence $oResendFail).Verdict 'T7: 再送出失敗 / 転送量ゼロ / SendCheck=FAIL → FAIL'
+
+$oUnobs = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A', 'B'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 100; Gbps = 0.5; SendCheck = 'NOT_OBSERVABLE' }
+}
+Assert-Equal 'PARTIAL' (Get-T7EvidenceOutcome -Evidence $oUnobs).Verdict 'T7: SendCheck=NOT_OBSERVABLE → PARTIAL（成功扱いしない）'
+
+$oSpecShort = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A', 'B'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 4; DurationSec = 30; BytesWritten = 100; Gbps = 0.5; SendCheck = 'PASS' }
+}
+$oSpecShortResult = Get-T7EvidenceOutcome -Evidence $oSpecShort
+Assert-Equal 'PARTIAL' $oSpecShortResult.Verdict 'T7: マトリクスパラメータ（8 接続 / 60 秒）未達 → PARTIAL'
+Assert-Equal $false $oSpecShortResult.SpecMatch 'T7: SpecMatch=false を報告'
+
+# ---------------------------------------------------------------------------
+# Get-M1AcceptanceVerdict（M1 受入総合判定 — VELO-93）
+#   issue VELO-93 回帰要点: 未実施（T2b / T7）・反復不足・CoV 超過を
+#   PASS にしない。実測失敗は不足より優先（FAIL）。
+# ---------------------------------------------------------------------------
+$accGroups = @(
+    [PSCustomObject]@{ Group = 'Single/Ethernet'; Count = 5; CoV = 0.02; RequiredCount = 5; RunsSufficient = $true; DurationSufficient = $true },
+    [PSCustomObject]@{ Group = 'Aggregate/ALL'; Count = 5; CoV = 0.03; RequiredCount = 5; RunsSufficient = $true; DurationSufficient = $true }
+)
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PASS' $a.Verdict '受入判定: すべて充足 → PASS'
+Assert-Equal 0 $a.Reasons.Count '受入判定: PASS → Reasons 空'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict 'NOT_EXECUTED' -T7Verdict 'NOT_EXECUTED'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: T2b/T7 未実施 → PARTIAL（PASS にしない — VELO-93 回帰要点）'
+Assert-True (($a.Reasons -join ' ') -match 'T2b') '受入判定: T2b 未実施の理由を記録'
+Assert-True (($a.Reasons -join ' ') -match 'T7') '受入判定: T7 未実施の理由を記録'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'NOT_EVALUATED' -Iterations @() -T2bVerdict 'PASS' -T7Verdict 'NOT_EXECUTED'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 中核未評価（MultiConn のみ実行）→ PARTIAL'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS_WITH_NOTE' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 中核 PASS_WITH_NOTE → PARTIAL'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PARTIAL' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 中核 PARTIAL → PARTIAL'
+
+$shortGroups = @([PSCustomObject]@{ Group = 'Single/Ethernet'; Count = 3; CoV = 0.02; RequiredCount = 5; RunsSufficient = $false; DurationSufficient = $true })
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $shortGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 反復不足（3 < 5）→ PARTIAL（VELO-93 回帰要点）'
+Assert-True (($a.Reasons -join ' ') -match '反復不足') '受入判定: 反復不足の理由を記録'
+
+$shortDurGroups = @([PSCustomObject]@{ Group = 'Single/Ethernet'; Count = 5; CoV = 0.02; RequiredCount = 5; RunsSufficient = $true; DurationSufficient = $false })
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $shortDurGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 測定時間不足（30 秒未満）→ PARTIAL'
+
+$covHighGroups = @([PSCustomObject]@{ Group = 'Aggregate/ALL'; Count = 5; CoV = 0.25; RequiredCount = 5; RunsSufficient = $true; DurationSufficient = $true })
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $covHighGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'FAIL' $a.Verdict '受入判定: CoV 0.25 > 0.10 → FAIL（閾値超過 — VELO-93 回帰要点）'
+Assert-True (($a.Reasons -join ' ') -match 'CoV') '受入判定: CoV 超過の理由を記録'
+
+$covNullGroups = @([PSCustomObject]@{ Group = 'Aggregate/ALL'; Count = 5; CoV = $null; RequiredCount = 5; RunsSufficient = $true; DurationSufficient = $true })
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $covNullGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'FAIL' $a.Verdict '受入判定: CoV 未定義（Count>=2）→ FAIL（成功扱いしない）'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'FAIL' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'FAIL' $a.Verdict '受入判定: 中核 FAIL → FAIL'
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict 'FAIL' -T7Verdict 'PASS'
+Assert-Equal 'FAIL' $a.Verdict '受入判定: T2b FAIL → FAIL'
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'FAIL'
+Assert-Equal 'FAIL' $a.Verdict '受入判定: T7 FAIL → FAIL'
+
+# 実測失敗が不足より優先: CoV 超過 + T7 未実施 → FAIL（PARTIAL ではなく）
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $covHighGroups -T2bVerdict 'NOT_EXECUTED' -T7Verdict 'NOT_EXECUTED'
+Assert-Equal 'FAIL' $a.Verdict '受入判定: 実測失敗（CoV）は不足より優先 → FAIL'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS' -ExtraReasons @('手動メモ')
+Assert-Equal 'PASS' $a.Verdict '受入判定: ExtraReasons は INFO（判定を変えない）'
+Assert-Equal 1 $a.Reasons.Count '受入判定: ExtraReasons を Reasons に含む'
+
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'GREEN' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 不正な中核 verdict → PARTIAL（成功扱いしない）'
 
 # ---------------------------------------------------------------------------
 # 結果

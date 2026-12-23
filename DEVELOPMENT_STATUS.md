@@ -1,6 +1,10 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-24 / Claude-mac（VELO-91: 非管理者での Windows 受入観測の再試行を記録 —
+最終更新: 2026-12-24 / Qwen4-mac（VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の
+schema + validator + 回帰テスト + runbook 整合（`Acceptance` ブロック・`-T7EvidenceFile`・
+偽 PASS 検出・構成チェック）。**tooling + テスト + 文書のみ — 実機ゲート状態は変更なし・
+T2b/T7/30秒×5回は実機でなお未実施**。下記 VELO-93 節参照。）
+前回更新: 2026-12-24 / Claude-mac（VELO-91: 非管理者での Windows 受入観測の再試行を記録 —
 preflight `NOT_READY`・サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない・文書のみ**。
 詳細は `docs/ACCEPTANCE_RUNBOOK.md` 付録H。）
 前回更新: 2026-12-24 / Claude-mac（VELO-90: 電源通知の登録結果を API ごとに構造化して起動ログへ記録 —
@@ -2715,3 +2719,41 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **所見（未修正）**: `multilan sink --help` / `source --help` がヘルプを出さず全インターフェースで待ち受けを開始する。
   `source` は macOS でも再現した。最小修正案は付録H.5。
 - **未確認**: 証跡ファイルの原本（issue に未添付）と IPC 接続失敗の理由。
+
+## VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の schema + validator + 回帰テスト（tooling + テスト + 文書・実機ゲート状態は変更なし）
+
+- **背景**: M1 ゲート 9 条件のうち T2b（条件4）・T7・30秒×5回反復 CoV（条件6）は
+  実機で未実施（runbook 付録F.2・解除条件 (a)(b)(c)）。未実施が PASS に化えないよう
+  受入 artifact の機械判定項目を形式化し、偽 PASS を regression test で防ぐ。
+- **変更（tooling — 実機スクリプトは Windows でのみ実行・macOS では構文 + ロジックテスト）**:
+  - `scripts/lib/VelocixAcceptance.ps1`（新規 5 純粋関数）: `Get-IterationStats`
+    （平均・標準偏差・CoV・試行数 + 必要反復数充足）、`Get-T2bDistributionStats`
+    （接続単位分散統計・ImbalanceRatio）、`Get-T2bVerdict` / `Get-T7EvidenceOutcome` /
+    `Get-M1AcceptanceVerdict`（未実施・不足を PASS にしない三値哲学）。
+  - `scripts/verify-bandwidth.ps1`: 成果物 JSON に `Acceptance` ブロックを追加
+    （`Gate` の 4 項目判定は**不変** — 後方互換）。`Acceptance.Iterations` =
+    グループごとの反復統計（Single は NIC ごと 5 回/30秒・Aggregate 5 回/30秒・
+    MultiConn 3 回/30秒 — VALIDATION_PLAN §3.2）。MultiConn 行に接続単位の分散証跡
+    （`Connections` / `ConnectionDistribution` / `AllConnectionsCarried`・CSV 列は不変）。
+    新パラメータ `-T7EvidenceFile`（T7 証跡 JSON スキーマ — 構造不正は fail-fast・
+    未添付なら `T7` は `NOT_EXECUTED`）。`Acceptance.Verdict` は単一実行で判定できる
+    範囲の項目別判定（9 条件の完全充足は成果物一式で構成 — runbook §4.4）。
+  - `scripts/lib/VelocixArtifactCheck.ps1`: validator に偽 PASS 検出不変条件を追加 —
+    `ACCEPTANCE_SCHEMA` / `INSUFFICIENT_RUNS` / `COV_THRESHOLD` / `INCONSISTENT_CHECK`
+    （ERROR）+ 旧 artifact は `ACCEPTANCE_MISSING`（WARN のみ・後方互換）。
+    `Get-M1AcceptanceComposition`（中核 upload/download・T2b・T7 の項目別証跡有無 —
+    OK/GAP/UNKNOWN・情報的）。既存バグ 2 件も修正: `Get-ArtifactJsonArray` を `@()` で
+    包んでいた箇所の「配列の配列」化（Checks 走査が壊れていた）・Basis 表示の
+    Checks カウント誤り。
+  - `scripts/validate-artifacts.ps1`: M1 受入構成チェックを報告に追加
+    （`M1AcceptanceComposition`・終了コード semantics は不変）。
+  - `scripts/tests/`: `Test-VelocixAcceptance.ps1` +197 行（50+ 新規テスト・
+    PASS 240 / FAIL 0）、`Test-VelocixArtifactCheck.ps1` +237 行（合成 fixture による
+    偽 PASS regression — <5回・T2b/T7 欠落・CoV 超過・未実施 PASS 化を**全て reject**・
+    PASS 194 / FAIL 0）。全 7 スイート 838 assertions 緑・全 ps1 構文チェック緑。
+- **文書**: runbook §4.2（T7 証跡手順 + Acceptance 注）/ §4.3 / §4.4（機械判定 +
+  構成チェック）/ §11.2（新 finding codes）/ 付録F.2（pointer — **記録は変更なし**）、
+  REQUIREMENTS §8（更新注記 — **M1 行の状況は変更なし**）。
+- **検証境界**: テストは macOS 上の合成 fixture によるロジック検証。実機での
+  T2b 3回・T7（物理スリープ）・30秒×5回の再実施は**未実施のまま**（runbook 付録F.2
+  解除条件）。実測数値の再計算は独立レビュー（runbook §7.5）が正本。

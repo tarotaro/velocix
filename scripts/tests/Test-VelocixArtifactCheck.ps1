@@ -11,6 +11,9 @@
       - Get-/Resolve-ArtifactKind       : ファイル名パターン + 中身 sniff による種別解決
       - Test-VelocixVerifyArtifact      : 欠落フィールド / 不正 verdict / 単独・合算混同 /
                                           不完全証跡の PASS 扱い禁止（INCONSISTENT_PASS）
+      - Acceptance 検査（VELO-93）      : T2b / T7 未実施フラグの PASS 化 / 5 回未満 /
+                                          CoV 閾値超過 / T2b・T7 欠落の検出 +
+                                          Get-M1AcceptanceComposition（M1 受入構成チェック）
       - Test-VelocixPernicCsvArtifact   : CSV カラム欠落 / 三値 enum 検証
       - Get-ArtifactCsvColumns /        : CSV ヘッダの引用符対応パース（Export-Csv 形状 —
         Split-ArtifactCsvLine           :   VELO-84 偽陽性修正の回帰・列欠落/終端引用符なし制御を含む）
@@ -37,6 +40,8 @@
     作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
     更新: VELO-84 — 引用符付き CSV ヘッダパースの回帰テスト + 独立レビュー指摘の
      終端引用符なし回帰テストを追加（2026-12-23）。
+    更新: VELO-93 — Acceptance ブロック検査（T2b / T7 / 反復充足）の回帰テストと
+     M1 受入構成チェックのテストを追加（2026-12-24）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -213,7 +218,11 @@ $verifyGood = @'
 '@
 $rGood = Test-VelocixVerifyArtifact -Text $verifyGood -FileName 'velocix-verify_20261222.json'
 Assert-Equal 'velocix-verify' $rGood.Kind '種別 = velocix-verify'
-Assert-Equal 0 $rGood.Findings.Count '整合 PASS 成果物 → finding 0'
+# VELO-93: $verifyGood は VELO-93 以前（Acceptance ブロックなし）の成果物。
+# 中核ゲートの証跡としては引き続き有効 — ACCEPTANCE_MISSING は WARN のみで、
+# verdict を FAIL にしない（旧成果物への後方互換）。
+Assert-Equal 0 @($rGood.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count '整合 PASS 成果物 → ERROR 0 件（旧スキーマ）'
+Assert-True (Test-HasFinding $rGood.Findings 'WARN' 'ACCEPTANCE_MISSING') 'VELO-93 以前の成果物 → ACCEPTANCE_MISSING WARN（ERROR ではない）'
 Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rGood.Findings) '整合 PASS 成果物 → 整合性 PASS'
 # Extract — 測定方向・NIC・判定根拠の区別（完了条件）
 Assert-Equal 'Upload' $rGood.Extract.Direction 'Extract: 測定方向'
@@ -293,6 +302,232 @@ Assert-True (Test-HasFinding $rNoNic.Findings 'ERROR' 'MISSING_FIELD') 'Single �
 $rBroken = Test-VelocixVerifyArtifact -Text '{ "GeneratedAt": '
 Assert-True (Test-HasFinding $rBroken.Findings 'ERROR' 'UNPARSEABLE_JSON') '壊れた JSON → UNPARSEABLE_JSON ERROR'
 Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rBroken.Findings) '壊れた JSON → 整合性 FAIL'
+
+# ---------------------------------------------------------------------------
+# VELO-93: Acceptance ブロック（T2b / T7 / 反復充足）の検査 + 回帰
+#   issue VELO-93 の回帰要点:
+#     (a) 5 回未満（反復不足）を PASS にしない → INSUFFICIENT_RUNS
+#     (b) T2b / T7 ブロック欠落 → ACCEPTANCE_SCHEMA
+#     (c) CoV 閾値超過を PASS にしない → COV_THRESHOLD
+#     (d) 未実施フラグ（Executed=false）の PASS 化 → INCONSISTENT_PASS
+#     (e) Gate.Checks の内部矛盾（Result=PASS / Pass=false）→ INCONSISTENT_CHECK
+# ---------------------------------------------------------------------------
+
+# 誠実な Both 実行（5 回 / 30 秒・Acceptance 完備・T2b/T7 は未実施のまま）
+# → T2b/T7 NOT_EXECUTED を正直に記録した PARTIAL 成果物 = finding 0（ERROR も WARN もなし）。
+#   ※ 単一実行で Acceptance PASS になることは構造的にない（MultiConn は upload のみ・
+#     T7 は物理スリープ操作）。完全な M1 受入は成果物一式で構成する（runbook §4.4）。
+$verifyFull = @'
+{
+  "GeneratedAt": "2026-12-24T10:00:00",
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10 },
+  "Candidates": [
+    { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
+    { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
+  ],
+  "Gate": {
+    "Evaluated": true,
+    "Verdict": "PASS",
+    "Checks": [
+      { "Item": "Aggregate 平均 >= 1.8x", "Pass": true, "Result": "PASS", "Detail": "2.1x" },
+      { "Item": "反復の CoV <= 0.1", "Pass": true, "Result": "PASS", "Detail": "0.02" },
+      { "Item": "全 run 完了", "Pass": true, "Result": "PASS", "Detail": "5/5" },
+      { "Item": "送出検証", "Pass": true, "Result": "PASS", "Detail": "0 FAIL" }
+    ],
+    "CandidateNicCount": 2,
+    "SendCheckCounts": { "PASS": 15, "FAIL": 0, "NOT_OBSERVABLE": 0 },
+    "RunsComplete": true
+  },
+  "Acceptance": {
+    "SchemaVersion": 1,
+    "RequiredRuns": 5,
+    "RequiredDurationSec": 30,
+    "T2bRequiredRuns": 3,
+    "MaxCoV": 0.10,
+    "CoreVerdict": "PASS",
+    "Iterations": [
+      { "Group": "Single/Ethernet", "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Count": 5, "Mean": 2.3, "Median": 2.3, "StdDev": 0.05, "Min": 2.2, "Max": 2.4, "CoV": 0.02, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
+      { "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
+      { "Group": "Aggregate/ALL", "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Count": 5, "Mean": 4.5, "Median": 4.5, "StdDev": 0.09, "Min": 4.4, "Max": 4.7, "CoV": 0.025, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true }
+    ],
+    "T2b": { "Executed": false, "Verdict": "NOT_EXECUTED", "Runs": 0, "RequiredRuns": 3, "ConnectionsPerNic": 4, "ServerIp": null, "ServerPort": null, "AllNicsCarried": false, "AllConnectionsCarried": false, "PerRun": [], "Reason": "この実行で MultiConn モードを実施していない" },
+    "T7": { "Executed": false, "Verdict": "NOT_EXECUTED", "Procedure": "docs/ACCEPTANCE_RUNBOOK.md §10", "Reason": "スリープ復帰操作を実施していない", "Evidence": null },
+    "Verdict": "PARTIAL",
+    "Reasons": ["T2b 未実施", "T7 未実施"],
+    "Scope": "単一成果物で判定できる範囲"
+  },
+  "Results": [
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 }
+  ]
+}
+'@
+$rFull = Test-VelocixVerifyArtifact -Text $verifyFull -FileName 'velocix-verify_full.json'
+Assert-Equal 0 $rFull.Findings.Count 'Acceptance 完備の誠実 PARTIAL 成果物 → finding 0'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rFull.Findings) '誠実 PARTIAL 成果物 → 整合性 PASS（NOT_EXECUTED の正直な記録は finding ではない）'
+Assert-Equal 'PARTIAL' $rFull.Extract.AcceptanceVerdict 'Extract: Acceptance verdict'
+Assert-Equal 'NOT_EXECUTED' $rFull.Extract.T2bVerdict 'Extract: T2b verdict'
+Assert-Equal 'NOT_EXECUTED' $rFull.Extract.T7Verdict 'Extract: T7 verdict'
+Assert-Equal $true $rFull.Extract.IterationsSufficient 'Extract: 反復充足'
+Assert-True ($rFull.Extract.Basis -match 'Acceptance=PARTIAL') 'Extract: 判定根拠に Acceptance'
+Assert-Equal $null $rGood.Extract.AcceptanceVerdict 'Extract: 旧スキーマ → AcceptanceVerdict=null'
+Assert-Equal $null $rGood.Extract.IterationsSufficient 'Extract: 旧スキーマ → IterationsSufficient=null'
+
+# 合成された「内部整合な full-PASS 主張」成果物（PASS 経路の検査対象）。
+# ※ 実際の verify-bandwidth.ps1 は単一実行でこの形状を生成しない（MultiConn は
+#   upload のみ・T7 は物理操作）。手編集/改ざんされた PASS 主張を弾くためのFixture。
+$verifyFullPass = @'
+{
+  "GeneratedAt": "2026-12-24T10:00:00",
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10 },
+  "Candidates": [
+    { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
+    { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
+  ],
+  "Gate": { "Evaluated": true, "Verdict": "PASS", "Checks": [ { "Item": "Aggregate 平均 >= 1.8x", "Pass": true, "Result": "PASS", "Detail": "2.1x" }, { "Item": "反復の CoV <= 0.1", "Pass": true, "Result": "PASS", "Detail": "0.02" }, { "Item": "全 run 完了", "Pass": true, "Result": "PASS", "Detail": "5/5" }, { "Item": "送出検証", "Pass": true, "Result": "PASS", "Detail": "0 FAIL" } ], "CandidateNicCount": 2, "AggregateCoV": 0.02, "SendCheckCounts": { "PASS": 15, "FAIL": 0, "NOT_OBSERVABLE": 0 }, "RunsComplete": true },
+  "Acceptance": {
+    "SchemaVersion": 1,
+    "RequiredRuns": 5,
+    "RequiredDurationSec": 30,
+    "T2bRequiredRuns": 3,
+    "MaxCoV": 0.10,
+    "CoreVerdict": "PASS",
+    "Iterations": [
+      { "Group": "Single/Ethernet", "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Count": 5, "Mean": 2.3, "Median": 2.3, "StdDev": 0.05, "Min": 2.2, "Max": 2.4, "CoV": 0.02, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
+      { "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
+      { "Group": "Aggregate/ALL", "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Count": 5, "Mean": 4.5, "Median": 4.5, "StdDev": 0.09, "Min": 4.4, "Max": 4.7, "CoV": 0.025, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true }
+    ],
+    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 2, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
+    "T7": { "Executed": true, "Verdict": "PASS", "Procedure": "docs/ACCEPTANCE_RUNBOOK.md §10", "Reason": "スリープ復帰後の再検出・再送出を確認", "Evidence": { "SchemaVersion": 1, "Executed": true, "ResumedAt": "2026-12-24T09:00:00", "SleepStartedAt": "2026-12-24T08:55:00", "Redetect": { "Ok": true, "NicsBefore": ["Ethernet", "Ethernet 2"], "NicsAfter": ["Ethernet", "Ethernet 2"], "Missing": [] }, "Resend": { "Ok": true, "ServerIp": "192.168.0.53", "Mode": "MultiConn", "Connections": 8, "DurationSec": 60, "BytesWritten": 30000000000, "Gbps": 4.0, "SendCheck": "PASS" }, "Notes": "合成 Fixture（実測ではない）" } },
+    "Verdict": "PASS",
+    "Reasons": [],
+    "Scope": "単一成果物で判定できる範囲"
+  },
+  "Results": [
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.2 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 4, "DurationSec": 30, "TotalGbps": 4.0, "AppMB": 15.0, "PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 4, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } },
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 4, "DurationSec": 30, "TotalGbps": 4.0, "AppMB": 15.0, "PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 4, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } },
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 4, "DurationSec": 30, "TotalGbps": 4.0, "AppMB": 15.0, "PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 4, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } }
+  ]
+}
+'@
+$rFullPass = Test-VelocixVerifyArtifact -Text $verifyFullPass -FileName 'velocix-verify_fullpass.json'
+Assert-Equal 0 $rFullPass.Findings.Count '内部整合な full-PASS 主張 → finding 0（PASS 経路の検査が通る）'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $rFullPass.Findings) '内部整合な full-PASS 主張 → 整合性 PASS'
+Assert-Equal 'PASS' $rFullPass.Extract.AcceptanceVerdict 'Extract: Acceptance PASS'
+Assert-Equal 'PASS' $rFullPass.Extract.T2bVerdict 'Extract: T2b PASS'
+Assert-Equal 'PASS' $rFullPass.Extract.T7Verdict 'Extract: T7 PASS'
+
+# --- (d) 未実施フラグの PASS 化 → INCONSISTENT_PASS -------------------------
+$rT2bFake = Test-VelocixVerifyArtifact -Text ($verifyFull.Replace('"T2b": { "Executed": false, "Verdict": "NOT_EXECUTED"', '"T2b": { "Executed": false, "Verdict": "PASS"'))
+Assert-True (Test-HasFinding $rT2bFake.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b 未実施（Executed=false）の PASS 化 → INCONSISTENT_PASS（VELO-93 回帰要点）'
+$rT7Fake = Test-VelocixVerifyArtifact -Text ($verifyFull.Replace('"T7": { "Executed": false, "Verdict": "NOT_EXECUTED"', '"T7": { "Executed": false, "Verdict": "PASS"'))
+Assert-True (Test-HasFinding $rT7Fake.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7 未実施（Executed=false）の PASS 化 → INCONSISTENT_PASS（VELO-93 回帰要点）'
+$rT2bFake2 = Test-VelocixVerifyArtifact -Text ($verifyFull.Replace('"T2b": { "Executed": false, "Verdict": "NOT_EXECUTED"', '"T2b": { "Executed": true, "Verdict": "PASS"'))
+Assert-True (Test-HasFinding $rT2bFake2.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MultiConn 行なし（分散証跡欠落）→ INCONSISTENT_PASS'
+$rT2bUnrecorded = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T2b": { "Executed": true', '"T2b": { "Executed": false'))
+Assert-True (Test-HasFinding $rT2bUnrecorded.Findings 'ERROR' 'INCONSISTENT_PASS') 'MultiConn 行があるのに T2b.Executed=false → INCONSISTENT_PASS（実施したが未記録）'
+
+# --- (b) T2b / T7 ブロック欠落 → ACCEPTANCE_SCHEMA --------------------------
+$rNoT2b = Test-VelocixVerifyArtifact -Text ($verifyFull.Replace('"T2b": {', '"T2bX": {'))
+Assert-True (Test-HasFinding $rNoT2b.Findings 'ERROR' 'ACCEPTANCE_SCHEMA') 'Acceptance.T2b 欠落 → ACCEPTANCE_SCHEMA ERROR（VELO-93 回帰要点）'
+$rNoT7 = Test-VelocixVerifyArtifact -Text ($verifyFull.Replace('"T7": {', '"T7X": {'))
+Assert-True (Test-HasFinding $rNoT7.Findings 'ERROR' 'ACCEPTANCE_SCHEMA') 'Acceptance.T7 欠落 → ACCEPTANCE_SCHEMA ERROR（VELO-93 回帰要点）'
+$rNoIters = Test-VelocixVerifyArtifact -Text ($verifyFull.Replace('"Iterations": [', '"IterationsX": [').Replace('"IterationsX": [', '"Iterations": [], "IterationsX": ['))
+Assert-True (Test-HasFinding $rNoIters.Findings 'ERROR' 'ACCEPTANCE_SCHEMA') 'Acceptance.Iterations 空 → ACCEPTANCE_SCHEMA ERROR'
+
+# --- (a) 5 回未満を PASS にしない → INSUFFICIENT_RUNS -----------------------
+$aggLine = '{ "Group": "Aggregate/ALL", "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Count": 5, "Mean": 4.5, "Median": 4.5, "StdDev": 0.09, "Min": 4.4, "Max": 4.7, "CoV": 0.025, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true }'
+$aggLineShort = $aggLine.Replace('"Count": 5', '"Count": 3').Replace('"RunsSufficient": true', '"RunsSufficient": false')
+$rShortRuns = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($aggLine, $aggLineShort))
+Assert-True (Test-HasFinding $rShortRuns.Findings 'ERROR' 'INSUFFICIENT_RUNS') '反復 3 < 5 回のまま Acceptance PASS → INSUFFICIENT_RUNS（VELO-93 回帰要点）'
+$aggLineShortDur = $aggLine.Replace('"DurationSec": 30', '"DurationSec": 15').Replace('"DurationSufficient": true', '"DurationSufficient": false')
+$rShortDur = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($aggLine, $aggLineShortDur))
+Assert-True (Test-HasFinding $rShortDur.Findings 'ERROR' 'INSUFFICIENT_RUNS') '測定時間 15 秒 < 30 秒のまま PASS → INSUFFICIENT_RUNS'
+$rIterLie = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Count": 5, "Mean": 4.5', '"Count": 3, "Mean": 4.5'))
+Assert-True (Test-HasFinding $rIterLie.Findings 'ERROR' 'INCONSISTENT_PASS') 'Count=3 なのに RunsSufficient=true → INCONSISTENT_PASS（内部矛盾）'
+
+# --- (c) CoV 閾値超過を PASS にしない → COV_THRESHOLD -----------------------
+$rCovHigh = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"CoV": 0.025', '"CoV": 0.25'))
+Assert-True (Test-HasFinding $rCovHigh.Findings 'ERROR' 'COV_THRESHOLD') 'CoV 0.25 > 0.10 のまま Acceptance PASS → COV_THRESHOLD（VELO-93 回帰要点）'
+$rCovGate = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AggregateCoV": 0.02', '"AggregateCoV": 0.25'))
+Assert-True (Test-HasFinding $rCovGate.Findings 'ERROR' 'COV_THRESHOLD') 'Gate.AggregateCoV=0.25 超過なのに CoV check PASS → COV_THRESHOLD'
+
+# --- (e) Gate.Checks の内部矛盾 → INCONSISTENT_CHECK ------------------------
+$rCheckLie = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Pass": true, "Result": "PASS", "Detail": "0.02"', '"Pass": false, "Result": "PASS", "Detail": "0.02"'))
+Assert-True (Test-HasFinding $rCheckLie.Findings 'ERROR' 'INCONSISTENT_CHECK') 'Checks の Result=PASS / Pass=false → INCONSISTENT_CHECK（VELO-93 回帰要点）'
+
+# --- Acceptance PASS の中核整合 ----------------------------------------------
+$rGateFail = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Evaluated": true, "Verdict": "PASS"', '"Evaluated": true, "Verdict": "FAIL"'))
+Assert-True (Test-HasFinding $rGateFail.Findings 'ERROR' 'INCONSISTENT_PASS') 'Gate FAIL なのに Acceptance PASS → INCONSISTENT_PASS'
+$rReasons = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Reasons": []', '"Reasons": ["T7 未実施"]'))
+Assert-True (Test-HasFinding $rReasons.Findings 'ERROR' 'INCONSISTENT_PASS') 'Reasons 非空なのに Acceptance PASS → INCONSISTENT_PASS'
+$rT7NoEvidence = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ResumedAt": "2026-12-24T09:00:00"', '"ResumedAtX": "2026-12-24T09:00:00"'))
+Assert-True (Test-HasFinding $rT7NoEvidence.Findings 'ERROR' 'MISSING_FIELD') 'T7 PASS で Evidence.ResumedAt 欠落 → MISSING_FIELD'
+$rT7SendFail = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"SendCheck": "PASS" }, "Notes"', '"SendCheck": "FAIL" }, "Notes"'))
+Assert-True (Test-HasFinding $rT7SendFail.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7 PASS で Resend.SendCheck=FAIL → INCONSISTENT_PASS'
+
+# --- T2b PASS の反復不足（Runs < 3）→ INSUFFICIENT_RUNS ----------------------
+$rT2bShort = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Runs": 3, "RequiredRuns": 3', '"Runs": 2, "RequiredRuns": 3'))
+Assert-True (Test-HasFinding $rT2bShort.Findings 'ERROR' 'INSUFFICIENT_RUNS') 'T2b PASS だが Runs=2 < 3 → INSUFFICIENT_RUNS（VELO-93 回帰要点）'
+
+# ---------------------------------------------------------------------------
+# VELO-93: Get-M1AcceptanceComposition — M1 受入の構成チェック（情報的）
+# ---------------------------------------------------------------------------
+# 旧スキーマのみ → 全項目 UNKNOWN（機械判定不能）
+$compLegacy = Get-M1AcceptanceComposition -Entries @([PSCustomObject]@{ File = 'old.json'; Extract = $rGood.Extract })
+Assert-Equal 4 $compLegacy.Items.Count '構成チェック: 4 項目'
+Assert-Equal 'UNKNOWN' (@($compLegacy.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: 旧スキーマのみ → core-upload UNKNOWN（機械判定不能）'
+Assert-Equal 'GAP' (@($compLegacy.Items | Where-Object { $_.Item -eq 'core-download' }).Status) '構成: download 成果物ゼロ → core-download GAP（証跡欠落）'
+Assert-Equal 'UNKNOWN' (@($compLegacy.Items | Where-Object { $_.Item -eq 't2b' }).Status) '構成: 旧スキーマのみ → t2b UNKNOWN'
+Assert-Equal 'UNKNOWN' (@($compLegacy.Items | Where-Object { $_.Item -eq 't7' }).Status) '構成: 旧スキーマのみ → t7 UNKNOWN'
+Assert-Equal $false $compLegacy.Complete '構成: 旧スキーマのみ → Complete=false'
+
+# 誠実な upload Both 実行（T2b/T7 未実施）→ core-upload OK・他 GAP
+$compUpload = Get-M1AcceptanceComposition -Entries @([PSCustomObject]@{ File = 'up.json'; Extract = $rFull.Extract })
+Assert-Equal 'OK' (@($compUpload.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: Gate PASS + 反復充足 → core-upload OK'
+Assert-Equal 'GAP' (@($compUpload.Items | Where-Object { $_.Item -eq 'core-download' }).Status) '構成: download 成果物なし → core-download GAP'
+Assert-Equal 'GAP' (@($compUpload.Items | Where-Object { $_.Item -eq 't2b' }).Status) '構成: T2b NOT_EXECUTED → t2b GAP'
+Assert-Equal 'GAP' (@($compUpload.Items | Where-Object { $_.Item -eq 't7' }).Status) '構成: T7 NOT_EXECUTED → t7 GAP'
+Assert-Equal $false $compUpload.Complete '構成: T2b/T7 欠落 → Complete=false'
+
+# upload（全項目 PASS）+ download（中核のみ PASS）→ 全項目 OK / Complete=true
+$compComplete = Get-M1AcceptanceComposition -Entries @(
+    [PSCustomObject]@{ File = 'up.json'; Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Upload'; IterationsSufficient = $true; T2bVerdict = 'PASS'; T7Verdict = 'PASS' } },
+    [PSCustomObject]@{ File = 'down.json'; Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Download (-R)'; IterationsSufficient = $true; T2bVerdict = 'NOT_EXECUTED'; T7Verdict = 'NOT_EXECUTED' } }
+)
+Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: upload 中核 PASS → OK'
+Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 'core-download' }).Status) '構成: download 中核 PASS → OK'
+Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 't2b' }).Status) '構成: T2b PASS あり → t2b OK'
+Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 't7' }).Status) '構成: T7 PASS あり → t7 OK'
+Assert-Equal $true $compComplete.Complete '構成: 4 項目揃い → Complete=true'
 
 # 補助 WARN: MultiConn + Reverse / Both 不完全 / download データなし
 $mcNote = @'
