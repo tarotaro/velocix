@@ -59,9 +59,10 @@ public sealed class G2MockServiceProcessTests
     }
 
     /// <summary>
-    /// VELO-87. The fault is real, not injected: a client that keeps its end open past the idle
-    /// timeout still occupies the only pipe instance on Windows, so creating the next one fails.
-    /// On Unix the next instance binds a new socket, which fails because its directory is gone.
+    /// VELO-87. The fault is real, not injected into the service. On Windows another server
+    /// instance takes the last free slot of the pipe, so creating the next one fails (pipe busy).
+    /// On Unix the idle timeout closes the only instance, and binding the next socket fails
+    /// because its directory is gone.
     /// </summary>
     [Fact]
     [Trait("Case", "G2M-14")]
@@ -73,12 +74,12 @@ public sealed class G2MockServiceProcessTests
         {
             await using var gui = new G2Gui(pipe);
             using (var service = new ServiceProcess(pipe,
-                ("MaxConcurrentConnections", "1"),
+                ("MaxConcurrentConnections", OperatingSystem.IsWindows() ? "3" : "1"),
                 ("ConnectionIdleTimeout", "00:00:02"),
                 ("AcceptLoopRetryDelay", "00:00:00.050"),
                 ("MaxAcceptLoopRetries", "2")))
             {
-                // One connection does it all: enable the proxy, then go idle without closing.
+                // One connection enables the proxy, then goes idle without closing.
                 using var idleClient = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
                 await idleClient.ConnectAsync(60_000);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -93,6 +94,19 @@ public sealed class G2MockServiceProcessTests
                 IpcResponse? started = await IpcFraming.ReadJsonFrameAsync<IpcResponse>(
                     idleClient, IpcProtocol.DefaultMaxResponseBytes, timeout.Token);
                 Assert.True(started?.Ok, service.Output);
+
+                // Windows: instances = idleClient's + the service's next one + the blocker = 3 (full).
+                // The two clients occupy the latter two, so the service needs a fourth.
+                using NamedPipeServerStream? blocker = OperatingSystem.IsWindows()
+                    ? new NamedPipeServerStream(pipe, PipeDirection.InOut, 3)
+                    : null;
+                using var second = new NamedPipeClientStream(".", pipe, PipeDirection.InOut);
+                using var third = new NamedPipeClientStream(".", pipe, PipeDirection.InOut);
+                if (blocker is not null)
+                {
+                    await second.ConnectAsync(10_000);
+                    await third.ConnectAsync(10_000);
+                }
                 socketDirectory?.Delete(recursive: true);
 
                 int exitCode = await service.WaitForExitAsync();
