@@ -1149,7 +1149,7 @@ if ($RestoreProbeDomain) {
     try {
         $addrs = @([System.Net.Dns]::GetHostAddresses($RestoreProbeDomain))
         $dnsOk = ($addrs.Count -gt 0)
-        $dnsDetail = ($addrs | ForEach-Object { $_.IPToString }) -join ', '
+        $dnsDetail = ($addrs | ForEach-Object { $_.IPAddressToString }) -join ', '
     }
     catch {
         $dnsOk = $false
