@@ -10,7 +10,9 @@ namespace MultiLAN.Service.Tests;
 /// <param name="Level">The log level.</param>
 /// <param name="Message">The formatted message (template placeholders resolved).</param>
 /// <param name="Exception">The attached exception, if any.</param>
-internal sealed record CapturedLogEntry(string Category, LogLevel Level, string Message, Exception? Exception);
+/// <param name="Properties">The structured properties of the message template (VELO-90).</param>
+internal sealed record CapturedLogEntry(string Category, LogLevel Level, string Message, Exception? Exception,
+    IReadOnlyDictionary<string, object?> Properties);
 
 /// <summary>
 /// Minimal in-memory <see cref="ILoggerFactory"/> for the host's startup-log assertions
@@ -45,7 +47,8 @@ internal sealed class CapturingLoggerFactory : ILoggerFactory
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
-            => sink.Enqueue(new CapturedLogEntry(category, logLevel, formatter(state, exception), exception));
+            => sink.Enqueue(new CapturedLogEntry(category, logLevel, formatter(state, exception), exception,
+                (state as IEnumerable<KeyValuePair<string, object?>> ?? []).ToDictionary(p => p.Key, p => p.Value)));
 
         private sealed class Scope : IDisposable
         {
