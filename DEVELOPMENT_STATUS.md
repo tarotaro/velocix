@@ -1,6 +1,9 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-23 / Claude-mac（VELO-86: G2-b/c 相当のサービス・GUI フローのモックテスト追加 —
+最終更新: 2026-12-23 / Claude-mac（VELO-88: 残存 Windows 受入ゲートの実施試行を記録 —
+preflight `NOT_READY`・サービス観測は IPC 接続拒否で成功 0 件。**新たに PASS したゲートはない・
+文書のみ**。ゲート別の状態と再開条件は `docs/ACCEPTANCE_RUNBOOK.md` 付録G。）
+前回更新: 2026-12-23 / Claude-mac（VELO-86: G2-b/c 相当のサービス・GUI フローのモックテスト追加 —
 **テスト + 文書のみ・製品コード/ゲート状態/ネットワーク設定の変更なし**。下記 VELO-86 節参照。）
 前回更新: 2026-12-23 / Qwen4-mac（VELO-84: 成果物検証の引用符付き CSV ヘッダ
 パース偽陽性修正 — `Get-ArtifactCsvColumns` を引用符対応パースへ（`Export-Csv`
