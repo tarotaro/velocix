@@ -1,6 +1,11 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-23 / Claude-mac（VELO-83: Windows CI flake 修正 —
+最終更新: 2026-12-23 / Qwen4-mac（VELO-84: 成果物検証の引用符付き CSV ヘッダ
+パース偽陽性修正 — `Get-ArtifactCsvColumns` を引用符対応パースへ（`Export-Csv`
+出力の MISSING_COLUMN 偽陽性 — runbook 付録F.5）。**検証器ロジック + 回帰テストのみ・
+製品コード/ゲート基準/スクリプト成功条件/実機ゲート状態/ネットワーク設定の変更なし**。
+下記 VELO-84 節参照。）
+前回更新: 2026-12-23 / Claude-mac（VELO-83: Windows CI flake 修正 —
 `Test-NicInventoryStatistics.ps1` の合成テスト制限時間を 1 秒 → 2 秒。**テストのみ・
 製品コード/実機ゲート状態/ネットワーク設定の変更なし**。下記 VELO-83 節参照。）
 前回更新: 2026-12-23 / Qwen4-mac（VELO-82 レビュー修正 — PR #70 独立レビュー
@@ -2533,7 +2538,8 @@ Tailscale 自体の停止/起動サイクル・pktmon の独立確認（2026-12-
 - `scripts/lib/VelocixArtifactCheck.ps1` `Get-ArtifactCsvColumns`（L185–191）: 引用符付き
   CSV ヘッダを単純 split するため `Export-Csv` 出力で必須列を「missing」と誤報告する
   （VELO-10 証跡検証での 2 FAIL / 28 ERROR はいずれもこの偽陽性 — quote-aware 再パースで
-  完全性確認済み）。別 PR で引用符対応パースへ修正を推奨。
+  完全性確認済み）。別 PR で引用符対応パースへ修正を推奨（→ **VELO-84 で修正済み** —
+  下記 VELO-84 節参照）。
 - `scripts/accept-physical-nics.ps1` H4 の `DnsDetail` が空文字列になる問題:
   `$_.IPToString`（メソッド）を `$_.IPAddressToString`（プロパティ）で呼ぶべき箇所の
   誤用と推測（判定への影響なし — VELO-10 で観察）。別 PR 修正を推奨。
@@ -2556,3 +2562,34 @@ PR #70（文書のみ・head `193e20c`）の Windows CI run 51253845312 で `Bad
   `Error` / `ErrorId` のアサーションは不変。
 - **残存リスク**: 2 秒を超える遅延が起きれば再発し得る（確率の低減であり根絶ではない）。
 - **境界**: 合成データによるロジック検証であり、Windows 実機ゲートの状態は変えない。
+
+## VELO-84: 成果物検証の引用符付き CSV ヘッダ パース偽陽性修正（`Get-ArtifactCsvColumns`）
+
+VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の follow-up 項目）を修正:
+`scripts/lib/VelocixArtifactCheck.ps1` の `Get-ArtifactCsvColumns` が CSV ヘッダを単純な
+`Split(',')` していたため、`Export-Csv`（Windows PowerShell 5.1 は全フィールドを引用符で
+囲む）が書く `"Mode","Direction",...` ヘッダを `"Mode"` 等の引用符付き列名と誤読し、必須列
+すべてを「missing」と報告していた — VELO-10 証跡検証での 2 FAIL / 28 ERROR の偽陽性
+（証跡そのものの完全性は F.5 で引用符対応再パースにより確認済み）。
+
+- **修正**: `Split-ArtifactCsvLine` を新設（RFC 4180 準拠の引用符対応分割 — 引用符内の
+  カンマを区切りと扱わない / `""` はリテラル `"` に復元 / 開始引用符の直前の空白は許容 /
+  終端引用符なしの行は例外にせず 1 フィールドとして扱う）。`Get-ArtifactCsvColumns` は
+  これを使ってヘッダを解釈し、各フィールドの Trim 契約は旧実装のまま。**必須列の存在確認・
+  列名の比較・エラー分類・終了コードの契約は不変**（`Add-MissingCsvColumnFindings` /
+  `Get-ArtifactVerdict` / `validate-artifacts.ps1` の終了コード 0/1 はそのまま）。
+- **回帰テスト**（Test-VelocixArtifactCheck.ps1・+25 アサーション）: 引用符付き / 通常 /
+  空フィールド / 引用符内カンマ / `""` エスケープ / 混在 + CRLF / 終端引用符なし / 空入力の
+  直接検証、F.5 形状（実 `Export-Csv -UseQuotes Always` 出力）の pernic / events CSV の
+  エンドツーエンド、および**検出能力の緩和なしの制御**（引用符付きでも実際に列が欠落すれば
+  MISSING_COLUMN が従来どおり発火・不正ヘッダは偽 PASS にならない）。
+- **検証（macOS pwsh 7.7.1）**: Test-VelocixArtifactCheck 143/143。他 6 スイート
+  （Acceptance 162 / Ipc 42 / LongRun 127 / Preflight 97 / NicInventoryStatistics 48 /
+  ReleaseManifest 190）すべて exit 0。scripts 配下 .ps1 27 ファイルの静的パース OK。
+  再現比較 — 同じ `Export-Csv` 出力で: 旧実装（修正前 main `f97ac66`）= ファイルあたり
+  FAIL / 14 ERROR、新実装 = PASS / 0 ERROR。`validate-artifacts.ps1` を実 `Export-Csv`
+  出力に対して実行し exit 0。**Windows CI（build-test ジョブ）での全スイートは PR で実行**。
+- **境界**: 合成フィクスチャによるロジック検証であり、Windows 実機で生成された証跡の
+  再実行・数値の再計算は独立レビュー（runbook §7.5）の役割。**Windows 実機ゲートの状態は
+  不変**。ゲート判定も不変 — VELO-10 の 2 FAIL / 28 ERROR は初めから偽陽性であり（証跡の
+  完全性は F.5 で確認済み）、本修正は検証器の偽陽性だけを除去する。
