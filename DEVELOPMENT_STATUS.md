@@ -1,6 +1,9 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-23 / Qwen4-mac（VELO-82 レビュー修正 — PR #70 独立レビュー
+最終更新: 2026-12-23 / Claude-mac（VELO-83: Windows CI flake 修正 —
+`Test-NicInventoryStatistics.ps1` の合成テスト制限時間を 1 秒 → 2 秒。**テストのみ・
+製品コード/実機ゲート状態/ネットワーク設定の変更なし**。下記 VELO-83 節参照。）
+前回更新: 2026-12-23 / Qwen4-mac（VELO-82 レビュー修正 — PR #70 独立レビュー
 （Claude-mac）の blocking 指摘を受け、**M1 正本ゲート（9 条件）の PASS 表記を
 PARTIAL に是正**: 証跡（`verify-bandwidth.ps1 -Mode Both`・15秒×3回）が判定するのは
 定量中核 4 項目（合算比・CoV・run 完了・送出検証 — `Get-M1GateVerdict` の範囲）のみで、
@@ -2535,3 +2538,21 @@ Tailscale 自体の停止/起動サイクル・pktmon の独立確認（2026-12-
   `$_.IPToString`（メソッド）を `$_.IPAddressToString`（プロパティ）で呼ぶべき箇所の
   誤用と推測（判定への影響なし — VELO-10 で観察）。別 PR 修正を推奨。
 - 両者とも issue VELO-10 のスレッドに記録済み。
+
+## VELO-83: CI flake 修正 — `Test-NicInventoryStatistics.ps1` の制限時間マージン不足（テストのみ）
+
+PR #70（文書のみ・head `193e20c`）の Windows CI run 51253845312 で `BadNic` 関連の 3 件が
+失敗した（45 PASS / 3 FAIL）。**分類: 環境依存のテスト不安定性** — 製品コードの回帰ではない。
+
+- **根拠**: `main` と `193e20c` で `scripts/`・`.github/` に差分なし。同じ PR の前後の run
+  （51088141015 / 51257195793）と `main` の run 51259401974 は 48 PASS / 0 FAIL。
+- **原因**: ハング検証用の `TimeoutSec=1` が全モックに適用されるため、`BadNic` の処理が
+  1 秒を超えると `Error` ではなく `Timeout` と記録され、3 アサーションが連鎖して失敗する。
+  プロセス内で初回の `Get-Command` は他のモックより遅い（macOS 実測: 約 250 ms、単純な
+  ガッターは 2 回目以降 10 ms 未満）。CI ランナー側が遅くなった要因は特定していない。
+- **再現**: `BadNic` に 1.2 秒の遅延を注入すると、修正前は CI と同一の 3 件が失敗、
+  修正後は 48 PASS / 0 FAIL。
+- **変更**: 該当呼び出しの `TimeoutSec` を 2 に変更。ハング打ち切り・後続継続・
+  `Error` / `ErrorId` のアサーションは不変。
+- **残存リスク**: 2 秒を超える遅延が起きれば再発し得る（確率の低減であり根絶ではない）。
+- **境界**: 合成データによるロジック検証であり、Windows 実機ゲートの状態は変えない。
