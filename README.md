@@ -143,25 +143,34 @@ dotnet run --project src/MultiLAN.Service -- --console
 `adaptive`（ランタイム観測による分散 — `transfer`/`relay` 限定の opt-in。静的プランナーの
 `benchmark` は `adaptive` を拒否する）。
 
-## 重要: 測定の位置づけ（upload 方向は実機受入 PASS・download 他ゲートは残存）
+## 重要: 測定の位置づけ（M1 upload は実機受入 PASS・download/正本 iperf3 は実施済み・定量中核 PASS・他ゲートは残存）
 
 `benchmark` が報告するスループットは **アプリケーションが書き込んだバイト数ベース** であり、
 upload 方向（Windows → 受信側）の実機受入は NIC カウンタ + pktmon の二系統の証拠で
-確認済み（2026-12-18・VELO-10/26 — 下記 VELO-10 節と `DEVELOPMENT_STATUS.md` 参照）。各項目の状態:
+確認済み（2026-12-18・VELO-10/26 — 下記 VELO-10 節と `DEVELOPMENT_STATUS.md` 参照）。
+download 方向と正本 iperf3 経路は **2026-12-22 に実機実施（定量中核 PASS・
+9 条件は PARTIAL — T2b/T7/30秒×5回未実施）**（VELO-10 —
+`docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）。各項目の状態:
 
 1. Windows 11 x64 実機での NIC 検出・候補フィルタの正しさ — **PASS**（物理候補 2 本・
    製品候補と診断候補が一致）
 2. `bind` + `IP_UNICAST_IF` による **送出 NIC の実測確認** — **PASS**（2 系統の NIC カウンタ
    増分 ≈ アプリ転送量 + pktmon による独立確認）
-3. 2 本以上の物理 NIC での、単独 NIC を再現可能に上回る **合計スループット** — **PASS（upload）**
-   （合算比 1.967x ≥ 1.8x・5 run、CoV 0.0372。1 GB/接続再測定は 2.00x・約 4.70 Gbps）
-4. 外部 TCP 受信側を用いた両 NIC の実送受信 — **PASS（upload）**（受信側は生 TCP シンク
-   `multilan sink`・iperf3 ではない）
+3. 2 本以上の物理 NIC での、単独 NIC を再現可能に上回る **合計スループット** — **PASS（upload）+ 定量中核 PASS（download）**
+   （upload: 合算比 1.967x ≥ 1.8x・5 run、CoV 0.0372。1 GB/接続再測定は 2.00x・約 4.70 Gbps。
+   **download: 2026-12-22 に正本ゲートで実施・定量中核 PASS** — upload 4.746 Gbps・2.000x /
+   download 4.744 Gbps・1.999x・`verify-bandwidth.ps1` 両方向 `Verdict=PASS`・付録F —
+   9 条件は PARTIAL: T2b/T7/30秒×5回未実施・付録F.2/F.6。
+   目標圏到達は LAN 内実測の記録であって保証値ではない）
+4. 外部 TCP 受信側を用いた両 NIC の実送受信 — **PASS**（2026-12-18 は生 TCP シンク
+   `multilan sink`。**2026-12-22 に正本 iperf3 経路でも両方向実施** — 受信側 Mac の
+   iperf3 + `multilan sink/source`・NIC カウンタ 24 checks PASS・pktmon は非管理者で
+   NOT_OBSERVABLE → NIC カウンタフォールバックをゲートオーナー受理）
 5. Tailscale 併存時の非干渉と、停止後のネットワーク設定の正常復元 — **PASS**（Tailscale 併存 +
-   停止後の TCP 再接続・既定ルート不変。Tailscale 自体の停止/起動サイクルと DNS プローブは含まない）
+   停止後の TCP 再接続・既定ルート不変・**2026-12-22 に DNS 復元プローブも初実行成功**
+   （`-RestoreProbeDomain example.com`）。Tailscale 自体の停止/起動サイクルは含まない — 依然未検証）
 
-**未達（上記 PASS と混同しないこと）**: download 方向の実機検証、正本 `verify-bandwidth.ps1`
-（iperf3）経路（LAN 内 iperf3 サーバー不在）、GUI/Service 実機ゲート（G2）、コード署名（G1）、
+**未達（上記 PASS と混同しないこと）**: GUI/Service 実機ゲート（G2）、コード署名（G1）、
 WFP（G3）、長時間運転ゲート B1〜B8。
 
 実機受入ゲートの手順は `docs/adr/0002-usermode-connection-distribution.md`、
@@ -195,9 +204,11 @@ WFP（G3）、長時間運転ゲート B1〜B8。
    突き合わせ、改ざん・集計ミスなしを確認。別管理者セッションで pktmon により
    2 本の物理 NIC からの実送出を独立確認（`PktMon-VELO10.pcapng`）。
 
-上記 PASS は **upload 方向・CLI 受入ゲート経路限定**。正本 iperf3 経路、download 方向、
+上記の 2026-12-18 PASS は **upload 方向・CLI 受入ゲート経路限定**の記録であり、
+2026-12-22 の download/正本 iperf3 PASS（付録F）とは別の出来事である。
 GUI/Service 実機ゲート（G2）、署名（G1）、WFP（G3）、長時間運転（B1〜B8）は
-**未達 — 混同しないこと**。詳細は `DEVELOPMENT_STATUS.md` の VELO-10 セクション参照。
+**依然未達 — 混同しないこと**。詳細は `DEVELOPMENT_STATUS.md` の VELO-10 セクション
+（2026-12-22 更新 subsection 含む）参照。
 
 ## 設計と開発状況
 

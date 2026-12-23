@@ -5,7 +5,7 @@ VELOCIX の開発・検証・安全運用ルール（このリポジトリを直
 
 位置づけ: 本文書は**ルールと正本へのナビゲーション**であり、受入・検証状態を独自に再判定しない。
 状態の SSOT は `docs/ACCEPTANCE_RUNBOOK.md` §0.1 + `DEVELOPMENT_STATUS.md`「実機受入ゲート —
-未検証項目の状態」+ 付録B/C/D/E。要求仕様は `docs/REQUIREMENTS.md`（VELO-2 指示書と食い違う
+未検証項目の状態」+ 付録B/C/D/E/F。要求仕様は `docs/REQUIREMENTS.md`（VELO-2 指示書と食い違う
 場合は指示書原文を優先）。本文書が正本文書と食い違った場合は**正本文書を優先**し、その
 食い違いを issue に記録すること（`docs/ACCEPTANCE_RUNBOOK.md` と同じ規約）。
 
@@ -56,17 +56,20 @@ VELOCIX の開発・検証・安全運用ルール（このリポジトリを直
   **GUI 表示だけで成功と判断しない**（定量判定は `docs/VALIDATION_PLAN.md` が正本 —
   NIC カウンタ/pktmon による送出検証、同一条件の複数回測定と CoV 比較を含む）。
 - 現在の境界の概要（2026-12-22 時点 — **最新状態は必ず SSOT を参照**）:
-  - upload 方向の CLI 受入ゲートは PASS（2026-12-18・`accept-physical-nics.ps1` 経路）—
-    **範囲は upload・CLI 受入経路のみ**。download 方向、正本 iperf3 経路
-    （`scripts/verify-bandwidth.ps1`）、GUI/Service ゲート（G2）、コード署名（G1）、
-    WFP live（G3）、長時間運転ゲート B1〜B8 は未実施 / PARTIAL / BLOCKED のまま。
+  - upload 方向の CLI 受入ゲートは PASS（2026-12-18・`accept-physical-nics.ps1` 経路）。
+    download 方向と正本 iperf3 経路（`scripts/verify-bandwidth.ps1`）も **2026-12-22 に
+    実機実施（定量中核 PASS・9 条件は PARTIAL — T2b/T7/30秒×5回未実施**・
+    両方向 `Verdict=PASS` — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）。
+    **いずれも「リンク合算の実証」（LAN 内測定）であり、インターネット速度の向上保証ではない**。
+    GUI/Service ゲート（G2）、コード署名（G1）、WFP live（G3）、長時間運転ゲート B1〜B8 は
+    未実施 / PARTIAL / BLOCKED のまま。
   - Issue/ボードの完了は**実機受入ゲート完了を意味しない**（`DEVELOPMENT_STATUS.md`
     「実機受入ゲート」節の追跡方法参照）。
 - **次を完了扱いにしないこと**: 未実施の Windows 実機ゲート、コード署名（G1）、
   ドライバー/WFP 導入（G3）、ネットワーク設定変更。これらは明示的な承認と
   実機・ユーザー操作が解消されて初めて実施・報告できる（`docs/ACCEPTANCE_RUNBOOK.md` §9.6）。
 - 文書の状態記載を変更する場合も **未実施 → PASS への書き換えをしてはならない** —
-  状態の移動は実機エビデンス（runbook 付録B/C/D/E の形式）と独立レビューを経てのみ行う。
+  状態の移動は実機エビデンス（runbook 付録B/C/D/E/F の形式）と独立レビューを経てのみ行う。
 
 ## 4. Git 運用
 
