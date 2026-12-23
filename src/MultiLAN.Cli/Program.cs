@@ -22,22 +22,29 @@ internal static class Program
     {
         if (args.Length == 0) { PrintUsage(); return 1; }
 
-        var opts = new ArgMap(args.Skip(1).ToArray());
+        string[] commandArgs = args.Skip(1).ToArray();
+        Func<ArgMap, Task<int>>? command = args[0].ToLowerInvariant() switch
+        {
+            "list" => o => Task.FromResult(CmdList(o)),
+            "benchmark" => CmdBenchmark,
+            "transfer" => CmdTransfer,
+            "relay" => CmdRelay,
+            "relay-udp" => CmdRelayUdp,
+            "proxy" => CmdProxy,
+            "sink" => CmdSink,
+            "source" => CmdSource,
+            "-h" or "--help" or "help" => _ => Task.FromResult(PrintUsageAnd(0)),
+            _ => null,
+        };
+        if (command is null) return Fail($"Unknown command '{args[0]}'.");
+
+        // Must stay ahead of the command itself: ArgMap ignores options it does not know, so a
+        // command that receives --help would simply run (sink/source would start listening).
+        if (commandArgs.Any(IsHelpFlag)) return PrintUsageAnd(0);
+
         try
         {
-            return args[0].ToLowerInvariant() switch
-            {
-                "list" => CmdList(opts),
-                "benchmark" => await CmdBenchmark(opts).ConfigureAwait(false),
-                "transfer" => await CmdTransfer(opts).ConfigureAwait(false),
-                "relay" => await CmdRelay(opts).ConfigureAwait(false),
-                "relay-udp" => await CmdRelayUdp(opts).ConfigureAwait(false),
-                "proxy" => await CmdProxy(opts).ConfigureAwait(false),
-                "sink" => await CmdSink(opts).ConfigureAwait(false),
-                "source" => await CmdSource(opts).ConfigureAwait(false),
-                "-h" or "--help" or "help" => PrintUsageAnd(0),
-                _ => Fail($"Unknown command '{args[0]}'."),
-            };
+            return await command(new ArgMap(commandArgs)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -45,6 +52,14 @@ internal static class Program
             return 2;
         }
     }
+
+    /// <summary>
+    /// Matches in any position, even where ArgMap would read "-h" as the value of the preceding
+    /// option ("--port -h"): showing help is always the safe interpretation.
+    /// </summary>
+    private static bool IsHelpFlag(string arg) =>
+        arg.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("-h", StringComparison.OrdinalIgnoreCase);
 
     private static int CmdList(ArgMap o)
     {
@@ -888,6 +903,9 @@ internal static class Program
 @"MultiLAN Accelerator CLI (Phase 1 + Phase 2 connection engine)
 
 Usage:
+  multilan --help | multilan <command> --help   (or -h)
+      Show this help and exit without running the command.
+
   multilan list [--all] [--json|--csv] [--include-down] [--include-wireless]
       List detected adapters. Default shows only physical candidates.
 

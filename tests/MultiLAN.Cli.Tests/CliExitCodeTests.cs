@@ -11,7 +11,7 @@ namespace MultiLAN.Cli.Tests;
 /// </summary>
 public class CliExitCodeTests
 {
-    private static string CliAssemblyPath
+    internal static string CliAssemblyPath
     {
         get
         {
@@ -24,7 +24,7 @@ public class CliExitCodeTests
         }
     }
 
-    private static (int ExitCode, string StdOut, string StdErr) RunCli(params string[] args)
+    internal static (int ExitCode, string StdOut, string StdErr) RunCli(params string[] args)
     {
         var psi = new ProcessStartInfo("dotnet")
         {
