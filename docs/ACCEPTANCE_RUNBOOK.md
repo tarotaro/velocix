@@ -20,6 +20,8 @@
   揃え、付録F.2/F.6 に差異と解除条件を記録。文書のみ — ゲート基準・スクリプトは不変)
 更新: Claude-mac (Multica) / 2026-12-23 (VELO-86 — §2.6 追加: G2-b/c 相当のモックテストの範囲と、
   実機でなお必要な手順・解除条件。**ゲート状態の変更なし**)
+更新: Claude-mac (Multica) / 2026-12-23 (VELO-88 — **付録G 新設**: 残存ゲートの実施試行と証跡レビュー。
+  preflight は `NOT_READY`、サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない**)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -48,7 +50,7 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
 
 ## 0. スコープと現状（誠実な報告 — 未検証を成功と書かない）
 
-### 0.1 統合対象（本 runbook がカバーする残存ゲート — 現状は 2026-12-22 時点・実施記録は付録B/C/D/E/F）
+### 0.1 統合対象（本 runbook がカバーする残存ゲート — 現状は 2026-12-22 時点・実施記録は付録B/C/D/E/F。2026-12-23 の VELO-88 試行（付録G）で状態が変わったゲートはない）
 
 | ゲート | 内容 | 現状 | 手順 |
 |---|---|---|---|
@@ -1022,7 +1024,7 @@ curl.exe --proxy http://127.0.0.1:18080 -o NUL http://192.168.0.53:8080/<large-f
 > 書き換えず、実測（トラフィック生成）も Windows 設定変更も**行わない**。
 > 判定ロジックは macOS / Linux の pwsh でもクロスプラットフォームにテスト済み
 > （`scripts/tests/Test-VelocixPreflight.ps1` / `Test-VelocixArtifactCheck.ps1`・CI 組み込み済み）。
-> **Windows 実機での実行記録はまだない**（初実施は各ゲート実施時 — 誠実な報告）。
+> Windows 実機での preflight 初実行は 2026-12-23（VELO-88 — 付録G）: `NOT_READY`（exit 1）。
 
 ### 11.1 preflight — 実施前 1 コマンド診断（`scripts/preflight-acceptance.ps1`）
 
@@ -1715,3 +1717,75 @@ RX カウンタ: if26 VERIFIED（増分 13,200.7 MB 対アプリ 12,728 MB・×1
 - B7（Speedtest 形式）の定量ゲート依存（M1）は部分的に解消（M1 定量中核 PASS・
   9 条件は PARTIAL — F.2）— B7 本体は依然未実施（§9.6）。
 - 受理時の明示的残制約（Codex-mac）: pktmon の管理者権限制限 + 検証器の引用符処理バグ（F.5）。
+
+## 付録G: VELO-88 残存ゲートの実施試行と証跡レビュー（2026-12-23・Windows 11 実機・非管理者セッション）
+
+> 実施は Windows 側の QA エージェント、本付録の作成と証跡レビューは Claude-mac。
+> 証跡は issue VELO-88 の添付 5 ファイル（`preflight-all-live.json`、
+> `longrun_{summary,samples,events,intervals}_20261223-202233.*`）。
+> QA 側の文書コミット `ea8f702` は GitHub 認証エラーで push されておらず、内容を確認できていない。
+> 本付録は添付証跡だけから書き起こした。
+> **結論: 新たに PASS したゲートはない。帯域測定・管理者操作・ケーブル操作・スリープ操作は行っていない。**
+
+### G.1 preflight（`-Scope All -ServerIp 192.168.0.53`・20:21 JST）
+
+`NOT_READY`（exit 1）— PASS 14 / FAIL 2 / BLOCKED 4。
+
+| 判定 | 項目 | 根拠 |
+|---|---|---|
+| FAIL | MultiConn シンク `:5301` | 接続拒否 |
+| FAIL | 未署名 MSI | `VELOCIX-*-x64.msi` が見つからない |
+| BLOCKED | NIC 候補の列挙 | NIC クエリが「アクセスは拒否されました」 |
+| BLOCKED | 管理者権限（G2） | 非管理者セッション |
+| BLOCKED | 管理者権限（B3/B5） | 同上 |
+| BLOCKED | Tailscale の状態 | 検出できない |
+
+PASS の読み方で注意が必要な項目:
+
+- 「download 測定先 (multilan source)」の PASS は `:5201` への TCP 接続成功だけを示す。
+  レビュー時に受信側 Mac で確認したところ、`:5201` と `:5202` で待ち受けていたのは iperf3 で、
+  `multilan source` ではなかった（両プロセスとも preflight より前の 19:24 JST に起動）。**CLI 経路の download 測定の準備完了を意味しない。**
+
+### G.2 サービス観測（`observe-longrun.ps1 -Attach`・30 秒・PID 7832）
+
+ツール判定は `FAIL`: 3 サンプル中 IPC 成功 0 件、可用性 0 %。
+
+- 3 件とも失敗理由は `Access to the path is denied`（パイプへの接続拒否）。プロセスは 3 回とも生存、
+  working set は 55.9 MB。**サービス停止や異常の証拠ではなく、観測側が接続できなかった記録**である。
+- summary の「Error 状態の未観測」「予期しない再起動なし」の `Pass: true` は、
+  **IPC 成功サンプルが 0 件のため判定材料がない**（該当イベントが 0 件なら true になる）。健全性の根拠にしない。
+- 製品のパイプ ACL は INTERACTIVE に ReadWrite を許可する（`IpcServer.CreatePipeSecurity`）ため、
+  通常の対話ユーザーなら非管理者でも接続できる設計である。拒否の原因は**未確定**で、候補は次の 2 つ:
+  1. 観測セッションのトークンに INTERACTIVE（`S-1-5-4`）がない。NIC クエリも拒否されたこととは整合する
+     （2026-12-22 の付録F では、同じく非管理者で NIC カウンタを取得できていた）。
+  2. インストール済みサービスが VELO-31 の ACL 修正より前のビルドである。
+- 切り分け: 同じセッションで `whoami /groups | findstr S-1-5-4` を実行し、
+  `(Get-CimInstance Win32_Service -Filter "Name='MultiLAN'").PathName` でバイナリの版を確認する。
+- トークンを記録していないため、この拒否は G2-c（非対話・非管理者の拒否）の PASS 証拠にもならない。
+
+### G.3 ゲート別の状態
+
+| ゲート | 今回の判定 | 根拠 / 再開条件 |
+|---|---|---|
+| T2b（MultiConn） | **BLOCKED** | シンク `:5301` 不在 + NIC 列挙の拒否。受信側で `verify-bandwidth.ps1 -Sink -ListenPort 5301` を起動し、`Get-NetAdapter` が動くセッションで再開 |
+| 30秒 × 5回 CoV（T1/T2/T1d/T2d） | **BLOCKED** | NIC 列挙の拒否。iperf3 `:5201` / `:5202` は待ち受けあり。平均・中央値・CoV は**測定値なし** |
+| T7 / B8（スリープ復帰） | **BLOCKED** | 人によるスリープ→復帰の操作が必要 |
+| G2 残項目（G2-b/c、イベントログ、アップグレード/アンインストール） | **BLOCKED** | 管理者セッション + MSI。G2-c は非対話の第二セッションも必要 |
+| GUI 実機描画（G2-d の再確認） | **BLOCKED** | 今回の証跡なし。対話デスクトップセッションが必要（2026-12-19 の部分確認は付録B） |
+| B1（5〜24 時間） | **BLOCKED** | IPC に接続できるセッションと連続した時間帯。30 秒観測は B1 の代替ではない |
+| B2（NIC 抜き差し・再参加） | **BLOCKED** | 人によるケーブル操作 + IPC 接続 |
+| B3 / B5（再起動・復旧 / 停止後の復元） | **BLOCKED** | 管理者権限 |
+| B4（Tailscale 併存） | **BLOCKED** | Tailscale 状態と IPC を読めるセッション |
+| B6（多数接続） | **BLOCKED** | IPC 接続 + 受信側シンク |
+| B7（Speedtest 形式） | **BLOCKED** | M1 の残条件（T2b / T7 / 30秒×5回）に従属 |
+| G1（署名） | **BLOCKED** | 署名証明書なし |
+| G3（live WFP） | **BLOCKED** | 承認済みドライバー導入なし |
+
+既存通信への影響、NIC 別カウンター、RTT/損失、CPU は今回**記録されていない**。
+
+### G.4 静的検証
+
+- 添付証跡の `validate-artifacts.ps1`: ERROR 0 / WARN 1（`preflight-all-live.json` は命名が §11.3 と異なり検査対象外）。
+- 受入ツールのテスト 7 本（macOS・pwsh）: 全て合格、計 822 項目。QA 報告の Windows 実行は 872 項目 PASS だが、
+  ログの添付がなく、差の 50 項目は確認できていない。
+- QA が報告した CLI `list --json` の物理 2.5GbE 2 本の検出（Killer E3100G / USB）も、出力の添付がなく未確認。
