@@ -55,6 +55,8 @@ public static class AdapterFilter
             IsCandidate = reason is null,
             ExclusionReason = reason ?? string.Empty,
             IsVirtual = isVirtual,
+            IsExplicitlySelectable = !isVirtual && (reason is null ||
+                (IsWireless(d.InterfaceType) && d.OperationalStatus == OperationalStatus.Up && HasRoutableUnicast(d))),
         };
     }
 

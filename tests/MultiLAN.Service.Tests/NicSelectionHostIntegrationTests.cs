@@ -140,4 +140,40 @@ public class NicSelectionHostIntegrationTests
 
         await host.StopAsync();
     }
+
+    [Fact]
+    public async Task ExplicitWirelessSelection_UsesItForNewConnections_AndRejoinsAfterRecovery()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        source.AddWireless("Wi-Fi", "Intel Wi-Fi 6E", "127.0.0.1", 0);
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName));
+        await host.StartAsync();
+
+        IpcNicInfo wifi = Assert.Single(host.BuildNicList().Nics, n => n.Name == "Wi-Fi");
+        Assert.False(wifi.IsCandidate);
+        Assert.True(wifi.IsExplicitlySelectable);
+        Assert.Equal(IpcNicSelectionMode.Auto, host.GetSelection().Mode);
+
+        IpcNicSelection selected = await host.SelectAsync(new IpcNicSelectParams
+        {
+            NicNames = new[] { "ether-a", "Wi-Fi" },
+            UserConsent = true,
+        });
+        Assert.Equal(new[] { "ether-a", "Wi-Fi" }, selected.Names);
+        Assert.Equal(new[] { "ether-a", "Wi-Fi" }, selected.ActiveNames);
+
+        source.SetOperationalStatus("Wi-Fi", System.Net.NetworkInformation.OperationalStatus.Down);
+        host.RefreshNow();
+        IpcNicSelection disconnected = host.GetSelection();
+        Assert.Equal(new[] { "ether-a" }, disconnected.ActiveNames);
+        Assert.Equal(new[] { "Wi-Fi" }, disconnected.UnavailableNames);
+
+        source.SetOperationalStatus("Wi-Fi", System.Net.NetworkInformation.OperationalStatus.Up);
+        host.RefreshNow();
+        Assert.Equal(new[] { "ether-a", "Wi-Fi" }, host.GetSelection().ActiveNames);
+
+        await host.StopAsync();
+    }
 }

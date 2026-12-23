@@ -63,6 +63,22 @@ internal sealed class MutableAdapterSource : INetworkAdapterSource
             UnicastAddresses = new List<IpAddressInfo> { new(IPAddress.Parse(ipv4), 24) },
         });
 
+    public void AddWireless(string name, string description, string ipv4, int index)
+        => _adapters.Add(new AdapterDescriptor
+        {
+            Id = "{" + name + "}",
+            Name = name,
+            Description = description,
+            IPv4InterfaceIndex = index,
+            IPv6InterfaceIndex = index,
+            InterfaceType = NetworkInterfaceType.Wireless80211,
+            OperationalStatus = OperationalStatus.Up,
+            SpeedBitsPerSecond = 1_000_000_000,
+            Mtu = 1500,
+            MacAddress = "00:11:22:33:44:66",
+            UnicastAddresses = new List<IpAddressInfo> { new(IPAddress.Parse(ipv4), 24) },
+        });
+
     public void Remove(string name) => _adapters.RemoveAll(a => a.Name == name);
 
     /// <summary>Flips a NIC's reported operational status (link down/up simulation for health tests).</summary>

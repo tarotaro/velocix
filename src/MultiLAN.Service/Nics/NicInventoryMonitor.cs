@@ -23,6 +23,7 @@ public sealed class NicInventoryMonitor
     private IReadOnlyList<AdapterInfo> _all = Array.Empty<AdapterInfo>();
     private IReadOnlyList<AdapterInfo> _candidates = Array.Empty<AdapterInfo>();
     private NicSet _bindings = NicSet.Empty;
+    private NicSet _selectableBindings = NicSet.Empty;
     private bool _started;
 
     public NicInventoryMonitor(INetworkAdapterSource adapterSource, AdapterFilterOptions? filterOptions = null)
@@ -49,6 +50,12 @@ public sealed class NicInventoryMonitor
         get { lock (_lock) return _bindings; }
     }
 
+    /// <summary>Bindings available to explicit selection, including currently usable Wi-Fi.</summary>
+    public NicSet CurrentSelectableBindings
+    {
+        get { lock (_lock) return _selectableBindings; }
+    }
+
     /// <summary>True once <see cref="Refresh"/> has run at least once.</summary>
     public bool HasStarted
     {
@@ -66,26 +73,38 @@ public sealed class NicInventoryMonitor
     {
         IReadOnlyList<AdapterInfo> all = _discovery.GetAll();
         IReadOnlyList<AdapterInfo> candidates = all.Where(a => a.IsCandidate).ToList();
+        IReadOnlyList<AdapterInfo> selectable = all.Where(a => a.IsExplicitlySelectable).ToList();
 
-        var bindings = new List<NicBinding>(candidates.Count);
-        var speeds = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (AdapterInfo candidate in candidates)
+        static NicSet BuildBindings(IReadOnlyList<AdapterInfo> adapters)
         {
-            NicBinding? binding = NicBinding.FromAdapterIPv4(candidate);
-            if (binding is null) continue; // candidate without a usable IPv4: skip for the engine
-            bindings.Add(binding);
-            speeds[binding.NicName] = candidate.Descriptor.SpeedBitsPerSecond;
+            var bindings = new List<NicBinding>(adapters.Count);
+            var speeds = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (AdapterInfo adapter in adapters)
+            {
+                NicBinding? binding = NicBinding.FromAdapterIPv4(adapter);
+                if (binding is null) continue;
+                bindings.Add(binding);
+                speeds[binding.NicName] = adapter.Descriptor.SpeedBitsPerSecond;
+            }
+            return new NicSet(bindings, speeds);
         }
 
+        NicSet candidateBindings = BuildBindings(candidates);
+        NicSet selectableBindings = BuildBindings(selectable);
+
         NicSet previous;
+        NicSet previousSelectable;
         bool changed;
         lock (_lock)
         {
             previous = _bindings;
-            changed = !_started || !NicSet.SameSet(previous, new NicSet(bindings, speeds));
+            previousSelectable = _selectableBindings;
+            changed = !_started || !NicSet.SameSet(previous, candidateBindings) ||
+                !NicSet.SameSet(previousSelectable, selectableBindings);
             _all = all;
             _candidates = candidates;
-            _bindings = new NicSet(bindings, speeds);
+            _bindings = candidateBindings;
+            _selectableBindings = selectableBindings;
             _started = true;
         }
 

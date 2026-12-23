@@ -378,7 +378,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         {
             int count = 0;
             foreach (NicRowViewModel row in Nics)
-                if (row.IsCandidate && row.IsChecked) count++;
+                if (row.IsExplicitlySelectable && row.IsChecked) count++;
             return count;
         }
     }
@@ -393,7 +393,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
         var names = new List<string>();
         foreach (NicRowViewModel row in Nics)
-            if (row.IsCandidate && row.IsChecked) names.Add(row.Name);
+            if (row.IsExplicitlySelectable && row.IsChecked) names.Add(row.Name);
 
         if (names.Count == 0)
         {
@@ -461,7 +461,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
             {
                 bool checkedState = selection.Mode == IpcNicSelectionMode.Auto
                     ? row.IsCandidate
-                    : row.IsCandidate && ContainsName(selection.Names, row.Name);
+                    : row.IsExplicitlySelectable && ContainsName(selection.Names, row.Name);
                 row.SetCheckedFromService(checkedState);
             }
             _selectionDirty = false;
@@ -534,7 +534,10 @@ public class DashboardViewModel : ObservableObject, IDisposable
         foreach (NicRowViewModel row in Nics)
         {
             row.UpdateStatistics(byNic.TryGetValue(row.Name, out NicStatistics? s) ? s : null);
-            row.UpdateServiceNic(serviceNics is null ? null : FindServiceNic(serviceNics, row.Name));
+            row.UpdateServiceNic(
+                serviceNics is null ? null : FindServiceNic(serviceNics, row.Name),
+                snapshot.NicSelection is { Mode: IpcNicSelectionMode.Explicit } selection
+                    && ContainsName(selection.Names, row.Name));
         }
 
         // Re-sync the selection draft checkboxes from the service's reported selection (no-op
