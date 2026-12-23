@@ -144,6 +144,8 @@ param(
     [switch]$Reverse,
 
     # F1: 送出検証のしきい値。対象 NIC のカウンタ増分 >= MinSentRatio x アプリ転送量
+    #     を必須とする。VELO-93: このノブを緩めても M1 受入判定は緩めない —
+    #     受入は固定基準 0.9（条件 7）で判定する（runbook §4.4）。
     [double]$MinSentRatio = 0.9,
 
     # F1: Single モードで対象外 NIC の増分がこれ以下 (MB) であることを要求。
@@ -156,7 +158,9 @@ param(
     # F2: MultiConn モードで NIC ごとの接続数
     [int]$ConnectionsPerNic = 4,
 
-    # F3: 合算判定ゲート。Aggregate 平均 >= MinAggregationRatio x Single 平均
+    # F3: 合算判定ゲート。Aggregate 平均 >= MinAggregationRatio x Single 平均。
+    #     VELO-93: このノブを緩めても M1 受入判定は緩めない — 受入は固定基準
+    #     1.8（条件 5）で判定する（runbook §4.4）。
     [double]$MinAggregationRatio = 1.8,
 
     # F3: 合算判定ゲート。反復の CoV (標準偏差/平均) 的上限
@@ -411,7 +415,9 @@ function Start-Iperf3Process {
 function Read-Iperf3Json {
     param([string]$OutFile)
     try {
-        $json = Get-Content $OutFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        # VELO-93 再レビュー指摘: iperf3 -J の出力（UTF-8）を BOM なし UTF-8 として
+        # 読む（PS 5.1 の既定エンコーディングによる化け防止）。
+        $json = Get-Content $OutFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
         Write-Warning "iperf3 JSON の読み取りに失敗: $OutFile ($_)"
@@ -725,7 +731,10 @@ if ($T7EvidenceFile) {
     if (-not (Test-Path -LiteralPath $T7EvidenceFile)) {
         throw "T7 証跡ファイルが見つかりません: $T7EvidenceFile"
     }
-    $t7EvidenceJson = Get-Content -LiteralPath $T7EvidenceFile -Raw | ConvertFrom-Json
+    # VELO-93 再レビュー指摘: -Encoding UTF8 を明示する（Windows PowerShell 5.1 の
+    # Get-Content は BOM なし UTF-8 を ANSI と誤って読み、日本語 NIC 名入り
+    # 証跡 JSON の解析に失敗し得る）。
+    $t7EvidenceJson = Get-Content -LiteralPath $T7EvidenceFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $t7EvidenceOutcome = Get-T7EvidenceOutcome -Evidence $t7EvidenceJson
     if ($t7EvidenceOutcome.Verdict -eq 'INVALID') {
         throw ("T7 証跡がスキーマ不正です（受入判定に使えない — 修正して再添付してください）: " + ($t7EvidenceOutcome.Errors -join ' / '))
@@ -1138,6 +1147,21 @@ $aggSet = @($results | Where-Object { $_.Mode -eq 'Aggregate' })
 # Single+Aggregate が揃わない実行では NOT_EVALUATED のまま。
 $coreVerdictForAcceptance = 'NOT_EVALUATED'
 
+# VELO-93 レビュー修正: M1 受入判定の固定基準値（VALIDATION_PLAN §3.2 / §3.3）。
+# 実行時パラメータ（-MaxCoV / -MinAggregationRatio / -MinSentRatio）を緩めた
+# 実行で受入判定が PASS にならないようにする（runbook §4.4「実行時パラ
+# メータの緩和で受入判定を緩めない」）。これらの実行時ノブは中核ゲート
+# (F3 / F1) の判定にのみ効き、受入判定（Get-M1AcceptanceVerdict /
+# Get-T2bVerdict / 静的バリデーション）は常に以下の固定値を使う。
+$m1RequiredRuns = 5          # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復（条件 6: CoV <= 0.10）
+$m1RequiredDurationSec = 30  # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d/T2b は 30 秒
+$t2bRequiredRuns = 3         # VALIDATION_PLAN §3.2: T2b は 3 回以上（条件 4）
+$m1MaxCoV = 0.10                    # 条件 6: CoV <= 0.10（-MaxCoV は中核ゲート F3 の実行時ノブ）
+$m1RequiredMinAggregationRatio = 1.8  # 条件 5: Aggregate 平均 >= 1.8x 最速単独 NIC（-MinAggregationRatio は同 F3 のノブ）
+$m1RequiredMinSentRatio = 0.9         # 条件 7: 対象 NIC カウンタ増分 >= 0.9x アプリ転送量（-MinSentRatio は F1 のノブ）
+$t2bRequiredNicCount = 2            # VALIDATION_PLAN §3.2: T2b は NIC ごとに接続分散（>= 2 NIC）
+$t2bRequiredConnectionsPerNic = 4   # VALIDATION_PLAN §3.2: ConnectionsPerNic=4/NIC
+
 $gateResult = [PSCustomObject]@{
     Evaluated           = $false
     MinAggregationRatio = $MinAggregationRatio
@@ -1225,6 +1249,20 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     $gateResult.Checks = $checks
     $gateResult.Verdict = $verdict
     $coreVerdictForAcceptance = $verdict
+    # VELO-93 再レビュー修正（Claude-mac）: 実行時パラメータの緩和で受入判定を
+    # 緩めない。-MinAggregationRatio / -MaxCoV / -MinSentRatio を固定基準
+    # （1.8 / 0.10 / 0.9）より緩めた実行では、ゲートの数値条件は「緩和された
+    # しきい値で」満たされているだけ（送出検証チェックも -MinSentRatio の
+    # 影響を受ける）→ Acceptance へ引き渡す中核 verdict を PARTIAL として
+    # 記録する（runbook §4.4）。Gate 自体は実行時しきい値の verdict のまま
+    # （Gate は変更しない — 静的バリデーションも RELAXED_THRESHOLD_PASS で弾く）。
+    if (($verdict -eq 'PASS' -or $verdict -eq 'PASS_WITH_NOTE') -and
+        ($MinAggregationRatio -lt $m1RequiredMinAggregationRatio -or
+         $MaxCoV -gt $m1MaxCoV -or
+         $MinSentRatio -lt $m1RequiredMinSentRatio)) {
+        $coreVerdictForAcceptance = 'PARTIAL'
+        Write-Host ('  [注] 実行時しきい値（-MinAggregationRatio {0} / -MaxCoV {1} / -MinSentRatio {2}）が固定基準（{3} / {4} / {5}）から緩和 → Acceptance 中核判定は PARTIAL として記録（実行時ノブでの受入緩和なし — runbook §4.4）' -f $MinAggregationRatio, $MaxCoV, $MinSentRatio, $m1RequiredMinAggregationRatio, $m1MaxCoV, $m1RequiredMinSentRatio) -ForegroundColor Yellow
+    }
     $gateResult.BestNic = $bestNic.Key
     $gateResult.BestSingleMeanGbps = $bestSingleMean
     $gateResult.SumSingleMeanGbps = $sumSingleMean
@@ -1253,17 +1291,6 @@ elseif ($results.Count -gt 0) {
 # ---------------------------------------------------------------------------
 Write-Host ''
 Write-Host '=== M1 受入判定 (VELO-93: T2b / T7 / 反復充足) ===' -ForegroundColor Cyan
-
-$m1RequiredRuns = 5          # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復（条件 6: CoV <= 0.10）
-$m1RequiredDurationSec = 30  # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d/T2b は 30 秒
-$t2bRequiredRuns = 3         # VALIDATION_PLAN §3.2: T2b は 3 回以上（条件 4）
-# VELO-93 レビュー修正: M1 受入判定の CoV 閾値と T2b criteria は固定値を使う。
-# 実行時パラメータ -MaxCoV を緩めた実行（例: -MaxCoV 0.5）で受入判定が
-# PASS にならないようにする（条件 6: CoV <= 0.10 — VALIDATION_PLAN §3.3）。
-# -MaxCoV は中核ゲート (F3) の実行時ノブとしてのみ効く。
-$m1MaxCoV = 0.10
-$t2bRequiredNicCount = 2            # VALIDATION_PLAN §3.2: T2b は NIC ごとに接続分散（>= 2 NIC）
-$t2bRequiredConnectionsPerNic = 4   # VALIDATION_PLAN §3.2: ConnectionsPerNic=4/NIC
 
 # --- 反復統計（平均 / 標準偏差 / CoV / 試行数 — グループごとに保存） ---------
 # グループ: Single は NIC ごと（T1 マトリクス）、Aggregate / MultiConn は方向ごと。
@@ -1334,11 +1361,14 @@ if ($mcSet.Count -gt 0) {
     # 固定値で判定する。継続時間は実測行の最小値を使う（設定値より緩くしない）。
     $mcDurations = @($mcSet | ForEach-Object { if ($null -ne $_.DurationSec) { [double]$_.DurationSec } })
     $mcMinDurationSec = if ($mcDurations.Count -gt 0) { ($mcDurations | Measure-Object -Minimum).Minimum } else { 0.0 }
+    # VELO-93 再レビュー修正: MinSentRatio（条件 7）も固定基準 0.9 で判定する
+    # （実行時 -MinSentRatio の緩和では SendCheck 自体が緩むため PASS にしない）。
     $t2bVerdictValue = Get-T2bVerdict -Executed $true -Runs $mcSet.Count -RequiredRuns $t2bRequiredRuns `
         -AllNicsCarried $mcAllNicsCarried -AllConnectionsCarried $mcAllConnCarried -SendOutcomes $mcSendOutcomes `
         -NicCount $candidates.Count -RequiredNicCount $t2bRequiredNicCount `
         -ConnectionsPerNic $ConnectionsPerNic -RequiredConnectionsPerNic $t2bRequiredConnectionsPerNic `
-        -DurationSec $mcMinDurationSec -RequiredDurationSec $m1RequiredDurationSec
+        -DurationSec $mcMinDurationSec -RequiredDurationSec $m1RequiredDurationSec `
+        -MinSentRatio $MinSentRatio -RequiredMinSentRatio $m1RequiredMinSentRatio
     $t2bReason = switch ($t2bVerdictValue) {
         'PASS' { '同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認（条件 4 充足）' }
         'FAIL' { 'T2b 失敗: NIC 未転送 / 接続エラー / 待機接続 / 送出検証 FAIL のいずれか' }
@@ -1358,6 +1388,9 @@ if ($mcSet.Count -gt 0) {
         NicCount              = $candidates.Count
         RequiredNicCount      = $t2bRequiredNicCount
         RequiredConnectionsPerNic = $t2bRequiredConnectionsPerNic
+        # VELO-93 再レビュー修正: 実行時の送出検証しきい値も記録する（静的検査が
+        # 固定基準 0.9 と突合できるにする — validate-artifacts.ps1）
+        MinSentRatio          = $MinSentRatio
         ServerIp              = $ServerIp    # 同一宛先（H2b: 単一 server:port への分散）
         ServerPort            = $ServerPort
         AllNicsCarried        = $mcAllNicsCarried

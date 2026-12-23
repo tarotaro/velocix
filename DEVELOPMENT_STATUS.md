@@ -2,8 +2,10 @@
 
 最終更新: 2026-12-24 / Qwen4-mac（VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の
 schema + validator + 回帰テスト + runbook 整合（`Acceptance` ブロック・`-T7EvidenceFile`・
-偽 PASS 検出・構成チェック）+ 独立レビュー（Claude-mac）指摘 6 + 軽微 3 の修正 —
-固定基準値判定・T7 証跡の厳密検証・計測前 fail-fast・構成チェックの ERROR 除外。
+偽 PASS 検出・構成チェック）+ 独立レビュー（Claude-mac）指摘 6 + 軽微 3 の修正 +
+再レビュー指摘（必須 2 + 推奨 4）の修正 — 緩和された実行時しきい値
+（`-MinAggregationRatio` / `-MinSentRatio`）による受入 PASS 化の遮断・
+T7 `NicsBefore` 空 / 1 本の PASS 化の遮断。
 **tooling + テスト + 文書のみ — 実機ゲート状態は変更なし・
 T2b/T7/30秒×5回は実機でなお未実施**。下記 VELO-93 節参照。）
 前回更新: 2026-12-24 / Claude-mac（VELO-91: 非管理者での Windows 受入観測の再試行を記録 —
@@ -2789,3 +2791,40 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
     緑（977 assertions）・全 ps1 構文チェック緑・`validate-artifacts.ps1` の E2E smoke
     （合成 artifact: 整合経路 / 旧スキーマ WARN / ERROR 除外経路）確認済み。
     **実機ゲート状態は不変**（T2b/T7/30秒×5回はなお未実施）。
+- **再レビュー修正（2026-12-24・Claude-mac 再レビュー指摘 — 必須 2 + 推奨 4 — PR #82）**:
+   1 回目のレビュー修正（上記）後の re-review で残っていた偽 OK 2 件と推奨項目の修正。
+   - **必須 1（緩和されたくい値での受入 PASS 化）**: `verify-bandwidth.ps1` の中核
+     verdict 引き渡しで、実行時 `-MinAggregationRatio` / `-MaxCoV` を固定基準
+     （1.8 / 0.10）より緩めた実行では `Acceptance` へ渡す中核 verdict を `PARTIAL`
+     として記録（`Gate` 自体は実行時しきい値のまま — 静的検査が ERROR で弾く）。
+     `Get-T2bVerdict` に `MinSentRatio` criteria（条件 7: >= 0.9 — 既定 0 = 未提示 →
+     未充足）を追加し、`Acceptance.T2b` に実行時の `MinSentRatio` を記録。
+     validator は `Parameters.MinAggregationRatio` < 1.8 / `MinSentRatio` < 0.9 を
+     `THRESHOLD_RELAXED`（WARN）+ PASS 主張時に `RELAXED_THRESHOLD_PASS`（ERROR —
+     構成チェックの OK からも除外）で検出。T2b PASS の `MinSentRatio` 欠落 / < 0.9 も
+     `INCONSISTENT_PASS`（ERROR）。
+   - **必須 2（T7 `NicsBefore` 空 / 1 本での PASS）**: `Get-T7EvidenceOutcome` で
+     `NicsBefore` の空配列 / null を `INVALID`（構造段 — 復帰前の NIC 記録なし →
+     再検出を確認できない・生成元は例外で fail-fast）、1 本のみを `PARTIAL`
+     （T7 手順は 2 NIC × 4 接続 — runbook §4.2）に。validator の再検証突合
+     （`Get-T7EvidenceOutcome` 相同関数）が記録 PASS を弾く。
+   - **推奨 4（全て採用）**: (a) validator の `Executed` チェックを厳密 `[bool]` に
+     （`"false"` 文字列の PASS 化防止 — T2b / T7 / MultiConn 行あり矛盾検査の 3 箇所）。
+     (b) MultiConn 行の `DurationSec` < 30 秒（欠落含む）を T2b PASS 時に
+     `INCONSISTENT_PASS`。(c) `Acceptance.Iterations` 各群の `Count` と `Results`
+     行数の突合（verdict に関係なく検査 — `IterationsSufficient` は構成チェックの
+     中核 OK 入力になるため）。(d) 候補 NIC 2 本以上で `Acceptance.Verdict=PASS` の
+     とき Single 反復群が全候補をカバーすることを要求（不完全な T1 マトリクスの
+     偽 PASS 防止）。
+   - **軽微（再レビュー指摘）**: `verify-bandwidth.ps1` の JSON 読み取り
+     （`-T7EvidenceFile` / iperf3 `-J` 出力）に `-Encoding UTF8` 明示（PS 5.1 の
+     BOM なし UTF-8 誤読による日本語 NIC 名の化け防止）。
+   - 文書: runbook §4.2（`NicsBefore` 空禁止 / 2 本以上）/ §4.4（固定基準に合算比
+     1.8x・送出比 0.9 を追加・緩和しきい値の ERROR 化）/ §11.2（`RELAXED_THRESHOLD_PASS`
+     + 新 `INCONSISTENT_PASS` 項目）。
+   - テスト: `Test-VelocixAcceptance.ps1` PASS 263 / FAIL 0・
+     `Test-VelocixArtifactCheck.ps1` PASS 233 / FAIL 0・全 7 スイート緑・
+     全 ps1 構文チェック緑・`validate-artifacts.ps1` の E2E smoke（緩和しきい値 +
+     PASS 主張 → exit 1 / T7 `NicsBefore` 1 本の記録 PASS → exit 1 / 整合な
+     full-PASS fixture → exit 0）確認済み。**実機ゲート状態は不変**
+     （T2b/T7/30秒×5回はなお未実施 — 付録F.2 の解除条件はそのまま）。

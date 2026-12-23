@@ -65,6 +65,11 @@
       §3.3（9 条件）。Get-M1GateVerdict（中核 4 項目）は変更しない —
       新関数は「中核ゲート + T2b + T7 + 反復充足」を組み合わせる
       受入判定層であり、未実施を PASS にしないことが不変条件。
+    修正: Qwen4-mac (Multica) / 2026-12-24 (VELO-93 再レビュー) —
+      Get-T2bVerdict に MinSentRatio criteria（条件 7: >= 0.9 — 実行時
+      -MinSentRatio の緩和で PASS 化しない）を追加。Get-T7EvidenceOutcome
+      は NicsBefore の空配列を INVALID / 2 本未満を PARTIAL にする
+      （T7 手順は 2 NIC × 4 接続 — runbook §4.2）。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
     除外パターンは verify-bandwidth.ps1 のリストを踏襲（PR #1 でレビュー済み）。
     プロジェクト側の AdapterFilter（C#）はこれより広いパターンリストを持つため、
@@ -1137,14 +1142,16 @@ function Get-T2bDistributionStats {
         送出検証 FAIL                            → FAIL
       - criteria 未充足（NIC 数 < RequiredNicCount /
         接続数/NIC < RequiredConnectionsPerNic /
-        継続時間 < RequiredDurationSec）        → PARTIAL
+        継続時間 < RequiredDurationSec /
+        MinSentRatio < RequiredMinSentRatio）   → PARTIAL
       - 反復 < RequiredRuns（既定 3）            → PARTIAL（反復不足）
       - 送出検証 NOT_OBSERVABLE or 検証材料なし  → PARTIAL（成功扱いしない）
       - すべて満たす                             → PASS
-    VELO-93 レビュー修正: criteria（NicCount / ConnectionsPerNic / DurationSec）
-    を判定に組み込んだ。既定値 0 は「未提示 = 未充足」として扱う — 通常実行
-    （-DurationSec 5 / -ConnectionsPerNic 1 / 候補 NIC 1 本）での偽 PASS を
-    防ぐ。呼び出し側は実行時パラメータで緩めない固定値を渡すこと。
+    VELO-93 レビュー修正: criteria（NicCount / ConnectionsPerNic / DurationSec /
+    MinSentRatio）を判定に組み込んだ。既定値 0 は「未提示 = 未充足」として
+    扱う — 通常実行（-DurationSec 5 / -ConnectionsPerNic 1 / 候補 NIC 1 本 /
+    -MinSentRatio 0.1 の緩和）での偽 PASS を防ぐ。呼び出し側は実行時
+    パラメータで緩めない固定値を渡すこと。
     純粋関数。
 #>
 function Get-T2bVerdict {
@@ -1162,7 +1169,13 @@ function Get-T2bVerdict {
         [int]$ConnectionsPerNic = 0,
         [int]$RequiredConnectionsPerNic = 4,
         [double]$DurationSec = 0,
-        [double]$RequiredDurationSec = 30
+        [double]$RequiredDurationSec = 30,
+        # VELO-93 再レビュー修正（Claude-mac）: 送出検証のしきい値（条件 7:
+        # >= 0.9）。実行時 -MinSentRatio を緩めた実行では SendCheck 自体が
+        # 甘くなるため、固定基準未満なら PASS にしない。既定 0 = 未提示 →
+        # 未充足（安全側 — 他 criteria と同じ規約）。Required* は固定値で渡す。
+        [double]$MinSentRatio = 0,
+        [double]$RequiredMinSentRatio = 0.9
     )
     if (-not $Executed) { return 'NOT_EXECUTED' }
     $outcomes = @($SendOutcomes)
@@ -1172,7 +1185,8 @@ function Get-T2bVerdict {
     # criteria 未充足 → PARTIAL（測定は行われたが M1 基準未達 — PASS にしない）
     if ($NicCount -lt $RequiredNicCount -or
         $ConnectionsPerNic -lt $RequiredConnectionsPerNic -or
-        $DurationSec -lt $RequiredDurationSec) { return 'PARTIAL' }
+        $DurationSec -lt $RequiredDurationSec -or
+        $MinSentRatio -lt $RequiredMinSentRatio) { return 'PARTIAL' }
     if ($Runs -lt $RequiredRuns) { return 'PARTIAL' }
     if ($outcomes.Count -eq 0 -or $unobservableCount -gt 0) { return 'PARTIAL' }
     return 'PASS'
@@ -1217,13 +1231,16 @@ function Get-VelocixNumericOrNull {
     戻り値 [PSCustomObject]@{ Valid; Verdict; Errors[]; SpecMatch }:
       - INVALID : 構造不足（Executed が bool の true でない / ResumedAt 欠落・
                   解析不能 / Redetect・Resend 欠落 / NicsBefore・NicsAfter・
-                  Missing 欠落 / Ok が bool でない / SendCheck 不正 enum /
+                  Missing 欠落 / NicsBefore が空（復帰前の NIC 記録なし） /
+                  Ok が bool でない / SendCheck 不正 enum /
                   Connections・DurationSec < 1 / 数値フィールドの解釈不能）
                   — 証跡として使えない
       - FAIL    : 構造は正しいが実測失敗（Redetect.Ok=false / Missing 非空 /
                   NicsAfter に NicsBefore からの NIC 消失 / NicsAfter 空 /
                   Resend.Ok=false / SendCheck=FAIL / 転送量ゼロ）
-      - PARTIAL : SendCheck=NOT_OBSERVABLE or SpecMatch=false
+      - PARTIAL : SendCheck=NOT_OBSERVABLE or SpecMatch=false or
+                  NicsBefore が 2 本未満（T7 手順は 2 NIC × 4 接続 —
+                  runbook §4.2。1 本でも PASS にしない — 再レビュー修正）
                   （T7 マトリクスパラメータ 8 接続 / 60 秒 未達）
       - PASS    : すべて満たす
     Valid = (Verdict -ne 'INVALID')。SpecMatch は構造判定から独立して報告する。
@@ -1283,6 +1300,14 @@ function Get-T7EvidenceOutcome {
         foreach ($f in @('NicsBefore', 'NicsAfter', 'Missing')) {
             if (-not $rd.PSObject.Properties[$f]) { $errors.Add("Redetect.$f が未指定（必須フィールド）") }
         }
+        # VELO-93 再レビュー修正（Claude-mac）: NicsBefore が空 = 復帰前の NIC
+        # 記録なし → 再検出を確認できない → INVALID（手書き JSON の記入漏れで
+        # 起こり得る。フィールドの「欠落」とは別に「空配列 / null」も拒否する）。
+        $nbForStruct = $rd.NicsBefore
+        if ($rd.PSObject.Properties['NicsBefore'] -and
+            $(if ($null -eq $nbForStruct) { 0 } else { @($nbForStruct).Count }) -eq 0) {
+            $errors.Add('Redetect.NicsBefore が空（復帰前の NIC 記録なし — 再検出を確認できない）')
+        }
     }
     $rs = $Evidence.Resend
     if ($null -eq $rs) {
@@ -1337,6 +1362,12 @@ function Get-T7EvidenceOutcome {
     $partialReasons = [System.Collections.Generic.List[string]]::new()
     if ([string]$rs.SendCheck -eq 'NOT_OBSERVABLE') { $partialReasons.Add('Resend.SendCheck=NOT_OBSERVABLE（成功扱いしない）') }
     if (-not $specMatch) { $partialReasons.Add('T7 マトリクスパラメータ（8 接続 / 60 秒）未達') }
+    # VELO-93 再レビュー修正（Claude-mac）: NicsBefore が 1 本でも PASS にしない
+    # （T7 手順は 2 NIC × 4 接続 — runbook §4.2。空は構造段で INVALID のため
+    # ここでは 1 本の場合のみ到来するが、< 2 で判定する）。
+    if ($nicsBefore.Count -lt 2) {
+        $partialReasons.Add("Redetect.NicsBefore が $($nicsBefore.Count) 本のみ（< 2 — T7 手順は 2 NIC × 4 接続、runbook §4.2）")
+    }
     if ($partialReasons.Count -gt 0) {
         return [PSCustomObject]@{ Valid = $true; Verdict = 'PARTIAL'; Errors = @($partialReasons); SpecMatch = $specMatch }
     }

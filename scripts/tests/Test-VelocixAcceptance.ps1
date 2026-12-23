@@ -646,7 +646,7 @@ Assert-Equal $false $d.AllPositive 'T2b 分散: 空 → AllPositive=false'
 # Get-T2bVerdict（T2b 判定 — VELO-93 / M1 ゲート条件 4）
 # ---------------------------------------------------------------------------
 Assert-Equal 'NOT_EXECUTED' (Get-T2bVerdict -Executed $false) 'T2b: 未実行 → NOT_EXECUTED（PASS にしない）'
-Assert-Equal 'PASS' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: 3 回 + criteria 充足 + 全 NIC 転送 + 送出 PASS → PASS'
+Assert-Equal 'PASS' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30 -MinSentRatio 0.9) 'T2b: 3 回 + criteria 充足 + 全 NIC 転送 + 送出 PASS → PASS'
 Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS')) 'T2b: criteria 未提示（既定 0）→ PARTIAL（通常実行 -DurationSec 5 の偽 PASS 防止 — レビュー修正）'
 Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 2 -SendOutcomes @('PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: 2 回 < 3 → PARTIAL（反復不足）'
 Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'FAIL')) 'T2b: 送出 FAIL → FAIL'
@@ -659,6 +659,12 @@ Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('
 Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 2 -DurationSec 30) 'T2b: 接続数/NIC 2 < 4 → PARTIAL（criteria 未充足 — レビュー修正）'
 Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 10) 'T2b: 継続時間 10 秒 < 30 秒 → PARTIAL（criteria 未充足 — レビュー修正）'
 Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'FAIL') -NicCount 1 -ConnectionsPerNic 1 -DurationSec 5) 'T2b: 実測失敗（送出 FAIL）は criteria 未充足より優先 → FAIL'
+# VELO-93 再レビュー修正（Claude-mac）: MinSentRatio（条件 7: >= 0.9）も criteria。
+# 実行時 -MinSentRatio の緩和では SendCheck 自体が緩むため PASS にしない。
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30 -MinSentRatio 0.1) 'T2b: MinSentRatio 0.1 < 0.9 → PARTIAL（送出検証の緩和は criteria 未充足 — 再レビュー修正）'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: MinSentRatio 未提示（既定 0）→ PARTIAL（未提示 = 未充足 — 再レビュー修正）'
+Assert-Equal 'PASS' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30 -MinSentRatio 0.95) 'T2b: MinSentRatio 0.95 >= 0.9 + criteria 充足 → PASS（再レビュー修正）'
+Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'FAIL') -MinSentRatio 0.1) 'T2b: 実測失敗（送出 FAIL）は MinSentRatio 未充足より優先 → FAIL（再レビュー修正）'
 
 # ---------------------------------------------------------------------------
 # Get-T7EvidenceOutcome（T7 証跡のスキーマ + 意味検証 — VELO-93）
@@ -769,6 +775,23 @@ $oNoNicsBefore = [PSCustomObject]@{
 }
 Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oNoNicsBefore).Verdict 'T7: Redetect.NicsBefore 欠落 → INVALID（必須フィールド — レビュー修正）'
 
+# VELO-93 再レビュー修正（Claude-mac）: NicsBefore の空配列 / 1 本では PASS にしない
+# （手書き JSON の記入漏れで起こり得る — T7 手順は 2 NIC × 4 接続、runbook §4.2）。
+$oEmptyNicsBefore = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @(); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oEmptyNicsBefore).Verdict 'T7: NicsBefore:[]（空）→ INVALID（復帰前の NIC 記録なし — 再検出を確認できない — 再レビュー修正）'
+$oOneNicBefore = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+$oOneNicResult = Get-T7EvidenceOutcome -Evidence $oOneNicBefore
+Assert-Equal 'PARTIAL' $oOneNicResult.Verdict 'T7: NicsBefore 1 本 → PARTIAL（2 NIC 手順未達 — 再レビュー修正、1 本でも PASS にならない）'
+Assert-True (@($oOneNicResult.Errors | Where-Object { $_ -like '*NicsBefore*' }).Count -ge 1) 'T7: NicsBefore 1 本の理由を Errors に記録'
+
 # 数値フィールドの解釈不能 → INVALID（例外ではなく）
 $oBadNumeric = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
@@ -787,9 +810,11 @@ Assert-Equal 'PASS' (Get-T7EvidenceOutcome -Evidence $oZulu).Verdict 'T7: Resume
 $prevCulture = [System.Globalization.CultureInfo]::CurrentCulture
 try {
     [System.Globalization.CultureInfo]::CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('de-DE')
+    # VELO-93 再レビュー修正: 2 NIC（NicsBefore 1 本は PARTIAL のため PASS
+    # fixture は 2 NIC を使う — T7 手順は 2 NIC × 4 接続）。
     $oUSDate = [PSCustomObject]@{
         Executed = $true; ResumedAt = '12/24/2026'
-        Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+        Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A', 'B'); NicsAfter = @('A', 'B'); Missing = @() }
         Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
     }
     # 不変カルチャ（M/d/y）で解析される — CurrentCulture（de-DE）に依存しない

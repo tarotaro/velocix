@@ -492,6 +492,9 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 1. マシンをスリープ → 復帰させ、復帰時刻を記録する（`ResumedAt` — ISO 8601）。
    復帰前后のアダプタ一覧（`Get-NetAdapter | Select Name, Status, ifIndex`）を
    `NicsBefore` / `NicsAfter` として記録し、欠落 NIC があれば `Missing` に記録する。
+    **`NicsBefore` は空にしないこと**（空 = 復帰前の NIC 記録なし → 証跡として
+   `INVALID`、生成元は例外で拒否）。**2 本以上を記録すること**（1 本のみ → `PARTIAL` —
+   T7 手順は 2 NIC × 4 接続）。
 2. 復帰後に T7 マトリクスパラメータ（**8 接続 / 60 秒 / 1 回** — VALIDATION_PLAN §3.2）で
    再送出を実施する: `.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn
    -ServerPort 5301 -ConnectionsPerNic 4 -Runs 1 -DurationSec 60`（2 NIC × 4 接続 = 8 接続）。
@@ -567,10 +570,15 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 - `Acceptance.T2b` — 条件 4（同一宛先への接続単位分散）の証跡: 接続ごとの転送量
   （`Results` の MultiConn 行 `Connections`）・分散統計・NIC ごとの送出検証。
   未実施 → `NOT_EXECUTED`、反復不足 / NOT_OBSERVABLE / criteria 未充足
-  （NIC 数 < 2・接続数/NIC < 4・継続時間 < 30 秒 — §3.2 マトリクス）→ `PARTIAL`、
-  NIC 未転送 / 接続エラー / 待機接続 / 送出 FAIL → `FAIL`。
+  （NIC 数 < 2・接続数/NIC < 4・継続時間 < 30 秒・送出検証比 < 0.9〔条件 7〕—
+  §3.2 マトリクス）→ `PARTIAL`、NIC 未転送 / 接続エラー / 待機接続 / 送出 FAIL → `FAIL`。
+  **実行時 `-MinSentRatio` の緩和では PASS にならない**（判定は固定基準 0.9 —
+  緩和したしきい値では SendCheck 自体が緩むため）。
 - `Acceptance.T7` — スリープ復帰後の再検出・再送出（§4.2 の証跡手順・`-T7EvidenceFile`）。
   証跡なし → `NOT_EXECUTED`（**未実施を PASS にしない**ことが不変条件）。
+  `Redetect.NicsBefore` が空（復帰前の NIC 記録なし）→ 証跡として使えない（`INVALID` —
+  生成元は例外で拒否）、**1 本のみ → `PARTIAL`**（T7 手順は 2 NIC × 4 接続 — §4.2。
+  1 本でも PASS にしない）。
 - `Acceptance.Verdict` / `Reasons` — 中核ゲート + 反復充足 + T2b + T7 の組み合わせ
   （実測失敗 > 未実施・不足 > 充足の順序。判定は `lib/VelocixAcceptance.ps1` の純粋関数 —
   macOS/Linux のロジックテスト済み・CI 組み込み）。
@@ -588,9 +596,12 @@ T7 証跡**の成果物一式で構成され、`scripts/validate-artifacts.ps1` 
 反復不足 / CoV 閾値超過 / T2b・T7 欠落（`INSUFFICIENT_RUNS` / `COV_THRESHOLD` /
 `ACCEPTANCE_SCHEMA`）、未実施フラグの PASS 化・Checks の内部矛盾（`INCONSISTENT_PASS` /
 `INCONSISTENT_CHECK`）。判定は**固定基準値**（5 / 3 回・30 秒・CoV 0.10・2 NIC・
-4 接続/NIC — VALIDATION_PLAN §3.2/§3.3）で行い、成果物の自己申告値
-（`RequiredRuns` / `MaxCoV` 等）は信用しない（差異は `THRESHOLD_RELAXED` WARN のみ —
-実行時パラメータの緩和で受入判定を緩めない）。`Acceptance.Verdict=PASS` に
+4 接続/NIC・合算比 1.8x・送出比 0.9 — VALIDATION_PLAN §3.2/§3.3）で行い、成果物の
+自己申告値（`RequiredRuns` / `MaxCoV` 等）は信用しない。**実行時パラメータの緩和で
+受入判定は緩めない**: 緩和されたしきい値（`Parameters.MinAggregationRatio` < 1.8 /
+`MinSentRatio` < 0.9 等）との差異は `THRESHOLD_RELAXED`（WARN）だが、その緩和された
+しきい値に支えられた Gate / T2b / Acceptance の PASS 主張は `RELAXED_THRESHOLD_PASS`
+（ERROR — 証跡として信頼できない・構成チェックの OK からも除外）。`Acceptance.Verdict=PASS` に
 T2b と T7 の PASS も必須。T7 の `Evidence` は生成元と同一の純粋関数
 （`Get-T7EvidenceOutcome`）で再検証し記録 verdict と突合する。
 VELO-93 以前の成果物（`Acceptance` なし）は WARN のみ
@@ -1199,12 +1210,17 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
 - **Acceptance ブロックの偽 PASS 禁止**（VELO-93・§4.4）— `Acceptance.Verdict=PASS`
   なのに反復不足（`INSUFFICIENT_RUNS`）/ CoV 閾値超過（`COV_THRESHOLD`）/ T2b・T7・
   Iterations 欠落（`ACCEPTANCE_SCHEMA`）/ 中核ゲート未 PASS・Reasons 非空・T2b/T7 の
-  未実施フラグ（`Executed=false`）での PASS 化・T2b/T7 が PASS 以外（`NOT_EXECUTED` /
-  `PARTIAL` / 欠落）での PASS 化・MultiConn 行との矛盾（`INCONSISTENT_PASS` — T2b.Runs
-  ≠ 行数・PerNic の NIC 数 < 2・必須フィールド欠落・`Parameters.Mode` に対する
-  Iterations グループ網羅漏れ・T7 `Evidence` の再検証不一致〔`Get-T7EvidenceOutcome`〕）/
+  未実施フラグ（`Executed=false` **または厳密 bool ではない値**〔`"false"` 文字列等〕）での
+  PASS 化・T2b/T7 が PASS 以外（`NOT_EXECUTED` / `PARTIAL` / 欠落）での PASS 化・
+  MultiConn 行との矛盾（`INCONSISTENT_PASS` — T2b.Runs ≠ 行数・PerNic の NIC 数 < 2・
+  必須フィールド欠落・MultiConn 行の `DurationSec` < 30 秒・T2b の `MinSentRatio`
+  欠落 / < 0.9〔条件 7〕・`Parameters.Mode` に対する Iterations グループ網羅漏れ・
+  Iterations の `Count` ≠ Results 行数・Single 群の `Nic` 欠落・候補 NIC に対する
+  Single 群のカバー漏れ・T7 `Evidence` の再検証不一致〔`Get-T7EvidenceOutcome`〕）/
   `Gate.Checks` の `Result=PASS` なのに `Pass=false`（`INCONSISTENT_CHECK`）— いずれも ERROR。
-  判定は固定基準値で行う（§4.4）— 自己申告基準値との差異は `THRESHOLD_RELAXED`（WARN のみ）。
+  判定は固定基準値で行う（§4.4）。**緩和された実行時しきい値**（`Parameters.MinAggregationRatio`
+  < 1.8 / `MinSentRatio` < 0.9）との差異は `THRESHOLD_RELAXED`（WARN）だが、その緩和に
+  支えられた PASS 主張は `RELAXED_THRESHOLD_PASS`（ERROR — 構成チェックの OK からも除外）。
   VELO-93 以前の成果物（`Acceptance` なし）は `ACCEPTANCE_MISSING`（WARN のみ —
   中核ゲートの証跡としては引き続き有効）。
 - **M1 受入の構成チェック**（`Get-M1AcceptanceComposition`・VELO-93）— velocix-verify

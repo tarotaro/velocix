@@ -324,7 +324,7 @@ Assert-Equal 'FAIL' (Get-ArtifactVerdict -Findings $rBroken.Findings) '壊れた
 $verifyFull = @'
 {
   "GeneratedAt": "2026-12-24T10:00:00",
-  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10 },
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10, "MinSentRatio": 0.9, "MinAggregationRatio": 1.8 },
   "Candidates": [
     { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
     { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
@@ -396,7 +396,7 @@ Assert-Equal $null $rGood.Extract.IterationsSufficient 'Extract: 旧スキーマ
 $verifyFullPass = @'
 {
   "GeneratedAt": "2026-12-24T10:00:00",
-  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10 },
+  "Parameters": { "Mode": "Both", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 5, "Reverse": false, "MaxCoV": 0.10, "MinSentRatio": 0.9, "MinAggregationRatio": 1.8 },
   "Candidates": [
     { "Name": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10" },
     { "Name": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11" }
@@ -414,7 +414,7 @@ $verifyFullPass = @'
       { "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
       { "Group": "Aggregate/ALL", "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Count": 5, "Mean": 4.5, "Median": 4.5, "StdDev": 0.09, "Min": 4.4, "Max": 4.7, "CoV": 0.025, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true }
     ],
-    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 4, "DurationSec": 30, "RequiredDurationSec": 30, "NicCount": 2, "RequiredNicCount": 2, "RequiredConnectionsPerNic": 4, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
+    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 4, "DurationSec": 30, "RequiredDurationSec": 30, "NicCount": 2, "RequiredNicCount": 2, "RequiredConnectionsPerNic": 4, "MinSentRatio": 0.9, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
     "T7": { "Executed": true, "Verdict": "PASS", "Procedure": "docs/ACCEPTANCE_RUNBOOK.md §10", "Reason": "スリープ復帰後の再検出・再送出を確認", "Evidence": { "SchemaVersion": 1, "Executed": true, "ResumedAt": "2026-12-24T09:00:00", "SleepStartedAt": "2026-12-24T08:55:00", "Redetect": { "Ok": true, "NicsBefore": ["Ethernet", "Ethernet 2"], "NicsAfter": ["Ethernet", "Ethernet 2"], "Missing": [] }, "Resend": { "Ok": true, "ServerIp": "192.168.0.53", "Mode": "MultiConn", "Connections": 8, "DurationSec": 60, "BytesWritten": 30000000000, "Gbps": 4.0, "SendCheck": "PASS" }, "Notes": "合成 Fixture（実測ではない）" } },
     "Verdict": "PASS",
     "Reasons": [],
@@ -548,6 +548,71 @@ Assert-True (Test-HasFinding $rStrBool.Findings 'ERROR' 'INCONSISTENT_PASS') 'Re
 # (軽微項目) Basis の Checks 数値化（".Count" リテラル出力の修正）
 Assert-True ($rFullPass.Extract.Basis -match 'Checks=4') 'Basis: Checks は数値（4）— ".Count" リテラルではない（軽微項目）'
 Assert-True (-not ($rFullPass.Extract.Basis -match 'Checks=4\.Count')) 'Basis: "Checks=4.Count" のようなリテラル混入なし（軽微項目）'
+
+# ---------------------------------------------------------------------------
+# VELO-93 再レビュー修正の回帰（Claude-mac 再レビュー — 必須 1・必須 2 + 推奨項目）
+#   必須 1: 緩和された実行時しきい値（-MinAggregationRatio / -MinSentRatio）に
+#           支えられた PASS 主張を ERROR（RELAXED_THRESHOLD_PASS）化する。
+#   必須 2: T7 NicsBefore の空 / 1 本は Get-T7EvidenceOutcome 側（INVALID /
+#           PARTIAL）で塞ぎ、再検証の突合 ERROR が記録 PASS を弾く。
+#   推奨:   Executed 厳密 bool / MultiConn 行 DurationSec 突合 /
+#           Iterations の Count と Results 行数の突合 / Single 群の候補 NIC
+#           カバー。
+# ---------------------------------------------------------------------------
+
+# (必須 1) 緩和された MinAggregationRatio に支えられた PASS 主張 → ERROR
+$rRelaxedAgg = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MinAggregationRatio": 1.8', '"MinAggregationRatio": 1.0'))
+Assert-True (Test-HasFinding $rRelaxedAgg.Findings 'WARN' 'THRESHOLD_RELAXED') 'Parameters.MinAggregationRatio=1.0 < 固定 1.8 → THRESHOLD_RELAXED WARN（必須 1）'
+Assert-True (Test-HasFinding $rRelaxedAgg.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS') '緩和された MinAggregationRatio=1.0 のまま Gate PASS → RELAXED_THRESHOLD_PASS ERROR（必須 1 — 実行時ノブでの受入緩和なし）'
+# PASS 主張のない成果物（Gate NOT_EVALUATED・Acceptance なし）→ WARN のみ
+$relaxedNoPass = @'
+{
+  "GeneratedAt": "2026-12-24T10:00:00",
+  "Parameters": { "Mode": "Single", "Direction": "Upload", "ServerIp": "192.168.0.53", "Runs": 1, "Reverse": false, "MinSentRatio": 0.5 },
+  "Candidates": [],
+  "Gate": { "Evaluated": false, "Verdict": "NOT_EVALUATED", "Checks": [], "CandidateNicCount": 1, "SendCheckCounts": null, "RunsComplete": false },
+  "Results": []
+}
+'@
+$rRelaxedNoPass = Test-VelocixVerifyArtifact -Text $relaxedNoPass
+Assert-True (Test-HasFinding $rRelaxedNoPass.Findings 'WARN' 'THRESHOLD_RELAXED') '緩和しきい値 + PASS 主張なし → THRESHOLD_RELAXED WARN（必須 1 — 情報）'
+Assert-True (-not (Test-HasFinding $rRelaxedNoPass.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS')) '緩和しきい値 + PASS 主張なし → RELAXED_THRESHOLD_PASS ERROR なし（ truthful な「未達」記録は ERROR にしない）'
+# 緩和された MinSentRatio に支えられた T2b / Acceptance PASS → ERROR
+$rRelaxedSent = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MaxCoV": 0.10, "MinSentRatio": 0.9', '"MaxCoV": 0.10, "MinSentRatio": 0.5'))
+Assert-True (Test-HasFinding $rRelaxedSent.Findings 'WARN' 'THRESHOLD_RELAXED') 'Parameters.MinSentRatio=0.5 < 固定 0.9 → THRESHOLD_RELAXED WARN（必須 1）'
+Assert-True (Test-HasFinding $rRelaxedSent.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS') '緩和された MinSentRatio=0.5 のまま T2b / Acceptance PASS → RELAXED_THRESHOLD_PASS ERROR（必須 1 — 条件 7）'
+
+# (必須 1b) T2b criteria の MinSentRatio（条件 7）— 欠落も未充足
+$rT2bNoSent = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"RequiredConnectionsPerNic": 4, "MinSentRatio": 0.9, "ServerIp"', '"RequiredConnectionsPerNic": 4, "ServerIp"'))
+Assert-True (Test-HasFinding $rT2bNoSent.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MinSentRatio フィールド欠落 → INCONSISTENT_PASS（必須 1b — 基準を証明できない = 未充足）'
+$rT2bSentLow = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MinSentRatio": 0.9, "ServerIp"', '"MinSentRatio": 0.5, "ServerIp"'))
+Assert-True (Test-HasFinding $rT2bSentLow.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MinSentRatio=0.5 < 0.9 → INCONSISTENT_PASS（必須 1b — 実行時ノブの緩和は criteria 未充足）'
+
+# (必須 2) T7 NicsBefore の空 / 1 本 → 再検証の突合 ERROR（記録 PASS を弾く）
+$rT7OneNic = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"NicsBefore": ["Ethernet", "Ethernet 2"], "NicsAfter"', '"NicsBefore": ["Ethernet"], "NicsAfter"'))
+Assert-True (Test-HasFinding $rT7OneNic.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7 PASS 記録 + NicsBefore 1 本 → 再検証 PARTIAL と不一致 → INCONSISTENT_PASS（必須 2 — 1 本でも PASS にならない）'
+$rT7EmptyNics = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"NicsBefore": ["Ethernet", "Ethernet 2"], "NicsAfter"', '"NicsBefore": [], "NicsAfter"'))
+Assert-True (Test-HasFinding $rT7EmptyNics.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7 PASS 記録 + NicsBefore:[]（空）→ 再検証 INVALID と不一致 → INCONSISTENT_PASS（必須 2 — 復帰前の NIC 記録なし）'
+
+# (推奨 a) Executed フラグの厳密 bool（"false" 文字列の PASS 化を防止）
+$rT2bStrExec = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T2b": { "Executed": true', '"T2b": { "Executed": "false"'))
+Assert-True (Test-HasFinding $rT2bStrExec.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b.Executed="false"（文字列）+ Verdict=PASS → INCONSISTENT_PASS（推奨 a — 厳密 bool）'
+$rT7StrExec = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T7": { "Executed": true', '"T7": { "Executed": "false"'))
+Assert-True (Test-HasFinding $rT7StrExec.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7.Executed="false"（文字列）+ Verdict=PASS → INCONSISTENT_PASS（推奨 a — 厳密 bool）'
+
+# (推奨 b) MultiConn 行の DurationSec 突合（ブロック 30 秒でも行が 5 秒なら矛盾）
+$rMcShortDur = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 4, "DurationSec": 30, "TotalGbps": 4.0', '"Streams": 4, "DurationSec": 5, "TotalGbps": 4.0'))
+Assert-True (Test-HasFinding $rMcShortDur.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MultiConn 行の DurationSec=5 < 30 → INCONSISTENT_PASS（推奨 b — 行レベルの突合）'
+
+# (推奨 c) Iterations の Count と Results 行数の突合
+$rIterRecon = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('{ "Mode": "Single", "Nic": "Ethernet", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 2.3 },', ''))
+Assert-True (Test-HasFinding $rIterRecon.Findings 'ERROR' 'INCONSISTENT_PASS') 'Single/Ethernet 群 Count=5 なのに Results の行数 4 → INCONSISTENT_PASS（推奨 c — ブロック記録と実証跡の不一致）'
+$rIterNoNic = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Group": "Single/Ethernet", "Mode": "Single", "Nic": "Ethernet", "Direction"', '"Group": "Single/Ethernet", "Mode": "Single", "Direction"'))
+Assert-True (Test-HasFinding $rIterNoNic.Findings 'ERROR' 'INCONSISTENT_PASS') 'Single 群の Nic フィールド欠落 + Acceptance PASS → INCONSISTENT_PASS（推奨 c — 突合不能）'
+
+# (推奨 d) Single 反復群の候補 NIC カバー（不完全な T1 マトリクスの偽 PASS 防止）
+$rCoverage = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('{ "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },', ''))
+Assert-True (Test-HasFinding $rCoverage.Findings 'ERROR' 'INCONSISTENT_PASS') '候補 2 NIC に対し Single 群が Ethernet のみ → INCONSISTENT_PASS（推奨 d — 未カバー NIC Ethernet 2）'
 
 # ---------------------------------------------------------------------------
 # VELO-93: Get-M1AcceptanceComposition — M1 受入の構成チェック（情報的）
