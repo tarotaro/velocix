@@ -1596,9 +1596,9 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
   免除の記載はない。12/22 の CLI 受入（`accept-physical-nics.ps1 -Runs 5`・送出検証
   20/20 PASS）は T2b の補助証拠にはなるが正本経路の代替ではない（§0.3）。
   **解除条件**: (a) T2b `-Mode MultiConn`（ConnectionsPerNic=4/NIC・30秒・3回以上）を
-  実施し全 NIC のカウンタで実送受信を確認、(b) T1/T2 を 30秒×5回で再実施し
-  CoV ≤ 0.10、(c) T7（実スリープ復帰後）を実施 — またはゲートオーナーによる
-  明示的な免除記録。
+  実施し全 NIC のカウンタで実送受信を確認、(b) T1/T2 **および T1d/T2d（`-Reverse`）**を
+  30秒×5回で再実施し、**両方向とも** CoV ≤ 0.10、(c) T7（実スリープ復帰後）を実施 —
+  またはゲートオーナーによる明示的な免除記録。
 
 ### F.3 CLI 経路（download 補助エビデンス・`multilan benchmark --direction down`）
 
