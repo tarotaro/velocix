@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-23 / Qwen4-mac（VELO-84: 成果物検証の引用符付き CSV ヘッダ
+最終更新: 2026-12-23 / Claude-mac（VELO-86: G2-b/c 相当のサービス・GUI フローのモックテスト追加 —
+**テスト + 文書のみ・製品コード/ゲート状態/ネットワーク設定の変更なし**。下記 VELO-86 節参照。）
+前回更新: 2026-12-23 / Qwen4-mac（VELO-84: 成果物検証の引用符付き CSV ヘッダ
 パース偽陽性修正 — `Get-ArtifactCsvColumns` を引用符対応パースへ（`Export-Csv`
 出力の MISSING_COLUMN 偽陽性 — runbook 付録F.5）+ 独立レビュー（Claude-mac）対応:
 終端引用符なしヘッダの偽 PASS 防止 + VELO-85 とのコンフリクト解消。
@@ -2628,3 +2630,21 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   再実行・数値の再計算は独立レビュー（runbook §7.5）の役割。**Windows 実機ゲートの状態は
   不変**。ゲート判定も不変 — VELO-10 の 2 FAIL / 28 ERROR は初めから偽陽性であり（証跡の
   完全性は F.5 で確認済み）、本修正は検証器の偽陽性だけを除去する。
+
+## VELO-86: G2-b/c 相当フローのモック受入テスト（テスト + 文書のみ）
+
+実機待ちの G2 残項目のうち、実機不要な状態遷移を自動テストにした。ケース一覧（G2M-01〜13）、
+モックの範囲、実機でなお必要な手順と解除条件は `docs/ACCEPTANCE_RUNBOOK.md` §2.6。
+
+- **追加**: `G2MockAcceptanceTests`（GUI ビューモデル → 名前付きパイプ → サービスホスト）、
+  `G2MockServiceProcessTests`（実サービス実行ファイルの終了コードと強制終了）、
+  `G2MockGuiStateTests`（障害ごとの日英表示）。計 20 テスト（Service 10 / Presentation 10）。
+- **検証（macOS・.NET SDK 11.0.101・`DOTNET_ROLL_FORWARD=LatestMajor`）**: `dotnet test MultiLAN.sln -c Release`
+  685 合格 / 0 失敗（3 回連続・追加前は 665）。PowerShell テスト 7 スイート、`scripts/build.ps1`、
+  `scripts/verify-release-manifest.ps1` はすべて終了コード 0。Windows での実行は PR の CI に委ねる
+- **検出力の確認**: 終了コード・サービス側の同意検査・停止時のポート解放・拒否時の表示・GUI の同意拒否を
+  1 つずつ壊し、5 件とも対応するケースが失敗することを確認（変更は復元済み）。
+- **所見（未修正・実機未確認）**: IPC サーバーが再試行上限を超えるとホストは `Error` になるがプロセスは
+  終了しないため、SCM の復旧は働かないと考えられる。製品側の対応は別 Issue の判断とする。
+- **ゲート状態は不変**: G2 は PARTIAL、G2-b/c は BLOCKED。SCM、イベントログ、ACL の実強制、WPF 描画、
+  物理 NIC、スリープ、Tailscale 停止/起動は未検証のまま。
