@@ -19,7 +19,7 @@
     （外側波括弧なしの本文テキスト）なため、Windows 実機・NetAdapter モジュールなしで
     合成データ全パスを検証できる（macOS / Linux / Windows の pwsh 7 および
     Windows PowerShell 5.1 で実行可能）。タイムアウトパスは Start-Sleep 60 秒の
-    ガッターを TimeoutSec=1 で打ち切り、後続アダプターの処理継続も確認する。
+    ガッターを TimeoutSec=2 で打ち切り、後続アダプターの処理継続も確認する。
 
     注意（誠実な報告）:
       このテストは「セレクター計画 / タイムアウト・失敗捕捉のロジック」を検証する
@@ -162,9 +162,12 @@ $adapters = @(
     [PSCustomObject]@{ Name = 'NoDataBareNic';  ifIndex = 18 }
 )
 
+# VELO-83: 制限時間はハングしないガッターにも適用される。プロセス内で初回の Get-Command
+# （BadNic）は他のモックより遅く、低速な CI ランナーでは 1 秒を超えて Timeout と
+# 誤分類され得るため 2 秒とする（HangNic は 60 秒なので必ず打ち切られる）。
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $records = @(Invoke-AdapterStatisticsSnapshot -Adapters $adapters `
-        -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 1)
+        -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 2)
 $sw.Stop()
 
 Assert-Equal 8 $records.Count '8 アダプター → 8 記録'
