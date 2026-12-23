@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Presentation.Services;
 using Xunit;
@@ -53,7 +55,75 @@ public sealed class G2MockServiceProcessTests
 
         Assert.Equal(1, await service.WaitForExitAsync());
         Assert.Contains("Service host failed to start; exiting non-zero", service.Output);
+        AssertNoCleanHostStop(service);
     }
+
+    /// <summary>
+    /// VELO-87. The fault is real, not injected: a client that keeps its end open past the idle
+    /// timeout still occupies the only pipe instance on Windows, so creating the next one fails.
+    /// On Unix the next instance binds a new socket, which fails because its directory is gone.
+    /// </summary>
+    [Fact]
+    [Trait("Case", "G2M-14")]
+    public async Task IpcRetryLimit_ExitsWithCode1_ReleasesTheProxy_AndRestartReconnects()
+    {
+        DirectoryInfo? socketDirectory = OperatingSystem.IsWindows() ? null : Directory.CreateTempSubdirectory("g2m");
+        string pipe = socketDirectory is null ? G2Gui.UniquePipeName() : Path.Combine(socketDirectory.FullName, "p");
+        try
+        {
+            await using var gui = new G2Gui(pipe);
+            using (var service = new ServiceProcess(pipe,
+                ("MaxConcurrentConnections", "1"),
+                ("ConnectionIdleTimeout", "00:00:02"),
+                ("AcceptLoopRetryDelay", "00:00:00.050"),
+                ("MaxAcceptLoopRetries", "2")))
+            {
+                // One connection does it all: enable the proxy, then go idle without closing.
+                using var idleClient = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await idleClient.ConnectAsync(60_000);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await IpcFraming.WriteJsonFrameAsync(idleClient, new IpcRequest
+                {
+                    Id = 1,
+                    Method = IpcMethods.ProxyStart,
+                    Protocol = IpcProtocol.Version,
+                    Params = JsonSerializer.SerializeToElement(
+                        new IpcProxyStartParams { Port = gui.Port, UserConsent = true }, IpcJson.Options),
+                }, timeout.Token);
+                IpcResponse? started = await IpcFraming.ReadJsonFrameAsync<IpcResponse>(
+                    idleClient, IpcProtocol.DefaultMaxResponseBytes, timeout.Token);
+                Assert.True(started?.Ok, service.Output);
+                socketDirectory?.Delete(recursive: true);
+
+                int exitCode = await service.WaitForExitAsync();
+                Assert.True(exitCode == 1, $"exit code {exitCode}{service.Output}");
+                Assert.Contains("IPC accept loop gave up after 3 consecutive faults", service.Output);
+                Assert.Contains("exiting with code 1", service.Output);
+                Assert.Contains("no Windows network configuration was changed", service.Output); // cleaned up first
+                AssertNoCleanHostStop(service);
+            }
+
+            await gui.WaitForAsync(vm => vm.ServiceAvailability == ServiceAvailability.Unavailable, "exit", refresh: true);
+            Assert.False(await G2Gui.IsListeningAsync(gui.Port));
+
+            socketDirectory?.Create();
+            using var restarted = new ServiceProcess(pipe);
+            await restarted.WaitForGuiAsync(gui);
+            Assert.Equal(IpcProxyState.Disabled, gui.Connection.Current.Proxy!.State);
+        }
+        finally
+        {
+            if (socketDirectory is not null && Directory.Exists(socketDirectory.FullName))
+                socketDirectory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A generic-host stop is what makes the Windows service lifetime report a normal stop to the
+    /// SCM (no recovery), whatever the exit code. Fatal exits must not go through it.
+    /// </summary>
+    private static void AssertNoCleanHostStop(ServiceProcess service)
+        => Assert.DoesNotContain("Application is shutting down", service.Output);
 
     [UnixFact]
     [Trait("Case", "G2M-10")]
@@ -71,6 +141,7 @@ public sealed class G2MockServiceProcessTests
         int exitCode = await service.WaitForExitAsync();
         Assert.True(exitCode == 0, $"exit code {exitCode}{service.Output}");
         Assert.Contains("no Windows network configuration was changed", service.Output);
+        Assert.DoesNotContain("exiting with code", service.Output);
         Assert.False(await G2Gui.IsListeningAsync(gui.Port));
         await gui.WaitForAsync(vm => vm.ServiceAvailability == ServiceAvailability.Unavailable, "stop", refresh: true);
     }
@@ -91,7 +162,7 @@ public sealed class G2MockServiceProcessTests
         private readonly Process _process;
         private readonly StringBuilder _output = new();
 
-        public ServiceProcess(string pipeName)
+        public ServiceProcess(string pipeName, params (string Name, string Value)[] options)
         {
             var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
             {
@@ -104,6 +175,8 @@ public sealed class G2MockServiceProcessTests
             start.ArgumentList.Add(typeof(MultiLANServiceHost).Assembly.Location);
             start.ArgumentList.Add("--console");
             start.Environment["MultiLANService__PipeName"] = pipeName;
+            foreach ((string name, string value) in options)
+                start.Environment[$"MultiLANService__{name}"] = value;
             start.Environment["Logging__EventLog__LogLevel__Default"] = "None"; // keep test noise out of the event log
 
             _process = new Process { StartInfo = start };

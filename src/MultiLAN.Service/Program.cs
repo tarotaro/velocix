@@ -62,7 +62,13 @@ builder.Services.AddSingleton(sp => new MultiLANServiceHost(
 builder.Services.AddHostedService(sp => new MultiLANServiceLifetime(
     sp.GetRequiredService<MultiLANServiceHost>(),
     sp.GetRequiredService<ILogger<MultiLANServiceLifetime>>(),
-    sp.GetRequiredService<IHostApplicationLifetime>()));
+    exitCode =>
+    {
+        // Environment.Exit skips container disposal, and the console logger writes from a
+        // queue: dispose the logging first or the reason for the exit is lost.
+        sp.GetRequiredService<ILoggerFactory>().Dispose();
+        Environment.Exit(exitCode);
+    }));
 
 if (windowsServiceMode)
     builder.Services.AddWindowsService(o => o.ServiceName = MultiLANServiceOptions.DefaultServiceName);
@@ -70,6 +76,7 @@ if (windowsServiceMode)
 using IHost host = builder.Build();
 
 // RunAsync completes when the host shuts down (Ctrl+C in console mode, SCM stop/shutdown
-// in service mode). Non-zero exit codes for start failures are set by
-// MultiLANServiceLifetime so SCM recovery actions (sc failure) can react to a crash.
+// in service mode). On a fatal failure (start failure, IPC retry limit) it never completes:
+// MultiLANServiceLifetime terminates the process with exit code 1, without reporting a clean
+// stop, so SCM recovery actions (sc failure) can react.
 await host.RunAsync();
