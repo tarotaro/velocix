@@ -243,4 +243,130 @@ public sealed class DashboardNicSelectionTests
             LocalizationManager.Get(AppLanguage.Japanese, "Nic.Selection.NoneActiveWarning"),
             vm.NicSelectionWarning);
     }
+
+    // ---- Wi-Fi explicit opt-in (VELO-89) -----------------------------------------------------
+
+    private const string WifiName = "Wi-Fi";
+
+    private sealed class WifiInventory : INicInventory
+    {
+        private readonly bool _selectable;
+        public WifiInventory(bool selectable) => _selectable = selectable;
+
+        public IReadOnlyList<NicDisplay> GetAll() => new MockNicInventory().GetAll().Append(new NicDisplay
+        {
+            Name = WifiName,
+            Description = "Killer Wi-Fi 6E AX1675x",
+            IsCandidate = false,
+            ExclusionReason = "wireless excluded by default",
+            IsVirtual = false,
+            IsWireless = true,
+            IsExplicitlySelectable = _selectable,
+        }).ToList();
+
+        public IReadOnlyList<NicDisplay> GetCandidates() => GetAll().Where(n => n.IsCandidate).ToList();
+    }
+
+    private static ServiceSnapshot WifiSnapshot(
+        IpcNicSelection selection, bool selectable = true, NicHealthState? health = NicHealthState.Available, string reason = "")
+    {
+        ServiceSnapshot s = WithSelection(selection);
+        return new ServiceSnapshot
+        {
+            Availability = s.Availability,
+            IsAccelerationActive = s.IsAccelerationActive,
+            Detail = s.Detail,
+            Statistics = s.Statistics,
+            Proxy = s.Proxy,
+            ProxyControlSupported = s.ProxyControlSupported,
+            NicSelection = s.NicSelection,
+            ServiceNics = new[]
+            {
+                new IpcNicInfo { Name = NicA, Description = "d", IsCandidate = true, IsExplicitlySelectable = true },
+                new IpcNicInfo { Name = NicB, Description = "d", IsCandidate = true, IsExplicitlySelectable = true },
+                new IpcNicInfo
+                {
+                    Name = WifiName, Description = "d", IsCandidate = false, IsWireless = true,
+                    IsExplicitlySelectable = selectable, HealthState = health, HealthReason = reason,
+                },
+            },
+        };
+    }
+
+    private static IpcNicSelection WifiSelected(bool active = true) => new()
+    {
+        Mode = IpcNicSelectionMode.Explicit,
+        Names = new[] { NicA, WifiName },
+        ActiveNames = active ? new[] { NicA, WifiName } : new[] { NicA },
+        UnavailableNames = active ? Array.Empty<string>() : new[] { WifiName },
+    };
+
+    private static string Ja(string key) => LocalizationManager.Get(AppLanguage.Japanese, key);
+
+    [Fact]
+    public async Task Wifi_AutoMode_UncheckedButSelectable_AndApplySendsIt()
+    {
+        (DashboardViewModel vm, MockServiceConnection service) = Build(
+            WifiSnapshot(new IpcNicSelection { Mode = IpcNicSelectionMode.Auto }), new WifiInventory(selectable: true));
+        NicRowViewModel wifi = vm.Nics.First(n => n.Name == WifiName);
+
+        Assert.False(wifi.IsChecked);
+        Assert.True(wifi.SelectionCheckBoxEnabled);
+        Assert.Equal(Ja("Nic.Excluded"), wifi.StatusText);
+
+        wifi.IsChecked = true;
+        await vm.ApplyNicSelectionAsync();
+
+        Assert.Equal(new[] { NicA, NicB, WifiName }, service.LastSelectedNames);
+        Assert.True(wifi.IsChecked);
+        Assert.Equal(Ja("Nic.Candidate"), wifi.StatusText); // in use: no longer "excluded"
+        Assert.Equal(string.Empty, wifi.StatusDetailText);
+    }
+
+    [Fact]
+    public void Wifi_SelectabilityFollowsTheService_NotTheInventoryLoadedAtStartup()
+    {
+        // The GUI started while Wi-Fi was disconnected; its own inventory is not re-read.
+        (DashboardViewModel vm, MockServiceConnection service) = Build(
+            WifiSnapshot(new IpcNicSelection { Mode = IpcNicSelectionMode.Auto }, selectable: false),
+            new WifiInventory(selectable: false));
+        NicRowViewModel wifi = vm.Nics.First(n => n.Name == WifiName);
+        Assert.False(wifi.SelectionCheckBoxEnabled);
+
+        var changed = new List<string?>();
+        wifi.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        service.Push(WifiSnapshot(new IpcNicSelection { Mode = IpcNicSelectionMode.Auto }));
+
+        Assert.True(wifi.SelectionCheckBoxEnabled);
+        Assert.Contains(nameof(NicRowViewModel.SelectionCheckBoxEnabled), changed);
+    }
+
+    [Fact]
+    public void Wifi_OlderServiceWithoutTheField_IsNotOfferedForSelection()
+    {
+        (DashboardViewModel vm, _) = Build(
+            WifiSnapshot(new IpcNicSelection { Mode = IpcNicSelectionMode.Auto }, selectable: false, health: null),
+            new WifiInventory(selectable: true));
+
+        Assert.False(vm.Nics.First(n => n.Name == WifiName).SelectionCheckBoxEnabled);
+    }
+
+    [Fact]
+    public void Wifi_SelectedThenDisconnected_ShowsHealthAndWarning_ThenRecovers()
+    {
+        (DashboardViewModel vm, MockServiceConnection service) = Build(
+            WifiSnapshot(WifiSelected()), new WifiInventory(selectable: true));
+        NicRowViewModel wifi = vm.Nics.First(n => n.Name == WifiName);
+        Assert.True(wifi.IsChecked);
+
+        service.Push(WifiSnapshot(WifiSelected(active: false), selectable: false, NicHealthState.Stopped, "not up (Down)"));
+        Assert.Equal(Ja("Nic.Health.Stopped"), wifi.StatusText);
+        Assert.Contains("not up", wifi.StatusDetailText);
+        Assert.Contains(WifiName, vm.NicSelectionWarning);
+
+        service.Push(WifiSnapshot(WifiSelected()));
+        Assert.True(wifi.IsChecked);
+        Assert.Equal(Ja("Nic.Candidate"), wifi.StatusText);
+        Assert.Equal(string.Empty, vm.NicSelectionWarning);
+    }
 }

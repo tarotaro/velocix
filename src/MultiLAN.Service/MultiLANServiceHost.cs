@@ -539,16 +539,21 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                     var (_, currentBindings) = _engineSession.Current;
                     if (!EffectiveSetUnchanged(currentBindings, effective))
                     {
-                        _proxy.RunEngineRebuildAsync(
-                            () => _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds))
-                            .GetAwaiter().GetResult();
+                        _proxy.RunEngineRebuildAsync(() =>
+                        {
+                            // Recompute inside the gate (as SelectAsync does): a selection change
+                            // that won the gate first must not be overwritten by a stale set —
+                            // it could put Wi-Fi back into automatic mode (VELO-89).
+                            effective = _selection.Apply(SelectionInventoryBindings());
+                            _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds);
+                        }).GetAwaiter().GetResult();
                     }
                     else
                     {
                         _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
                     }
                     _logger.LogInformation(
-                        "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode}), engine rebuilt",
+                        "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode})",
                         trigger, result.Candidates.Count, effective.Count, _selection.Mode);
                 }
                 else

@@ -44,6 +44,46 @@ public class NicHealthMonitorTests
     }
 
     [Fact]
+    public void Wireless_ConnectFailuresWhileLinkIsUp_ExcludeItFromNewConnections_ThenRejoin()
+    {
+        (NicHealthMonitor monitor, ManualTimeProvider time) = NewMonitor();
+        var source = new MutableAdapterSource();
+        source.AddWireless("Wi-Fi", "Intel Wi-Fi 6E", "127.0.0.1", 0);
+        var inventory = new NicInventoryMonitor(source);
+        monitor.Observe(inventory.Refresh());
+        Assert.Equal(NicHealthState.Available, Record(monitor, "Wi-Fi").State);
+
+        // Weak signal: the OS still reports the link up, only connects fail (VELO-89).
+        for (int i = 0; i < new NicHealthOptions().StoppedFailureThreshold; i++)
+            monitor.Tracker.RecordConnectFailure("Wi-Fi");
+        monitor.Observe(inventory.Refresh());
+        Assert.False(monitor.Tracker.IsSelectable("Wi-Fi"));
+        Assert.True(monitor.Tracker.IsSelectable("ether-a"));
+
+        time.Advance(TimeSpan.FromSeconds(31));
+        Assert.True(monitor.Tracker.IsSelectable("Wi-Fi")); // probe-eligible again
+        monitor.Tracker.RecordConnectSuccess("Wi-Fi");
+        Assert.Equal(NicHealthState.Available, Record(monitor, "Wi-Fi").State);
+    }
+
+    [Fact]
+    public void Wireless_LinkDown_StopsWithTheLinkReason_NotTheDefaultPolicyReason()
+    {
+        (NicHealthMonitor monitor, _) = NewMonitor();
+        var source = new MutableAdapterSource();
+        source.AddWireless("Wi-Fi", "Intel Wi-Fi 6E", "127.0.0.1", 0);
+        var inventory = new NicInventoryMonitor(source);
+        monitor.Observe(inventory.Refresh());
+
+        source.SetOperationalStatus("Wi-Fi", OperationalStatus.Down);
+        monitor.Observe(inventory.Refresh());
+
+        Assert.Equal(NicHealthState.Stopped, Record(monitor, "Wi-Fi").State);
+        Assert.Contains("not up", Record(monitor, "Wi-Fi").Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("excluded by default", Record(monitor, "Wi-Fi").Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RemovedNic_MarksStopped_OtherNicStaysAvailable()
     {
         (NicHealthMonitor monitor, _) = NewMonitor();
