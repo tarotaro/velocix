@@ -2537,6 +2537,7 @@ Tailscale 自体の停止/起動サイクル・pktmon の独立確認（2026-12-
 - `scripts/accept-physical-nics.ps1` H4 の `DnsDetail` が空文字列になる問題:
   `$_.IPToString`（メソッド）を `$_.IPAddressToString`（プロパティ）で呼ぶべき箇所の
   誤用と推測（判定への影響なし — VELO-10 で観察）。別 PR 修正を推奨。
+  → **VELO-85 で修正**（下記の節参照）。
 - 両者とも issue VELO-10 のスレッドに記録済み。
 
 ## VELO-83: CI flake 修正 — `Test-NicInventoryStatistics.ps1` の制限時間マージン不足（テストのみ）
@@ -2556,3 +2557,21 @@ PR #70（文書のみ・head `193e20c`）の Windows CI run 51253845312 で `Bad
   `Error` / `ErrorId` のアサーションは不変。
 - **残存リスク**: 2 秒を超える遅延が起きれば再発し得る（確率の低減であり根絶ではない）。
 - **境界**: 合成データによるロジック検証であり、Windows 実機ゲートの状態は変えない。
+
+## VELO-85: H4 `DnsDetail` 空文字化の修正（診断情報のみ）
+
+`scripts/accept-physical-nics.ps1` の H4 DNS プローブが、解決したアドレスを `DnsDetail` に
+記録していなかった問題を修正した。
+
+- **原因**: `System.Net.IPAddress` に存在しないメンバー `IPToString` を参照していた。
+  PowerShell は（StrictMode 無効時）存在しないプロパティを `$null` として返すため、エラーに
+  ならず空文字列になる。正しいプロパティ `IPAddressToString` に変更（1 箇所）。
+- **不変**: `DnsOk`・H4 の Pass・総合判定・終了コードは `DnsDetail` に依存せず、変更していない。
+- **回帰テスト**: `scripts/tests/Test-VelocixAcceptance.ps1` に H4 ブロックを AST から取り出して
+  実行する検査を追加（IPv4 / IPv6 / 複数アドレス / 例外 / 未指定・DNS 通信なし）。
+  173 PASS / 0 FAIL。修正前のスクリプトに対しては 3 件が失敗することを確認。
+- **未修正の同種誤用**: 同スクリプトの `Test-IsLocalAddress` も `IPToString` を参照しており、
+  常に `$false` を返すため「受信側 IP がローカルアドレス」の警告が表示されない
+  （警告のみに使用・判定への影響なし）。VELO-85 の範囲外のため変更していない。
+- **境界**: macOS の pwsh によるロジック検証のみ。**Windows 実機での受入スクリプト再実行は
+  未実施**であり、実機ゲートの状態は変えない。
