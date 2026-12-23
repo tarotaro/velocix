@@ -42,6 +42,10 @@
      終端引用符なし回帰テストを追加（2026-12-23）。
     更新: VELO-93 — Acceptance ブロック検査（T2b / T7 / 反復充足）の回帰テストと
      M1 受入構成チェックのテストを追加（2026-12-24）。
+     更新: VELO-93 レビュー修正（Claude-mac 独立レビュー）— 固定基準値判定 /
+     Acceptance PASS の T2b・T7 必須化 / T7 Evidence 再検証 / MultiConn 行の
+     必須フィールド / グループ網羅 / 構成チェックの ERROR 除外の回帰テストを
+     追加（2026-12-24）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -410,7 +414,7 @@ $verifyFullPass = @'
       { "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
       { "Group": "Aggregate/ALL", "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Count": 5, "Mean": 4.5, "Median": 4.5, "StdDev": 0.09, "Min": 4.4, "Max": 4.7, "CoV": 0.025, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true }
     ],
-    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 2, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
+    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 4, "DurationSec": 30, "RequiredDurationSec": 30, "NicCount": 2, "RequiredNicCount": 2, "RequiredConnectionsPerNic": 4, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
     "T7": { "Executed": true, "Verdict": "PASS", "Procedure": "docs/ACCEPTANCE_RUNBOOK.md §10", "Reason": "スリープ復帰後の再検出・再送出を確認", "Evidence": { "SchemaVersion": 1, "Executed": true, "ResumedAt": "2026-12-24T09:00:00", "SleepStartedAt": "2026-12-24T08:55:00", "Redetect": { "Ok": true, "NicsBefore": ["Ethernet", "Ethernet 2"], "NicsAfter": ["Ethernet", "Ethernet 2"], "Missing": [] }, "Resend": { "Ok": true, "ServerIp": "192.168.0.53", "Mode": "MultiConn", "Connections": 8, "DurationSec": 60, "BytesWritten": 30000000000, "Gbps": 4.0, "SendCheck": "PASS" }, "Notes": "合成 Fixture（実測ではない）" } },
     "Verdict": "PASS",
     "Reasons": [],
@@ -499,6 +503,53 @@ $rT2bShort = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Runs": 
 Assert-True (Test-HasFinding $rT2bShort.Findings 'ERROR' 'INSUFFICIENT_RUNS') 'T2b PASS だが Runs=2 < 3 → INSUFFICIENT_RUNS（VELO-93 回帰要点）'
 
 # ---------------------------------------------------------------------------
+# VELO-93 独立レビュー修正の回帰（Claude-mac レビュー指摘 1〜6 + 軽微項目）
+#   共通方針: バリデーターは成果物の自己申告値を信用せず、固定基準値
+#   （5/3 回・30 秒・CoV 0.10・2 NIC・4 接続/NIC — VALIDATION_PLAN §3.2/§3.3）
+#   で判定する。偽 PASS の道をふさぐ。
+# ---------------------------------------------------------------------------
+
+# (レビュー 1) Acceptance PASS に T2b / T7 の PASS を必須化
+$rAccT2bNe = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T2b": { "Executed": true, "Verdict": "PASS"', '"T2b": { "Executed": true, "Verdict": "NOT_EXECUTED"'))
+Assert-True (Test-HasFinding $rAccT2bNe.Findings 'ERROR' 'INCONSISTENT_PASS') 'Acceptance PASS なのに T2b NOT_EXECUTED → INCONSISTENT_PASS（レビュー 1）'
+$rAccT7Ne = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T7": { "Executed": true, "Verdict": "PASS"', '"T7": { "Executed": true, "Verdict": "NOT_EXECUTED"'))
+Assert-True (Test-HasFinding $rAccT7Ne.Findings 'ERROR' 'INCONSISTENT_PASS') 'Acceptance PASS なのに T7 NOT_EXECUTED → INCONSISTENT_PASS（レビュー 1）'
+$rAccT7Missing = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T7": { "Executed": true', '"T7X": { "Executed": true'))
+Assert-True (Test-HasFinding $rAccT7Missing.Findings 'ERROR' 'ACCEPTANCE_SCHEMA') 'T7 ブロック欠落 + Acceptance PASS → ACCEPTANCE_SCHEMA（レビュー 1 — 欠落も PASS 不可）'
+
+# (レビュー 2) 固定基準値 — 実行時パラメータの緩和（-MaxCoV 0.5 等）で判定を緩めない
+$rRelaxed = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MaxCoV": 0.10', '"MaxCoV": 0.5').Replace('"CoV": 0.025', '"CoV": 0.25'))
+Assert-True (Test-HasFinding $rRelaxed.Findings 'ERROR' 'COV_THRESHOLD') 'MaxCoV を 0.5 に緩和した成果物の CoV 0.25 → COV_THRESHOLD（固定 0.10 で判定 — レビュー 2）'
+Assert-True (Test-HasFinding $rRelaxed.Findings 'WARN' 'THRESHOLD_RELAXED') '自己申告 MaxCoV ≠ 固定基準 → THRESHOLD_RELAXED WARN（情報）'
+$rRunsMismatch = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Runs": 3, "RequiredRuns": 3', '"Runs": 4, "RequiredRuns": 3'))
+Assert-True (Test-HasFinding $rRunsMismatch.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b.Runs=4 ≠ Results の MultiConn 行数 3 → INCONSISTENT_PASS（レビュー 2 — ブロックと実証跡の突合）'
+$rModeGap = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Group": "Single/Ethernet", "Mode": "Single"', '"Group": "Single/Ethernet", "Mode": "SingleX"').Replace('"Group": "Single/Ethernet 2", "Mode": "Single"', '"Group": "Single/Ethernet 2", "Mode": "SingleX"'))
+Assert-True (Test-HasFinding $rModeGap.Findings 'ERROR' 'INCONSISTENT_PASS') 'Parameters.Mode=Both なのに Iterations に Single グループなし → INCONSISTENT_PASS（レビュー 2 — グループ網羅）'
+
+# (レビュー 3) T2b criteria（固定値）+ MultiConn 行の必須フィールド
+$rConnLow = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 2, "DurationSec": 30'))
+Assert-True (Test-HasFinding $rConnLow.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが ConnectionsPerNic=2 < 4 → INCONSISTENT_PASS（レビュー 3 — 通常実行の偽 PASS）'
+$rDurLow = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": 10'))
+Assert-True (Test-HasFinding $rDurLow.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが DurationSec=10 < 30 → INCONSISTENT_PASS（レビュー 3）'
+$rNicLow = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"NicCount": 2, "RequiredNicCount": 2', '"NicCount": 1, "RequiredNicCount": 2'))
+Assert-True (Test-HasFinding $rNicLow.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが NicCount=1 < 2 → INCONSISTENT_PASS（レビュー 3）'
+$perNicFull = '"PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ]'
+$rPerNicOne = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($perNicFull, '"PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 15.0 } ]'))
+Assert-True (Test-HasFinding $rPerNicOne.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが PerNic が 1 NIC のみ（接続集中）→ INCONSISTENT_PASS（レビュー 3）'
+$rNoCarried = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllConnectionsCarried": true, "ConnectionDistribution"', '"ConnectionDistribution"'))
+Assert-True (Test-HasFinding $rNoCarried.Findings 'ERROR' 'INCONSISTENT_PASS') 'MultiConn 行に AllConnectionsCarried フィールド欠落 → INCONSISTENT_PASS（レビュー 3 — 欠落を黙って通さない）'
+
+# (レビュー 4) T7 Evidence の再検証（Get-T7EvidenceOutcome と記録 verdict の突合）
+$rNicLost = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"NicsAfter": ["Ethernet", "Ethernet 2"], "Missing": []', '"NicsAfter": ["Ethernet"], "Missing": []'))
+Assert-True (Test-HasFinding $rNicLost.Findings 'ERROR' 'INCONSISTENT_PASS') '復帰後 NIC 消失（2→1 + Missing:[]）で T7 PASS 記録 → INCONSISTENT_PASS（レビュー 4 — 再検証の検出）'
+$rStrBool = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Ok": true, "NicsBefore"', '"Ok": "false", "NicsBefore"'))
+Assert-True (Test-HasFinding $rStrBool.Findings 'ERROR' 'INCONSISTENT_PASS') 'Redetect.Ok="false"（文字列）で T7 PASS 記録 → INCONSISTENT_PASS（レビュー 4 — 厳密 bool + 再検証）'
+
+# (軽微項目) Basis の Checks 数値化（".Count" リテラル出力の修正）
+Assert-True ($rFullPass.Extract.Basis -match 'Checks=4') 'Basis: Checks は数値（4）— ".Count" リテラルではない（軽微項目）'
+Assert-True (-not ($rFullPass.Extract.Basis -match 'Checks=4\.Count')) 'Basis: "Checks=4.Count" のようなリテラル混入なし（軽微項目）'
+
+# ---------------------------------------------------------------------------
 # VELO-93: Get-M1AcceptanceComposition — M1 受入の構成チェック（情報的）
 # ---------------------------------------------------------------------------
 # 旧スキーマのみ → 全項目 UNKNOWN（機械判定不能）
@@ -520,14 +571,39 @@ Assert-Equal $false $compUpload.Complete '構成: T2b/T7 欠落 → Complete=fal
 
 # upload（全項目 PASS）+ download（中核のみ PASS）→ 全項目 OK / Complete=true
 $compComplete = Get-M1AcceptanceComposition -Entries @(
-    [PSCustomObject]@{ File = 'up.json'; Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Upload'; IterationsSufficient = $true; T2bVerdict = 'PASS'; T7Verdict = 'PASS' } },
-    [PSCustomObject]@{ File = 'down.json'; Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Download (-R)'; IterationsSufficient = $true; T2bVerdict = 'NOT_EXECUTED'; T7Verdict = 'NOT_EXECUTED' } }
+    [PSCustomObject]@{ File = 'up.json'; Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Upload'; IterationsSufficient = $true; IterationsCovOk = $true; T2bVerdict = 'PASS'; T7Verdict = 'PASS' } },
+    [PSCustomObject]@{ File = 'down.json'; Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Download (-R)'; IterationsSufficient = $true; IterationsCovOk = $true; T2bVerdict = 'NOT_EXECUTED'; T7Verdict = 'NOT_EXECUTED' } }
 )
 Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: upload 中核 PASS → OK'
 Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 'core-download' }).Status) '構成: download 中核 PASS → OK'
 Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 't2b' }).Status) '構成: T2b PASS あり → t2b OK'
 Assert-Equal 'OK' (@($compComplete.Items | Where-Object { $_.Item -eq 't7' }).Status) '構成: T7 PASS あり → t7 OK'
 Assert-Equal $true $compComplete.Complete '構成: 4 項目揃い → Complete=true'
+
+# --- VELO-93 レビュー修正 5 の回帰: ERROR finding / CoV 超過 / Acceptance FAIL
+#     を持つ成果物を OK の証跡に使わない ---------------------------------------
+# ERROR finding あり（T2b/T7 verdict=PASS でも）→ どの項目も OK にならない
+$rErrFindings = @(
+    [PSCustomObject]@{ File = 'bad.json'
+        Findings = @([PSCustomObject]@{ Level = 'ERROR'; Code = 'COV_THRESHOLD'; Message = '合成 ERROR' })
+        Extract  = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Upload'; IterationsSufficient = $true; IterationsCovOk = $true; AcceptanceVerdict = 'PASS'; T2bVerdict = 'PASS'; T7Verdict = 'PASS' } }
+)
+$compErr = Get-M1AcceptanceComposition -Entries $rErrFindings
+Assert-True (@($compErr.Items | Where-Object { $_.Status -eq 'OK' }).Count -eq 0) '構成: ERROR finding ありの成果物 → 全項目 OK なし（レビュー 5）'
+Assert-Equal 'GAP' (@($compErr.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: ERROR finding + 中核 PASS → core-upload GAP（レビュー 5）'
+Assert-Equal 'GAP' (@($compErr.Items | Where-Object { $_.Item -eq 't2b' }).Status) '構成: ERROR finding + T2b PASS → t2b GAP（レビュー 5）'
+Assert-Equal 'GAP' (@($compErr.Items | Where-Object { $_.Item -eq 't7' }).Status) '構成: ERROR finding + T7 PASS → t7 GAP（レビュー 5）'
+Assert-Equal $false $compErr.Complete '構成: ERROR finding あり → Complete=false（レビュー 5）'
+
+# 中核 OK の追加条件: CoV 超過（IterationsCovOk=false）/ AcceptanceVerdict=FAIL
+$rCovBad = [PSCustomObject]@{ File = 'cov.json'
+    Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Upload'; IterationsSufficient = $true; IterationsCovOk = $false; AcceptanceVerdict = 'PARTIAL'; T2bVerdict = $null; T7Verdict = $null } }
+$compCovBad = Get-M1AcceptanceComposition -Entries @($rCovBad)
+Assert-Equal 'GAP' (@($compCovBad.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: CoV 超過（IterationsCovOk=false）→ core-upload GAP（レビュー 5 — NIC ごとの CoV 0.4 のケース）'
+$rAccFail = [PSCustomObject]@{ File = 'accfail.json'
+    Extract = [PSCustomObject]@{ Verdict = 'PASS'; Direction = 'Upload'; IterationsSufficient = $true; IterationsCovOk = $true; AcceptanceVerdict = 'FAIL'; T2bVerdict = $null; T7Verdict = $null } }
+$compAccFail = Get-M1AcceptanceComposition -Entries @($rAccFail)
+Assert-Equal 'GAP' (@($compAccFail.Items | Where-Object { $_.Item -eq 'core-upload' }).Status) '構成: AcceptanceVerdict=FAIL → core-upload GAP（レビュー 5 — 中核 OK と Acceptance FAIL の両立禁止）'
 
 # 補助 WARN: MultiConn + Reverse / Both 不完全 / download データなし
 $mcNote = @'

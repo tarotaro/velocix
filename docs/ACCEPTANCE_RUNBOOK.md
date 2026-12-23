@@ -566,7 +566,8 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
   **3 回 / 30 秒**が必要（VALIDATION_PLAN §3.2）。**5 回未満・30 秒未満を PASS にしない。**
 - `Acceptance.T2b` — 条件 4（同一宛先への接続単位分散）の証跡: 接続ごとの転送量
   （`Results` の MultiConn 行 `Connections`）・分散統計・NIC ごとの送出検証。
-  未実施 → `NOT_EXECUTED`、反復不足 / NOT_OBSERVABLE → `PARTIAL`、
+  未実施 → `NOT_EXECUTED`、反復不足 / NOT_OBSERVABLE / criteria 未充足
+  （NIC 数 < 2・接続数/NIC < 4・継続時間 < 30 秒 — §3.2 マトリクス）→ `PARTIAL`、
   NIC 未転送 / 接続エラー / 待機接続 / 送出 FAIL → `FAIL`。
 - `Acceptance.T7` — スリープ復帰後の再検出・再送出（§4.2 の証跡手順・`-T7EvidenceFile`）。
   証跡なし → `NOT_EXECUTED`（**未実施を PASS にしない**ことが不変条件）。
@@ -586,7 +587,13 @@ T7 証跡**の成果物一式で構成され、`scripts/validate-artifacts.ps1` 
 成果物の静的検査（`validate-artifacts.ps1`）は PASS 主張と証跡の一致も検査する（§11.2）:
 反復不足 / CoV 閾値超過 / T2b・T7 欠落（`INSUFFICIENT_RUNS` / `COV_THRESHOLD` /
 `ACCEPTANCE_SCHEMA`）、未実施フラグの PASS 化・Checks の内部矛盾（`INCONSISTENT_PASS` /
-`INCONSISTENT_CHECK`）。VELO-93 以前の成果物（`Acceptance` なし）は WARN のみ
+`INCONSISTENT_CHECK`）。判定は**固定基準値**（5 / 3 回・30 秒・CoV 0.10・2 NIC・
+4 接続/NIC — VALIDATION_PLAN §3.2/§3.3）で行い、成果物の自己申告値
+（`RequiredRuns` / `MaxCoV` 等）は信用しない（差異は `THRESHOLD_RELAXED` WARN のみ —
+実行時パラメータの緩和で受入判定を緩めない）。`Acceptance.Verdict=PASS` に
+T2b と T7 の PASS も必須。T7 の `Evidence` は生成元と同一の純粋関数
+（`Get-T7EvidenceOutcome`）で再検証し記録 verdict と突合する。
+VELO-93 以前の成果物（`Acceptance` なし）は WARN のみ
 （`ACCEPTANCE_MISSING` — 中核ゲートの証跡としては引き続き有効）。
 
 帯域合算が実証できない場合は VALIDATION_PLAN §4 の切り分け順序に従い、**WFP ドライバに進まない**。
@@ -1192,14 +1199,20 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
 - **Acceptance ブロックの偽 PASS 禁止**（VELO-93・§4.4）— `Acceptance.Verdict=PASS`
   なのに反復不足（`INSUFFICIENT_RUNS`）/ CoV 閾値超過（`COV_THRESHOLD`）/ T2b・T7・
   Iterations 欠落（`ACCEPTANCE_SCHEMA`）/ 中核ゲート未 PASS・Reasons 非空・T2b/T7 の
-  未実施フラグ（`Executed=false`）での PASS 化・MultiConn 行との矛盾（`INCONSISTENT_PASS`）/
+  未実施フラグ（`Executed=false`）での PASS 化・T2b/T7 が PASS 以外（`NOT_EXECUTED` /
+  `PARTIAL` / 欠落）での PASS 化・MultiConn 行との矛盾（`INCONSISTENT_PASS` — T2b.Runs
+  ≠ 行数・PerNic の NIC 数 < 2・必須フィールド欠落・`Parameters.Mode` に対する
+  Iterations グループ網羅漏れ・T7 `Evidence` の再検証不一致〔`Get-T7EvidenceOutcome`〕）/
   `Gate.Checks` の `Result=PASS` なのに `Pass=false`（`INCONSISTENT_CHECK`）— いずれも ERROR。
+  判定は固定基準値で行う（§4.4）— 自己申告基準値との差異は `THRESHOLD_RELAXED`（WARN のみ）。
   VELO-93 以前の成果物（`Acceptance` なし）は `ACCEPTANCE_MISSING`（WARN のみ —
   中核ゲートの証跡としては引き続き有効）。
 - **M1 受入の構成チェック**（`Get-M1AcceptanceComposition`・VELO-93）— velocix-verify
   成果物から「中核 upload / 中核 download / T2b / T7」の項目別証跡有無を報告する
-  （OK / GAP / UNKNOWN・runbook §4.4 / 付録F.2 の解除条件対応）。**情報的**であり
-  ファイル単位の verdict・終了コードを変更しない。
+  （OK / GAP / UNKNOWN・runbook §4.4 / 付録F.2 の解除条件対応）。中核 OK は
+  Gate PASS + 反復充足 + CoV 充足（固定 0.10）+ 成果物自身の Acceptance が FAIL でない
+  ことを要求し、**ERROR finding を持つ成果物はどの項目の OK にも使わない**。
+  **情報的**でありファイル単位の verdict・終了コードを変更しない。
 
 終了コード: 0 = ERROR なし（整合） / 1 = ERROR あり。**ここでの PASS は「成果物の
 整合性」であり、ゲート判定の PASS ではない**（判定の正本は §7.4）。

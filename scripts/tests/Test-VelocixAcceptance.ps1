@@ -43,6 +43,10 @@
 
 .NOTES
     作成: opencode-mac (QA / 補助実装) / 2026-12-17 (VELO-8)
+    更新: VELO-93 レビュー修正（Claude-mac 独立レビュー）— Get-T2bVerdict の
+     criteria（NIC 数 / 接続数/NIC / 継続時間）、Get-T7EvidenceOutcome の厳密
+     bool・NIC 消失・必須フィールド・不変カルチャ解析、Get-M1AcceptanceVerdict
+     の whitelist・Iterations 空の回帰テストを追加（2026-12-24）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -642,13 +646,19 @@ Assert-Equal $false $d.AllPositive 'T2b 分散: 空 → AllPositive=false'
 # Get-T2bVerdict（T2b 判定 — VELO-93 / M1 ゲート条件 4）
 # ---------------------------------------------------------------------------
 Assert-Equal 'NOT_EXECUTED' (Get-T2bVerdict -Executed $false) 'T2b: 未実行 → NOT_EXECUTED（PASS にしない）'
-Assert-Equal 'PASS' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS')) 'T2b: 3 回 + 全 NIC 転送 + 送出 PASS → PASS'
-Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 2 -SendOutcomes @('PASS', 'PASS')) 'T2b: 2 回 < 3 → PARTIAL（反復不足）'
+Assert-Equal 'PASS' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: 3 回 + criteria 充足 + 全 NIC 転送 + 送出 PASS → PASS'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS')) 'T2b: criteria 未提示（既定 0）→ PARTIAL（通常実行 -DurationSec 5 の偽 PASS 防止 — レビュー修正）'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 2 -SendOutcomes @('PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: 2 回 < 3 → PARTIAL（反復不足）'
 Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'FAIL')) 'T2b: 送出 FAIL → FAIL'
 Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -AllNicsCarried $false -SendOutcomes @('PASS')) 'T2b: NIC 未転送 → FAIL'
 Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -AllConnectionsCarried $false -SendOutcomes @('PASS')) 'T2b: 待機/エラー接続 → FAIL'
-Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'NOT_OBSERVABLE')) 'T2b: NOT_OBSERVABLE → PARTIAL（成功扱いしない）'
-Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @()) 'T2b: 送出検証材料なし → PARTIAL'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'NOT_OBSERVABLE') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: NOT_OBSERVABLE → PARTIAL（成功扱いしない）'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @() -NicCount 2 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: 送出検証材料なし → PARTIAL'
+# criteria 未充足 → PARTIAL（レビュー修正 — 実測失敗は FAIL が優先）
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 1 -ConnectionsPerNic 4 -DurationSec 30) 'T2b: NIC 数 1 < 2 → PARTIAL（criteria 未充足 — レビュー修正）'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 2 -DurationSec 30) 'T2b: 接続数/NIC 2 < 4 → PARTIAL（criteria 未充足 — レビュー修正）'
+Assert-Equal 'PARTIAL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'PASS', 'PASS') -NicCount 2 -ConnectionsPerNic 4 -DurationSec 10) 'T2b: 継続時間 10 秒 < 30 秒 → PARTIAL（criteria 未充足 — レビュー修正）'
+Assert-Equal 'FAIL' (Get-T2bVerdict -Executed $true -Runs 3 -SendOutcomes @('PASS', 'FAIL') -NicCount 1 -ConnectionsPerNic 1 -DurationSec 5) 'T2b: 実測失敗（送出 FAIL）は criteria 未充足より優先 → FAIL'
 
 # ---------------------------------------------------------------------------
 # Get-T7EvidenceOutcome（T7 証跡のスキーマ + 意味検証 — VELO-93）
@@ -680,47 +690,114 @@ Assert-True ($o.Errors.Count -ge 2) 'T7: 構造エラーを列挙'
 
 $oBadEnum = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
-    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A'); Missing = @() }
-    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; SendCheck = 'MAYBE' }
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'MAYBE' }
 }
 Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oBadEnum).Verdict 'T7: SendCheck 不正 enum → INVALID'
 
 $oSmall = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
-    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A'); Missing = @() }
-    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 0; DurationSec = 0; BytesWritten = 1; SendCheck = 'PASS' }
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 0; DurationSec = 0; BytesWritten = 1; Gbps = 0.0; SendCheck = 'PASS' }
 }
 Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oSmall).Verdict 'T7: Connections/DurationSec < 1 → INVALID'
 
 $oRedetectFail = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
-    Redetect = [PSCustomObject]@{ Ok = $false; NicsAfter = @(); Missing = @('Ethernet 2') }
-    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; SendCheck = 'PASS' }
+    Redetect = [PSCustomObject]@{ Ok = $false; NicsBefore = @('Ethernet', 'Ethernet 2'); NicsAfter = @(); Missing = @('Ethernet 2') }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
 }
 Assert-Equal 'FAIL' (Get-T7EvidenceOutcome -Evidence $oRedetectFail).Verdict 'T7: 再検出失敗 / NIC 欠落 → FAIL'
 
 $oResendFail = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
-    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A', 'B'); Missing = @() }
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A', 'B'); NicsAfter = @('A', 'B'); Missing = @() }
     Resend   = [PSCustomObject]@{ Ok = $false; Connections = 8; DurationSec = 60; BytesWritten = 0; Gbps = 0.0; SendCheck = 'FAIL' }
 }
 Assert-Equal 'FAIL' (Get-T7EvidenceOutcome -Evidence $oResendFail).Verdict 'T7: 再送出失敗 / 転送量ゼロ / SendCheck=FAIL → FAIL'
 
 $oUnobs = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
-    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A', 'B'); Missing = @() }
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A', 'B'); NicsAfter = @('A', 'B'); Missing = @() }
     Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 100; Gbps = 0.5; SendCheck = 'NOT_OBSERVABLE' }
 }
 Assert-Equal 'PARTIAL' (Get-T7EvidenceOutcome -Evidence $oUnobs).Verdict 'T7: SendCheck=NOT_OBSERVABLE → PARTIAL（成功扱いしない）'
 
 $oSpecShort = [PSCustomObject]@{
     Executed = $true; ResumedAt = '2026-12-24T10:00:00'
-    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A', 'B'); Missing = @() }
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A', 'B'); NicsAfter = @('A', 'B'); Missing = @() }
     Resend   = [PSCustomObject]@{ Ok = $true; Connections = 4; DurationSec = 30; BytesWritten = 100; Gbps = 0.5; SendCheck = 'PASS' }
 }
 $oSpecShortResult = Get-T7EvidenceOutcome -Evidence $oSpecShort
 Assert-Equal 'PARTIAL' $oSpecShortResult.Verdict 'T7: マトリクスパラメータ（8 接続 / 60 秒）未達 → PARTIAL'
 Assert-Equal $false $oSpecShortResult.SpecMatch 'T7: SpecMatch=false を報告'
+
+# --- VELO-93 レビュー修正の回帰（偽 PASS 防止） -------------------------------
+# NIC 消失: NicsBefore 2 → NicsAfter 1 + Missing:[] は FAIL（旧実装は PASS）
+$oNicLost = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('Ethernet', 'Ethernet 2'); NicsAfter = @('Ethernet'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 100; Gbps = 0.5; SendCheck = 'PASS' }
+}
+Assert-Equal 'FAIL' (Get-T7EvidenceOutcome -Evidence $oNicLost).Verdict 'T7: NIC 消失（2→1 + Missing:[]）→ FAIL（レビュー修正 — 旧実装の偽 PASS をふさぐ）'
+
+# 厳密 bool: [bool] キャストは "false" 文字列を $true に化けさせる → 拒否
+$oStrExec = [PSCustomObject]@{
+    Executed = 'false'; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oStrExec).Verdict 'T7: Executed="false"（文字列）→ INVALID（厳密 bool — レビュー修正）'
+$oStrOk = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = 'false'; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oStrOk).Verdict 'T7: Redetect.Ok="false"（文字列）→ INVALID（厳密 bool — レビュー修正）'
+
+# 必須フィールド欠落 → INVALID（旧実装は @($null).Count = 1 の trap で見逃し）
+$oNoNicsAfter = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oNoNicsAfter).Verdict 'T7: Redetect.NicsAfter 欠落 → INVALID（必須フィールド — レビュー修正）'
+$oNoNicsBefore = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oNoNicsBefore).Verdict 'T7: Redetect.NicsBefore 欠落 → INVALID（必須フィールド — レビュー修正）'
+
+# 数値フィールドの解釈不能 → INVALID（例外ではなく）
+$oBadNumeric = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T10:00:00'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = '八'; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+}
+Assert-Equal 'INVALID' (Get-T7EvidenceOutcome -Evidence $oBadNumeric).Verdict 'T7: Connections が数値解釈不能 → INVALID（クラッシュしない — レビュー修正）'
+
+# ResumedAt: 'Z' サフィックス（ISO 8601 / datetimeoffset 補完）と不変カルチャ解析
+$oZulu = [PSCustomObject]@{
+    Executed = $true; ResumedAt = '2026-12-24T09:00:00Z'
+    Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('Ethernet', 'Ethernet 2'); NicsAfter = @('Ethernet', 'Ethernet 2'); Missing = @() }
+    Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 100; Gbps = 0.5; SendCheck = 'PASS' }
+}
+Assert-Equal 'PASS' (Get-T7EvidenceOutcome -Evidence $oZulu).Verdict 'T7: ResumedAt に Z サフィックス → 解析成功（ISO 8601 — レビュー修正）'
+$prevCulture = [System.Globalization.CultureInfo]::CurrentCulture
+try {
+    [System.Globalization.CultureInfo]::CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('de-DE')
+    $oUSDate = [PSCustomObject]@{
+        Executed = $true; ResumedAt = '12/24/2026'
+        Redetect = [PSCustomObject]@{ Ok = $true; NicsBefore = @('A'); NicsAfter = @('A'); Missing = @() }
+        Resend   = [PSCustomObject]@{ Ok = $true; Connections = 8; DurationSec = 60; BytesWritten = 1; Gbps = 0.1; SendCheck = 'PASS' }
+    }
+    # 不変カルチャ（M/d/y）で解析される — CurrentCulture（de-DE）に依存しない
+    Assert-Equal 'PASS' (Get-T7EvidenceOutcome -Evidence $oUSDate).Verdict 'T7: ResumedAt は不変カルチャで解析（CurrentCulture 非依存 — レビュー修正）'
+}
+finally {
+    [System.Globalization.CultureInfo]::CurrentCulture = $prevCulture
+}
 
 # ---------------------------------------------------------------------------
 # Get-M1AcceptanceVerdict（M1 受入総合判定 — VELO-93）
@@ -784,6 +861,14 @@ Assert-Equal 1 $a.Reasons.Count '受入判定: ExtraReasons を Reasons に含�
 
 $a = Get-M1AcceptanceVerdict -CoreVerdict 'GREEN' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'PASS'
 Assert-Equal 'PARTIAL' $a.Verdict '受入判定: 不正な中核 verdict → PARTIAL（成功扱いしない）'
+
+# --- VELO-93 レビュー修正（軽微項目）の回帰: whitelist + Iterations 空 ---------
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations @() -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: Iterations 空 → PARTIAL（充足の証跡がない — レビュー修正: 旧実装はループが回らず PASS になり得た）'
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict '' -T7Verdict 'PASS'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: T2b verdict 空文字 → PARTIAL（whitelist — レビュー修正）'
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations $accGroups -T2bVerdict 'PASS' -T7Verdict 'UNKNOWN'
+Assert-Equal 'PARTIAL' $a.Verdict '受入判定: T7 verdict 不正値 → PARTIAL（whitelist — レビュー修正）'
 
 # ---------------------------------------------------------------------------
 # 結果

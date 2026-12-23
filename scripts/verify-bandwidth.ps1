@@ -715,6 +715,23 @@ if ($runModes -contains 'Aggregate') {
     }
 }
 
+# VELO-93 レビュー修正: T7 証跡ファイルの検証（存在 + スキーマ + 判定）を
+# 計測開始前に行う。パスのタイプミス / スキーマ不正の証跡が、30 秒 x 5 回の
+# 計測を全部回した後に（レポート保存の直前）throw して測定結果ごと破棄する
+# 旧挙動をなくす — 無効な証跡は計測前に拒否する（fail-fast を維持）。
+$t7EvidenceJson = $null
+$t7EvidenceOutcome = $null
+if ($T7EvidenceFile) {
+    if (-not (Test-Path -LiteralPath $T7EvidenceFile)) {
+        throw "T7 証跡ファイルが見つかりません: $T7EvidenceFile"
+    }
+    $t7EvidenceJson = Get-Content -LiteralPath $T7EvidenceFile -Raw | ConvertFrom-Json
+    $t7EvidenceOutcome = Get-T7EvidenceOutcome -Evidence $t7EvidenceJson
+    if ($t7EvidenceOutcome.Verdict -eq 'INVALID') {
+        throw ("T7 証跡がスキーマ不正です（受入判定に使えない — 修正して再添付してください）: " + ($t7EvidenceOutcome.Errors -join ' / '))
+    }
+}
+
 Initialize-CounterCollection
 Write-Host ("NIC カウンタ採取: セレクター={0}, PerfCounter インスタンス {1} 件{2}" -f `
     $(if ($script:StatisticsPlan.Available) { $script:StatisticsPlan.Selector } else { "利用不可 ($($script:StatisticsPlan.Reason))" }),
@@ -1240,6 +1257,13 @@ Write-Host '=== M1 受入判定 (VELO-93: T2b / T7 / 反復充足) ===' -Foregro
 $m1RequiredRuns = 5          # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復（条件 6: CoV <= 0.10）
 $m1RequiredDurationSec = 30  # VALIDATION_PLAN §3.2: T1/T2/T1d/T2d/T2b は 30 秒
 $t2bRequiredRuns = 3         # VALIDATION_PLAN §3.2: T2b は 3 回以上（条件 4）
+# VELO-93 レビュー修正: M1 受入判定の CoV 閾値と T2b criteria は固定値を使う。
+# 実行時パラメータ -MaxCoV を緩めた実行（例: -MaxCoV 0.5）で受入判定が
+# PASS にならないようにする（条件 6: CoV <= 0.10 — VALIDATION_PLAN §3.3）。
+# -MaxCoV は中核ゲート (F3) の実行時ノブとしてのみ効く。
+$m1MaxCoV = 0.10
+$t2bRequiredNicCount = 2            # VALIDATION_PLAN §3.2: T2b は NIC ごとに接続分散（>= 2 NIC）
+$t2bRequiredConnectionsPerNic = 4   # VALIDATION_PLAN §3.2: ConnectionsPerNic=4/NIC
 
 # --- 反復統計（平均 / 標準偏差 / CoV / 試行数 — グループごとに保存） ---------
 # グループ: Single は NIC ごと（T1 マトリクス）、Aggregate / MultiConn は方向ごと。
@@ -1306,12 +1330,19 @@ if ($mcSet.Count -gt 0) {
     }
     $mcAllNicsCarried = (@($mcSet | Where-Object { -not $_.AllNicsCarried }).Count -eq 0)
     $mcAllConnCarried = (@($mcSet | Where-Object { -not $_.AllConnectionsCarried }).Count -eq 0)
+    # VELO-93 レビュー修正: T2b criteria（NIC 数 / 接続数/NIC / 継続時間）を
+    # 固定値で判定する。継続時間は実測行の最小値を使う（設定値より緩くしない）。
+    $mcDurations = @($mcSet | ForEach-Object { if ($null -ne $_.DurationSec) { [double]$_.DurationSec } })
+    $mcMinDurationSec = if ($mcDurations.Count -gt 0) { ($mcDurations | Measure-Object -Minimum).Minimum } else { 0.0 }
     $t2bVerdictValue = Get-T2bVerdict -Executed $true -Runs $mcSet.Count -RequiredRuns $t2bRequiredRuns `
-        -AllNicsCarried $mcAllNicsCarried -AllConnectionsCarried $mcAllConnCarried -SendOutcomes $mcSendOutcomes
+        -AllNicsCarried $mcAllNicsCarried -AllConnectionsCarried $mcAllConnCarried -SendOutcomes $mcSendOutcomes `
+        -NicCount $candidates.Count -RequiredNicCount $t2bRequiredNicCount `
+        -ConnectionsPerNic $ConnectionsPerNic -RequiredConnectionsPerNic $t2bRequiredConnectionsPerNic `
+        -DurationSec $mcMinDurationSec -RequiredDurationSec $m1RequiredDurationSec
     $t2bReason = switch ($t2bVerdictValue) {
         'PASS' { '同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認（条件 4 充足）' }
         'FAIL' { 'T2b 失敗: NIC 未転送 / 接続エラー / 待機接続 / 送出検証 FAIL のいずれか' }
-        'PARTIAL' { "T2b 部分充足: 反復不足（<$t2bRequiredRuns 回）または送出検証 NOT_OBSERVABLE" }
+        'PARTIAL' { "T2b 部分充足: criteria 未充足（NIC 数 / 接続数/NIC / 継続時間 / 反復 <$t2bRequiredRuns 回）または送出検証 NOT_OBSERVABLE" }
         default { $t2bVerdictValue }
     }
     $t2bBlock = [PSCustomObject]@{
@@ -1320,6 +1351,13 @@ if ($mcSet.Count -gt 0) {
         Runs                  = $mcSet.Count
         RequiredRuns          = $t2bRequiredRuns
         ConnectionsPerNic     = $ConnectionsPerNic
+        # VELO-93 レビュー修正: criteria の実測入力も記録する（静的バリデーション
+        # が固定基準値と突合できるにする — validate-artifacts.ps1）
+        DurationSec           = $mcMinDurationSec
+        RequiredDurationSec   = $m1RequiredDurationSec
+        NicCount              = $candidates.Count
+        RequiredNicCount      = $t2bRequiredNicCount
+        RequiredConnectionsPerNic = $t2bRequiredConnectionsPerNic
         ServerIp              = $ServerIp    # 同一宛先（H2b: 単一 server:port への分散）
         ServerPort            = $ServerPort
         AllNicsCarried        = $mcAllNicsCarried
@@ -1344,6 +1382,11 @@ else {
         Runs                  = 0
         RequiredRuns          = $t2bRequiredRuns
         ConnectionsPerNic     = $ConnectionsPerNic
+        DurationSec           = 0
+        RequiredDurationSec   = $m1RequiredDurationSec
+        NicCount              = $candidates.Count
+        RequiredNicCount      = $t2bRequiredNicCount
+        RequiredConnectionsPerNic = $t2bRequiredConnectionsPerNic
         ServerIp              = $null
         ServerPort            = $null
         AllNicsCarried        = $false
@@ -1364,23 +1407,20 @@ $t7Block = [PSCustomObject]@{
     Evidence  = $null
 }
 if ($T7EvidenceFile) {
-    if (-not (Test-Path -LiteralPath $T7EvidenceFile)) {
-        throw "T7 証跡ファイルが見つかりません: $T7EvidenceFile"
-    }
-    $t7Json = Get-Content -LiteralPath $T7EvidenceFile -Raw | ConvertFrom-Json
-    $t7Outcome = Get-T7EvidenceOutcome -Evidence $t7Json
-    if ($t7Outcome.Verdict -eq 'INVALID') {
-        throw ("T7 証跡がスキーマ不正です（受入判定に使えない — 修正して再添付してください）: " + ($t7Outcome.Errors -join ' / '))
-    }
+    # VELO-93 レビュー修正: 検証（存在 + スキーマ + INVALID 拒否）は計測開始前に
+    # 実施済み（『T7 証跡ファイルの検証』参照）。ここでは判定結果を再利用する。
+    $t7Outcome = $t7EvidenceOutcome
     $t7Block.Executed = $true
     $t7Block.Verdict = $t7Outcome.Verdict
     $t7Block.Reason = $(if ($t7Outcome.Errors.Count -gt 0) { $t7Outcome.Errors -join ' / ' } else { 'スリープ復帰後の再検出・再送出を確認' })
-    $t7Block.Evidence = $t7Json
+    $t7Block.Evidence = $t7EvidenceJson
 }
 
 # --- 総合判定（中核 + 反復充足 + T2b + T7）----------------------------------
+# VELO-93 レビュー修正: MaxCoV は固定 0.10（VALIDATION_PLAN 条件 6）を使う。
+# 実行時 -MaxCoV（中核ゲート F3 のノブ）では受入判定を緩めない。
 $accOutcome = Get-M1AcceptanceVerdict -CoreVerdict $coreVerdictForAcceptance -Iterations $iterGroups `
-    -T2bVerdict $t2bBlock.Verdict -T7Verdict $t7Block.Verdict -MaxCoV $MaxCoV
+    -T2bVerdict $t2bBlock.Verdict -T7Verdict $t7Block.Verdict -MaxCoV $m1MaxCoV
 
 foreach ($g in $iterGroups) {
     $mark = if ($g.RunsSufficient -and $g.DurationSufficient) { 'OK' } else { 'NG' }
@@ -1409,7 +1449,9 @@ $acceptance = [PSCustomObject]@{
     RequiredRuns        = $m1RequiredRuns
     RequiredDurationSec = $m1RequiredDurationSec
     T2bRequiredRuns     = $t2bRequiredRuns
-    MaxCoV              = $MaxCoV
+    # VELO-93 レビュー修正: 受入判定が使った固定閾値を記録する（実行時の
+    # -MaxCoV は Parameters.MaxCoV に残る — 緩めていたら静的検査が WARN する）
+    MaxCoV              = $m1MaxCoV
     CoreVerdict         = $coreVerdictForAcceptance
     Iterations          = $iterGroups
     T2b                 = $t2bBlock

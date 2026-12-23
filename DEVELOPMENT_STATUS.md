@@ -2,7 +2,9 @@
 
 最終更新: 2026-12-24 / Qwen4-mac（VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の
 schema + validator + 回帰テスト + runbook 整合（`Acceptance` ブロック・`-T7EvidenceFile`・
-偽 PASS 検出・構成チェック）。**tooling + テスト + 文書のみ — 実機ゲート状態は変更なし・
+偽 PASS 検出・構成チェック）+ 独立レビュー（Claude-mac）指摘 6 + 軽微 3 の修正 —
+固定基準値判定・T7 証跡の厳密検証・計測前 fail-fast・構成チェックの ERROR 除外。
+**tooling + テスト + 文書のみ — 実機ゲート状態は変更なし・
 T2b/T7/30秒×5回は実機でなお未実施**。下記 VELO-93 節参照。）
 前回更新: 2026-12-24 / Claude-mac（VELO-91: 非管理者での Windows 受入観測の再試行を記録 —
 preflight `NOT_READY`・サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない・文書のみ**。
@@ -2757,3 +2759,33 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証境界**: テストは macOS 上の合成 fixture によるロジック検証。実機での
   T2b 3回・T7（物理スリープ）・30秒×5回の再実施は**未実施のまま**（runbook 付録F.2
   解除条件）。実測数値の再計算は独立レビュー（runbook §7.5）が正本。
+- **独立レビュー修正（2026-12-24・Claude-mac レビュー指摘 6 + 軽微 3 — PR #82）**:
+  偽 PASS の穴を塞ぐ修正。判定は**固定基準値**（5/3 回・30 秒・CoV 0.10・2 NIC・
+  4 接続/NIC）で行い、成果物の自己申告値（`RequiredCount` / `RequiredRuns` /
+  `MaxCoV` / `DurationSufficient`）を信用しない（差異は `THRESHOLD_RELAXED` WARN のみ —
+  `-MaxCoV` を緩めた実行で受入判定が PASS 化しない）。
+  - `Get-T2bVerdict`: criteria（NicCount / ConnectionsPerNic / DurationSec）を判定に
+    組み込み — 未提示（既定 0）は未充足 → PARTIAL（通常実行の偽 PASS 防止）。
+  - `Get-T7EvidenceOutcome`: `Executed` / `Redetect.Ok` / `Resend.Ok` は厳密 `[bool]`
+    型を要求（`[bool]` キャストの "false" 文字列 → $true 化けを拒否）・`ResumedAt`は
+    不変カルチャ + ISO 8601 `Z` 補完・`NicsBefore` / `NicsAfter` / `Missing` を必須に
+    （`@($null).Count = 1` trap 修正）・NicsBefore→NicsAfter の NIC 消失を FAIL・
+    数値フィールドは不変カルチャ TryParse（例外 → INVALID）。
+  - `Get-M1AcceptanceVerdict`: T2b / T7 を whitelist 方式（'PASS' のみ充足 —
+    空・unknown 値を PARTIAL に）・Iterations 空を不足扱い。
+  - validator: `Acceptance.Verdict=PASS` に T2b・T7 の PASS を必須化 / T2b.Runs と
+    MultiConn 行数の突合 / MultiConn 行の必須フィールド（`PerNic` ≥ 2 NIC・
+    `AllConnectionsCarried`・`ConnectionDistribution`）/ `Parameters.Mode` に対する
+    Iterations グループ網羅 / T7 `Evidence` を `Get-T7EvidenceOutcome` で再検証して
+    記録 verdict と突合（生成元と同一の純粋関数を dot-source で共有）。
+  - `Get-M1AcceptanceComposition`: ERROR finding ありの成果物を全項目の OK 証跡から
+    除外・中核 OK に CoV 充足（`IterationsCovOk`）+ Acceptance verdict 非 FAIL を追加。
+  - `verify-bandwidth.ps1`: T7 証跡ファイルの検証（存在 + スキーマ）を**計測開始前**に
+    移動（パスミスで 30 秒×5 回の測定結果を破棄する旧挙動を廃止）・受入判定の
+    MaxCoV / T2b criteria に固定値使用・`Acceptance` に使った閾値を記録。
+  - 軽微: Basis の Checks カウント（`.Count` リテラル出力）・`ResumedAt` カルチャ非依存。
+  - テスト: 両テストファイルにレビュー回帰追加 — `Test-VelocixAcceptance.ps1`
+    PASS 256 / FAIL 0・`Test-VelocixArtifactCheck.ps1` PASS 217 / FAIL 0・全 7 スイート
+    緑（977 assertions）・全 ps1 構文チェック緑・`validate-artifacts.ps1` の E2E smoke
+    （合成 artifact: 整合経路 / 旧スキーマ WARN / ERROR 除外経路）確認済み。
+    **実機ゲート状態は不変**（T2b/T7/30秒×5回はなお未実施）。

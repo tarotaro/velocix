@@ -185,8 +185,10 @@ foreach ($file in $targets) {
 # スリープ操作）ため、upload / download / MultiConn / T7 の証跡一式で構成される
 # （runbook §4.4 / 付録F.2）。ここでは項目別の証跡有無を報告するだけ —
 # いかなるファイルの verdict / ゲート status も変更しない。
+# VELO-93 レビュー修正: Findings を渡す（ERROR finding ありの成果物を構成チェック
+# の OK 証跡から除外するため — Get-M1AcceptanceComposition 参照）。
 $verifyEntries = @($results | Where-Object { $_.Kind -eq 'velocix-verify' -and $null -ne $_.Extract } |
-        ForEach-Object { [PSCustomObject]@{ File = $_.File; Extract = $_.Extract } })
+        ForEach-Object { [PSCustomObject]@{ File = $_.File; Findings = $_.Findings; Extract = $_.Extract } })
 $composition = $null
 if ($verifyEntries.Count -gt 0) {
     $composition = Get-M1AcceptanceComposition -Entries $verifyEntries
