@@ -23,6 +23,7 @@
       - Get-Median / Get-Cov / Get-StatisticsSummary : 統計の正しさ
       - ConvertFrom-TransferStats     : multilan transfer --json パース + 異常系
       - ConvertFrom-AdapterListJson   : multilan list --json パース + 異常系
+      - accept-physical-nics.ps1 の H4 DNS プローブ : DnsDetail が空にならないこと（VELO-85）
 
     注意（誠実な報告）:
       このテストは「スクリプトのロジック」を検証するもので、
@@ -534,6 +535,58 @@ Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $false -CovOk $true -SendOutcome
 Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $true -CovOk $false -SendOutcomes @('PASS') -CandidateCount 2) 'CoV 超過 → FAIL'
 Assert-Equal 'FAIL' (Get-M1GateVerdict -RatioOk $true -CovOk $true -AllRunsComplete $false -SendOutcomes @('PASS') -CandidateCount 2) '未完了 run あり → FAIL'
 Assert-Equal 'PARTIAL' (Get-M1GateVerdict -RatioOk $true -CovOk $true -SendOutcomes @() -CandidateCount 2) '送出検証材料なし → PARTIAL'
+
+# ---------------------------------------------------------------------------
+# H4 DNS プローブの DnsDetail（accept-physical-nics.ps1 — VELO-85）
+#   スクリプト本体は実行せず、AST から H4 の if ブロックだけを取り出して実行する。
+#   IP リテラルは GetHostAddresses が名前解決せずに返すため、DNS 通信は発生しない。
+# ---------------------------------------------------------------------------
+$acceptPath = Join-Path $PSScriptRoot '../accept-physical-nics.ps1'
+$parseErrors = $null
+$acceptAst = [System.Management.Automation.Language.Parser]::ParseInput(
+    (Get-Content -LiteralPath $acceptPath -Raw -Encoding UTF8), [ref]$null, [ref]$parseErrors)
+Assert-Equal 0 @($parseErrors).Count 'accept-physical-nics.ps1: 構文エラーなし'
+$h4Blocks = @($acceptAst.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.IfStatementAst] -and
+            $n.Clauses[0].Item1.Extent.Text -eq '$RestoreProbeDomain' -and
+            $n.Extent.Text -like '*GetHostAddresses*'
+        }, $true))
+Assert-Equal 1 $h4Blocks.Count 'H4 DNS プローブのブロックを 1 件特定'
+
+if ($h4Blocks.Count -eq 1) {
+    $h4Probe = [scriptblock]::Create(
+        'param($RestoreProbeDomain) $dnsOk = $null; $dnsDetail = ''''; ' + $h4Blocks[0].Extent.Text +
+        '; [PSCustomObject]@{ Ok = $dnsOk; Detail = $dnsDetail }')
+
+    $r = & $h4Probe '192.0.2.1'
+    Assert-Equal $true $r.Ok 'H4: IPv4 → DnsOk'
+    Assert-Equal '192.0.2.1' $r.Detail 'H4: IPv4 → DnsDetail にアドレス'
+    $r = & $h4Probe '2001:db8::1'
+    Assert-Equal $true $r.Ok 'H4: IPv6 → DnsOk'
+    Assert-Equal '2001:db8::1' $r.Detail 'H4: IPv6 → DnsDetail にアドレス'
+
+    # 255 文字超のホスト名は名前解決の前に引数検証で例外になる（失敗経路・DNS 通信なし）
+    $r = & $h4Probe ('a' * 300)
+    Assert-Equal $false $r.Ok 'H4: 例外 → DnsOk = false'
+    Assert-True (-not [string]::IsNullOrWhiteSpace($r.Detail)) 'H4: 例外 → DnsDetail に理由'
+
+    $r = & $h4Probe ''
+    Assert-Equal $null $r.Ok 'H4: 未指定 → スキップ (DnsOk = null)'
+
+    # 複数アドレスの連結は、実際の代入式に合成アドレスを与えて検証する
+    $joinAsts = @($h4Blocks[0].FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $n.Left.Extent.Text -eq '$dnsDetail' -and $n.Right.Extent.Text -like '*$addrs*'
+            }, $true))
+    Assert-Equal 1 $joinAsts.Count 'H4: DnsDetail のアドレス連結式を 1 件特定'
+    if ($joinAsts.Count -eq 1) {
+        $joinExpr = [scriptblock]::Create('param($addrs) ' + $joinAsts[0].Right.Extent.Text)
+        $joined = & $joinExpr @([System.Net.IPAddress]::Parse('192.0.2.1'), [System.Net.IPAddress]::Parse('2001:db8::1'))
+        Assert-Equal '192.0.2.1, 2001:db8::1' $joined 'H4: 複数アドレス → カンマ区切り'
+    }
+}
 
 # ---------------------------------------------------------------------------
 # 結果
