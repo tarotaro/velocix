@@ -26,6 +26,8 @@ public sealed class NicDisplay
     /// </summary>
     public bool IsWireless { get; init; }
 
+    public bool IsExplicitlySelectable { get; init; }
+
     /// <summary>OS-reported link speed in bits/second; -1 when unknown. NOT a measured value.</summary>
     public long ReportedLinkSpeedBitsPerSecond { get; init; } = -1;
 
@@ -44,6 +46,7 @@ public sealed class NicDisplay
             ExclusionReason = info.ExclusionReason,
             IsVirtual = info.IsVirtual,
             IsWireless = info.Descriptor.InterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211,
+            IsExplicitlySelectable = info.IsExplicitlySelectable,
             ReportedLinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
             Address = FirstRoutableAddress(info),
         };

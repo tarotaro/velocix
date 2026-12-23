@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using MultiLAN.Service.Nics;
 using Xunit;
 
@@ -52,6 +53,26 @@ public class NicInventoryMonitorTests
 
         Assert.Equal(2_500_000_000, result.Bindings.LinkSpeeds["ether-a"]);
         Assert.Equal(2_500_000_000, result.Bindings.LinkSpeeds["ether-b"]);
+    }
+
+    [Fact]
+    public void Wireless_IsDisplayedAsSelectableButExcludedFromAutomaticBindings()
+    {
+        var source = new MutableAdapterSource();
+        source.AddWireless("Wi-Fi", "Intel Wi-Fi 6E", "127.0.0.1", 0);
+        var monitor = new NicInventoryMonitor(source);
+
+        NicInventoryMonitor.RefreshResult result = monitor.Refresh();
+
+        Assert.Equal(4, result.All.Count);
+        Assert.Equal(2, result.Candidates.Count);
+        Assert.Contains(result.All, a => a.Name == "Wi-Fi" && !a.IsCandidate && a.IsExplicitlySelectable);
+        Assert.Equal(2, monitor.CurrentBindings.Count); // automatic mode stays wired-only
+        Assert.Equal(3, monitor.CurrentSelectableBindings.Count); // explicit mode can opt in
+
+        source.SetOperationalStatus("Wi-Fi", OperationalStatus.Down);
+        Assert.True(monitor.Refresh().Changed);
+        Assert.Equal(2, monitor.CurrentSelectableBindings.Count); // unavailable Wi-Fi drops from new connections
     }
 
     [Fact]

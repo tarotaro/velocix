@@ -17,6 +17,9 @@ public sealed class AdapterInfo
     /// <summary>True when the adapter is judged virtual/VPN/tunnel.</summary>
     public bool IsVirtual { get; init; }
 
+    /// <summary>Physical adapter allowed by an explicit selection; Wi-Fi is excluded from automatic mode.</summary>
+    public bool IsExplicitlySelectable { get; init; }
+
     public string Name => Descriptor.Name;
     public string Description => Descriptor.Description;
 }

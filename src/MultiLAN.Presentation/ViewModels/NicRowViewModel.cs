@@ -51,6 +51,8 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// <summary>True for wireless (802.11) adapters — displayed, still excluded by default policy.</summary>
     public bool IsWireless => Nic.IsWireless;
 
+    public bool IsExplicitlySelectable => Nic.IsCandidate || Nic.IsExplicitlySelectable;
+
     /// <summary>OS-reported link speed, or a localized "unknown" when the OS did not report one.</summary>
     public string ReportedLinkSpeedText
         => DisplayFormat.LinkSpeedBitsPerSecondOrNull(Nic.ReportedLinkSpeedBitsPerSecond)
@@ -133,7 +135,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Checkbox bound value: IsEnabled = this AND the row is a candidate NIC.</summary>
-    public bool SelectionCheckBoxEnabled => _canEditSelection && Nic.IsCandidate;
+    public bool SelectionCheckBoxEnabled => _canEditSelection && IsExplicitlySelectable;
 
     /// <summary>
     /// The draft selection state (bound two-way). User edits raise <see cref="CheckedChangeListener"/>

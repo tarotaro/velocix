@@ -378,7 +378,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         {
             int count = 0;
             foreach (NicRowViewModel row in Nics)
-                if (row.IsCandidate && row.IsChecked) count++;
+                if (row.IsExplicitlySelectable && row.IsChecked) count++;
             return count;
         }
     }
@@ -393,7 +393,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
         var names = new List<string>();
         foreach (NicRowViewModel row in Nics)
-            if (row.IsCandidate && row.IsChecked) names.Add(row.Name);
+            if (row.IsExplicitlySelectable && row.IsChecked) names.Add(row.Name);
 
         if (names.Count == 0)
         {
@@ -461,7 +461,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
             {
                 bool checkedState = selection.Mode == IpcNicSelectionMode.Auto
                     ? row.IsCandidate
-                    : row.IsCandidate && ContainsName(selection.Names, row.Name);
+                    : row.IsExplicitlySelectable && ContainsName(selection.Names, row.Name);
                 row.SetCheckedFromService(checkedState);
             }
             _selectionDirty = false;

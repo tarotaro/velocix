@@ -208,6 +208,9 @@ public sealed class IpcNicInfo
     /// this flag only lets the GUI label them honestly as Wi-Fi.
     /// </summary>
     public bool IsWireless { get; init; }
+
+    /// <summary>True when this physical adapter may be included by explicit new-connection selection.</summary>
+    public bool IsExplicitlySelectable { get; init; }
 }
 
 /// <summary>

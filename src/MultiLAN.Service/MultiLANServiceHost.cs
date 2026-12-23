@@ -535,10 +535,18 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                     // VELO-60: the disposed engine generation's cumulative statistics are
                     // captured by the session, so the rebuild does not reset the reported
                     // totals (docs/adr/0015).
-                    NicSet effective = _selection.Apply(result.Bindings);
-                    _proxy.RunEngineRebuildAsync(
-                        () => _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds))
-                        .GetAwaiter().GetResult();
+                    NicSet effective = _selection.Apply(SelectionInventoryBindings());
+                    var (_, currentBindings) = _engineSession.Current;
+                    if (!EffectiveSetUnchanged(currentBindings, effective))
+                    {
+                        _proxy.RunEngineRebuildAsync(
+                            () => _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds))
+                            .GetAwaiter().GetResult();
+                    }
+                    else
+                    {
+                        _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
+                    }
                     _logger.LogInformation(
                         "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode}), engine rebuilt",
                         trigger, result.Candidates.Count, effective.Count, _selection.Mode);
@@ -600,7 +608,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         // VELO-56: the current NIC selection travels with the inventory so the GUI can show
         // and edit it without a second round-trip (null is never needed here — this host
         // always reports a selection; null only occurs against older services).
-        return new IpcNicListResult { Nics = nics, Selection = _selection.Describe(_monitor.CurrentBindings) };
+        return new IpcNicListResult { Nics = nics, Selection = _selection.Describe(SelectionInventoryBindings()) };
     }
 
     private static IpcNicInfo MapNic(AdapterInfo info, NicHealthRecord? health = null) => new()
@@ -616,6 +624,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         HealthState = health?.State,
         HealthReason = health?.Reason ?? string.Empty,
         IsWireless = info.Descriptor.InterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211,
+        IsExplicitlySelectable = info.IsExplicitlySelectable,
     };
 
     private static string FirstRoutableAddress(AdapterInfo info)
@@ -633,7 +642,12 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     // ---- NIC selection (VELO-56, INicSelectionControl) ------------------------------------
 
     /// <summary>The current selection projected against the latest inventory (thread-safe).</summary>
-    public IpcNicSelection GetSelection() => _selection.Describe(_monitor.CurrentBindings);
+    public IpcNicSelection GetSelection() => _selection.Describe(SelectionInventoryBindings());
+
+    private NicSet SelectionInventoryBindings()
+        => _selection.Mode == IpcNicSelectionMode.Explicit
+            ? _monitor.CurrentSelectableBindings
+            : _monitor.CurrentBindings;
 
     /// <summary>
     /// Applies a new NIC selection and rebuilds the engine session so <b>new</b> connections
@@ -656,7 +670,9 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         }
         else
         {
-            IReadOnlyList<AdapterInfo> candidates = _monitor.GetCandidates();
+            IReadOnlyList<AdapterInfo> candidates = _monitor.GetAll()
+                .Where(a => a.IsExplicitlySelectable)
+                .ToList();
             var canonical = new List<string>(requested.Count);
             var unknown = new List<string>();
             foreach (string name in requested)
@@ -687,8 +703,8 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             if (unknown.Count > 0)
             {
                 throw new NicSelectionRejectedException(
-                    $"Not a current candidate NIC: {string.Join(", ", unknown)}. " +
-                    "Only candidate physical NICs can be selected (virtual/VPN adapters stay excluded).");
+                    $"Not a current selectable physical NIC: {string.Join(", ", unknown)}. " +
+                    "Virtual/VPN adapters and unavailable Wi-Fi stay excluded.");
             }
 
             _selection.SetExplicit(canonical);
@@ -700,7 +716,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             // Recompute inside the gate: the refresh loop may have changed the inventory
             // between validation and here, and the engine must always be built from one
             // consistent (selection, inventory) pair.
-            NicSet effective = _selection.Apply(_monitor.CurrentBindings);
+            NicSet effective = _selection.Apply(SelectionInventoryBindings());
             var (_, currentBindings) = _engineSession.Current;
             if (!EffectiveSetUnchanged(currentBindings, effective))
             {

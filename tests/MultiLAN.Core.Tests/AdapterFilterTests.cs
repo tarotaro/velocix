@@ -1,5 +1,6 @@
 using System.Net.NetworkInformation;
 using MultiLAN.Core.Detection;
+using MultiLAN.Core.Models;
 using Xunit;
 
 namespace MultiLAN.Core.Tests;
@@ -46,7 +47,9 @@ public class AdapterFilterTests
     public void Wireless_ExcludedByDefault_IncludedWhenOptedIn()
     {
         var wifi = TestData.Adapter("Wi-Fi", "Killer Wi-Fi 6E AX1675x", type: NetworkInterfaceType.Wireless80211);
-        Assert.False(AdapterFilter.Classify(wifi, Default).IsCandidate);
+        AdapterInfo defaultInfo = AdapterFilter.Classify(wifi, Default);
+        Assert.False(defaultInfo.IsCandidate);
+        Assert.True(defaultInfo.IsExplicitlySelectable);
         Assert.True(AdapterFilter.Classify(wifi, new AdapterFilterOptions { IncludeWireless = true }).IsCandidate);
     }
 
