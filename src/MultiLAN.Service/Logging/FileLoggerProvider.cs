@@ -37,7 +37,9 @@ internal sealed class FileLoggerProvider : ILoggerProvider
     private readonly TimeSpan _retryDelay;
     private readonly Thread _writer;
     private long _dropped;
-    private bool _failing;
+    private readonly object _stateLock = new();
+    private Exception? _failure;
+    private Action<Exception?>? _stateChanged;
 
     public FileLoggerProvider(FileLogOptions options, TimeSpan? retryDelay = null)
     {
@@ -49,9 +51,21 @@ internal sealed class FileLoggerProvider : ILoggerProvider
 
     /// <summary>
     /// Called on the writer thread when writing starts to fail (with the error) and when it works
-    /// again (null). Once per change, not per line.
+    /// again (null). Once per change, not per line. The writer starts before a callback can be set,
+    /// so a failure that already happened is reported while setting it, on the setting thread.
     /// </summary>
-    public Action<Exception?>? StateChanged { get; set; }
+    public Action<Exception?>? StateChanged
+    {
+        get { lock (_stateLock) return _stateChanged; }
+        set
+        {
+            lock (_stateLock)
+            {
+                _stateChanged = value;
+                if (_failure is not null) ReportState();
+            }
+        }
+    }
 
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);
 
@@ -106,10 +120,10 @@ internal sealed class FileLoggerProvider : ILoggerProvider
         }
         catch (Exception ex)
         {
-            SetFailing(true, ex);
+            SetFailure(ex);
             return false;
         }
-        SetFailing(false, null);
+        SetFailure(null);
         return true;
     }
 
@@ -130,11 +144,19 @@ internal sealed class FileLoggerProvider : ILoggerProvider
         }
     }
 
-    private void SetFailing(bool failing, Exception? error)
+    private void SetFailure(Exception? error)
     {
-        if (_failing == failing) return;
-        _failing = failing;
-        try { StateChanged?.Invoke(error); }
+        lock (_stateLock)
+        {
+            bool changed = (_failure is null) != (error is null);
+            _failure = error;
+            if (changed) ReportState();
+        }
+    }
+
+    private void ReportState()
+    {
+        try { _stateChanged?.Invoke(_failure); }
         catch { /* reporting a logging problem must not end the writer thread */ }
     }
 
