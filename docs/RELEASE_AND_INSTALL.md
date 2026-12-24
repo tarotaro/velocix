@@ -131,7 +131,8 @@ manifest の `target.deployment = framework-dependent`。理由:
 ```text
 %ProgramFiles%\VELOCIX\            ←  binaries + appsettings.json（プログラムの既定値。アップグレードで置換）
 %ProgramData%\Microsoft\Windows\Start Menu\Programs\VELOCIX\   ← ショートカット（全ユーザー）
-%ProgramData%\VELOCIX\             ← （予定）マシン全体の設定 + ログ（セクション 4）
+%ProgramData%\VELOCIX\logs\        ← サービスのログ（MSI が ACL 付きで作成 — セクション 3.3 / 4）
+%ProgramData%\VELOCIX\             ← （予定）マシン全体の設定（セクション 4）
 %LOCALAPPDATA%\VELOCIX\            ← （予定）ユーザー別 GUI 設定（セクション 4）
 ```
 
@@ -202,12 +203,39 @@ GUI は**一切昇格しない**（UAC プロンプトを出さない）。サ�
 | 復旧 | 失敗時 restart | **実装済み（VELO-22）**: `util:ServiceConfig`（FirstFailure/SecondFailure=restart、60s 遅延、リセット 1 日）。開始失敗と IPC の再試行上限超過では、停止完了を SCM に報告せず終了コード 1 でプロセスを終了する（VELO-87・ADR 0004 §9。SCM の実復旧は G2 で未検証）。3 回目の失敗では再起動しない |
 | 登録機構 | **実装済み（VELO-22）**: WiX MSI の `ServiceInstall`/`ServiceControl`（ネイティブ テーブル・宣言的）。暫定の手動 `sc.exe`（`docs/BUILD_GUIDE.md` §7.2）も引き続き可 | MSI 定義は `installer/wix/Service.wxs`。**実機での実登録/開始/停止/復旧の検証は管理者ゲート G2。CI はテーブルを静的検査するのみでインストールしない** |
 
-### 3.3 イベントログ
+### 3.3 イベントログとファイルログ
 
 `Program.cs` は Windows で `AddEventLog()` を登録済み（コンソールログは全 OS で共通）。
 イベントログソースのレジストリ登録（`HKLM\SYSTEM\CurrentControlSet\Services\EventLog\...`）は
 管理者操作であり、**G2 の実機検証項目**（現在のコードパスがソースを自動登録するのかも実機で確認する）。
 未登録環境でのログ出力は G2 通過まで保証しない。
+
+.NET の既定では、イベントログに出るのは Warning 以上だけである。受入証跡（`proxy.start -> ok` の監査行、
+NIC 変化、電源通知の登録結果）は Information なので、**ファイルログ**（VELO-98）に残す:
+
+| 項目 | 内容 |
+|---|---|
+| 保存先 | `%ProgramData%\VELOCIX\logs\service-NNNNNN.jsonl`（番号が最大のものが現在のファイル） |
+| 形式 | 1 行 1 JSON（UTF-8）。`time`（UTC）/ `level` / `category` / `pid` / `message` / `properties` / `exception`（型とメッセージのみ） |
+| 上限 | 1 ファイル 5 MiB × 10 世代（合計 50 MiB）。超えると最も古いファイルを削除する。再起動時は現在のファイルに追記する |
+| 設定 | `appsettings.json` の `MultiLANService:FileLog`（`Enabled` / `MaxFileBytes` / `MaxFiles` / 任意の `Directory`）。不正な値は既定値に戻し、警告を出す |
+| 記録範囲 | `MultiLAN.*` は Information 以上、その他は Warning 以上（`Logging:VelocixFile`）。GUI のポーリングによる読み取り成功の行は、証跡を押し流すため記録しない |
+| 障害時 | 書き込みは専用スレッドで行う。失敗してもサービスは動き続け、5 秒ごとに再試行する。待ち行列（2048 行）があふれた分は捨て、捨てた行数を復旧後に記録する |
+| 機密情報 | 通信内容・資格情報はもともとログに出さない。加えて、資格情報に見える文字列（`Authorization`、`password=`、URL 内のユーザー情報、秘密鍵など）を `[redacted]` に置き換える。書式で判別できない値までは検出できない |
+| コンソールモード | 既定では書かない。`MultiLANService__FileLog__Directory` に絶対パスを指定したときだけ書く |
+
+**書き込み権限:** MSI が `logs` を作成し、SYSTEM / Administrators = フルコントロール、`LocalService` = 変更、
+それ以外 = アクセス不可とする（継承なし。正本は manifest `service.logDirectory`、`inspect-msi.ps1` が
+ビルド済み MSI と照合する）。そのため**ログの閲覧には管理者権限が必要**。
+
+```powershell
+# 管理者 PowerShell。5.1 では -Encoding UTF8 が必須
+Get-Content "$env:ProgramData\VELOCIX\logs\service-*.jsonl" -Encoding UTF8 | Select-String 'proxy.start -> ok'
+```
+
+**制約:** 上限があるため、パイプに接続できるローカルユーザーが不正な要求を大量に送ると、古い証跡は押し出される。
+受入実施後は早めにログを保存する。SCM 配下（LocalService）での書き込み、ACL の実強制、既存の `logs` への ACL 適用は
+**G2 で未検証**。
 
 ### 3.4 GUI と Service の起動順序
 
@@ -268,7 +296,8 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 | 保存先 | 内容 | 現状 |
 |---|---|---|
 | `%ProgramFiles%\VELOCIX\` | バイナリ + `appsettings.json`（プログラムの既定値。ユーザー編集せず、アップグレードで置換） | レイアウト設計（G4） |
-| `%ProgramData%\VELOCIX\` | （予定）マシン全体のユーザー設定（正本は Service・ARCHITECTURE §5: アトミック永続化 temp+rename、`schemaVersion` + 楽観的ロック）+ `logs\` | **未作成** — 現状サービスはファイルを書かない（コンソール + イベントログのみ） |
+| `%ProgramData%\VELOCIX\logs\` | サービスの構造化ログ（JSON Lines・5 MiB × 10 世代 — セクション 3.3） | **コード実装済み（VELO-98）**。SCM 配下の実出力と ACL は G2 |
+| `%ProgramData%\VELOCIX\` | （予定）マシン全体のユーザー設定（正本は Service・ARCHITECTURE §5: アトミック永続化 temp+rename、`schemaVersion` + 楽観的ロック） | **未作成** |
 | `%LOCALAPPDATA%\VELOCIX\` | （予定）ユーザー別 GUI 設定（テーマ/言語） | **未作成** — 現状 GUI 設定は永続化しない |
 | Windows イベントログ | サービスの運用ログ（`AddEventLog`、Windows のみ） | コード実装済み。ソース登録 + 実出力は G2 |
 
@@ -305,7 +334,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 - **統計リセットの明示:** サービス再起動時、エンジンセッションの統計はリセットされる
   （候補 NIC 集合変化時の挙動と共通 — ADR 0004 §10、`DEVELOPMENT_STATUS.md`）。
   アップグレードはライブ統計をクリアする。リリースノートに明記する。
-- **設定の保護:** MSI は `%ProgramData%` / `%LOCALAPPDATA%` に書き込まない（ユーザーデータは不変）。
+- **設定の保護:** MSI は `%ProgramData%\VELOCIX\logs` を作成して ACL を設定するだけで、`%ProgramData%\VELOCIX` / `%LOCALAPPDATA%` 配下のファイルは変更しない（ユーザーデータは不変）。
   `appsettings.json` の既定値のみ置換される（既定値変更は manifest レビュー経由 = セクション 2.4）。
   将来のユーザー設定は `schemaVersion` ガード + 楽観的ロックでクロスバージョンの破損を防ぐ。
 - **バージョン乖離（新旧バージョンの混在）:** IPC は完全一致のみ受理 → 混在は

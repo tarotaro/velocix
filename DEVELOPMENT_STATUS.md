@@ -11,6 +11,8 @@ BUILD_GUIDE §11.3 のサービス pid を `Get-CimInstance Win32_Service` へ
 （`Get-Service` には PID プロパティなし）、B1 8h = 28800 秒に訂正（旧 18000 は 5h）。
 **スクリプト + テスト + 文書のみ・製品コード変更なし・実機ゲート状態は変更なし
 （B1〜B8 は未実施のまま）**。下記 VELO-97 節参照。）
+前回更新: 2026-12-24 / Claude-mac（VELO-98: サービスの受入証跡をファイルログに保存 —
+コード + テスト + MSI 定義 + 文書。**実機ゲートの状態は不変**。下記 VELO-98 節参照。）
 前回更新: 2026-12-24 / Claude-mac（VELO-99: NIC 別・合計の実測速度とリアルタイムグラフ —
 コード + テスト + 文書。**実機ゲートの状態は不変・WPF の描画は未検証**。下記 VELO-99 節参照。）
 前回更新: 2026-12-24 / Qwen4-mac（VELO-94: G1 コード署名の方針と CI 適用境界の確定 —
@@ -3187,11 +3189,26 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   - 再レビュー指摘の 4 項目（7 バリエーション）を修正前に再現実験で確認
     （すべて finding 0）→ 修正後すべて `MISSING_FIELD` ERROR を確認。
 - **main との競合と CI**: `DEVELOPMENT_STATUS.md` のみ競合（ヘッダの最終更新行 +
-  末尾のセクション追加分）→ 両側を保持して解消（VELO-99 / VELO-100 節は
-  そのまま維持）。マージ後に CI（windows-ci.yml 両ジョブ）の合格を PR で確認
+  末尾のセクション追加分。main が 2 回前進し 2 度マージ — PR #87 / #85 後と
+  PR #84 後）→ 両側を保持して解消（VELO-98 / VELO-99 / VELO-100 節はそのまま
+  維持）。マージ後に CI（windows-ci.yml 両ジョブ）の合格を PR で確認
   （結果は issue の報告コメントに記録）。
 - **未実施（成功扱いにしない）**: B1〜B8 の Windows 実機再実施は今回も未実施
   （変更なし）。
+
+## VELO-98: サービスの受入証跡をファイルログに保存（コード + テスト + MSI 定義 + 文書）
+
+- **背景**: イベントログは既定で Warning 以上しか記録しないため、SCM 運用では `proxy.start -> ok`・NIC 変化・
+  電源通知の登録成功（いずれも Information）が残らない見込みだった（VELO-96 監査の指摘 B）。
+- **変更**: `src/MultiLAN.Service/Logging/` に上限付きの JSON Lines ログを追加した。仕様・設定・制約の正本は
+  `docs/RELEASE_AND_INSTALL.md` §3.3。MSI が `%ProgramData%\VELOCIX\logs` を LocalService 書き込み可の ACL で作成し、
+  `inspect-msi.ps1` がビルド済み MSI と manifest を照合する。
+- **併せて修正**: 異常終了時に `ILoggerFactory.Dispose()` だけではログが書き切られない問題。DI 登録の
+  プロバイダーは破棄されないため、プロバイダーを直接破棄するようにした（コンソールログにも有効）。
+- **検証（macOS・.NET 10.0.16）**: `dotnet test MultiLAN.sln -c Release` 764 合格 / 0 失敗（追加前 731）。
+  `scripts/tests/` 7 本と `verify-release-manifest.ps1` も合格。
+- **未検証**: WiX は macOS でビルドできないため、MSI 定義と `inspect-msi.ps1` の追加検査は PR の Windows CI に委ねる。
+  SCM 配下（LocalService）での書き込み、ACL の実強制、アップグレード時の ACL 適用は **G2 に残る**。
 
 ## VELO-100: NIC 構成変更と重なった統計スナップショットの二重計上を修正（コード + テスト）
 
