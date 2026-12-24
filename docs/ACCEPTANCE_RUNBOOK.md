@@ -764,8 +764,11 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 # 基本形（B1〜B8 共通・attach モード）:
 # ※ サービス pid は Get-CimInstance で取得する（VELO-97）。
 #    Get-Service の ServiceController には PID プロパティがなく
-#    (Get-Service MultiLAN).PID は $null → -ServicePid 0 となり
-#    プロセス生死・ワーキングセットのサンプリングが黙って無効になる。
+#    (Get-Service MultiLAN).PID は $null。-ServicePid は ValidateRange(1, …)
+#    のため $null / 0 を渡すと引数エラーでスクリプトが開始できない
+#    （fail-fast — 黙って無効にはならない。VELO-97 レビュー修正で文言訂正）。
+#    サービス停止中は ProcessId も 0 のため同様に引数エラーになる —
+#    観測前にサービスが起動していることを確認すること。
 .\scripts\observe-longrun.ps1 -Attach `
     -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
     -DurationSec <秒>

@@ -19,7 +19,8 @@
       - Get-LongRunVerdict              : PASS/FAIL 条件と注記 + 偽 PASS 防止
                                           （VELO-97: ExpectRestart の再起動 0 件 /
                                           IPC 成功 0 件の証拠依存チェック /
-                                          MinObservedDurationSec 観測時間下限）
+                                          MinObservedDurationSec 観測時間下限 /
+                                          レビュー修正: EarlyServiceExit=true → FAIL）
       - Measure-ServiceLogEvidence      : ログ パターン集計
 
     注意（誠実な報告）:
@@ -35,6 +36,8 @@
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-17 (VELO-16)
+    更新: VELO-97 レビュー修正（Claude-mac 独立レビュー）— EarlyServiceExit=true
+     の FAIL 化の回帰テストを追加（2026-12-24）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -639,6 +642,25 @@ Assert-Equal $true $durationChecks[0].Pass '判定: 観測時間チェック Pas
 $v = Get-LongRunVerdict -Summary $clean
 $durationChecks = @($v.Checks | Where-Object { $_.Item -like '観測時間 >=*' })
 Assert-Equal 0 $durationChecks.Count '判定: MinObservedDurationSec 未指定（既定 0）→ チェック追加なし'
+
+# VELO-97 レビュー修正（Claude-mac 独立レビュー）: EarlyServiceExit=true（サービスが
+# 観測の完走前に終了）は終了コード 0 でも FAIL — 打ち切り観測を完全な観測として
+# PASS にしない（実機レビュー再現: 100 s 観測を約 25 s で打ち切りでも PASS）。
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -EarlyServiceExit $true
+Assert-Equal 'FAIL' $v.Verdict '判定: EarlyServiceExit=true → FAIL（打ち切り観測）'
+$earlyChecks = @($v.Checks | Where-Object { $_.Item -like 'サービスが観測中に早期終了*' })
+Assert-Equal 1 $earlyChecks.Count '判定: 早期終了チェックが存在'
+Assert-Equal $false $earlyChecks[0].Pass '判定: 早期終了チェック Pass=false'
+Assert-True (($earlyChecks[0].Detail) -like '*EarlyServiceExit=true*') '判定: 早期終了チェックの Detail に理由'
+# 制御: 既定（未指定）と明示 $false はチェックを追加しない（後方互換 — 偽陽性なし）
+$v = Get-LongRunVerdict -Summary (New-CleanSummary)
+$earlyChecks = @($v.Checks | Where-Object { $_.Item -like 'サービスが観測中に早期終了*' })
+Assert-Equal 0 $earlyChecks.Count '判定: EarlyServiceExit 未指定（既定 false）→ チェック追加なし'
+Assert-Equal 'PASS' $v.Verdict '判定: EarlyServiceExit 未指定のクリーン観測 → PASS 維持'
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -EarlyServiceExit:$false
+$earlyChecks = @($v.Checks | Where-Object { $_.Item -like 'サービスが観測中に早期終了*' })
+Assert-Equal 0 $earlyChecks.Count '判定: EarlyServiceExit:$false → チェック追加なし'
+Assert-Equal 'PASS' $v.Verdict '判定: EarlyServiceExit:$false → PASS 維持'
 
 # 時刻逆行 → FAIL
 $lines = @(

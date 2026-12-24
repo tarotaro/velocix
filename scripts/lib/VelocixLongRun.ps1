@@ -47,6 +47,12 @@
       - IPC 成功 0 件のときに証拠依存チェック（Error 状態 / 再起動 / 時刻単調）を
         Pass=false に（未観測を充足と扱わない）
       - MinObservedDurationSec 追加（観測時間不足を FAIL 化）
+      更新: VELO-97 レビュー修正（Claude-mac 独立レビュー）:
+      - EarlyServiceExit 追加（managed でサービスが観測完走前に終了したら
+        必ず FAIL — 打ち切り観測の PASS 化を塞ぐ）
+      - MinObservedDurationSec の呼び出し側下限式に「要求時間 / 2」の
+        下限追加（要求時間 120 秒以下でも下限が効く — 同期側は
+        VelocixArtifactCheck.ps1 / observe-longrun.ps1）
       正本: docs/BUILD_GUIDE.md セクション 11.5 / docs/ACCEPTANCE_RUNBOOK.md §6。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
     このファイルは「ドットソースして関数定義のみを使う」ことを前提としており、
@@ -721,8 +727,10 @@ function Get-LongRunIntervalStats {
       - 予期しないサービス再起動（uptime-reset かつ ExpectRestart 未指定）
       - 再起動シナリオ（ExpectRestart 指定）で再起動の観測 0 件 —
         実施されたことのない再起動を PASS にしない（VELO-97・B3 の偽 PASS 防止）
-      - 観測時間が MinObservedDurationSec 未満（指定時 — 早期終了・
-        大幅不足を PASS にしない: VELO-97）
+      - 観測時間が MinObservedDurationSec 未満（指定時 — 大幅不足を
+        PASS にしない: VELO-97）
+      - サービスが観測中に早期終了（EarlyServiceExit=true — 完走前の
+        打ち切り観測を PASS にしない: VELO-97 レビュー修正）
       - タイムスタンプ逆行
       - サンプル JSON パースエラー（harness の出力壊れ）
       - ManagedMode でサービス終了コードが 0 以外（指定された場合のみ）
@@ -737,11 +745,17 @@ function Get-LongRunIntervalStats {
 .PARAMETER MinObservedDurationSec
     観測時間（秒）の下限（VELO-97・既定 0 = チェック追加しない）。
     Summary.ObservedDurationSec（最初〜最後のサンプル間隔）この値未満なら
-    FAIL。observe-longrun.ps1 は「要求時間 - max(2 x サンプリング間隔, 120 秒)」
-    を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度で、
-    早期終了・大幅不足だけが引っかかる。成果物検査
-    VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を使う —
-    変更時は両者を同期こと）。
+    FAIL。observe-longrun.ps1 は
+    「max(要求時間 / 2, 要求時間 - max(2 x サンプリング間隔, 120 秒))」
+    を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度。
+    要求時間 / 2 の下限は VELO-97 レビュー修正 — 旧式は要求時間が 120 秒
+    以下だと下限 0 になりチェックが消えていた。成果物検査
+    VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を
+    使う — 変更時は両者を同期こと）。
+.PARAMETER EarlyServiceExit
+    サービスが観測の完走前に終了したフラグ（managed モード・既定 $false =
+    チェック追加しない）。true なら必ず FAIL — 打ち切り観測を完全な観測
+    として PASS にしない（VELO-97 レビュー修正・Claude-mac 独立レビュー）。
 #>
 function Get-LongRunVerdict {
    param(
@@ -754,7 +768,8 @@ function Get-LongRunVerdict {
         [bool]$ManagedMode = $false,
         $ManagedExitCode = $null,
         [AllowEmptyCollection()][string[]]$ParseErrors = @(),
-        [double]$MinObservedDurationSec = 0
+        [double]$MinObservedDurationSec = 0,
+        [bool]$EarlyServiceExit = $false
     )
 
     $checks = @()
@@ -808,11 +823,21 @@ function Get-LongRunVerdict {
         Detail = "パースエラー $(@($ParseErrors).Count) 件"
     }
     if ($MinObservedDurationSec -gt 0) {
-        # VELO-97: 観測時間不足（早期終了・大幅不足）を PASS にしない。
+        # VELO-97: 観測時間不足（大幅不足）を PASS にしない。
         $checks += [PSCustomObject]@{
             Item   = "観測時間 >= $MinObservedDurationSec s（要求観測時間の下限）"
             Pass   = ([double]$Summary.ObservedDurationSec -ge $MinObservedDurationSec)
             Detail = "観測 $($Summary.ObservedDurationSec) s / 下限 $MinObservedDurationSec s"
+        }
+    }
+    if ($EarlyServiceExit) {
+        # VELO-97 レビュー修正（Claude-mac 独立レビュー）: サービスが観測の
+        # 完走前に終了した打ち切り観測は、終了コード 0（正常終了）でも
+        # 完全な観測として PASS にできない。
+        $checks += [PSCustomObject]@{
+            Item   = 'サービスが観測中に早期終了していない（managed モード）'
+            Pass   = $false
+            Detail = 'EarlyServiceExit=true — サービスが観測の完走前に終了。打ち切り観測は完全な観測として PASS にできない'
         }
     }
     if ($ManagedMode -and $null -ne $ManagedExitCode) {

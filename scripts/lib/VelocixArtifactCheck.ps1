@@ -1422,9 +1422,56 @@ function Test-LongRunSummaryArtifact {
         # VELO-97: PASS 整合性 — 記録された Summary/Parameters との突き合わせ。
         # 生成元 Get-LongRunVerdict 自体はこれらを FAIL にするが、検査器は
         # harness のバージョンによらず成果物単独で偽 PASS を弾く（編集・
-        # 改ざん・旧 harness 由来の summary でも成立する）。フィールドが
-        # 記録されていない場合は判定材料がないためスキップ（欠落は
-        # MISSING_FIELD 側で別途報告）。
+        # 改ざん・旧 harness 由来の summary でも成立する）。
+        #
+        # VELO-97 レビュー修正（Claude-mac 独立レビュー）:
+        # - 突き合わせに使うフィールドは生成元（observe-longrun.ps1 /
+        #   Get-LongRunSummary）が必ず記録するため、Verdict=PASS では
+        #   「欠落」も「null」も証跡不完全 → MISSING_FIELD ERROR
+        #   （旧実装はスキップして通していた — 3 項目すべて finding 0 の
+        #   穴を実機レビューで確認済み）。
+        # - EarlyServiceExit=true（観測完走前の打ち切り）と PASS の同居は
+        #   INCONSISTENT_PASS（打ち切り観測を完全な観測として PASS にしない）。
+        # 突き合わせが消費するフィールド一覧（欠落/Null は MISSING_FIELD）。
+        # OkSampleCount は中核必須フィールドなので「欠落」は末尾の
+        # Add-MissingFieldFindings が別途報告する — ここでは「存在するが
+        # Null」だけを追加（Null は下の OkSampleCount=0 突き合わせを
+        # 黙ってスキップさせるため）。
+        $passRequiredFields = [System.Collections.Generic.List[object]]::new()
+        if ($null -ne $summary) {
+            $passRequiredFields.Add(@($summary, 'ObservedDurationSec', $true))
+            if ((Test-ArtifactJsonHasField -Object $summary -Name 'OkSampleCount') -and
+                $null -eq (Get-ArtifactJsonField -Object $summary -Name 'OkSampleCount')) {
+                $passRequiredFields.Add(@($summary, 'OkSampleCount', $false))
+            }
+        }
+        if ($null -ne $parameters) {
+            $passRequiredFields.Add(@($parameters, 'DurationSec', $true))
+            $passRequiredFields.Add(@($parameters, 'SampleIntervalSec', $true))
+            $expectRestartParam = Get-ArtifactJsonField -Object $parameters -Name 'ExpectRestart'
+            if ($null -ne $expectRestartParam -and [bool]$expectRestartParam -and $null -ne $summary) {
+                $passRequiredFields.Add(@($summary, 'RestartCount', $true))
+            }
+        }
+        foreach ($rf in $passRequiredFields) {
+            $isMissing = -not (Test-ArtifactJsonHasField -Object $rf[0] -Name $rf[1])
+            $isNull = (Test-ArtifactJsonHasField -Object $rf[0] -Name $rf[1]) -and
+                $null -eq (Get-ArtifactJsonField -Object $rf[0] -Name $rf[1])
+            if ($isMissing -or ($isNull -and $rf[2])) {
+                $state = if ($isMissing) { 'missing' } else { 'null' }
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'MISSING_FIELD' `
+                        -Message "longrun-summary: field '$($rf[1])' is $state but Verdict=PASS requires it for consistency cross-checks (incomplete evidence must not PASS)"))
+            }
+        }
+
+        # EarlyServiceExit（summary 最上位・harness が常に記録）: 打ち切り観測
+        # と PASS の同居は矛盾。
+        $earlyServiceExit = Get-ArtifactJsonField -Object $json -Name 'EarlyServiceExit'
+        if ($null -ne $earlyServiceExit -and [bool]$earlyServiceExit) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                    -Message 'longrun-summary: Verdict=PASS but EarlyServiceExit=true — observation was cut short before the requested duration (must FAIL)'))
+        }
+
         if ($null -ne $summary) {
             $okSampleCount = Get-ArtifactJsonField -Object $summary -Name 'OkSampleCount'
             if ($null -ne $okSampleCount -and [double]$okSampleCount -eq 0) {
@@ -1442,8 +1489,11 @@ function Test-LongRunSummaryArtifact {
             $sampleIntervalSec = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'SampleIntervalSec' } else { $null }
             if ($null -ne $durationSec -and $null -ne $observedSec -and $null -ne $sampleIntervalSec) {
                 # 下限式は observe-longrun.ps1 / Get-LongRunVerdict -MinObservedDurationSec
-                # と同一: DurationSec - max(2 x SampleIntervalSec, 120 秒)（三者を同期こと）。
-                $minObservedSec = [Math]::Max(0, [double]$durationSec - [Math]::Max(2 * [double]$sampleIntervalSec, 120))
+                # と同一: max(DurationSec / 2, DurationSec - max(2 x SampleIntervalSec,
+                # 120 秒))（三者を同期こと。/2 の下限は VELO-97 レビュー修正 —
+                # 要求時間 120 秒以下でも下限が効く）。
+                $minObservedSec = [Math]::Max([double]$durationSec / 2,
+                    [double]$durationSec - [Math]::Max(2 * [double]$sampleIntervalSec, 120))
                 if ([double]$observedSec -lt $minObservedSec) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                             -Message "longrun-summary: Verdict=PASS but Summary.ObservedDurationSec=$observedSec s is below the required minimum $minObservedSec s (DurationSec=$durationSec, SampleIntervalSec=$sampleIntervalSec) — observation ended short"))

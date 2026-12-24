@@ -31,8 +31,12 @@
         実施されていない再起動シナリオを PASS にしない（B3）。
       - IPC 成功 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
         「未観測」を充足と扱わない（Pass=false）。
-      - 観測時間は「要求時間 - max(2 x サンプリング間隔, 120 秒)」以上が
-        必要（早期終了・大幅不足を PASS にしない）。
+      - 観測時間は「max(要求時間 / 2, 要求時間 - max(2 x サンプリング間隔,
+        120 秒))」以上が必要（大幅不足を PASS にしない。/2 の下限は
+        VELO-97 レビュー修正 — 要求時間 120 秒以下でも下限が効く）。
+      - サービスが観測の完走前に終了した場合（EarlyServiceExit）は終了
+        コード 0 でも FAIL — 打ち切り観測を完全な観測として PASS にしない
+        （VELO-97 レビュー修正）。
       ※ 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが
         当該時間帯に健全だったこと」であり、5〜24 時間の長時間安定性の
         証明ではない（実機ゲートは別途 — セクション 11.4）。
@@ -130,7 +134,10 @@
 .EXAMPLE
     # Windows: SCM 登録済みサービスにアタッチして 1 時間観測:
     # （pid は Get-CimInstance で取得する — Get-Service の ServiceController に
-    #   は PID プロパティがなく、(Get-Service MultiLAN).PID は $null になる: VELO-97）
+    #   は PID プロパティがなく、(Get-Service MultiLAN).PID は $null になる。
+    #   -ServicePid は ValidateRange(1, …) のため $null / 0 を渡すと引数エラー
+    #   で開始できない（fail-fast）。サービス停止中は ProcessId も 0 なので
+    #   同じく引数エラー — 観測前にサービスが起動していること: VELO-97）
     ./scripts/observe-longrun.ps1 -Attach `
         -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
         -DurationSec 3600
@@ -522,13 +529,19 @@ $evidence = Measure-ServiceLogEvidence -Lines $logLines
 $stderrLines = @()
 if ($serviceLogErr -and (Test-Path $serviceLogErr)) { $stderrLines = @(Get-Content -Path $serviceLogErr) }
 
-# VELO-97: 観測時間不足（早期終了・大幅不足）を FAIL 化する下限。
+# VELO-97: 観測時間不足（大幅不足）を FAIL 化する下限。
 # 通常実行の観測時間は DurationSec - SampleIntervalSec 程度（IPC 読み取り
-# 待ちでさらに少し短くなる場合がある）ため、この式は「大幅不足・早期終了」
-# だけを捕捉する。VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact
-# も同じ式を使う — 変更時は両者を同期こと。
-$minObservedDurationSec = [Math]::Max(0, $DurationSec - [Math]::Max(2 * $SampleIntervalSec, 120))
+# 待ちでさらに少し短くなる場合がある）ため、間隔連動項は「大幅不足」だけ
+# を捕捉する。「要求時間 / 2」の下限は VELO-97 レビュー修正（Claude-mac）—
+# 旧式 max(0, …) は要求時間 120 秒以下で下限 0 になりチェックが消えていた。
+# VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を
+# 使う — 変更時は両者を同期こと。
+$minObservedDurationSec = [Math]::Max($DurationSec / 2,
+    $DurationSec - [Math]::Max(2 * $SampleIntervalSec, 120))
 
+# VELO-97 レビュー修正: サービスの早期終了（観測完走前の打ち切り、
+# EarlyServiceExit）は終了コード 0（正常終了）でも FAIL —
+# 完全な観測として PASS にしない。
 $verdict = Get-LongRunVerdict -Summary $summary `
     -ExpectRestart:$ExpectRestart `
     -MinAvailabilityPercent $MinAvailabilityPercent `
@@ -536,7 +549,8 @@ $verdict = Get-LongRunVerdict -Summary $summary `
     -ManagedMode:([bool]$ManagedMode) `
     -ManagedExitCode $(if ($ManagedMode -and $null -ne $managedExitCode) { $managedExitCode } else { $null }) `
     -ParseErrors $parseErrors `
-    -MinObservedDurationSec $minObservedDurationSec
+    -MinObservedDurationSec $minObservedDurationSec `
+    -EarlyServiceExit:([bool]$earlyExit)
 
 # --- イベント CSV（1 行 = 1 イベント。空でもヘッダのみ書いて形状を安定）---
 if ($events.Count -gt 0) {

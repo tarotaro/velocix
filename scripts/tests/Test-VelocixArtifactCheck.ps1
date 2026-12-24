@@ -19,7 +19,9 @@
         Split-ArtifactCsvLine           :   VELO-84 偽陽性修正の回帰・列欠落/終端引用符なし制御を含む）
       - Test-LongRun*Artifact           : summary / events / intervals / samples の検査 +
                                           summary の偽 PASS 防止（VELO-97: OkSampleCount=0 /
-                                          ExpectRestart + RestartCount=0 / 観測時間不足）
+                                          ExpectRestart + RestartCount=0 / 観測時間不足 /
+                                          レビュー修正: EarlyServiceExit=true / 短時間要求の
+                                          下限 / 突き合わせフィールド欠落・Null の MISSING_FIELD）
       - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
       - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
       - Test-NicStatisticsDiagnosisArtifact
@@ -48,6 +50,9 @@
      Acceptance PASS の T2b・T7 必須化 / T7 Evidence 再検証 / MultiConn 行の
      必須フィールド / グループ網羅 / 構成チェックの ERROR 除外の回帰テストを
      追加（2026-12-24）。
+     更新: VELO-97 レビュー修正（Claude-mac 独立レビュー）— longrun summary の
+     EarlyServiceExit=true / 短時間要求（120 s 以下）の下限 / PASS 突き合わせ
+     フィールド欠落・Null の MISSING_FIELD の回帰テストを追加（2026-12-24）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -863,9 +868,9 @@ $longrunGood = @'
   ],
   "Notes": [],
   "Mode": "managed",
-  "Parameters": { "DurationSec": 3600, "MinAvailabilityPercent": 99 },
+  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "MinAvailabilityPercent": 99 },
   "ServiceExitCode": 0,
-  "Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0 },
+  "Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0 },
   "Throughput": [],
   "Artifacts": {
     "Samples": "artifacts\\longrun\\longrun_samples_x.jsonl",
@@ -916,7 +921,7 @@ $rLrIpc0 = @'
   "Notes": [],
   "Mode": "managed",
   "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10 },
-  "Summary": { "SampleCount": 60, "OkSampleCount": 0, "AvailabilityPercent": 0.0 },
+  "Summary": { "SampleCount": 60, "OkSampleCount": 0, "AvailabilityPercent": 0.0, "ObservedDurationSec": 590.0 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
 '@
@@ -933,7 +938,7 @@ $rLrRestart0 = @'
   "Notes": [],
   "Mode": "attach",
   "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": true },
-  "Summary": { "SampleCount": 60, "OkSampleCount": 60, "AvailabilityPercent": 100.0, "RestartCount": 0 },
+  "Summary": { "SampleCount": 60, "OkSampleCount": 60, "AvailabilityPercent": 100.0, "RestartCount": 0, "ObservedDurationSec": 590.0 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
 '@
@@ -942,7 +947,9 @@ Assert-True (Test-HasFinding $rLrRestart0Res.Findings 'ERROR' 'INCONSISTENT_PASS
 $rLrRestartOk = Test-LongRunSummaryArtifact -Text ($rLrRestart0.Replace('"RestartCount": 0', '"RestartCount": 1')) -FileName 'x.json'
 Assert-Equal 0 $rLrRestartOk.Findings.Count 'longrun ExpectRestart + RestartCount=1 → finding 0（偽陽性なし）'
 
-# 観測時間下限 = DurationSec - max(2 x SampleIntervalSec, 120) = 3600 - 120 = 3480 s
+# 観測時間下限 = max(DurationSec / 2, DurationSec - max(2 x SampleIntervalSec, 120))
+#             = max(1800, 3480) = 3480 s（VELO-97 レビュー修正後の式 — 3600 s では
+#             旧式と同じ値。/ 2 項の効き方は下の短時間フィクスチャで検証する）
 $rLrShortRun = @'
 {
   "GeneratedAt": "2026-12-22T10:00:00",
@@ -962,6 +969,62 @@ Assert-Equal 0 $rLrFullRun.Findings.Count 'longrun 観測 3590 s >= 下限 3480 
 # 境界（== 下限）は不合格にしない
 $rLrEdgeRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": 3480.0')) -FileName 'x.json'
 Assert-Equal 0 $rLrEdgeRun.Findings.Count 'longrun 観測 3480 s == 下限 → finding 0（境界含む）'
+
+# VELO-97 レビュー修正 1（Claude-mac 独立レビュー）: EarlyServiceExit=true（サービスが
+# 観測完走前に終了）と PASS の同居は INCONSISTENT_PASS — 打ち切り観測を完全な観測として
+# PASS にしない。実機レビュー再現: 100 s 要求の観測を約 25 s で打ち切っても PASS。
+# フィクスチャは観測時間 50 s == 下限（max(100/2, 100-120)=50）に一致させて
+# 時間チェックを発火させず、EarlyServiceExit 検出だけを分離して検証する。
+$rLrEarlyExit = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Verdict": "PASS",
+  "Checks": [ { "Item": "IPC 可用性", "Pass": true, "Detail": "100 %" } ],
+  "Notes": [],
+  "Mode": "managed",
+  "Parameters": { "DurationSec": 100, "SampleIntervalSec": 1 },
+  "EarlyServiceExit": true,
+  "Summary": { "SampleCount": 50, "OkSampleCount": 50, "AvailabilityPercent": 100.0, "ObservedDurationSec": 50.0 },
+  "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
+}
+'@
+$rLrEarlyExitRes = Test-LongRunSummaryArtifact -Text $rLrEarlyExit -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrEarlyExitRes.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + EarlyServiceExit=true → INCONSISTENT_PASS（打ち切り観測）'
+# 制御: EarlyServiceExit=false は従来どおり finding 0（偽陽性なし）
+$rLrEarlyExitFalseText = $rLrEarlyExit.Replace('"EarlyServiceExit": true', '"EarlyServiceExit": false')
+$rLrEarlyExitFalse = Test-LongRunSummaryArtifact -Text $rLrEarlyExitFalseText -FileName 'x.json'
+Assert-Equal 0 $rLrEarlyExitFalse.Findings.Count 'longrun EarlyServiceExit=false → finding 0（偽陽性なし）'
+
+# VELO-97 レビュー修正 1b: 短時間要求（120 s 以下）でも下限が効く —
+# 旧式 max(0, 100 - max(2, 120)) = 0 でチェックが消えていた（実機レビューの再現条件:
+# 100 s 要求を約 25 s で打ち切りでも PASS）。新式 max(100 / 2, 100 - 120) = 50 s →
+# 観測 25 s は INCONSISTENT_PASS（EarlyServiceExit フラグなしでも検出）。
+$rLrShortReqText = $rLrEarlyExitFalseText.Replace('"ObservedDurationSec": 50.0', '"ObservedDurationSec": 25.0')
+$rLrShortReq = Test-LongRunSummaryArtifact -Text $rLrShortReqText -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrShortReq.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun 短時間要求 100 s + 観測 25 s < 下限 50 s → INCONSISTENT_PASS（/2 下限・フラグなし）'
+# 境界（== 50 s）は不合格にしない（$rLrEarlyExitFalse が 50 s == 下限の境界兼制御）
+$rLrShortReqEdge = Test-LongRunSummaryArtifact -Text ($rLrShortReqText.Replace('"ObservedDurationSec": 25.0', '"ObservedDurationSec": 49.0')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrShortReqEdge.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun 短時間要求 観測 49 s < 下限 50 s → INCONSISTENT_PASS（境界の直下）'
+
+# VELO-97 レビュー修正 2: PASS の突き合わせに使うフィールドの欠落/Null は
+# MISSING_FIELD ERROR（旧実装はスキップして finding 0 だった — 実機レビューで
+# RestartCount / ObservedDurationSec / SampleIntervalSec すべて指摘 0 の穴を確認）。
+$rLrNoObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace(', "ObservedDurationSec": 30.0', '')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrNoObsDur.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Summary.ObservedDurationSec 欠落 → MISSING_FIELD'
+$rLrNoInterval = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"SampleIntervalSec": 10, ', '')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrNoInterval.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Parameters.SampleIntervalSec 欠落 → MISSING_FIELD'
+$rLrNoDuration = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"DurationSec": 3600, ', '')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrNoDuration.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Parameters.DurationSec 欠落 → MISSING_FIELD'
+$rLrNoRestartCountRes = Test-LongRunSummaryArtifact -Text ($rLrRestart0.Replace(', "RestartCount": 0', '')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrNoRestartCountRes.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + ExpectRestart=true + Summary.RestartCount 欠落 → MISSING_FIELD'
+# Null（フィールドは存在するが値が null）も証跡不完全として検出
+$rLrNullObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": null')) -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrNullObsDur.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Summary.ObservedDurationSec=null → MISSING_FIELD'
+# 制御: FAIL のときは突き合わせ必須フィールドの欠落で MISSING_FIELD を追加しない
+# （OkSampleCount 等の中核必須は従来どおり報告されるが、PASS 限定の追加要求ではない）
+$rLrFailNoObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"Verdict": "PASS"', '"Verdict": "FAIL"')) -FileName 'x.json'
+$failMissingObsDur = @($rLrFailNoObsDur.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like '*ObservedDurationSec*' -and $_.Message -like '*Verdict=PASS requires*' })
+Assert-Equal 0 $failMissingObsDur.Count 'longrun FAIL + ObservedDurationSec 欠落 → PASS 限定の MISSING_FIELD は出さない'
 
 $eventsGood = @'
 Index,TimestampUtc,Type,Severity,Detail,From,To,Nic,DurationSec,Count,Explained

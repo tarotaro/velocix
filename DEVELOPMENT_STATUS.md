@@ -3020,7 +3020,9 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   - 観測時間不足（ハーネスの早期終了）の検査がない。
   - runbook §6 / BUILD_GUIDE §11.3 のサービス pid 取得が `(Get-Service MultiLAN).PID` —
     `Get-Service` の ServiceController には PID プロパティがなく $null →
-    `-ServicePid 0` となりプロセス生死・ワーキングセットのサンプリングが黙って無効になる。
+    `-ServicePid` に $null / 0 を渡すことになり、`ValidateRange(1, …)` の引数エラーで
+    スクリプトが開始できない（fail-fast。旧文書の「サンプリングが黙って無効になる」は
+    誤記 — VELO-97 レビュー修正で実測により文言を訂正）。
   - B1 の「8h」が `-DurationSec 18000`（= 5h）と書かれていた（8h = 28800 秒）。
 - **変更（スクリプト + テスト + 文書 — 製品コード変更なし）**:
   - `scripts/lib/VelocixLongRun.ps1`（`Get-LongRunVerdict`）:
@@ -3034,10 +3036,13 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   - `scripts/observe-longrun.ps1`: 判定へ下限 `DurationSec - max(2 x SampleIntervalSec,
     120 秒)`（0 切り上げ）を渡す — 通常実行の観測時間は
     `DurationSec - SampleIntervalSec` 程度のため「大幅不足・早期終了」だけを捕捉。
+    （下限式は下記レビュー修正で `max(DurationSec / 2, …)` へ更新 — 短時間要求の
+    下限 0 穴を塞いだ。）
     `.EXAMPLE` の pid 取得を `Get-CimInstance Win32_Service` へ修正 + 理由の注記。
   - `scripts/lib/VelocixArtifactCheck.ps1`（`Test-LongRunSummaryArtifact`）:
     記録済み `Verdict=PASS` と Summary/Parameters を突き合わせ（フィールド欠落は
-    スキップ — 欠落は MISSING_FIELD 側で別途報告）: `OkSampleCount=0` /
+    スキップ — 欠落は MISSING_FIELD 側で別途報告）（→ 下記レビュー修正で
+    「スキップ」を MISSING_FIELD ERROR へ更新）: `OkSampleCount=0` /
     `ExpectRestart=true` かつ `RestartCount=0` / `ObservedDurationSec` が
     同一式（`DurationSec - max(2 x SampleIntervalSec, 120 秒)`）の下限未満 →
     `INCONSISTENT_PASS` ERROR。harness のバージョンによらず成果物単独で
@@ -3062,3 +3067,70 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   - 判定変更の実機検証: 合成データでは restart-0 / IPC-0 / 時間不足の FAIL 化を
     確認したが、実機での実際の再起動・早期終了挙動での再実施は未実施。
   - `observe-longrun.ps1` 自体の Windows 実機実行（macOS 上的 walk は従来記録）。
+
+### VELO-97 レビュー修正（Claude-mac 独立レビュー・2026-12-24 — PR #86 同一ブランチ）
+
+- **指摘（Claude-mac 独立レビュー・実サービス再現）**:
+  1. **観測の打ち切りが PASS になる**: 60〜100 秒の要求観測を約 22〜25 秒で
+     サービス終了（SIGTERM → 正常終了コード 0）させても総合判定 PASS。
+     原因は (a) `EarlyServiceExit` フラグが判定に渡っていなかったことと
+     (b) 下限式 `max(0, DurationSec - max(2 x SampleIntervalSec, 120))` が
+     要求時間 120 秒以下で 0 になり時間チェック自体が消えていたこと。
+  2. **成果物検査が値の欠落を見逃す**: `Verdict=PASS` で `RestartCount` /
+     `ObservedDurationSec` / `SampleIntervalSec` のいずれを欠いても（または
+     null でも）突き合わせがスキップされ finding 0。
+  3. **pid 文言の誤り**: `-ServicePid 0`（または `$null` の int 変換）は
+     「プロセス追跡が黙って無効になる」のではなく `ValidateRange(1, …)` の
+     **引数エラーでスクリプトが開始できない**（fail-fast — pwsh 7 で実測確認）。
+- **変更（スクリプト + テスト + 文書 — 製品コード変更なし）**:
+  - `scripts/lib/VelocixLongRun.ps1`（`Get-LongRunVerdict`）: 新パラメータ
+    `-EarlyServiceExit`（既定 `$false` = チェック追加しない・後方互換）。
+    `true` なら終了コード 0 でも必ず FAIL（チェック「サービスが観測中に早期終了
+    していない（managed モード）」Pass=false）。
+  - `scripts/observe-longrun.ps1`: 判定へ `-EarlyServiceExit:([bool]$earlyExit)`
+    を渡す（`$earlyExit` は managed のサンプリング中にサービスプロセスが
+    終了したとき true）。下限式を `max(DurationSec / 2, DurationSec -
+    max(2 x SampleIntervalSec, 120))` へ更新（要求時間 120 秒以下でも下限が
+    効く — 60 秒要求なら 30 秒）。
+  - `scripts/lib/VelocixArtifactCheck.ps1`（`Test-LongRunSummaryArtifact`）:
+    - `Verdict=PASS` + `EarlyServiceExit=true` → `INCONSISTENT_PASS` ERROR。
+    - 突き合わせに使うフィールド（`Summary.ObservedDurationSec` /
+      `Parameters.DurationSec` / `Parameters.SampleIntervalSec` /
+      `-ExpectRestart` 指定時の `Summary.RestartCount`）の**欠落または null**
+      → `MISSING_FIELD` ERROR（旧実装はスキップ → finding 0 の穴を塞いだ）。
+      `OkSampleCount` は中核必須（欠落は従来どおり `Add-MissingFieldFindings`
+      が報告）のため「存在するが null」のみ追加報告。
+    - 下限式を呼び出し側と同期（`max(DurationSec / 2, …)`）。
+  - 文書: `docs/ACCEPTANCE_RUNBOOK.md` §6 / `docs/BUILD_GUIDE.md` §11.4 の
+    pid 文言を「引数エラーで開始できない（fail-fast）」へ訂正 +
+    §11.5 の FAIL 条件に EarlyServiceExit と新下限式・MISSING_FIELD 追加要求を反映。
+  - テスト: `Test-VelocixLongRun.ps1`（+8: EarlyServiceExit → FAIL / チェック
+    内容 / 既定・`$false` でチェック追加なし + PASS 維持）/
+    `Test-VelocixArtifactCheck.ps1`（+10: EarlyServiceExit=true →
+    INCONSISTENT_PASS・false → finding 0 / 短時間要求 100 s の下限 50 s
+    （25 s → FAIL・49 s → FAIL・50 s 境界 → finding 0）/ 必須 4 フィールド
+    欠落 → MISSING_FIELD ×4 / null → MISSING_FIELD / FAIL 時は PASS 限定要求
+    を出さない）。既存 PASS fixture 3 件も新必須フィールドを追加（実
+    harness 出力は常にこれらを記録するため形状は実物と一致）。
+- **検証（2026-12-24・macOS / pwsh 7 / .NET 11 ランタイム + roll-forward）**:
+  - `Test-VelocixLongRun.ps1` → **150 合格 / 0 失敗**（前回 142 + 8）。
+    `Test-VelocixArtifactCheck.ps1` → **255 PASS / 0 FAIL**（前回 245 + 10）。
+    `scripts/tests/` 全 7 ファイル exit 0 / 変更スクリプトの静的パース OK。
+  - **e2e 早期終了再現（実サービス・macOS）**: `observe-longrun.ps1
+    -DurationSec 60 -SampleIntervalSec 2`（managed）起動 → 約 22 秒後に
+    サービスへ SIGTERM（正常シャットダウン exit 0 — レビュー再現条件）。
+    結果: **総合判定 FAIL**・`EarlyServiceExit=true` 記録・
+    「早期終了チェック FAIL」「観測時間 22 s < 下限 30 s FAIL」
+    （旧式では下限 0 = チェック消失 → PASS だった条件）。
+    生成物を実成果物として `Test-LongRunSummaryArtifact` へ掛けたところ
+    finding 0（偽陽性なし）。同成果物の `Verdict` を PASS に改ざんだコピーは
+    **4 ERROR（INCONSISTENT_PASS ×4・EarlyServiceExit / 時間下限 / 失敗チェック /
+    FAIL note）で検査 FAIL**。
+  - `-ServicePid 0` の引数エラー（fail-fast）を pwsh 7 で実測確認
+    （「パラメーター 'ServicePid' の引数を検証できません」— 開始不可）。
+- **未実施（成功扱いにしない）**:
+  - **B1〜B8 の Windows 実機再実施は今回も未実施**（上記 e2e は macOS 上の
+    ロジック検証であり、Windows 実機での再起動シナリオ / 長時間運転の
+    エビデンスではない）。
+  - Windows 実機での `EarlyServiceExit` 経路（Stop-Process 強制終了）の
+    再実施は未実施（macOS の SIGTERM グレースフル終了でのみ再現確認）。

@@ -678,8 +678,9 @@ intervals CSV / summary JSON + サービスログ）と `DEVELOPMENT_STATUS.md` 
 
 # Windows: SCM サービスにアタッチして 8 時間観測（B1）
 # ※ pid は Get-CimInstance で取得する。Get-Service の ServiceController には
-#    PID プロパティがなく (Get-Service MultiLAN).PID は $null（VELO-97）—
-#    -ServicePid 0 となりプロセス追跡が黙って無効になる。
+#    PID プロパティがなく (Get-Service MultiLAN).PID は $null（VELO-97）。
+#    -ServicePid は ValidateRange(1, …) のため $null / 0 を渡すと引数エラー
+#    で開始できない（fail-fast — 黙って無効にはならない。レビュー修正で文言訂正）。
 ./scripts/observe-longrun.ps1 -Attach `
     -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
     -DurationSec 28800
@@ -767,12 +768,22 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   サービス Error 状態の観測 / 予期しないサービス再起動（`-ExpectRestart` 未指定時の
   `uptime-reset`）/ **再起動シナリオ（`-ExpectRestart` 指定時）での再起動
   （`uptime-reset`）の観測 0 件**（VELO-97 — 実施されていない再起動を PASS にしない）/
-  **観測時間が `DurationSec - max(2 x SampleIntervalSec, 120 秒)` 未満**（VELO-97 —
-  早期終了・大幅不足を PASS にしない。成果物検査 `Test-LongRunSummaryArtifact` も
-  同じ式で Verdict=PASS との整合を検査する）/ タイムスタンプ逆行 / サンプル JSON
-  パースエラー / managed モードでのサービス終了コード 0 以外。
+  **観測時間が `max(DurationSec / 2, DurationSec - max(2 x SampleIntervalSec, 120 秒))`
+  未満**（VELO-97 — 大幅不足を PASS にしない。`/ 2` の下限は VELO-97 レビュー修正 —
+  旧式は要求時間 120 秒以下だと下限 0 になりチェックが消えていた。成果物検査
+  `Test-LongRunSummaryArtifact` も同じ式で Verdict=PASS との整合を検査する）/
+  **サービスが観測の完走前に終了（`EarlyServiceExit=true`）**（VELO-97 レビュー修正 —
+  打ち切り観測は終了コード 0 でも完全な観測として PASS にしない。成果物検査も
+  `EarlyServiceExit=true` と Verdict=PASS の同居を `INCONSISTENT_PASS` ERROR にする）/
+  タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
 - IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
   「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。
+- 成果物検査の PASS 整合性（VELO-97 レビュー修正）: Verdict=PASS のとき、
+  突き合わせに使うフィールド（`Summary.ObservedDurationSec` /
+  `Parameters.DurationSec` / `Parameters.SampleIntervalSec` /
+  `-ExpectRestart` 指定時の `Summary.RestartCount`）が**欠落または null**なら
+  `MISSING_FIELD` ERROR（証跡不完全を PASS にしない — 旧実装はスキップして
+  通していた）。
 - 注記のみ（FAIL にしないもの）: メモリ増加がしきい値超過（GC 影響を含むヒューリスティック —
   リーク調査の推奨として記録）/ 説明のない stats-reset（エンジン再構築は既知の挙動）/
   個々の IPC gap（可用性チェックが評価する）。
