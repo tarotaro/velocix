@@ -21,7 +21,7 @@ public sealed class IpcServiceConnectionOptions
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Interval of the background refresh loop started by <see cref="IpcServiceConnection.StartPolling"/>.</summary>
-    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Client-side cap for inbound response frames (defensive; the service enforces its own limit).</summary>
     public int MaxResponseBytes { get; init; } = MultiLAN.Core.Ipc.IpcProtocol.DefaultMaxResponseBytes;

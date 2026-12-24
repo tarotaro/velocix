@@ -83,6 +83,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _dispatch = dispatch ?? (action => action());
         BrowserAcceleration = browserAcceleration;
+        Throughput = new ThroughputViewModel(_loc);
 
         Nics = new ObservableCollection<NicRowViewModel>();
         RefreshCommand = new RelayCommand(Refresh);
@@ -105,6 +106,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     /// <summary>The VELO-56 browser-acceleration onboarding, or null when unsupported/not wired.</summary>
     public BrowserAccelerationViewModel? BrowserAcceleration { get; }
+
+    /// <summary>Measured per-NIC and total rates with the real-time chart (VELO-99).</summary>
+    public ThroughputViewModel Throughput { get; }
 
     /// <summary>True when the browser-acceleration section should be shown.</summary>
     public bool HasBrowserAcceleration => BrowserAcceleration is not null;
@@ -531,8 +535,10 @@ public class DashboardViewModel : ObservableObject, IDisposable
         // Service-side NIC view (VELO-56): per-NIC health (link down / cooldown / rejoin) so
         // disconnect/recovery is visible per row; null when the service does not report it.
         IReadOnlyList<IpcNicInfo>? serviceNics = snapshot.ServiceNics;
+        Throughput.Update(snapshot, VirtualNicNames(serviceNics));
         foreach (NicRowViewModel row in Nics)
         {
+            row.UpdateMeasuredRate(Throughput.LatestRate(row.Name));
             row.UpdateStatistics(byNic.TryGetValue(row.Name, out NicStatistics? s) ? s : null);
             row.UpdateServiceNic(
                 serviceNics is null ? null : FindServiceNic(serviceNics, row.Name),
@@ -546,6 +552,17 @@ public class DashboardViewModel : ObservableObject, IDisposable
         BrowserAcceleration?.NotifyServiceStateChanged();
 
         RaiseSnapshotDrivenChanged();
+    }
+
+    /// <summary>Adapters that the local inventory or the service classifies as virtual/VPN.</summary>
+    private HashSet<string> VirtualNicNames(IReadOnlyList<IpcNicInfo>? serviceNics)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (NicRowViewModel row in Nics)
+            if (row.Nic.IsVirtual) names.Add(row.Name);
+        foreach (IpcNicInfo nic in serviceNics ?? Array.Empty<IpcNicInfo>())
+            if (nic.IsVirtual) names.Add(nic.Name);
+        return names;
     }
 
     private static IpcNicInfo? FindServiceNic(IReadOnlyList<IpcNicInfo> nics, string name)
@@ -604,6 +621,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         _service.SnapshotChanged -= OnServiceSnapshotChanged;
         _loc.PropertyChanged -= _locHandler;
         BrowserAcceleration?.Dispose();
+        Throughput.Dispose();
         foreach (NicRowViewModel row in Nics)
             row.Dispose();
     }
