@@ -395,15 +395,18 @@ public sealed class IpcServer : IAsyncDisposable
 
     // ---- pipe creation -----------------------------------------------------------------
 
+    // Asynchronous is required, not a tuning choice: on Windows the async methods of a synchronous
+    // pipe block one thread-pool thread for each pending accept and read (VELO-105).
     private static NamedPipeServerStream CreateDefaultPipe(string pipeName, int maxInstances)
     {
         if (!OperatingSystem.IsWindows())
-            return new NamedPipeServerStream(pipeName, PipeDirection.InOut, maxInstances);
+            return new NamedPipeServerStream(
+                pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
         using WindowsIdentity self = WindowsIdentity.GetCurrent();
         return NamedPipeServerStreamAcl.Create(
             pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte,
-            PipeOptions.None, 0, 0, CreatePipeSecurity(self.User!));
+            PipeOptions.Asynchronous, 0, 0, CreatePipeSecurity(self.User!));
     }
 
     /// <summary>The production pipe ACL for a service running as <paramref name="serviceAccount"/>.</summary>

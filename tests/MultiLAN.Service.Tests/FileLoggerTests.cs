@@ -237,7 +237,7 @@ public sealed class FileLoggerTests : IDisposable
             await using var host = new MultiLANServiceHost(
                 new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1) },
                 factory, adapterSource: source,
-                pipeFactory: () => new NamedPipeServerStream(pipe, PipeDirection.InOut, 8),
+                pipeFactory: () => TestPipes.CreateServer(pipe),
                 powerResumeSignal: new RegisteredPowerSignal());
             await host.StartAsync();
             source.SetOperationalStatus("ether-b", OperationalStatus.Down);

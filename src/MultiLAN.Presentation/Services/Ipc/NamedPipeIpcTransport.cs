@@ -24,7 +24,10 @@ public sealed class NamedPipeIpcTransport : IIpcTransport
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        await using NamedPipeClientStream pipe = new(".", _options.PipeName, PipeDirection.InOut);
+        // Asynchronous: on Windows a synchronous pipe would block a thread-pool thread while
+        // waiting for the response (VELO-105).
+        await using NamedPipeClientStream pipe = new(
+            ".", _options.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
 
         await ConnectWithTimeoutAsync(pipe, cancellationToken);
 

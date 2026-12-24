@@ -25,7 +25,7 @@ public class MultiLANServiceHostTests
     private static string UniquePipeName() => $"MultiLAN.Ipc.Tests.{Guid.NewGuid():N}";
 
     private static Func<NamedPipeServerStream> TestPipeFactory(string pipeName)
-        => () => new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8);
+        => () => TestPipes.CreateServer(pipeName);
 
     private static MultiLANServiceOptions TestOptions(string pipeName) => new()
     {
@@ -255,7 +255,7 @@ public class MultiLANServiceHostTests
         Func<NamedPipeServerStream> faultingFactory = () =>
         {
             if (Interlocked.Increment(ref pipeCreations) == 1)
-                return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8); // first pipe OK
+                return TestPipes.CreateServer(pipeName); // first pipe OK
             throw new IOException("synthetic persistent pipe fault");
         };
 
@@ -300,7 +300,7 @@ public class MultiLANServiceHostTests
         Func<NamedPipeServerStream> flakyFactory = () =>
             Interlocked.Increment(ref pipeCreations) is 2 or 3
                 ? throw new IOException("synthetic transient pipe fault")
-                : new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8);
+                : TestPipes.CreateServer(pipeName);
         await using var host = new MultiLANServiceHost(
             TestOptions(pipeName), adapterSource: new MutableAdapterSource(), pipeFactory: flakyFactory);
         await host.StartAsync();

@@ -219,7 +219,7 @@ public sealed class G2MockAcceptanceTests
             logs,
             new MutableAdapterSource(),
             pipeFactory: () => Interlocked.Increment(ref created) == 1
-                ? new NamedPipeServerStream(pipe, PipeDirection.InOut, 8)
+                ? TestPipes.CreateServer(pipe)
                 : throw new IOException("synthetic persistent pipe fault"));
         await host.StartAsync();
 
@@ -248,7 +248,7 @@ public sealed class G2MockAcceptanceTests
 
     private static MultiLANServiceHost CreateHost(string pipe, ILoggerFactory? logs = null) => new(
         Options(pipe), logs, new MutableAdapterSource(),
-        pipeFactory: () => new NamedPipeServerStream(pipe, PipeDirection.InOut, 8));
+        pipeFactory: () => TestPipes.CreateServer(pipe));
 
     private static void AssertShowsUnavailable(G2Gui gui)
     {
