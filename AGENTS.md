@@ -24,7 +24,7 @@ VELOCIX の開発・検証・安全運用ルール（このリポジトリを直
   （Tailscale/TAP-Windows/WireGuard/Hyper-V/WSL/VM/Docker 等）は既定で除外する。
 - スループット目標（例: 2.5Gbps×2 で実効 4.0〜4.7Gbps）は**保証値ではなく、実機検証は未完了** —
   `docs/REQUIREMENTS.md` §1 の記載を達成の証拠にしないこと。
-- 設計・構成の正本: `docs/ARCHITECTURE.md` + `docs/adr/`（0001〜0016）。マイルストーン M0〜M8 と
+- 設計・構成の正本: `docs/ARCHITECTURE.md` + `docs/adr/`（0001〜0017）。マイルストーン M0〜M8 と
   ゲートは `docs/ROADMAP.md`。定量検証計画（M1 ゲート 9 条件・T1〜T7）は
   `docs/VALIDATION_PLAN.md` §3.2/§3.3。
 
@@ -113,7 +113,7 @@ VELOCIX の開発・検証・安全運用ルール（このリポジトリを直
 |---|---|
 | 要求仕様（食い違う場合は VELO-2 指示書原文が優先） | [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) |
 | マイルストーン M0〜M8 とゲート・横断ルール | [docs/ROADMAP.md](docs/ROADMAP.md) |
-| アーキテクチャ・設計原則 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) + [docs/adr/](docs/adr/)（0001〜0016） |
+| アーキテクチャ・設計原則 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) + [docs/adr/](docs/adr/)（0001〜0017） |
 | M1 定量ゲート（9 条件）・テストマトリクス T1〜T7 | [docs/VALIDATION_PLAN.md](docs/VALIDATION_PLAN.md) |
 | ビルド・CI・実機受入手順 | [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md) |
 | 残存 Windows 実機ゲートの実行手順と状態 | [docs/ACCEPTANCE_RUNBOOK.md](docs/ACCEPTANCE_RUNBOOK.md) |

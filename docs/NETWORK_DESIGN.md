@@ -3,7 +3,7 @@
 作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-76)
 
 位置づけ: 本書は VELOCIX のユーザーモード通信設計の**参照整理文書**である。設計・境界の
-**正本は `docs/ARCHITECTURE.md`（Rev 2）+ `docs/adr/`（0001〜0016）に分散**しており、本書は
+**正本は `docs/ARCHITECTURE.md`（Rev 2）+ `docs/adr/`（0001〜0017）に分散**しており、本書は
 それらと `docs/VALIDATION_PLAN.md` / `docs/ACCEPTANCE_RUNBOOK.md` への参照と「現時点の境界」を
 一か所に整理したものにすぎない。**本書は設計・受入状態を独自に再判定しない**（状態の正本は
 `docs/ACCEPTANCE_RUNBOOK.md` §0.1 + `DEVELOPMENT_STATUS.md`）。正本文書と食い違う場合は

@@ -173,11 +173,41 @@
     "installRequiresElevation": true,
     "consoleModeRequiresElevation": false
   },
+  "signing": {
+    "$comment": "Code-signing policy SSOT for gate G1 (policy/CI design defined in VELO-94; ADR docs/adr/0017-code-signing-policy-g1.md). POLICY/DESIGN ONLY — no certificate exists, nothing is signed, and CI never signs (the MSI CI builds stays unsigned and is never installed). Statically verified by Test-SigningPolicy in scripts/verify-release-manifest.ps1 (local + Windows CI, any OS) and scripts/build-release.ps1 phase 1; the built MSI's actual Authenticode state is cross-checked by scripts/inspect-msi.ps1 (Windows only). flipping verifiedSignedArtifacts to true requires real signing + signature verification + real-machine evidence and independent review (G1-b handoff — ADR 0017 decision 5); the CI artifact name, workflow and docs must be updated in the same change (Test-SigningPolicy is fail-closed).",
+    "status": "policy-defined",
+    "policyDocument": "docs/adr/0017-code-signing-policy-g1.md",
+    "scope": {
+      "$comment": "Sign targets before any public release (ADR 0017 decision 1): every PE binary in the merged publish payload plus the MSI — no per-file exceptions. Future kernel drivers (*.sys) are EXCLUDED from G1: kernel-mode signing is Microsoft attestation/WHQL under gate G3 (docs/DRIVER_DESIGN.md, ADR 0012), never this Authenticode path. Non-PE files and dev builds are out of scope (dev builds are never signed — ADR 0017 decision 4).",
+      "include": ["*.exe", "*.dll", "*.msi"],
+      "exclude": ["*.sys"],
+      "rationale": "Uniform rule over all shipped PE files: in-process assemblies and apphosts plus the MSI trust anchor; mechanically verifiable with no gaps. Vendored binaries bundled in the payload/MSI (e.g. WiX Netfx netfxca.dll / NetCoreCheck.exe) are covered by the same rule; a license-compatibility review (MS-RL etc.) is a G1-b implementation item (ADR 0017 decision 1)."
+    },
+    "timestampRequired": true,
+    "verifiedSignedArtifacts": false,
+    "ciArtifacts": {
+      "$comment": "Unsigned-artifact publication guard (static part — ADR 0017 decision 3, revised after independent review M1 + re-review R1/R2): ALL *.yml/*.yaml under .github/workflows/ are scanned. Every upload-artifact step must have a statically resolvable name (unresolvable = fail, never silently skipped), that name must be declared here, and the step's path must EXACTLY match the artifact's declared path in 'paths' (per-artifact allowed paths — closes MSI smuggling via the MSI output DIRECTORY, expression paths, and missing paths which default to the whole workspace). Count-match: non-comment lines mentioning actions/upload-artifact must equal the number of parsed steps (fail-closed against quoted uses:, \"uses\": keys, flow-style - { uses: ... } spellings). The MSI artifact must be named '*unsigned*' while verifiedSignedArtifacts=false and must actually exist in at least one workflow (fail-closed). NOT detected (documented out of scope): publication means other than upload-artifact (gh release / action-gh-release, composite-action uploads) and FORKED actions (someone/upload-artifact) — the public-release gate (all sign targets verified signed before publishing) is a G1-b implementation item (ADR 0017 check 3), not built by this task.",
+      "workflow": ".github/workflows/windows-ci.yml",
+      "msi": "velocix-msi-unsigned",
+      "payload": "velocix-publish-payload",
+      "paths": {
+        "velocix-msi-unsigned": "installer/wix/bin/**/*.msi",
+        "velocix-publish-payload": "installer/wix/publish"
+      }
+    },
+    "openDecisions": [
+      "Certificate type and issuer: OV vs EV — since 2023-06-01 hardware key storage (HSM/FIPS token) is REQUIRED for ALL public code-signing certificates including OV (CA/B Forum), and EV has NO SmartScreen reputation advantage (same reputation-building procedure as OV per current Microsoft guidance) — issuer / signing service NOT selected, no external contract (ADR 0017 decision 2, revised after independent review). Azure Artifact Signing (renamed from Trusted Signing) country availability differs across Microsoft docs (quickstart lists Japanese organizations; code-signing-options page lists US/CA/EU/UK only) — VERIFY before contracting.",
+      "Key storage and CI integration: PFX in repository secrets is effectively UNAVAILABLE for new public certificates (CA/B Forum non-exportable key requirement since 2023-06-01, including OV — inference from the non-exportability requirement; CA docs do not mention PFX) vs cloud KMS/HSM via GitHub OIDC federation (recommended under current requirements) vs self-hosted runner with token — NOT selected. Private keys must never live on dev machines or agent workspaces; G1-b CI signing runs only in an owner-approved isolated job.",
+      "Timestamp authority (RFC 3161 TSA): required (timestampRequired is pinned true); TSA choice follows the signing-service decision.",
+      "Signing frequency and release cadence (every release build vs tag-triggered only): cost/operations decision for the owner.",
+      "SmartScreen reputation expectation: a new certificate starts without reputation (initial prompts likely) — owner acceptance required (ADR 0017 decision 5, G1-b step 4)."
+    ]
+  },
   "futureGates": [
     {
       "id": "G1",
       "name": "code-signing",
-      "description": "Authenticode signing of every shipped binary and the future MSI (certificate procurement + CI signing pipeline; SmartScreen reputation). Requires explicit approval; not performed by this design task.",
+      "description": "Authenticode signing of every shipped binary and the MSI before any public release (certificate procurement + CI signing pipeline; SmartScreen reputation). Policy and CI enforcement boundary are DEFINED (VELO-94: docs/adr/0017-code-signing-policy-g1.md + manifest 'signing' section + Test-SigningPolicy static checks + inspect-msi.ps1 signature-state check) — completion criteria are split into G1-a (policy/CI design, delivered by VELO-94) and G1-b (real signing + signed-artifact real-machine verification, NOT started, BLOCKED on owner decisions + certificate procurement — signing.openDecisions). Requires explicit approval; nothing is signed and CI never signs.",
       "status": "not-started",
       "requiresApproval": true
     },
