@@ -22,9 +22,10 @@ public class EngineSessionSnapshotConsistencyTests
     private const int Payload = 64 * 1024;
 
     /// <summary>
-    /// How long the snapshot is held open for the competing rebuild. A consistent session makes
-    /// the rebuild wait, so this always elapses; an inconsistent one lets it finish in
-    /// milliseconds. A slow machine can therefore never cause a false failure.
+    /// How long the snapshot is held open for the competing rebuild, counted from the moment
+    /// the rebuild's thread is running. A consistent session makes the rebuild wait, so this
+    /// always elapses; an inconsistent one lets it finish in milliseconds. A slow machine can
+    /// therefore never cause a false failure.
     /// </summary>
     private static readonly TimeSpan RebuildWindow = TimeSpan.FromMilliseconds(500);
 
@@ -68,12 +69,21 @@ public class EngineSessionSnapshotConsistencyTests
         AssertCountedOnce(session.Snapshot());
 
         Task? nicChange = null;
+        bool finishedDuringSnapshot = false;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         firstBindings!.OnNextEnumeration(() =>
         {
             nicChange = Task.Factory.StartNew(
-                () => { foreach (string set in bindingSets) Apply(session, set); },
+                () =>
+                {
+                    started.SetResult();
+                    foreach (string set in bindingSets) Apply(session, set);
+                },
                 CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            nicChange.Wait(RebuildWindow);
+            // Without this, a thread that starts late would miss the snapshot and the test
+            // would pass without having tested anything.
+            Assert.True(started.Task.Wait(Timeout), $"the '{change}' NIC change did not start during the snapshot");
+            finishedDuringSnapshot = nicChange.Wait(RebuildWindow);
         });
 
         EngineStatistics during = session.Snapshot();
@@ -85,6 +95,7 @@ public class EngineSessionSnapshotConsistencyTests
         // Equal readings on both sides of the change: no spike, and no drop after it.
         AssertCountedOnce(during);
         AssertCountedOnce(session.Snapshot());
+        Assert.False(finishedDuringSnapshot, $"the '{change}' NIC change completed inside a snapshot");
     }
 
     private static void AssertCountedOnce(EngineStatistics stats)
