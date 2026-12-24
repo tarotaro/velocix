@@ -74,6 +74,11 @@
     "startMode": "automatic",
     "runUnder": "LocalService",
     "recoveryOnFailure": "restart",
+    "logDirectory": {
+      "$comment": "VELO-98: created by the MSI (installer/wix/Service.wxs, native CreateFolder + MsiLockPermissionsEx) and checked in the built MSI by scripts/inspect-msi.ps1. Protected DACL: SYSTEM and Administrators full control, LocalService modify, nobody else. Real-machine enforcement is gate G2.",
+      "path": "%ProgramData%\\VELOCIX\\logs",
+      "sddl": "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)"
+    },
     "registration": "implemented (VELO-22): WiX MSI ServiceInstall/ServiceControl (installer/wix, native Windows Installer tables) + util:ServiceConfig restart recovery. Delayed-auto-start tuning and real-machine registration/start/stop/recovery remain gate G2. Interim manual procedure: sc.exe (docs/BUILD_GUIDE.md section 7.2)",
     "verifiedOnRealMachine": false
   },
@@ -139,7 +144,12 @@
       "ConnectionIdleTimeout": "00:05:00",
       "NicRefreshInterval": "00:00:30",
       "AcceptLoopRetryDelay": "00:00:00.500",
-      "MaxAcceptLoopRetries": 5
+      "MaxAcceptLoopRetries": 5,
+      "FileLog": {
+        "Enabled": true,
+        "MaxFileBytes": 5242880,
+        "MaxFiles": 10
+      }
     }
   },
   "paths": {
@@ -157,7 +167,7 @@
       "%ProgramData%\\VELOCIX",
       "%LOCALAPPDATA%\\VELOCIX"
     ],
-    "keepPolicy": "User data (future machine-wide config/logs under ProgramData, per-user GUI settings under LOCALAPPDATA) survives uninstall by default so a reinstall keeps settings. An explicit opt-in purge is a future MSI option (gate G4) and is NOT implemented. Uninstall never deletes anything outside the declared roots.",
+    "keepPolicy": "User data (service logs and future machine-wide config under ProgramData, per-user GUI settings under LOCALAPPDATA) survives uninstall by default so a reinstall keeps settings. An explicit opt-in purge is a future MSI option (gate G4) and is NOT implemented. Uninstall never deletes anything outside the declared roots.",
     "neverTouch": [
       "Windows network configuration (routes, DNS, IP settings, adapters, firewall rules)",
       "Tailscale / VPN state and configuration",

@@ -301,6 +301,8 @@ dotnet src/MultiLAN.Service/bin/Release/net10.0/MultiLAN.Service.dll --console
 - 停止は Ctrl+C（Windows コンソール）/ SIGTERM。停止時にネットワーク設定への変更は行わない。
 - 設定は `appsettings.json` の `MultiLANService` セクション（パイプ名・サイズ上限・
   同時接続数・再検出間隔など。既定値は同ファイル参照）。
+- コンソールモードは既定でファイルログを書かない。必要なら環境変数
+  `MultiLANService__FileLog__Directory` に絶対パスを指定する（`docs/RELEASE_AND_INSTALL.md` §3.3）。
 
 ### 7.2 Windows サービス登録（**管理者権限必須・CI 対象外・実機未検証**）
 
@@ -313,6 +315,9 @@ GUI 実接続の統合チェックリスト）は `docs/ACCEPTANCE_RUNBOOK.md` �
 # 管理者 PowerShell:
 dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
 sc.exe create MultiLAN binPath= "C:\tools\multilan-service\MultiLAN.Service.exe" start= auto
+# ログディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する（S-1-5-19 = LocalService）
+New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\logs" | Out-Null
+icacls "$env:ProgramData\VELOCIX\logs" /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M"
 sc.exe start MultiLAN
 # 確認: サービス管理スナップイン / Get-Service MultiLAN
 # 削除: sc.exe stop MultiLAN; sc.exe delete MultiLAN

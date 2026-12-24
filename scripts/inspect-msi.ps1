@@ -24,6 +24,9 @@
             StartType=auto(2)、ServiceType=ownProcess(16)、StartName=NT AUTHORITY\LocalService
       - ServiceControl テーブル:
           * Name=manifest.service.serviceName の行が存在
+      - Directory / CreateFolder / MsiLockPermissionsEx テーブル（VELO-98）:
+          * manifest.service.logDirectory.path のディレクトリが作成され、その DACL が
+            manifest.service.logDirectory.sddl と一致すること
       - Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition テーブル
         （インストール時 .NET ランタイム存在検出・VELO-48 / VELO-68 改修）:
           * Wix4NetFxDotNetCheck に manifest checks[] 各フレームワークの検査行が存在
@@ -303,6 +306,43 @@ try {
         $ctrl = @($ctrlRows | Where-Object { $_[0] -eq $expectedService })
         if ($ctrl.Count -eq 0) {
             Add-Finding 'error' 'msi-service-control' "ServiceControl に Name='$expectedService' の行がありません"
+        }
+    }
+
+    # --- ログディレクトリ（Directory / CreateFolder / MsiLockPermissionsEx）— VELO-98 ------
+    $logDir = $manifest.service.logDirectory
+    if ($null -eq $logDir -or [string]::IsNullOrWhiteSpace([string]$logDir.path) -or [string]::IsNullOrWhiteSpace([string]$logDir.sddl)) {
+        Add-Finding 'error' 'msi-log-directory' 'manifest.service.logDirectory（path / sddl）が未宣言'
+    }
+    elseif (-not (Test-MsiTableExists -Database $db -Table 'CreateFolder') -or
+        -not (Test-MsiTableExists -Database $db -Table 'MsiLockPermissionsEx')) {
+        Add-Finding 'error' 'msi-log-directory' 'CreateFolder / MsiLockPermissionsEx テーブルがありません（ログディレクトリの作成または ACL が宣言されていない）'
+    }
+    else {
+        # Directory 表を親へたどって %ProgramData%\... 形式のパスを組み立てる。
+        $dirById = @{}
+        $dirRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Directory`,`Directory_Parent`,`DefaultDir` FROM `Directory`' -Columns 3
+        foreach ($row in $dirRows) { $dirById[[string]$row[0]] = $row }
+        $folderRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Directory_` FROM `CreateFolder`' -Columns 1
+        $logDirId = $null
+        foreach ($row in $folderRows) {
+            $id = [string]$row[0]
+            $path = ''
+            while ($dirById.ContainsKey($id) -and $id -cne 'CommonAppDataFolder') {
+                $path = '\' + (([string]$dirById[$id][2]) -split '\|')[-1] + $path
+                $id = [string]$dirById[$id][1]
+            }
+            if ($id -ceq 'CommonAppDataFolder' -and ('%ProgramData%' + $path) -ieq [string]$logDir.path) { $logDirId = [string]$row[0] }
+        }
+        if ($null -eq $logDirId) {
+            Add-Finding 'error' 'msi-log-directory' "CreateFolder に $($logDir.path) がありません（LocalService の書き込み先が作成されない）"
+        }
+        else {
+            $aclTable = Invoke-MsiQuery -Database $db -Query 'SELECT `LockObject`,`Table`,`SDDLText` FROM `MsiLockPermissionsEx`' -Columns 3
+            $aclRows = @($aclTable | Where-Object { $_[0] -ceq $logDirId -and $_[1] -ceq 'CreateFolder' })
+            if ($aclRows.Count -ne 1 -or [string]$aclRows[0][2] -cne [string]$logDir.sddl) {
+                Add-Finding 'error' 'msi-log-directory' "$($logDir.path) の ACL が manifest.service.logDirectory.sddl と一致しません（msi: '$(@($aclRows | ForEach-Object { $_[2] }) -join "', '")'）"
+            }
         }
     }
 
