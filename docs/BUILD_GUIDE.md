@@ -322,7 +322,7 @@ sc.exe start MultiLAN
 - パイプ ACL（SYSTEM + Administrators FullControl / INTERACTIVE ReadWrite + Synchronize — VELO-31 で
   ReadData|WriteData のみだった不具合を修正、ADR 0011 §6）は サービス側でパイプ生成時に設定する。非対話・非管理者ユーザーは接続拒否される
   （GUI 側は「権限不足」として明示表示 — エラー契約は ADR 0004）。
-- GUI（`MultiLAN.Desktop`）はパイプ `MultiLAN.Ipc.v1` へ 5 秒ごとにポーリング接続する。
+- GUI（`MultiLAN.Desktop`）はパイプ `MultiLAN.Ipc.v1` へ 1 秒ごとにポーリング接続する。
   サービス停止中は unavailable 表示で通常動作。
 
 ### 7.3 CI で実行されるもの / されないもの

@@ -6,6 +6,7 @@ using MultiLAN.Presentation.Formatting;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Mvvm;
 using MultiLAN.Presentation.Nics;
+using MultiLAN.Presentation.Throughput;
 
 namespace MultiLAN.Presentation.ViewModels;
 
@@ -26,6 +27,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     private readonly ILocalizer _loc;
     private readonly PropertyChangedEventHandler _locHandler;
     private NicStatistics? _stats;
+    private ThroughputRate? _measuredRate;
     private IpcNicInfo? _serviceNic;
     private bool _isSelectedInService;
     private bool _canEditSelection;
@@ -69,11 +71,10 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
            ?? _loc.Get("Value.Unknown");
 
     /// <summary>
-    /// Measured throughput. Not available yet (no live service rate sampling), so this always
-    /// reads as a localized "not measured" — deliberately distinct from the reported link
-    /// speed above.
+    /// Measured receive/send throughput of the latest sampling interval, or a localized "not
+    /// measured" — deliberately distinct from the reported link speed above.
     /// </summary>
-    public string MeasuredThroughputText => _loc.Get("Value.NotMeasured");
+    public string MeasuredThroughputText => ThroughputViewModel.FormatRate(_loc, _measuredRate);
 
     public string StatusText
     {
@@ -175,6 +176,13 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ReceivedText));
         OnPropertyChanged(nameof(ConnectionsEstablished));
         OnPropertyChanged(nameof(HasLiveStatistics));
+    }
+
+    /// <summary>Applies the latest measured rate; null = not measured in this interval.</summary>
+    public void UpdateMeasuredRate(ThroughputRate? rate)
+    {
+        _measuredRate = rate;
+        OnPropertyChanged(nameof(MeasuredThroughputText));
     }
 
     /// <summary>

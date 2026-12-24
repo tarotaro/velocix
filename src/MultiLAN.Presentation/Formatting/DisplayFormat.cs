@@ -28,6 +28,22 @@ public static class DisplayFormat
     }
 
     /// <summary>
+    /// Formats a measured rate in bits/second with decimal (1000) scaling and fixed decimals,
+    /// so live values do not change width every second, e.g. 943_200_000 → "943.20 Mbps".
+    /// </summary>
+    public static string BitRate(double bitsPerSecond)
+    {
+        double value = bitsPerSecond;
+        int unit = 0;
+        while (value >= 1000 && unit < BitRateUnits.Length - 1)
+        {
+            value /= 1000;
+            unit++;
+        }
+        return string.Format(CultureInfo.InvariantCulture, unit == 0 ? "{0:0} {1}" : "{0:0.00} {1}", value, BitRateUnits[unit]);
+    }
+
+    /// <summary>
     /// Formats a link speed in bits/second with decimal (1000) scaling, e.g.
     /// 2_500_000_000 → "2.5 Gbps". A negative value (unknown) returns null so callers can
     /// substitute a localized "unknown" label.

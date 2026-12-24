@@ -3,11 +3,16 @@
 最終更新: 2026-12-24 / Qwen4-mac（VELO-97: 長時間観測の偽 PASS 防止 —
 `-ExpectRestart` 時に再起動観測 0 件を FAIL 化 / IPC 成功 0 件時に証拠依存チェックを
 「未観測」を充足と扱わない化 / `MinObservedDurationSec` 観測時間下限の追加 +
-`Test-LongRunSummaryArtifact` の PASS 主張突き合わせ。文書: runbook §6 /
+`Test-LongRunSummaryArtifact` の PASS 主張突き合わせ。レビュー修正（Claude-mac 独立レビュー）:
+EarlyServiceExit → FAIL / 短時間要求の下限 / 欠落フィールド MISSING_FIELD。
+再レビュー修正: OkSampleCount・Summary・Parameters 自体・ExpectRestart・
+EarlyServiceExit の Null・欠落も MISSING_FIELD。文書: runbook §6 /
 BUILD_GUIDE §11.3 のサービス pid を `Get-CimInstance Win32_Service` へ
 （`Get-Service` には PID プロパティなし）、B1 8h = 28800 秒に訂正（旧 18000 は 5h）。
 **スクリプト + テスト + 文書のみ・製品コード変更なし・実機ゲート状態は変更なし
 （B1〜B8 は未実施のまま）**。下記 VELO-97 節参照。）
+前回更新: 2026-12-24 / Claude-mac（VELO-99: NIC 別・合計の実測速度とリアルタイムグラフ —
+コード + テスト + 文書。**実機ゲートの状態は不変・WPF の描画は未検証**。下記 VELO-99 節参照。）
 前回更新: 2026-12-24 / Qwen4-mac（VELO-94: G1 コード署名の方針と CI 適用境界の確定 —
 ADR 0017（`docs/adr/0017-code-signing-policy-g1.md`）+ manifest `signing` セクション +
 `Test-SigningPolicy` / `Test-MSISignatureState` 静的検査 + `inspect-msi.ps1` の署名状態検査 —
@@ -277,6 +282,20 @@ VELO-40/43/44 節＋`docs/adr/0012-wfp-redirect-boundary.md` 参照。あわせ�
 README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プロジェクト数
 （11 プロジェクト）記述を同期（`docs/BROWSER_PROXY.md` は WFP 記述なし・変更なし）。
 文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
+
+## VELO-99: 実測速度とリアルタイムグラフ（コードレベル）
+
+- **算出**: `ThroughputSampler` が連続する 2 スナップショットの累積バイト数の差分を、サービスが
+  カウンタを読んだ時刻の差で割る。合計は物理 NIC の和。仮想 NIC は NIC 別・合計の両方から除外。
+  NIC に紐付かない直接接続のプロキシ通信も合計に含めない（累積の「合計転送統計」には従来どおり含む）。
+- **未計測として扱う区間**（0 や推定値で埋めず、グラフの線を切る）: 初回、未接続からの再接続、
+  サービス再起動（稼働時間の逆行・遅れで検出）、カウンタ減少、5 秒を超える間隔、時計の不一致。
+  一部の NIC だけ未計測の区間は、合計も未計測とする（部分和を合計として見せない）。
+- **表示**: 受信/送信を別グラフ、範囲 30 秒/1 分/5 分/10 分（既定 1 分）。履歴はメモリ上のみ。
+  GUI の既定ポーリング間隔を 5 秒 → 1 秒に変更。
+- **テスト**: `ThroughputTests`（クロスプラットフォーム）。WPF はビルドのみ確認。
+- **未検証・未実装**: 実機での描画・高 DPI・テーマは GUI 受入ゲートに残る。24 時間表示、
+  更新間隔の設定 UI、ホバーでの値表示は未実装。
 
 ## 製品の主軸
 
@@ -3134,3 +3153,53 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
     エビデンスではない）。
   - Windows 実機での `EarlyServiceExit` 経路（Stop-Process 強制終了）の
     再実施は未実施（macOS の SIGTERM グレースフル終了でのみ再現確認）。
+
+### VELO-97 再レビュー修正（Claude-mac 再レビュー・2026-12-24 — PR #86 同一ブランチ）
+
+- **指摘（Claude-mac 再レビュー・`Verdict=PASS` 成果物で 1 項目ずつ実測 —
+  以下はすべて finding 0 だった）**:
+  1. `Summary.OkSampleCount` が `null` — 前回修正の `$passRequiredFields`
+     エントリに付けたフラグを反転させ、報告条件 `$isNull -and $rf[2]` が
+     常に偽になり null が報告されなかった（実装バグ）。
+  2. `Summary` または `Parameters` 自体が `null` — オブジェクト自体が null
+     のとき突き合わせブロック全体がスキップされていた。
+  3. `Parameters.ExpectRestart` の欠落 / `null` — 再起動回数の確認が黙って
+     行われないかった。
+  4. `EarlyServiceExit` の欠落 — `true` の場合しか検査されていなかった。
+- **変更（スクリプト + テスト + 文書 — 製品コード変更なし）**:
+  - `scripts/lib/VelocixArtifactCheck.ps1`（`Test-LongRunSummaryArtifact`）:
+    `Verdict=PASS` では上記すべて（+ 既存の `ObservedDurationSec` /
+    `DurationSec` / `SampleIntervalSec` / `RestartCount`）について**欠落と
+    `null` の両方**を `MISSING_FIELD` ERROR にした。`Summary` / `Parameters` /
+    `OkSampleCount` は中核必須フィールドのため「欠落」は従来どおり
+    `Add-MissingFieldFindings` が報告（重複を避けて此处は「存在するが Null」
+    のみ追加）。harness は全フィールドを常に記録するため正常な成果物は
+    影響なし（baseline fixture・実 e2e 生成物とも finding 0 を再確認）。
+  - テスト: `Test-VelocixArtifactCheck.ps1`（+7: OkSampleCount null /
+    Summary null / Parameters null / ExpectRestart 欠落・null /
+    EarlyServiceExit 欠落・null — 各 1 項目ずつ回帰テスト）。
+  - 文書: `docs/BUILD_GUIDE.md` §11.5 の PASS 整合性必須フィールド一覧を
+    拡大（`Summary` / `Parameters` 自体・`ExpectRestart`・`EarlyServiceExit`・
+    OkSampleCount の null 例外を明記）。
+- **検証（2026-12-24・macOS / pwsh 7）**:
+  - `Test-VelocixArtifactCheck.ps1` → **262 PASS / 0 FAIL**（前回 255 + 7）。
+    `scripts/tests/` 全 7 ファイル exit 0 / 静的パース OK。
+  - 再レビュー指摘の 4 項目（7 バリエーション）を修正前に再現実験で確認
+    （すべて finding 0）→ 修正後すべて `MISSING_FIELD` ERROR を確認。
+- **main との競合と CI**: `DEVELOPMENT_STATUS.md` のみ競合（ヘッダの最終更新行 +
+  末尾のセクション追加分）→ 両側を保持して解消（VELO-99 / VELO-100 節は
+  そのまま維持）。マージ後に CI（windows-ci.yml 両ジョブ）の合格を PR で確認
+  （結果は issue の報告コメントに記録）。
+- **未実施（成功扱いにしない）**: B1〜B8 の Windows 実機再実施は今回も未実施
+  （変更なし）。
+
+## VELO-100: NIC 構成変更と重なった統計スナップショットの二重計上を修正（コード + テスト）
+
+- **不具合**: `EngineSession.Snapshot()` が現行エンジンの読み取りと履歴の合算をロック外で行っていた。
+  その間に NIC 構成変更でエンジンが再構築されると、同じエンジンを現行分と履歴分で 2 回数え、
+  累積バイト数が一時的に過大になった（VELO-99 の速度グラフでは 1 区間のスパイクになり得る）。
+- **修正**: 読み取りと合算を、再構築と同じセッションロックの中で一括して行う。統計の意味・IPC・
+  速度計算は変更なし。スナップショット中の再構築は、その完了まで待つ。
+- **テスト**: `EngineSessionSnapshotConsistencyTests` — スナップショットの途中に NIC の追加・削除・
+  全削除・再接続を確実に割り込ませ、バイト数・接続数が 1 回だけ数えられることを確認（修正前は 4 件とも失敗）。
+- **未検証**: Windows 実機での NIC 抜き差しとグラフ描画。**実機ゲート・GUI 受入ゲートの状態は変更なし。**
