@@ -87,6 +87,55 @@ public sealed class AppRulesTests : IDisposable
         Assert.Empty(store.Get().Rules);
     }
 
+    [Fact]
+    public void StoredRule_WhoseNicBecameVirtual_IsTreatedAsExcluded_UntilItIsPhysicalAgain()
+    {
+        AppRulesStore before = Store(FilePath);
+        before.Set(Edit(before.Get().Revision, Pinned, Excluded));
+        string file = File.ReadAllText(FilePath);
+
+        string[] virtualNics = { };
+        var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics);
+        IpcAppRulesResult physical = store.Get();
+        Assert.Equal(new[] { Pinned, Excluded }, physical.Rules);
+
+        virtualNics = new[] { Pinned.NicName! }; // detected only after the rules were loaded
+        IpcAppRulesResult disabled = store.Get();
+        Assert.Equal(new[] { new AppRouteRule(Pinned.ExecutablePath, AppRouteMode.Excluded), Excluded }, disabled.Rules);
+        Assert.Contains($"virtual/VPN adapter ({Pinned.NicName})", disabled.Detail);
+        Assert.NotEqual(physical.Revision, disabled.Revision); // clients fetch the change
+        Assert.Equal(file, File.ReadAllText(FilePath));
+
+        virtualNics = Array.Empty<string>();
+        Assert.Equal(physical.Rules, store.Get().Rules);
+        Assert.Empty(store.Get().Detail);
+
+        // The other rules stay editable meanwhile, and saving accepts the rules as shown.
+        virtualNics = new[] { Pinned.NicName! };
+        IpcAppRulesResult saved = store.Set(Edit(disabled.Revision, disabled.Rules[0]));
+        Assert.Equal(new[] { disabled.Rules[0] }, saved.Rules);
+        Assert.Empty(saved.Detail);
+    }
+
+    [Fact]
+    public async Task HostRestart_WithTheNicNowVirtual_DisablesTheRule_AndSaysWhy()
+    {
+        AppRulesStore before = Store(FilePath);
+        before.Set(Edit(before.Get().Revision, Pinned with { NicName = "vpn0" }));
+        File.WriteAllText(FilePath, File.ReadAllText(FilePath).Replace("vpn0", "Tailscale")); // virtual in the adapter source
+
+        string pipe = $"vr-{Guid.NewGuid():N}"[..15];
+        await using var host = new MultiLANServiceHost(
+            new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1), AppRulesFile = FilePath },
+            adapterSource: new MutableAdapterSource(),
+            pipeFactory: () => new NamedPipeServerStream(pipe, PipeDirection.InOut, 8));
+        await host.StartAsync();
+        await using var client = new IpcServiceConnection(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
+        await client.ConnectAsync();
+        Assert.Equal(AppRouteMode.Excluded, Assert.Single(client.Current.AppRules!.Rules).Mode);
+        Assert.Contains("Tailscale", client.Current.AppRules!.Detail);
+    }
+
     // ---- validation ---------------------------------------------------------------------------
 
     [Fact]
@@ -160,11 +209,15 @@ public sealed class AppRulesTests : IDisposable
             await second.ConnectAsync();
             string revision = first.Current.AppRules!.Revision;
 
-            AppRulesCommandResult saved = await first.SetAppRulesAsync(revision, new[] { Pinned });
+            AppRulesCommandResult saved = await first.SetAppRulesAsync(revision, new[] { Pinned }, userConsent: true);
             Assert.True(saved.Success, saved.Error);
             Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
 
-            AppRulesCommandResult stale = await second.SetAppRulesAsync(revision, new[] { Excluded });
+            AppRulesCommandResult unconfirmed = await first.SetAppRulesAsync(first.Current.AppRules!.Revision, new[] { Excluded }, userConsent: false);
+            Assert.Equal(IpcErrorCode.ConsentRequired, unconfirmed.ErrorCode);
+            Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
+
+            AppRulesCommandResult stale = await second.SetAppRulesAsync(revision, new[] { Excluded }, userConsent: true);
             Assert.Equal(IpcErrorCode.Conflict, stale.ErrorCode);
             Assert.Equal(new[] { Pinned }, second.Current.AppRules!.Rules); // refreshed to the current rules
 

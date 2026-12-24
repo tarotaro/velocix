@@ -352,11 +352,10 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     }
 
     /// <summary>
-    /// Replaces the rules. Sends <c>userConsent: true</c>, so call it only for a change the user
-    /// made. Never throws for service-side problems; pushes a fresh snapshot either way.
+    /// Replaces the rules. <paramref name="userConsent"/> is sent as it is. Never throws for service-side problems; pushes a fresh snapshot either way.
     /// </summary>
     public async Task<AppRulesCommandResult> SetAppRulesAsync(
-        string baseRevision, IReadOnlyList<AppRouteRule> rules, CancellationToken cancellationToken = default)
+        string baseRevision, IReadOnlyList<AppRouteRule> rules, bool userConsent, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(rules);
         if (_disposed) return new AppRulesCommandResult(false, null, "The service connection is closed.");
@@ -365,7 +364,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         try
         {
             _appRules = await RequestAsync<IpcAppRulesResult>(IpcMethods.AppRulesSet, cancellationToken,
-                new IpcAppRulesSetParams { BaseRevision = baseRevision, Rules = rules, UserConsent = true }).ConfigureAwait(false);
+                new IpcAppRulesSetParams { BaseRevision = baseRevision, Rules = rules, UserConsent = userConsent }).ConfigureAwait(false);
             result = new AppRulesCommandResult(true, null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -104,10 +104,16 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
     /// <summary>When set, the next <see cref="SetAppRulesAsync"/> fails with this reason (test hook).</summary>
     public string? FailAppRulesWith { get; set; }
 
+    /// <summary>Every <see cref="SetAppRulesAsync"/> call, including refused ones (test hook).</summary>
+    public List<(string BaseRevision, bool UserConsent)> AppRulesEdits { get; } = new();
+
     /// <summary>In-memory rules (VELO-103): pushes a snapshot that reports them back.</summary>
     public Task<AppRulesCommandResult> SetAppRulesAsync(
-        string baseRevision, IReadOnlyList<AppRouteRule> rules, CancellationToken cancellationToken = default)
+        string baseRevision, IReadOnlyList<AppRouteRule> rules, bool userConsent, CancellationToken cancellationToken = default)
     {
+        AppRulesEdits.Add((baseRevision, userConsent));
+        if (!userConsent)
+            return Task.FromResult(new AppRulesCommandResult(false, IpcErrorCode.ConsentRequired, "No user consent."));
         if (FailAppRulesWith is { } reason)
         {
             FailAppRulesWith = null;

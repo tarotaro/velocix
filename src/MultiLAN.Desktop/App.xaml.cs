@@ -76,7 +76,8 @@ public partial class App : Application
             browserAcceleration: browserAcceleration,
             settings: new GuiSettingsSession(new JsonFileGuiSettingsStore(JsonFileGuiSettingsStore.DefaultPath())),
             applyUpdateInterval: interval => service.PollInterval = interval,
-            pickExecutable: PickExecutable);
+            pickExecutable: PickExecutable,
+            defer: action => dispatcher.BeginInvoke(DispatcherPriority.Background, action));
 
         var window = new MainWindow { DataContext = viewModel };
         // The mini monitor must not keep the process alive after the main window has closed.

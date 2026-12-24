@@ -38,7 +38,9 @@ public sealed class AppRulesStore : IAppRulesControl
     private readonly ILogger _logger;
     private readonly Func<IEnumerable<string>> _virtualNics;
     private readonly object _lock = new();
-    private IpcAppRulesResult _current;
+    private IReadOnlyList<AppRouteRule> _stored = Array.Empty<AppRouteRule>();
+    private string _loadProblem = string.Empty;
+    private int _reportedVirtual;
     private bool _backUpBeforeSave;
 
     /// <param name="path">The rules file; null = memory only.</param>
@@ -48,12 +50,45 @@ public sealed class AppRulesStore : IAppRulesControl
         _path = path;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _virtualNics = virtualNics ?? throw new ArgumentNullException(nameof(virtualNics));
-        _current = Load();
+        Load();
     }
 
     public IpcAppRulesResult Get()
     {
-        lock (_lock) return _current;
+        lock (_lock) return Current();
+    }
+
+    /// <summary>
+    /// The stored rules as they apply now. A rule whose NIC has turned out to be a virtual/VPN
+    /// adapter counts as excluded, i.e. ordinary Windows routing (fail-open). Evaluated on every
+    /// read, because the rules are loaded before the first NIC detection and a VPN can come up at
+    /// any time. The file is left alone, so the rule recovers if the NIC becomes physical again.
+    /// </summary>
+    private IpcAppRulesResult Current()
+    {
+        var virtualNics = new HashSet<string>(_virtualNics(), StringComparer.OrdinalIgnoreCase);
+        bool IsVirtual(AppRouteRule rule) => rule.NicName is { } nic && virtualNics.Contains(nic);
+
+        AppRouteRule[] disabled = _stored.Where(IsVirtual).ToArray();
+        if (disabled.Length != _reportedVirtual)
+        {
+            _reportedVirtual = disabled.Length;
+            if (disabled.Length > 0) _logger.LogWarning("{Count} per-application rule(s) name a virtual/VPN adapter and are treated as excluded", disabled.Length);
+        }
+        string detail = _loadProblem;
+        if (disabled.Length > 0)
+        {
+            string names = string.Join(", ", disabled.Select(r => r.NicName).Distinct(StringComparer.OrdinalIgnoreCase));
+            detail = $"{detail} {disabled.Length} rule(s) name a virtual/VPN adapter ({names}) and are treated as excluded.".TrimStart();
+        }
+        AppRouteRule[] rules = _stored.Select(r => IsVirtual(r) ? new AppRouteRule(r.ExecutablePath, AppRouteMode.Excluded) : r).ToArray();
+        return new IpcAppRulesResult
+        {
+            Rules = rules,
+            Revision = AppRouteRevision.Of(rules),
+            IsPersistent = _path is not null,
+            Detail = detail,
+        };
     }
 
     public IpcAppRulesResult Set(IpcAppRulesSetParams parameters)
@@ -62,7 +97,7 @@ public sealed class AppRulesStore : IAppRulesControl
         lock (_lock)
         {
             IReadOnlyList<AppRouteRule> rules = Validate(parameters.Rules);
-            if (parameters.BaseRevision != _current.Revision)
+            if (parameters.BaseRevision != Current().Revision)
                 throw new AppRulesRejectedException(IpcErrorCode.Conflict, "The per-application rules were changed by another client.");
 
             try
@@ -74,7 +109,9 @@ public sealed class AppRulesStore : IAppRulesControl
                 _logger.LogWarning(ex, "Per-application rules could not be saved; the previous rules stay in effect");
                 throw new AppRulesRejectedException(IpcErrorCode.OperationFailed, "The rules file could not be written (see service log).", ex);
             }
-            return _current = Result(rules);
+            _stored = rules;
+            _loadProblem = string.Empty;
+            return Current();
         }
     }
 
@@ -100,17 +137,9 @@ public sealed class AppRulesStore : IAppRulesControl
         return rules;
     }
 
-    private IpcAppRulesResult Result(IReadOnlyList<AppRouteRule> rules, string detail = "") => new()
+    private void Load()
     {
-        Rules = rules,
-        Revision = AppRouteRevision.Of(rules),
-        IsPersistent = _path is not null,
-        Detail = detail,
-    };
-
-    private IpcAppRulesResult Load()
-    {
-        if (_path is null || !File.Exists(_path)) return Result(Array.Empty<AppRouteRule>());
+        if (_path is null || !File.Exists(_path)) return;
         try
         {
             RulesFile file = JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(_path), Json) ?? throw new JsonException("The file is empty.");
@@ -121,17 +150,18 @@ public sealed class AppRulesStore : IAppRulesControl
             List<AppRouteRule> usable = file.Rules.Select(AppRouteRule.Normalize).OfType<AppRouteRule>()
                 .Where(r => paths.Add(r.ExecutablePath)).Take(AppRouteRule.MaxRules).ToList();
             int dropped = file.Rules.Count - usable.Count;
-            if (dropped == 0) return Result(usable);
+            _stored = usable;
+            if (dropped == 0) return;
 
             _backUpBeforeSave = true;
             _logger.LogWarning("{Count} invalid per-application rule(s) ignored", dropped);
-            return Result(usable, $"{dropped} invalid rule(s) ignored.");
+            _loadProblem = $"{dropped} invalid rule(s) ignored.";
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             _backUpBeforeSave = true;
             _logger.LogWarning(ex, "The per-application rules file cannot be read; starting without rules");
-            return Result(Array.Empty<AppRouteRule>(), "The rules file cannot be read (see service log).");
+            _loadProblem = "The rules file cannot be read (see service log).";
         }
     }
 

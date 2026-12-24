@@ -99,6 +99,25 @@ public sealed class GuiSettingsTests : IDisposable
         Assert.StartsWith("The settings could not be saved", vm.Settings.ProblemText);
     }
 
+    [Fact]
+    public void ClickThrough_AnswersTheHitTest_AndRestoreEndsIt()
+    {
+        const int hitTest = 0x84, transparent = -1, mouseMove = 0x200;
+        using DashboardViewModel vm = Dashboard(Open());
+        Assert.Null(vm.MiniMonitor.AnswerHitTest(hitTest)); // draggable by default
+
+        vm.MiniMonitor.ClickThrough = true;
+        Assert.Equal(transparent, vm.MiniMonitor.AnswerHitTest(hitTest));
+        Assert.Null(vm.MiniMonitor.AnswerHitTest(mouseMove));
+
+        vm.MiniMonitor.ClickThrough = false;
+        Assert.Null(vm.MiniMonitor.AnswerHitTest(hitTest));
+
+        vm.MiniMonitor.ClickThrough = true;
+        vm.MiniMonitor.RestoreCommand.Execute(null);
+        Assert.Null(vm.MiniMonitor.AnswerHitTest(hitTest));
+    }
+
     // ---- update interval ----------------------------------------------------------------------
 
     [Theory]

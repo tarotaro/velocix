@@ -85,7 +85,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
         INicSelectionConnection? nicSelection = null,
         GuiSettingsSession? settings = null,
         Action<TimeSpan>? applyUpdateInterval = null,
-        Func<string?>? pickExecutable = null)
+        Func<string?>? pickExecutable = null,
+        Action<Action>? defer = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
@@ -99,7 +100,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
             Throughput.SetUpdateInterval(interval);
             applyUpdateInterval?.Invoke(interval);
         });
-        AppRules = new AppRulesViewModel(service as IAppRulesConnection, _loc, pickExecutable);
+        AppRules = new AppRulesViewModel(service as IAppRulesConnection, _loc, pickExecutable, confirm, defer);
         MiniMonitor = new MiniMonitorViewModel(settings);
 
         Nics = new ObservableCollection<NicRowViewModel>();

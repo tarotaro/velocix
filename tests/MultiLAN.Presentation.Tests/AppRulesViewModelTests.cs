@@ -31,8 +31,9 @@ public sealed class AppRulesViewModelTests
         AppRules = rules,
     };
 
-    private DashboardViewModel Dashboard(MockServiceConnection service, Func<string?>? pick = null)
-        => new(new MockNicInventory(), service, _loc, pickExecutable: pick);
+    private DashboardViewModel Dashboard(MockServiceConnection service, Func<string?>? pick = null,
+        Func<string, string, bool>? confirm = null, Action<Action>? defer = null)
+        => new(new MockNicInventory(), service, _loc, pickExecutable: pick, confirm: confirm ?? ((_, _) => true), defer: defer);
 
     [Fact]
     public void Rules_AreAddedEditedAndRemoved_ThroughTheService()
@@ -73,6 +74,89 @@ public sealed class AppRulesViewModelTests
         row.RemoveCommand.Execute(null);
         Assert.Empty(rules.Rows);
         Assert.Empty(service.Current.AppRules!.Rules);
+    }
+
+    [Fact]
+    public void EveryEdit_AsksFirst_AndDecliningSendsNothing()
+    {
+        var service = new MockServiceConnection(Connected(MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto))));
+        var questions = new List<string>();
+        bool answer = false;
+        using DashboardViewModel vm = Dashboard(service, pick: () => @"C:\picked.exe", confirm: (_, message) => { questions.Add(message); return answer; });
+        AppRulesViewModel rules = vm.AppRules;
+        AppRuleRowViewModel row = rules.Rows[0];
+        var raised = new List<string?>();
+        row.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        void EditEverything()
+        {
+            row.SelectedOption = row.Options.Single(o => o.NicName == NicB);
+            rules.NewPath = @"C:\typed.exe";
+            rules.AddCommand.Execute(null);
+            rules.BrowseCommand.Execute(null);
+            rules.Rows[0].RemoveCommand.Execute(null);
+        }
+
+        EditEverything();
+        Assert.Collection(questions,
+            q => Assert.True(q.Contains(App) && q.Contains(NicB)),
+            q => Assert.Contains(@"C:\typed.exe", q),
+            q => Assert.Contains(@"C:\picked.exe", q),
+            q => Assert.Contains(App, q));
+        Assert.Empty(service.AppRulesEdits);
+        Assert.Equal(AppRouteMode.Auto, Assert.Single(rules.Rows).SelectedOption!.Mode);
+        Assert.Contains(nameof(row.SelectedOption), raised); // makes the control drop the declined choice
+        Assert.Equal("The change was cancelled.", rules.Message);
+        Assert.True(rules.CanEdit);
+
+        answer = true;
+        EditEverything();
+        Assert.Equal(4, service.AppRulesEdits.Count);
+        Assert.All(service.AppRulesEdits, e => Assert.True(e.UserConsent));
+        Assert.Equal(new[] { @"C:\typed.exe", @"C:\picked.exe" }, rules.Rows.Select(r => r.ExecutablePath));
+    }
+
+    [Fact]
+    public void WithoutAWayToAsk_NothingIsSent()
+    {
+        var service = new MockServiceConnection(Connected(MockServiceConnection.SampleAppRules()));
+        using var vm = new DashboardViewModel(new MockNicInventory(), service, _loc);
+        vm.AppRules.NewPath = App;
+        vm.AppRules.AddCommand.Execute(null);
+        Assert.Empty(service.AppRulesEdits);
+        Assert.StartsWith("Nothing was changed", vm.AppRules.Message);
+    }
+
+    [Fact]
+    public void Consent_CoversOnlyTheRulesTheUserSaw()
+    {
+        IpcAppRulesResult seen = MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto));
+        var service = new MockServiceConnection(Connected(seen));
+        // Another client's change arrives while the dialog is open.
+        using DashboardViewModel vm = Dashboard(service, confirm: (_, _) =>
+        {
+            service.Push(Connected(MockServiceConnection.SampleAppRules(new AppRouteRule(@"C:\other.exe", AppRouteMode.Auto))));
+            return true;
+        });
+        vm.AppRules.Rows[0].RemoveCommand.Execute(null);
+        Assert.Equal(seen.Revision, Assert.Single(service.AppRulesEdits).BaseRevision); // a conflict for the real service
+    }
+
+    [Fact]
+    public void RouteChange_AsksOnlyAfterTheSelectorIsDone()
+    {
+        var service = new MockServiceConnection(Connected(MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto))));
+        var deferred = new Queue<Action>();
+        int asked = 0;
+        using DashboardViewModel vm = Dashboard(service, confirm: (_, _) => ++asked > 0, defer: deferred.Enqueue);
+        AppRuleRowViewModel row = vm.AppRules.Rows[0];
+        row.SelectedOption = row.Options.Single(o => o.Mode == AppRouteMode.Excluded);
+        Assert.Equal(0, asked);
+
+        service.Push(Connected(MockServiceConnection.SampleAppRules()));
+        deferred.Dequeue()();
+        Assert.Equal(0, asked); // the application is gone: nothing to ask about
+        Assert.Empty(service.AppRulesEdits);
     }
 
     [Fact]
@@ -123,7 +207,7 @@ public sealed class AppRulesViewModelTests
         Assert.StartsWith("The connected service does not save", vm.AppRules.NoticeText);
 
         service.Push(Connected(new IpcAppRulesResult { Rules = Array.Empty<AppRouteRule>(), Revision = "r", IsPersistent = true, Detail = "why" }));
-        Assert.Equal("Some saved settings could not be read: why", vm.AppRules.NoticeText);
+        Assert.Equal("There is a problem with the saved settings: why", vm.AppRules.NoticeText);
     }
 
     [Fact]

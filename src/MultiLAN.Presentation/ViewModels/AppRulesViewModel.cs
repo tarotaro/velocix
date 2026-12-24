@@ -40,7 +40,7 @@ public sealed class AppRuleRowViewModel : ObservableObject
         {
             // WPF selectors push null while their items are replaced.
             if (value is null || value == SelectedOption) return;
-            _ = _owner.ChangeAsync(this, new AppRouteRule(ExecutablePath, value.Mode, value.NicName));
+            _owner.RequestChange(this, value);
         }
     }
 
@@ -61,8 +61,8 @@ public sealed class AppRuleRowViewModel : ObservableObject
 }
 
 /// <summary>
-/// Editor of the per-application routing rules. The service owns them: every edit is sent to it,
-/// and the rows always show what it reports back. It stores the rules but does not route by them
+/// Editor of the per-application routing rules. The service owns them: every edit is sent to it
+/// once the user has confirmed it, and the rows always show what it reports back. It stores the rules but does not route by them
 /// yet (that needs the WFP phase, docs/adr/0012), which the view states.
 /// </summary>
 public sealed class AppRulesViewModel : ObservableObject, IDisposable
@@ -70,6 +70,8 @@ public sealed class AppRulesViewModel : ObservableObject, IDisposable
     private readonly IAppRulesConnection? _connection;
     private readonly ILocalizer _loc;
     private readonly Func<string?>? _pickExecutable;
+    private readonly Func<string, string, bool>? _confirm;
+    private readonly Action<Action> _defer;
     private readonly PropertyChangedEventHandler _locHandler;
     private IpcAppRulesResult? _state;
     private bool _isServiceConnected;
@@ -81,11 +83,19 @@ public sealed class AppRulesViewModel : ObservableObject, IDisposable
 
     /// <param name="connection">Null = the rules cannot be edited.</param>
     /// <param name="pickExecutable">Shows a file dialog; null result = cancelled.</param>
-    public AppRulesViewModel(IAppRulesConnection? connection, ILocalizer localizer, Func<string?>? pickExecutable = null)
+    /// <param name="confirm">Asks the user: (title, message) → true to go ahead. Null = nothing can be changed.</param>
+    /// <param name="defer">
+    /// Runs an action once the current UI event is over, so that no dialog opens while a selector
+    /// is still updating its binding. Null = immediately.
+    /// </param>
+    public AppRulesViewModel(IAppRulesConnection? connection, ILocalizer localizer, Func<string?>? pickExecutable = null,
+        Func<string, string, bool>? confirm = null, Action<Action>? defer = null)
     {
         _connection = connection;
         _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _pickExecutable = pickExecutable;
+        _confirm = confirm;
+        _defer = defer ?? (action => action());
         AddCommand = new RelayCommand(() => _ = AddAsync(), () => CanEdit);
         BrowseCommand = new RelayCommand(Browse, () => CanEdit && _pickExecutable is not null);
 
@@ -172,10 +182,15 @@ public sealed class AppRulesViewModel : ObservableObject, IDisposable
     };
 
     internal Task<bool> RemoveAsync(AppRuleRowViewModel row)
-        => SendAsync(Rows.Where(r => r != row).Select(r => r.Rule));
+        => SendAsync(Rows.Where(r => r != row).Select(r => r.Rule), Label("AppRules.ConfirmRemove", row.ExecutablePath));
 
-    internal Task<bool> ChangeAsync(AppRuleRowViewModel row, AppRouteRule rule)
-        => SendAsync(Rows.Select(r => r == row ? rule : r.Rule));
+    internal void RequestChange(AppRuleRowViewModel row, AppRouteOption option) => _defer(() =>
+    {
+        if (!Rows.Contains(row)) return; // removed in the meantime
+        var rule = new AppRouteRule(row.ExecutablePath, option.Mode, option.NicName);
+        _ = SendAsync(Rows.Select(r => r == row ? rule : r.Rule),
+            string.Format(CultureInfo.InvariantCulture, _loc.Get("AppRules.ConfirmChange"), row.ExecutablePath, option.Label));
+    });
 
     /// <summary>Adds <see cref="NewPath"/>. Never throws; a failure is shown in <see cref="Message"/>.</summary>
     public async Task AddAsync()
@@ -187,7 +202,8 @@ public sealed class AppRulesViewModel : ObservableObject, IDisposable
             : Rows.Count >= AppRouteRule.MaxRules ? "AppRules.TooMany"
             : string.Empty;
         SetMessage(problem);
-        if (problem.Length == 0 && await SendAsync(Rows.Select(r => r.Rule).Append(new AppRouteRule(path!, AppRouteMode.Auto))))
+        if (problem.Length == 0 && await SendAsync(Rows.Select(r => r.Rule).Append(new AppRouteRule(path!, AppRouteMode.Auto)),
+                Label("AppRules.ConfirmAdd", path!)))
             NewPath = string.Empty;
     }
 
@@ -198,16 +214,25 @@ public sealed class AppRulesViewModel : ObservableObject, IDisposable
         _ = AddAsync();
     }
 
-    private async Task<bool> SendAsync(IEnumerable<AppRouteRule> rules)
+    /// <summary>Sends <paramref name="rules"/> only after the user has agreed to <paramref name="question"/>.</summary>
+    private async Task<bool> SendAsync(IEnumerable<AppRouteRule> rules, string question)
     {
         if (!CanEdit) return false;
+        // Taken before asking: snapshots keep arriving while the dialog is open, and consent covers
+        // only what the user saw. If the rules have changed since, the service reports a conflict.
         AppRouteRule[] edited = rules.ToArray();
+        string revision = _state!.Revision;
         SetMessage(string.Empty);
         SetBusy(true);
         bool success = false;
         try
         {
-            AppRulesCommandResult result = await _connection!.SetAppRulesAsync(_state!.Revision, edited);
+            if (_confirm is null || !_confirm(_loc.Get("AppRules.ConfirmTitle"), question))
+            {
+                SetMessage(_confirm is null ? "AppRules.ConfirmUnavailable" : "AppRules.Declined");
+                return false;
+            }
+            AppRulesCommandResult result = await _connection!.SetAppRulesAsync(revision, edited, userConsent: true);
             success = result.Success;
             if (!success)
                 SetMessage(result.ErrorCode == IpcErrorCode.Conflict ? "AppRules.Conflict" : "AppRules.CommandFailed", result.Error ?? string.Empty);

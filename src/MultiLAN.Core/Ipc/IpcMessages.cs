@@ -180,7 +180,7 @@ public sealed class IpcAppRulesResult
     /// <summary>False when the service keeps the rules in memory only (console mode without a file).</summary>
     public bool IsPersistent { get; init; }
 
-    /// <summary>Why stored rules could not be loaded; empty when there is no problem.</summary>
+    /// <summary>Why stored rules could not be loaded or are not used as stored; empty when there is no problem.</summary>
     public string Detail { get; init; } = string.Empty;
 }
 

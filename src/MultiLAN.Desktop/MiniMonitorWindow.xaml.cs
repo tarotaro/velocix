@@ -32,10 +32,22 @@ public partial class MiniMonitorWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        ((HwndSource)PresentationSource.FromVisual(this)).AddHook(OnWindowMessage);
         ApplyWindowStyles();
     }
 
-    /// <summary>Applies click-through, and keeps the window out of Alt+Tab.</summary>
+    private nint OnWindowMessage(nint window, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (_state.AnswerHitTest(message) is not { } answer) return 0;
+        handled = true;
+        return answer;
+    }
+
+    /// <summary>
+    /// Applies click-through, and keeps the window out of Alt+Tab. Click-through needs these styles
+    /// as well as the hit-test answer: HTTRANSPARENT only hands the mouse to windows of this
+    /// thread, while a layered window with WS_EX_TRANSPARENT also lets other applications have it.
+    /// </summary>
     public void ApplyWindowStyles()
     {
         nint handle = new WindowInteropHelper(this).Handle;

@@ -24,6 +24,17 @@ public sealed class MiniMonitorViewModel : ObservableObject, IDisposable
     public bool AlwaysOnTop { get => State.AlwaysOnTop; set => Change(State with { AlwaysOnTop = value }); }
     public bool ClickThrough { get => State.ClickThrough; set => Change(State with { ClickThrough = value }); }
 
+    /// <summary>
+    /// Answer to a Win32 window message: HTTRANSPARENT to a hit test while clicks pass through,
+    /// null when the message must be handled as usual.
+    /// </summary>
+    public nint? AnswerHitTest(int message)
+    {
+        const int hitTest = 0x84; // WM_NCHITTEST
+        const nint transparent = -1; // HTTRANSPARENT
+        return message == hitTest && ClickThrough ? transparent : null;
+    }
+
     public int MinOpacityPercent => MiniMonitorSettings.MinOpacityPercent;
     public int OpacityPercent { get => State.OpacityPercent; set => Change(State with { OpacityPercent = value }); }
     public double Opacity => State.OpacityPercent / 100.0;

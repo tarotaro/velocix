@@ -302,14 +302,16 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   取得不可は「未実測」。
 - **アプリ別設定**: 自動 / 特定 NIC / 除外（通常の Windows の経路）を GUI で編集し、サービスが保存する
   （`apps.rules` / `apps.rules.set`。同意必須・監査ログは件数のみ・楽観的ロック・最大 128 件）。
-  仮想 / VPN アダプターは拒否。指定 NIC が使えないときは通常の Windows の経路とする判定を用意した。
+  GUI は追加・変更・削除のたびに確認ダイアログを出し、承諾したときだけ送信する。
+  仮想 / VPN アダプターは拒否。保存済みの NIC が仮想になった場合は、読み出し時に「除外」として扱い、
+  `Detail` に理由を返す（ファイルは書き換えない）。指定 NIC が使えないときは通常の Windows の経路とする判定を用意した。
   **保存と判定ロジックのみで、通信には適用されない**（適用は WFP・G3 が前提。GUI にもそう表示する）。
 - **保存先**: アプリ別設定は `%ProgramData%\VELOCIX\config\app-rules.json`（SCM 起動時。コンソールモードは
   `MultiLANService:AppRulesFile` に絶対パスを指定しない限りメモリのみ）。更新間隔とミニモニターは
   `%LOCALAPPDATA%\VELOCIX\gui-settings.json`。どちらも一時ファイル経由で置き換え、読めないファイルは
   次の保存前に `.bak` へ残す。
 - **ミニモニター**: 最前面・不透明度 20〜100%・クリック透過・位置を保存して復元する。画面外の位置は
-  画面内へ戻す。クリック透過中でも、本体画面とトレイから解除・初期化できる。
+  画面内へ戻す。クリック透過は `WM_NCHITTEST` への `HTTRANSPARENT` 応答と拡張スタイルの併用。クリック透過中でも、本体画面とトレイから解除・初期化できる。
 - **テスト**: Core / Service / Presentation のクロスプラットフォームテスト。WPF はビルドのみ確認。
 - **未検証**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（すべて未実施）。
 - **残課題**: MSI は `config` ディレクトリを作成せず、ACL も設定しない。`ProgramData` の既定 ACL を継承するため、
