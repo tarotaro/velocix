@@ -16,6 +16,8 @@ public sealed record AppRouteOption(AppRouteMode Mode, string? NicName, string L
 public sealed class AppRuleRowViewModel : ObservableObject
 {
     private readonly AppRulesViewModel _owner;
+    private bool _isShowing;
+    private bool _hidesSelection;
 
     internal AppRuleRowViewModel(AppRulesViewModel owner, AppRouteRule rule)
     {
@@ -35,11 +37,12 @@ public sealed class AppRuleRowViewModel : ObservableObject
 
     public AppRouteOption? SelectedOption
     {
-        get => Options.FirstOrDefault(o => o.Mode == Rule.Mode && string.Equals(o.NicName, Rule.NicName, StringComparison.OrdinalIgnoreCase));
+        get => _hidesSelection ? null : Options.FirstOrDefault(o => o.Mode == Rule.Mode && string.Equals(o.NicName, Rule.NicName, StringComparison.OrdinalIgnoreCase));
         set
         {
-            // WPF selectors push null while their items are replaced.
-            if (value is null || value == SelectedOption) return;
+            // While their items are replaced, WPF selectors push null, or their old choice if the new
+            // items contain an equal one. Neither is the user's: asking again would never end (VELO-109).
+            if (_isShowing || value is null || value == SelectedOption) return;
             _owner.RequestChange(this, value);
         }
     }
@@ -52,11 +55,29 @@ public sealed class AppRuleRowViewModel : ObservableObject
     /// <summary>Shows <paramref name="rule"/>, discarding a choice that was not accepted.</summary>
     internal void Show(AppRouteRule rule)
     {
-        Rule = rule;
-        Options = _owner.OptionsFor(rule);
-        OnPropertyChanged(nameof(Options));
-        OnPropertyChanged(nameof(SelectedOption));
-        OnPropertyChanged(nameof(OutcomeText));
+        _isShowing = true;
+        try
+        {
+            Rule = rule;
+            IReadOnlyList<AppRouteOption> options = _owner.OptionsFor(rule);
+            if (!options.SequenceEqual(Options)) // otherwise the selector need not rebuild its items
+            {
+                Options = options;
+                OnPropertyChanged(nameof(Options));
+            }
+            // After a choice, a WPF binding has already re-read the stored option while the selector still
+            // shows the choice. Only a value that differs from the one it read makes it correct the selector.
+            _hidesSelection = true;
+            OnPropertyChanged(nameof(SelectedOption));
+            _hidesSelection = false;
+            OnPropertyChanged(nameof(SelectedOption));
+            OnPropertyChanged(nameof(OutcomeText));
+        }
+        finally
+        {
+            _hidesSelection = false;
+            _isShowing = false;
+        }
     }
 }
 
