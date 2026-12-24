@@ -17,6 +17,7 @@ public sealed class AppRuleRowViewModel : ObservableObject
 {
     private readonly AppRulesViewModel _owner;
     private bool _isShowing;
+    private bool _hidesSelection;
 
     internal AppRuleRowViewModel(AppRulesViewModel owner, AppRouteRule rule)
     {
@@ -36,7 +37,7 @@ public sealed class AppRuleRowViewModel : ObservableObject
 
     public AppRouteOption? SelectedOption
     {
-        get => Options.FirstOrDefault(o => o.Mode == Rule.Mode && string.Equals(o.NicName, Rule.NicName, StringComparison.OrdinalIgnoreCase));
+        get => _hidesSelection ? null : Options.FirstOrDefault(o => o.Mode == Rule.Mode && string.Equals(o.NicName, Rule.NicName, StringComparison.OrdinalIgnoreCase));
         set
         {
             // While their items are replaced, WPF selectors push null, or their old choice if the new
@@ -64,11 +65,17 @@ public sealed class AppRuleRowViewModel : ObservableObject
                 Options = options;
                 OnPropertyChanged(nameof(Options));
             }
+            // After a choice, a WPF binding has already re-read the stored option while the selector still
+            // shows the choice. Only a value that differs from the one it read makes it correct the selector.
+            _hidesSelection = true;
+            OnPropertyChanged(nameof(SelectedOption));
+            _hidesSelection = false;
             OnPropertyChanged(nameof(SelectedOption));
             OnPropertyChanged(nameof(OutcomeText));
         }
         finally
         {
+            _hidesSelection = false;
             _isShowing = false;
         }
     }

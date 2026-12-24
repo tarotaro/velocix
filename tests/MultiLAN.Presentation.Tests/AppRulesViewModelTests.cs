@@ -161,19 +161,22 @@ public sealed class AppRulesViewModelTests
 
     /// <summary>
     /// Stand-in for a WPF ComboBox bound to a row: when its items are replaced it keeps the item equal to its
-    /// selection and writes that back through the TwoWay binding. A model of WPF, not proof of it (VELO-109).
+    /// selection and writes that back through the TwoWay binding. The binding re-reads the source after a write
+    /// without correcting the control, and later ignores a notification that brings the value it already read.
+    /// Modelled on what was seen on Windows; not proof of how WPF behaves (VELO-109).
     /// </summary>
     private sealed class FakeSelector
     {
         private readonly AppRuleRowViewModel _row;
         private IReadOnlyList<AppRouteOption> _items;
+        private AppRouteOption? _lastRead;
 
         public FakeSelector(AppRuleRowViewModel row)
         {
-            (_row, _items, Selected) = (row, row.Options, row.SelectedOption);
+            (_row, _items, _lastRead, Selected) = (row, row.Options, row.SelectedOption, row.SelectedOption);
             row.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName == nameof(row.SelectedOption)) Selected = row.SelectedOption;
+                if (e.PropertyName == nameof(row.SelectedOption) && row.SelectedOption != _lastRead) Selected = _lastRead = row.SelectedOption;
                 if (e.PropertyName != nameof(row.Options) || ReferenceEquals(_items, row.Options)) return;
                 _items = row.Options;
                 Choose(_items.FirstOrDefault(o => o == Selected));
@@ -182,7 +185,11 @@ public sealed class AppRulesViewModelTests
 
         public AppRouteOption? Selected { get; private set; }
 
-        public void Choose(AppRouteOption? option) => _row.SelectedOption = Selected = option;
+        public void Choose(AppRouteOption? option)
+        {
+            _row.SelectedOption = Selected = option;
+            _lastRead = _row.SelectedOption;
+        }
     }
 
     [Theory]
