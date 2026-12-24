@@ -3,7 +3,7 @@ namespace MultiLAN.Core.Engine;
 /// <summary>
 /// Structured per-connection statistics recorded by <see cref="ConnectionEngine"/>:
 /// NIC assignment (planned and established), lifecycle timestamps, transferred bytes,
-/// failure reasons and connect latency.
+/// failure reasons, connect latency and TCP round-trip time.
 ///
 /// Updated live while a connection is open, so an engine snapshot can report in-flight
 /// state. Byte counters use interlocked accumulation; the remaining fields are written
@@ -50,6 +50,23 @@ public sealed class ConnectionStatistics
 
     /// <summary>Connect start to established (successful attempt); null if never established.</summary>
     public TimeSpan? ConnectLatency { get; internal set; }
+
+    /// <summary>
+    /// Latest round-trip time the OS measured on this connection (TCP_INFO, VELO-102); null
+    /// while unknown. Unlike <see cref="ConnectLatency"/> this is the TCP stack's own value,
+    /// excluding connect overhead and proxy handshakes. Behind a forward proxy it is the RTT
+    /// to the proxy, the peer of this socket.
+    /// </summary>
+    public TimeSpan? TcpRtt
+    {
+        get
+        {
+            long ticks = Interlocked.Read(ref _tcpRttTicks);
+            return ticks > 0 ? new TimeSpan(ticks) : null;
+        }
+        internal set => Interlocked.Exchange(ref _tcpRttTicks, value?.Ticks ?? 0);
+    }
+    private long _tcpRttTicks; // 0 = unknown; a single word, so snapshots never read it torn
 
     /// <summary>True when IP_UNICAST_IF/IPV6_UNICAST_IF was accepted on the established socket.</summary>
     public bool UnicastInterfaceApplied { get; internal set; }

@@ -142,6 +142,8 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
                 BytesReceived = 12_582_912,
                 AverageConnectLatency = TimeSpan.FromMilliseconds(3.2),
                 MaxConnectLatency = TimeSpan.FromMilliseconds(8.0),
+                AverageTcpRtt = TimeSpan.FromMilliseconds(1.2),
+                TcpRttSamples = 5,
             },
             new()
             {
@@ -157,6 +159,8 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
                 BytesReceived = 10_485_760,
                 AverageConnectLatency = TimeSpan.FromMilliseconds(3.6),
                 MaxConnectLatency = TimeSpan.FromMilliseconds(9.1),
+                AverageTcpRtt = TimeSpan.FromMilliseconds(2.1),
+                TcpRttSamples = 4,
             },
         };
 
@@ -175,6 +179,8 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
             TotalBytesReceived = perNic.Sum(n => n.BytesReceived),
             AverageConnectLatency = TimeSpan.FromMilliseconds(3.4),
             MaxConnectLatency = TimeSpan.FromMilliseconds(9.1),
+            AverageTcpRtt = TimeSpan.FromMilliseconds(1.6),
+            TcpRttSamples = 9,
             Failures = Array.Empty<ConnectionFailureInfo>(),
         };
     }

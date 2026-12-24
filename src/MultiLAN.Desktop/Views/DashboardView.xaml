@@ -272,6 +272,7 @@
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <StackPanel>
               <TextBlock Text="{loc:Loc Stats.Sent}" Style="{StaticResource MetricLabelText}" />
@@ -280,6 +281,10 @@
             <StackPanel Grid.Column="1">
               <TextBlock Text="{loc:Loc Stats.Received}" Style="{StaticResource MetricLabelText}" />
               <TextBlock Text="{Binding TotalReceivedText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="{loc:Loc Nic.TcpRtt}" Style="{StaticResource MetricLabelText}" />
+              <TextBlock Text="{Binding TcpRttText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
             </StackPanel>
           </Grid>
         </StackPanel>
@@ -373,6 +378,14 @@
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
                       <TextBlock Text="{Binding ReceivedText}" Style="{StaticResource BodyText}" />
+                    </DataTemplate>
+                  </GridViewColumn.CellTemplate>
+                </GridViewColumn>
+                <GridViewColumn Width="130">
+                  <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.TcpRtt}" /></GridViewColumn.Header>
+                  <GridViewColumn.CellTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding TcpRttText}" Style="{StaticResource BodyText}" />
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>

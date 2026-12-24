@@ -867,29 +867,38 @@ internal static class Program
                           $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
     }
 
-    private static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors)
+    internal static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors, TextWriter? output = null)
     {
-        Console.WriteLine($"Connections: total={r.TotalConnections} open={r.Established} closed={r.Closed} " +
+        output ??= Console.Out;
+        output.WriteLine($"Connections: total={r.TotalConnections} open={r.Established} closed={r.Closed} " +
                           $"failed={r.Failed} cancelled={r.Cancelled}");
-        Console.WriteLine($"Transferred in {seconds:F2}s: sent={r.TotalBytesSent / 1_000_000.0:F1} MB " +
+        output.WriteLine($"Transferred in {seconds:F2}s: sent={r.TotalBytesSent / 1_000_000.0:F1} MB " +
                           $"received={r.TotalBytesReceived / 1_000_000.0:F1} MB (application-level bytes)");
         if (r.AverageConnectLatency is { } avg)
-            Console.WriteLine($"Connect latency: avg={avg.TotalMilliseconds:F1} ms " +
+            output.WriteLine($"Connect latency: avg={avg.TotalMilliseconds:F1} ms " +
                               $"max={(r.MaxConnectLatency?.TotalMilliseconds ?? 0):F1} ms");
-        Console.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"open",5} {"closed",7} {"failed",7} " +
-                          $"{"attempts",9} {"MB sent",9} {"MB recv",9} {"avgLat(ms)",11}");
+        // RTT is the OS-measured TCP round trip, separate from the connect latency above.
+        output.WriteLine(r.AverageTcpRtt is { } rtt
+            ? $"TCP RTT (TCP_INFO): avg={rtt.TotalMilliseconds:F2} ms over {r.TcpRttSamples} connection(s)"
+            : "TCP RTT (TCP_INFO): not measured");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"open",5} {"closed",7} {"failed",7} " +
+                          $"{"attempts",9} {"MB sent",9} {"MB recv",9} {"avgLat(ms)",11} {"tcpRtt(ms)",11}");
         foreach (var n in r.PerNic)
         {
-            Console.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
+            output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {n.ConnectionsClosed,7} {n.ConnectionsFailed,7} " +
                               $"{n.ConnectAttempts,9} {n.BytesSent / 1_000_000.0,9:F1} {n.BytesReceived / 1_000_000.0,9:F1} " +
-                              $"{(n.AverageConnectLatency?.TotalMilliseconds ?? 0),11:F1}");
+                              $"{MsOrNotMeasured(n.AverageConnectLatency, "F1"),11} {MsOrNotMeasured(n.AverageTcpRtt, "F2"),11}");
         }
         foreach (ConnectionFailureInfo f in r.Failures.Take(5))
-            Console.WriteLine($"    ! conn #{f.ConnectionId} [{f.NicName}]: {f.Reason}");
+            output.WriteLine($"    ! conn #{f.ConnectionId} [{f.NicName}]: {f.Reason}");
         foreach (string e in sendErrors.Take(5))
-            Console.WriteLine($"    ! send: {e}");
+            output.WriteLine($"    ! send: {e}");
     }
+
+    /// <summary>"n/a" for a missing value: a printed 0 would read as a measurement.</summary>
+    private static string MsOrNotMeasured(TimeSpan? value, string format) =>
+        value?.TotalMilliseconds.ToString(format) ?? "n/a";
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 

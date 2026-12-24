@@ -17,19 +17,23 @@ public sealed class EngineConnection : IAsyncDisposable
     private readonly NicBoundConnection _connection;
     private readonly EngineOptions _options;
     private readonly Action<EngineConnection> _onClosed;
+    private readonly ITcpRttSampler _rttSampler;
     private int _finalized; // 0 = open, 1 = finalized (Interlocked)
 
     internal EngineConnection(
         NicBoundConnection connection,
         ConnectionStatistics statistics,
         EngineOptions options,
-        Action<EngineConnection> onClosed)
+        Action<EngineConnection> onClosed,
+        ITcpRttSampler rttSampler)
     {
         _connection = connection;
         _options = options;
         _onClosed = onClosed;
+        _rttSampler = rttSampler;
         Statistics = statistics;
         Binding = connection.Binding;
+        RefreshTcpRtt();
     }
 
     /// <summary>The NIC binding this connection is pinned to (after connect retries).</summary>
@@ -171,9 +175,24 @@ public sealed class EngineConnection : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
+    /// <summary>
+    /// Records the connection's current RTT (VELO-102). An unknown result keeps the last
+    /// measured value. Observability only, so no sampler failure may reach the traffic path.
+    /// </summary>
+    internal void RefreshTcpRtt()
+    {
+        try
+        {
+            if (_rttSampler.TrySample(_connection.Socket) is { } rtt && rtt > TimeSpan.Zero)
+                Statistics.TcpRtt = rtt;
+        }
+        catch (Exception) { /* fail open: the RTT stays unknown or at its last value */ }
+    }
+
     private void Finalize(ConnectionStatus status, string? reason)
     {
         if (Interlocked.Exchange(ref _finalized, 1) != 0) return;
+        RefreshTcpRtt(); // last chance: the socket is gone after this method
         Statistics.Status = status;
         Statistics.FailureReason = reason;
         Statistics.EndedAtUtc = DateTimeOffset.UtcNow;

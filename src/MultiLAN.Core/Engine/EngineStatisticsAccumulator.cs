@@ -11,7 +11,8 @@ namespace MultiLAN.Core.Engine;
 /// <list type="bullet">
 /// <item><b>Carried (cumulative, additive):</b> per-NIC connect attempts, closed/failed/
 ///   cancelled counts, bytes sent/received, connect-latency samples (count/sum/max —
-///   merged exactly, never by re-averaging averages) and the totals derived from them.
+///   merged exactly, never by re-averaging averages), TCP RTT samples (count/sum, likewise)
+///   and the totals derived from them.
 ///   Failure details are carried too, with their connection ids remapped into a
 ///   session-wide space (each engine numbers its connections from 1), capped at the
 ///   most recent <see cref="MaxCarriedFailures"/> entries.</item>
@@ -57,6 +58,8 @@ public sealed class EngineStatisticsAccumulator
     private long _carriedLatencySamples;
     private double _carriedLatencySumMs;
     private double _carriedMaxLatencyMs = double.NegativeInfinity;
+    private long _carriedTcpRttSamples;
+    private double _carriedTcpRttSumMs;
     private readonly Dictionary<string, CarriedNic> _carriedNics = new(StringComparer.Ordinal);
     private readonly List<string> _carriedNicOrder = new(); // first-carry order: stable merged output
     private readonly List<ConnectionFailureInfo> _carriedFailures = new();
@@ -104,6 +107,8 @@ public sealed class EngineStatisticsAccumulator
             _carriedBytesReceived += completed.TotalBytesReceived;
 
             AddLatencySamplesLocked(completed.ConnectLatencySamples, completed.AverageConnectLatency, completed.MaxConnectLatency);
+            _carriedTcpRttSamples += completed.TcpRttSamples;
+            _carriedTcpRttSumMs += SampleSumMs(completed.TcpRttSamples, completed.AverageTcpRtt);
 
             foreach (NicStatistics nic in completed.PerNic)
             {
@@ -133,6 +138,9 @@ public sealed class EngineStatisticsAccumulator
                     if (nic.MaxConnectLatency is { } max && max.TotalMilliseconds > carried.MaxLatencyMs)
                         carried.MaxLatencyMs = max.TotalMilliseconds;
                 }
+
+                carried.TcpRttSamples += nic.TcpRttSamples;
+                carried.TcpRttSumMs += SampleSumMs(nic.TcpRttSamples, nic.AverageTcpRtt);
             }
 
             _hasHistory = true;
@@ -175,6 +183,11 @@ public sealed class EngineStatisticsAccumulator
             double maxMs = Math.Max(_carriedMaxLatencyMs, current.MaxConnectLatency?.TotalMilliseconds ?? double.NegativeInfinity);
             if (double.IsNegativeInfinity(maxMs)) maxMs = 0; // no samples anywhere
 
+            TimeSpan? averageTcpRtt = MergeAverage(
+                _carriedTcpRttSamples, _carriedTcpRttSumMs,
+                current.TcpRttSamples, current.AverageTcpRtt,
+                out int tcpRttSamples);
+
             // Failure ids: carried details were remapped into the session-wide space at
             // capture time; the current engine's ids are still engine-local (from 1), so
             // they are shifted past the carried total here — every id in the merged
@@ -207,6 +220,8 @@ public sealed class EngineStatisticsAccumulator
                 AverageConnectLatency = samples > 0 ? TimeSpan.FromMilliseconds(sumMs / samples) : null,
                 MaxConnectLatency = samples > 0 ? TimeSpan.FromMilliseconds(maxMs) : null,
                 ConnectLatencySamples = checked((int)Math.Min(samples, int.MaxValue)),
+                AverageTcpRtt = averageTcpRtt,
+                TcpRttSamples = tcpRttSamples,
                 Failures = failures,
             };
         }
@@ -219,10 +234,14 @@ public sealed class EngineStatisticsAccumulator
     {
         if (carried is null) return current; // nothing carried for this NIC: pass through
 
-        TimeSpan? average = MergeLatency(
+        TimeSpan? average = MergeAverage(
             carried.LatencySamples, carried.LatencySumMs,
             current.ConnectLatencySamples, current.AverageConnectLatency,
             out int mergedSamples);
+        TimeSpan? averageTcpRtt = MergeAverage(
+            carried.TcpRttSamples, carried.TcpRttSumMs,
+            current.TcpRttSamples, current.AverageTcpRtt,
+            out int tcpRttSamples);
         double maxMs = Math.Max(
             carried.LatencySamples > 0 ? carried.MaxLatencyMs : double.NegativeInfinity,
             current.MaxConnectLatency?.TotalMilliseconds ?? double.NegativeInfinity);
@@ -246,6 +265,8 @@ public sealed class EngineStatisticsAccumulator
                 ? TimeSpan.FromMilliseconds(maxMs)
                 : null,
             ConnectLatencySamples = mergedSamples,
+            AverageTcpRtt = averageTcpRtt,
+            TcpRttSamples = tcpRttSamples,
         };
     }
 
@@ -268,10 +289,14 @@ public sealed class EngineStatisticsAccumulator
             ? TimeSpan.FromMilliseconds(Math.Max(carried.MaxLatencyMs, 0))
             : null,
         ConnectLatencySamples = checked((int)Math.Min(carried.LatencySamples, int.MaxValue)),
+        AverageTcpRtt = carried.TcpRttSamples > 0
+            ? TimeSpan.FromMilliseconds(carried.TcpRttSumMs / carried.TcpRttSamples)
+            : null,
+        TcpRttSamples = checked((int)Math.Min(carried.TcpRttSamples, int.MaxValue)),
     };
 
-    /// <summary>Count-weighted average of a carried and a current latency distribution.</summary>
-    private static TimeSpan? MergeLatency(
+    /// <summary>Count-weighted average of a carried and a current sample set (connect latency or TCP RTT).</summary>
+    private static TimeSpan? MergeAverage(
         long carriedSamples, double carriedSumMs,
         int currentSamples, TimeSpan? currentAverage,
         out int mergedSamples)
@@ -306,5 +331,7 @@ public sealed class EngineStatisticsAccumulator
         public long LatencySamples;
         public double LatencySumMs;
         public double MaxLatencyMs;
+        public long TcpRttSamples;
+        public double TcpRttSumMs;
     }
 }

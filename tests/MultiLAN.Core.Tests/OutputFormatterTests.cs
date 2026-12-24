@@ -182,6 +182,8 @@ public class OutputFormatterTests
 
         var failure = doc.RootElement.GetProperty("Failures")[0];
         Assert.Equal(2, failure.GetProperty("ConnectionId").GetInt32());
+        Assert.Equal(JsonValueKind.Null, totals.GetProperty("AverageTcpRttMs").ValueKind); // unknown, not 0
+        Assert.Equal(JsonValueKind.Null, nic.GetProperty("AverageTcpRttMs").ValueKind);
         Assert.Equal("SocketException: refused", failure.GetProperty("Reason").GetString());
     }
 
@@ -195,5 +197,29 @@ public class OutputFormatterTests
         Assert.Contains("NIC-A", lines[1]);
         Assert.Contains("TOTAL", lines[2]);
         Assert.Contains("3000000", lines[2]);
+        Assert.EndsWith(",AvgConnectLatencyMs,MaxConnectLatencyMs,AvgTcpRttMs,TcpRttSamples", lines[0].TrimEnd());
+        Assert.EndsWith(",12.000,20.000,,0", lines[1].TrimEnd()); // unknown RTT = empty field, not 0 ms
+        Assert.EndsWith(",12.000,20.000,,0", lines[2].TrimEnd());
+    }
+
+    [Fact]
+    public void EngineStats_ReportMeasuredRttSeparatelyFromConnectLatency()
+    {
+        var stats = new EngineStatistics
+        {
+            GeneratedAtUtc = DateTimeOffset.UnixEpoch,
+            Strategy = "LeastConnections",
+            AverageConnectLatency = TimeSpan.FromMilliseconds(12),
+            AverageTcpRtt = TimeSpan.FromMilliseconds(3.25),
+            TcpRttSamples = 2,
+            PerNic = Array.Empty<NicStatistics>(),
+            Failures = Array.Empty<ConnectionFailureInfo>(),
+        };
+        using var doc = JsonDocument.Parse(OutputFormatter.EngineStatsToJson(stats));
+        JsonElement totals = doc.RootElement.GetProperty("Totals");
+        Assert.Equal(3.25, totals.GetProperty("AverageTcpRttMs").GetDouble(), 3);
+        Assert.Equal(2, totals.GetProperty("TcpRttSamples").GetInt32());
+        Assert.Equal(12, totals.GetProperty("AverageConnectLatencyMs").GetDouble(), 3);
+        Assert.EndsWith(",12.000,,3.250,2", OutputFormatter.EngineStatsToCsv(stats).TrimEnd());
     }
 }

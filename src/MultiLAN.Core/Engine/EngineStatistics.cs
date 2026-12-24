@@ -30,6 +30,12 @@ public sealed class NicStatistics
     /// field: older readers ignore it, and 0 means "no samples / not reported".
     /// </summary>
     public int ConnectLatencySamples { get; init; }
+
+    /// <inheritdoc cref="EngineStatistics.AverageTcpRtt"/>
+    public TimeSpan? AverageTcpRtt { get; init; }
+
+    /// <inheritdoc cref="EngineStatistics.TcpRttSamples"/>
+    public int TcpRttSamples { get; init; }
 }
 
 /// <summary>Aggregate snapshot of every connection a <see cref="ConnectionEngine"/> recorded.</summary>
@@ -63,6 +69,16 @@ public sealed class EngineStatistics
     /// (<see cref="EngineStatisticsAccumulator"/>); 0 means "no samples / not reported".
     /// </summary>
     public int ConnectLatencySamples { get; init; }
+
+    /// <summary>
+    /// Average TCP round-trip time as measured by the OS (TCP_INFO, VELO-102), one value per
+    /// connection: its latest. Null = not measured or not reported by an older service; it is
+    /// never derived from <see cref="AverageConnectLatency"/>.
+    /// </summary>
+    public TimeSpan? AverageTcpRtt { get; init; }
+
+    /// <summary>Number of connections behind <see cref="AverageTcpRtt"/>; 0 when it is null.</summary>
+    public int TcpRttSamples { get; init; }
 
     /// <summary>Failed/cancelled connections with their reasons, for reporting.</summary>
     public required IReadOnlyList<ConnectionFailureInfo> Failures { get; init; }

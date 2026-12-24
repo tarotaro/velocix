@@ -87,7 +87,7 @@
 | `rr` | ラウンドロビン | **CLI 各サブコマンドの既定**（`ParseStrategy` のフォールバック・`README.md`） |
 | `weighted` | リンク速度加重 | — |
 | `leastconn` | 最少接続数 | エンジンオプション未指定時の既定（`EngineOptions.Strategy` = LeastConnections・Service 経路）。M1〜M2 では決定論的方式を既定とする方針（`docs/ROADMAP.md` M2・Rev 2 レビュー反映） |
-| `adaptive` | ランタイム観測（EWMA 速度・RTT・失敗率）による分散・ヒステリシス付き | **opt-in**（`transfer`/`relay` 限定。静的プランナーの `benchmark` は拒否） |
+| `adaptive` | ランタイム観測（EWMA 速度・接続レイテンシ・失敗率）による分散・ヒステリシス付き | **opt-in**（`transfer`/`relay` 限定。静的プランナーの `benchmark` は拒否） |
 
 固定則: **確立済み TCP は同一 NIC に固定**（再接続時のみ再割当）。異常 NIC は新規接続を他 NIC へ、
 復旧後はヘルスチェック通過で再参加（`docs/adr/0008`）。Adaptive の重みは M1 実測データでの
@@ -109,11 +109,20 @@
 
 ## 8. 統計と報告（`docs/ARCHITECTURE.md` §3.3）
 
-- 接続単位: バイト数・接続レイテンシ・失敗・割当 NIC。NIC 単位: OS カウンタ差分。
+- 接続単位: バイト数・接続レイテンシ・TCP RTT・失敗・割当 NIC。NIC 単位: OS カウンタ差分。
 - 仮想 NIC の二重計上はしない。リンク速度の単純加算は行わない。
 - エンジン再構築またぎの統計は累積保持（`EngineStatisticsAccumulator`・`docs/adr/0015`・
   ライブゲージは current engine のみ）。
-- RTT（TCP_INFO）サンプリングは未実装（`DEVELOPMENT_STATUS.md`「既知の制約」）。
+- **TCP RTT（VELO-102）**: OS の TCP スタックが測った値を `SIO_TCP_INFO`（`TCP_INFO_v0.RttUs`・
+  Windows 10 1703 以降・昇格不要）で読む。接続レイテンシ（connect 開始〜確立の経過時間）とは別の値で、
+  フィールドも分ける（`AverageTcpRtt` / `TcpRttSamples`）。
+  - 読み取りは確立直後・統計スナップショット時・切断直前。1 接続は最新値 1 つだけを平均に入れるため、
+    `TcpRttSamples` は RTT を測れた接続の数になる。エンジン再構築をまたぐ平均は接続数で重み付けする。
+  - 未対応 OS・未接続・取得失敗・未計測（0 または全ビット 1）は null。0 や接続レイテンシで代用しない。
+    一度測れた接続で後の取得に失敗した場合は、最後の実測値を残す。
+  - 取得失敗は通信にも NIC 選択にも影響しない。Adaptive の入力は従来どおり接続レイテンシ。
+  - フォワードプロキシ経由の接続では、プロキシまでの RTT になる。
+  - **Windows 実機・物理 NIC ごとの値は未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §0.1）。
 
 ## 9. フェイルオーバーと復旧（`docs/ARCHITECTURE.md` §3.4）
 

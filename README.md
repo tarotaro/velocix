@@ -123,7 +123,7 @@ multilan sink --port 5201
 multilan benchmark --host 192.168.1.50 --port 5201 \
     --connections 8 --duration 30 --strategy rr --json
 
-# Phase 2 エンジン経由で分散送信し、接続統計（per-NIC バイト数・失敗・接続レイテンシ）を確認。
+# Phase 2 エンジン経由で分散送信し、接続統計（per-NIC バイト数・失敗・接続レイテンシ・TCP RTT）を確認。
 # 任意: --proxy http|socks5（フォワードプロキシ中継）・--nic-exact（単一 NIC 完全一致指定）・
 #       --strategy adaptive（ランタイム観測による分散・opt-in）
 multilan transfer --host 192.168.1.50 --port 5201 \
