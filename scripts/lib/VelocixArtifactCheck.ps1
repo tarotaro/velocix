@@ -1424,48 +1424,64 @@ function Test-LongRunSummaryArtifact {
         # harness のバージョンによらず成果物単独で偽 PASS を弾く（編集・
         # 改ざん・旧 harness 由来の summary でも成立する）。
         #
-        # VELO-97 レビュー修正（Claude-mac 独立レビュー）:
+        # VELO-97 レビュー修正（Claude-mac 独立レビュー + 再レビュー）:
         # - 突き合わせに使うフィールドは生成元（observe-longrun.ps1 /
         #   Get-LongRunSummary）が必ず記録するため、Verdict=PASS では
         #   「欠落」も「null」も証跡不完全 → MISSING_FIELD ERROR
-        #   （旧実装はスキップして通していた — 3 項目すべて finding 0 の
-        #   穴を実機レビューで確認済み）。
+        #   （旧実装はスキップして通していた — 穴を実機レビューで確認済み）。
+        # - 再レビューで判明した追加の穴: OkSampleCount の null（フラグ反転
+        #   で報告条件が常に偽だった）/ Summary・Parameters 自体の null /
+        #   Parameters.ExpectRestart の欠落・null（再起動チェック黙り）/
+        #   EarlyServiceExit の欠落・null も同様に MISSING_FIELD ERROR。
         # - EarlyServiceExit=true（観測完走前の打ち切り）と PASS の同居は
         #   INCONSISTENT_PASS（打ち切り観測を完全な観測として PASS にしない）。
-        # 突き合わせが消費するフィールド一覧（欠落/Null は MISSING_FIELD）。
-        # OkSampleCount は中核必須フィールドなので「欠落」は末尾の
-        # Add-MissingFieldFindings が別途報告する — ここでは「存在するが
-        # Null」だけを追加（Null は下の OkSampleCount=0 突き合わせを
-        # 黙ってスキップさせるため）。
+        #
+        # 例外（Null のみ報告）: Summary / Parameters / OkSampleCount は
+        # 中核必須フィールドなので「欠落」は末尾の Add-MissingFieldFindings
+        # が既に MISSING_FIELD ERROR として報告する — ここでは重複を避け
+        # 「存在するが Null」だけを追加（Null は下の突き合わせを黙って
+        # スキップさせるため）。それ以外は「欠落」も「Null」もここで報告。
         $passRequiredFields = [System.Collections.Generic.List[object]]::new()
+        if ((Test-ArtifactJsonHasField -Object $json -Name 'Summary') -and ($null -eq $summary)) {
+            $passRequiredFields.Add(@($json, 'Summary'))
+        }
+        if ((Test-ArtifactJsonHasField -Object $json -Name 'Parameters') -and ($null -eq $parameters)) {
+            $passRequiredFields.Add(@($json, 'Parameters'))
+        }
         if ($null -ne $summary) {
-            $passRequiredFields.Add(@($summary, 'ObservedDurationSec', $true))
+            $passRequiredFields.Add(@($summary, 'ObservedDurationSec'))
             if ((Test-ArtifactJsonHasField -Object $summary -Name 'OkSampleCount') -and
                 $null -eq (Get-ArtifactJsonField -Object $summary -Name 'OkSampleCount')) {
-                $passRequiredFields.Add(@($summary, 'OkSampleCount', $false))
+                $passRequiredFields.Add(@($summary, 'OkSampleCount'))
             }
         }
         if ($null -ne $parameters) {
-            $passRequiredFields.Add(@($parameters, 'DurationSec', $true))
-            $passRequiredFields.Add(@($parameters, 'SampleIntervalSec', $true))
+            $passRequiredFields.Add(@($parameters, 'DurationSec'))
+            $passRequiredFields.Add(@($parameters, 'SampleIntervalSec'))
+            $passRequiredFields.Add(@($parameters, 'ExpectRestart'))
             $expectRestartParam = Get-ArtifactJsonField -Object $parameters -Name 'ExpectRestart'
             if ($null -ne $expectRestartParam -and [bool]$expectRestartParam -and $null -ne $summary) {
-                $passRequiredFields.Add(@($summary, 'RestartCount', $true))
+                $passRequiredFields.Add(@($summary, 'RestartCount'))
             }
+        }
+        # EarlyServiceExit（summary 最上位・harness が常に記録）: 欠落/Null も
+        # 証跡不完全として MISSING_FIELD（true との同居は下の INCONSISTENT_PASS）。
+        if ((-not (Test-ArtifactJsonHasField -Object $json -Name 'EarlyServiceExit')) -or
+            ($null -eq (Get-ArtifactJsonField -Object $json -Name 'EarlyServiceExit'))) {
+            $passRequiredFields.Add(@($json, 'EarlyServiceExit'))
         }
         foreach ($rf in $passRequiredFields) {
             $isMissing = -not (Test-ArtifactJsonHasField -Object $rf[0] -Name $rf[1])
             $isNull = (Test-ArtifactJsonHasField -Object $rf[0] -Name $rf[1]) -and
                 $null -eq (Get-ArtifactJsonField -Object $rf[0] -Name $rf[1])
-            if ($isMissing -or ($isNull -and $rf[2])) {
+            if ($isMissing -or $isNull) {
                 $state = if ($isMissing) { 'missing' } else { 'null' }
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'MISSING_FIELD' `
                         -Message "longrun-summary: field '$($rf[1])' is $state but Verdict=PASS requires it for consistency cross-checks (incomplete evidence must not PASS)"))
             }
         }
 
-        # EarlyServiceExit（summary 最上位・harness が常に記録）: 打ち切り観測
-        # と PASS の同居は矛盾。
+        # EarlyServiceExit=true（打ち切り観測）と PASS の同居は矛盾。
         $earlyServiceExit = Get-ArtifactJsonField -Object $json -Name 'EarlyServiceExit'
         if ($null -ne $earlyServiceExit -and [bool]$earlyServiceExit) {
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `

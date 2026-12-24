@@ -21,7 +21,9 @@
                                           summary の偽 PASS 防止（VELO-97: OkSampleCount=0 /
                                           ExpectRestart + RestartCount=0 / 観測時間不足 /
                                           レビュー修正: EarlyServiceExit=true / 短時間要求の
-                                          下限 / 突き合わせフィールド欠落・Null の MISSING_FIELD）
+                                          下限 / 突き合わせフィールド欠落・Null の MISSING_FIELD /
+                                          再レビュー修正: OkSampleCount・Summary・Parameters 自体・
+                                          ExpectRestart・EarlyServiceExit の Null・欠落）
       - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
       - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
       - Test-NicStatisticsDiagnosisArtifact
@@ -53,6 +55,9 @@
      更新: VELO-97 レビュー修正（Claude-mac 独立レビュー）— longrun summary の
      EarlyServiceExit=true / 短時間要求（120 s 以下）の下限 / PASS 突き合わせ
      フィールド欠落・Null の MISSING_FIELD の回帰テストを追加（2026-12-24）。
+     更新: VELO-97 再レビュー修正（Claude-mac 再レビュー）— OkSampleCount の
+     Null（フラグ反転バグ）/ Summary・Parameters 自体の Null / ExpectRestart の
+     欠落・Null / EarlyServiceExit の欠落・Null の回帰テストを追加（2026-12-24）。
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
 #>
@@ -868,7 +873,8 @@ $longrunGood = @'
   ],
   "Notes": [],
   "Mode": "managed",
-  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "MinAvailabilityPercent": 99 },
+  "EarlyServiceExit": false,
+  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false, "MinAvailabilityPercent": 99 },
   "ServiceExitCode": 0,
   "Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0 },
   "Throughput": [],
@@ -920,7 +926,8 @@ $rLrIpc0 = @'
   "Checks": [ { "Item": "有効な観測サンプル", "Pass": true, "Detail": "サンプル 0 件" } ],
   "Notes": [],
   "Mode": "managed",
-  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10 },
+  "EarlyServiceExit": false,
+  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": false },
   "Summary": { "SampleCount": 60, "OkSampleCount": 0, "AvailabilityPercent": 0.0, "ObservedDurationSec": 590.0 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
@@ -937,6 +944,7 @@ $rLrRestart0 = @'
   "Checks": [ { "Item": "再起動シナリオ", "Pass": true, "Detail": "0 件" } ],
   "Notes": [],
   "Mode": "attach",
+  "EarlyServiceExit": false,
   "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": true },
   "Summary": { "SampleCount": 60, "OkSampleCount": 60, "AvailabilityPercent": 100.0, "RestartCount": 0, "ObservedDurationSec": 590.0 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
@@ -957,7 +965,8 @@ $rLrShortRun = @'
   "Checks": [ { "Item": "観測時間", "Pass": true, "Detail": "30 s" } ],
   "Notes": [],
   "Mode": "attach",
-  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10 },
+  "EarlyServiceExit": false,
+  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false },
   "Summary": { "SampleCount": 4, "OkSampleCount": 4, "AvailabilityPercent": 100.0, "ObservedDurationSec": 30.0 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
@@ -982,7 +991,7 @@ $rLrEarlyExit = @'
   "Checks": [ { "Item": "IPC 可用性", "Pass": true, "Detail": "100 %" } ],
   "Notes": [],
   "Mode": "managed",
-  "Parameters": { "DurationSec": 100, "SampleIntervalSec": 1 },
+  "Parameters": { "DurationSec": 100, "SampleIntervalSec": 1, "ExpectRestart": false },
   "EarlyServiceExit": true,
   "Summary": { "SampleCount": 50, "OkSampleCount": 50, "AvailabilityPercent": 100.0, "ObservedDurationSec": 50.0 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
@@ -1025,6 +1034,35 @@ Assert-True (Test-HasFinding $rLrNullObsDur.Findings 'ERROR' 'MISSING_FIELD') 'l
 $rLrFailNoObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"Verdict": "PASS"', '"Verdict": "FAIL"')) -FileName 'x.json'
 $failMissingObsDur = @($rLrFailNoObsDur.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like '*ObservedDurationSec*' -and $_.Message -like '*Verdict=PASS requires*' })
 Assert-Equal 0 $failMissingObsDur.Count 'longrun FAIL + ObservedDurationSec 欠落 → PASS 限定の MISSING_FIELD は出さない'
+
+# VELO-97 再レビュー修正（Claude-mac 再レビュー）: OkSampleCount / Summary /
+# Parameters 自体 / Parameters.ExpectRestart / EarlyServiceExit の Null・欠落も
+# Verdict=PASS では MISSING_FIELD ERROR（旧実装はすべて finding 0 —
+# OkSampleCount の null はフラグ反転で報告条件が常に偽、他はオブジェクト自体の
+# Null / フィールド欠落で丸ごとスキップしていた）。
+$rLrNullOkCount = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"OkSampleCount": 3600', '"OkSampleCount": null')) -FileName 'x.json'
+$nullOkFindings = @($rLrNullOkCount.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'OkSampleCount'*" })
+Assert-Equal 1 $nullOkFindings.Count 'longrun PASS + Summary.OkSampleCount=null → MISSING_FIELD'
+$rLrNullSummary = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0 }', '"Summary": null')) -FileName 'x.json'
+$nullSummaryFindings = @($rLrNullSummary.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'Summary'*" })
+Assert-Equal 1 $nullSummaryFindings.Count 'longrun PASS + Summary=null → MISSING_FIELD（Summary 自体）'
+$rLrNullParams = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false, "MinAvailabilityPercent": 99 }', '"Parameters": null')) -FileName 'x.json'
+$nullParamsFindings = @($rLrNullParams.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'Parameters'*" })
+Assert-Equal 1 $nullParamsFindings.Count 'longrun PASS + Parameters=null → MISSING_FIELD（Parameters 自体）'
+$rLrNoExpectRestart = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"ExpectRestart": false, ', '')) -FileName 'x.json'
+$noExpectFindings = @($rLrNoExpectRestart.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'ExpectRestart'*" })
+Assert-Equal 1 $noExpectFindings.Count 'longrun PASS + Parameters.ExpectRestart 欠落 → MISSING_FIELD（再起動チェックの黙り防止）'
+$rLrNullExpectRestart = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"ExpectRestart": false', '"ExpectRestart": null')) -FileName 'x.json'
+$nullExpectFindings = @($rLrNullExpectRestart.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'ExpectRestart'*" })
+Assert-Equal 1 $nullExpectFindings.Count 'longrun PASS + Parameters.ExpectRestart=null → MISSING_FIELD'
+$rLrNoEarlyFlag = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"EarlyServiceExit": false,', '')) -FileName 'x.json'
+$noEarlyFindings = @($rLrNoEarlyFlag.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'EarlyServiceExit'*" })
+Assert-Equal 1 $noEarlyFindings.Count 'longrun PASS + EarlyServiceExit 欠落 → MISSING_FIELD'
+$rLrNullEarlyFlag = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"EarlyServiceExit": false', '"EarlyServiceExit": null')) -FileName 'x.json'
+$nullEarlyFindings = @($rLrNullEarlyFlag.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'EarlyServiceExit'*" })
+Assert-Equal 1 $nullEarlyFindings.Count 'longrun PASS + EarlyServiceExit=null → MISSING_FIELD'
+# 制御: ExpectRestart=false（明示）なら RestartCount は必須ではない（finding 0 —
+# $longrunGood 自身がこの制御。ExpectRestart=true のときだけ RestartCount を要求する）
 
 $eventsGood = @'
 Index,TimestampUtc,Type,Severity,Detail,From,To,Nic,DurationSec,Count,Explained

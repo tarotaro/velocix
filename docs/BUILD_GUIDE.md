@@ -778,12 +778,16 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
 - IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
   「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。
-- 成果物検査の PASS 整合性（VELO-97 レビュー修正）: Verdict=PASS のとき、
-  突き合わせに使うフィールド（`Summary.ObservedDurationSec` /
-  `Parameters.DurationSec` / `Parameters.SampleIntervalSec` /
-  `-ExpectRestart` 指定時の `Summary.RestartCount`）が**欠落または null**なら
+- 成果物検査の PASS 整合性（VELO-97 レビュー修正 + 再レビュー修正）:
+  Verdict=PASS のとき、突き合わせに使うフィールドが**欠落または null**なら
   `MISSING_FIELD` ERROR（証跡不完全を PASS にしない — 旧実装はスキップして
-  通していた）。
+  通していた）。対象: `Summary` / `Parameters` 自体、
+  `Summary.ObservedDurationSec`、`Parameters.DurationSec` /
+  `Parameters.SampleIntervalSec` / `Parameters.ExpectRestart`、
+  `EarlyServiceExit`（最上位）、`-ExpectRestart=true` 時の
+  `Summary.RestartCount`。`OkSampleCount` は中核必須（欠落は従来どおり
+  `MISSING_FIELD`）で「存在するが null」も追加報告。harness はすべて常に
+  記録するため正常な成果物には影響しない。
 - 注記のみ（FAIL にしないもの）: メモリ増加がしきい値超過（GC 影響を含むヒューリスティック —
   リーク調査の推奨として記録）/ 説明のない stats-reset（エンジン再構築は既知の挙動）/
   個々の IPC gap（可用性チェックが評価する）。
