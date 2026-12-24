@@ -18,7 +18,8 @@ namespace MultiLAN.Service.Engine;
 /// latency samples and (capped, id-remapped) failure details carry across generations,
 /// while the live gauges (established/pending) honestly describe the current engine only
 /// (a rebuild disposes the old engine's connections). Each engine instance is captured
-/// once, so nothing is double-counted; <see cref="Snapshot"/> merging is pure.
+/// once and never while a <see cref="Snapshot"/> is being taken, so nothing is
+/// double-counted; <see cref="Snapshot"/> merging is pure.
 /// </summary>
 public sealed class EngineSession : IAsyncDisposable
 {
@@ -144,10 +145,14 @@ public sealed class EngineSession : IAsyncDisposable
     /// </summary>
     public EngineStatistics Snapshot()
     {
-        ConnectionEngine? engine;
-        lock (_lock) engine = _engine;
-        EngineStatistics current = engine?.Snapshot() ?? EmptyStatistics();
-        return _statisticsHistory.HasHistory ? _statisticsHistory.Merge(current) : current;
+        // VELO-100: reading the engine and merging the history is one atomic step. A rebuild
+        // in between would move this engine into the history and count it twice. Lock order
+        // (session, then engine/accumulator) is the same as in DisposeEngineLocked.
+        lock (_lock)
+        {
+            EngineStatistics current = _engine?.Snapshot() ?? EmptyStatistics();
+            return _statisticsHistory.HasHistory ? _statisticsHistory.Merge(current) : current;
+        }
     }
 
     public ValueTask DisposeAsync()
