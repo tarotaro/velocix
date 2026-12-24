@@ -16,7 +16,10 @@
       - Get-LongRunSummary              : 可用性・継続性・メモリ傾向・集計
       - Get-LongRunThroughputIntervals  : インターバル算出と無効行の監査可能性
       - Get-LongRunIntervalStats        : 有効行のみの統計
-      - Get-LongRunVerdict              : PASS/FAIL 条件と注記
+      - Get-LongRunVerdict              : PASS/FAIL 条件と注記 + 偽 PASS 防止
+                                          （VELO-97: ExpectRestart の再起動 0 件 /
+                                          IPC 成功 0 件の証拠依存チェック /
+                                          MinObservedDurationSec 観測時間下限）
       - Measure-ServiceLogEvidence      : ログ パターン集計
 
     注意（誠実な報告）:
@@ -598,6 +601,44 @@ Assert-Equal 'FAIL' $v.Verdict '判定: 予期しない再起動 → FAIL'
 $v = Get-LongRunVerdict -Summary $sum -ExpectRestart
 Assert-Equal 'PASS' $v.Verdict '判定: ExpectRestart 時の再起動 → PASS'
 Assert-True (($v.Notes -join ' ') -like '*予期イベント*') '判定: ExpectRestart の注記'
+
+# VELO-97: -ExpectRestart 指定 + 再起動観測 0 件 → FAIL（B3 の偽 PASS 防止 —
+# 実施されていない再起動シナリオを PASS にしない）
+$v = Get-LongRunVerdict -Summary (New-CleanSummary) -ExpectRestart
+Assert-Equal 'FAIL' $v.Verdict '判定: ExpectRestart + 再起動観測 0 件 → FAIL（偽 PASS 防止）'
+$restartChecks = @($v.Checks | Where-Object { $_.Item -like '再起動シナリオ*' })
+Assert-Equal 1 $restartChecks.Count '判定: 再起動シナリオチェックが存在'
+Assert-Equal $false $restartChecks[0].Pass '判定: 再起動シナリオチェック Pass=false'
+
+# VELO-97: IPC 成功 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
+# 時刻単調）は「未観測」を充足と扱わない（空集合での自明に真を塞ぐ）
+$sum = Get-LongRunSummary -Samples @() -Events @()
+$v = Get-LongRunVerdict -Summary $sum
+$evidenceChecks = @($v.Checks | Where-Object {
+        ($_.Item -like '*Error 状態*') -or ($_.Item -like '*再起動*') -or ($_.Item -like '*単調増加*')
+    })
+Assert-Equal 3 $evidenceChecks.Count '判定: 証拠依存チェックは 3 項目'
+foreach ($c in $evidenceChecks) {
+    Assert-Equal $false $c.Pass "判定: IPC 成功 0 件 → '$($c.Item)' は自明に Pass=true にならない"
+}
+
+# VELO-97: 観測時間下限（MinObservedDurationSec）— 不足 → FAIL /
+# 境界一致 → PASS / 未指定（既定 0）→ チェック追加なし（後方互換）
+$clean = New-CleanSummary   # ObservedDurationSec = 20 s（10 秒間隔 3 サンプル）
+Assert-Equal 20 ([double]$clean.ObservedDurationSec) '判定: clean summary の観測時間 = 20 s'
+$v = Get-LongRunVerdict -Summary $clean -MinObservedDurationSec 60
+Assert-Equal 'FAIL' $v.Verdict '判定: 観測時間 20 s < 下限 60 s → FAIL'
+$durationChecks = @($v.Checks | Where-Object { $_.Item -like '観測時間 >=*' })
+Assert-Equal 1 $durationChecks.Count '判定: 観測時間チェックが存在'
+Assert-Equal $false $durationChecks[0].Pass '判定: 観測時間チェック Pass=false'
+$v = Get-LongRunVerdict -Summary $clean -MinObservedDurationSec 20
+Assert-Equal 'PASS' $v.Verdict '判定: 観測時間 == 下限 → PASS（境界含む）'
+$durationChecks = @($v.Checks | Where-Object { $_.Item -like '観測時間 >=*' })
+Assert-Equal 1 $durationChecks.Count '判定: 下限指定時もチェックが存在'
+Assert-Equal $true $durationChecks[0].Pass '判定: 観測時間チェック Pass=true'
+$v = Get-LongRunVerdict -Summary $clean
+$durationChecks = @($v.Checks | Where-Object { $_.Item -like '観測時間 >=*' })
+Assert-Equal 0 $durationChecks.Count '判定: MinObservedDurationSec 未指定（既定 0）→ チェック追加なし'
 
 # 時刻逆行 → FAIL
 $lines = @(

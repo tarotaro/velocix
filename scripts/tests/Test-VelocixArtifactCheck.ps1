@@ -17,7 +17,9 @@
       - Test-VelocixPernicCsvArtifact   : CSV カラム欠落 / 三値 enum 検証
       - Get-ArtifactCsvColumns /        : CSV ヘッダの引用符対応パース（Export-Csv 形状 —
         Split-ArtifactCsvLine           :   VELO-84 偽陽性修正の回帰・列欠落/終端引用符なし制御を含む）
-      - Test-LongRun*Artifact           : summary / events / intervals / samples の検査
+      - Test-LongRun*Artifact           : summary / events / intervals / samples の検査 +
+                                          summary の偽 PASS 防止（VELO-97: OkSampleCount=0 /
+                                          ExpectRestart + RestartCount=0 / 観測時間不足）
       - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
       - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
       - Test-NicStatisticsDiagnosisArtifact
@@ -902,6 +904,64 @@ $rLrFailNote = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Notes":
 Assert-True (Test-HasFinding $rLrFailNote.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + FAIL note → INCONSISTENT_PASS'
 $rLrNoSum = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"SampleCount": 3600', '"SampleCountX": 3600')) -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrNoSum.Findings 'ERROR' 'MISSING_FIELD') 'Summary.SampleCount 欠落 → MISSING_FIELD'
+
+# VELO-97: PASS 主張と記録済み Summary/Parameters の突き合わせ（偽 PASS 防止）。
+# Checks 側は全て Pass=true でも、記録値が「観測成立・再起動実施・時間充足」を
+# 裏付けなければ PASS を受け入れない（harness のバージョンによらない独立性）。
+$rLrIpc0 = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Verdict": "PASS",
+  "Checks": [ { "Item": "有効な観測サンプル", "Pass": true, "Detail": "サンプル 0 件" } ],
+  "Notes": [],
+  "Mode": "managed",
+  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10 },
+  "Summary": { "SampleCount": 60, "OkSampleCount": 0, "AvailabilityPercent": 0.0 },
+  "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
+}
+'@
+$rLrIpc0Res = Test-LongRunSummaryArtifact -Text $rLrIpc0 -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrIpc0Res.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + OkSampleCount=0 → INCONSISTENT_PASS（観測未成立）'
+$rLrIpc0Ok = Test-LongRunSummaryArtifact -Text ($rLrIpc0.Replace('"OkSampleCount": 0', '"OkSampleCount": 60').Replace('"AvailabilityPercent": 0.0', '"AvailabilityPercent": 100.0')) -FileName 'x.json'
+Assert-Equal 0 $rLrIpc0Ok.Findings.Count 'longrun OkSampleCount>0 → finding 0（偽陽性なし）'
+
+$rLrRestart0 = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Verdict": "PASS",
+  "Checks": [ { "Item": "再起動シナリオ", "Pass": true, "Detail": "0 件" } ],
+  "Notes": [],
+  "Mode": "attach",
+  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": true },
+  "Summary": { "SampleCount": 60, "OkSampleCount": 60, "AvailabilityPercent": 100.0, "RestartCount": 0 },
+  "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
+}
+'@
+$rLrRestart0Res = Test-LongRunSummaryArtifact -Text $rLrRestart0 -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrRestart0Res.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + ExpectRestart=true かつ RestartCount=0 → INCONSISTENT_PASS（B3 偽 PASS）'
+$rLrRestartOk = Test-LongRunSummaryArtifact -Text ($rLrRestart0.Replace('"RestartCount": 0', '"RestartCount": 1')) -FileName 'x.json'
+Assert-Equal 0 $rLrRestartOk.Findings.Count 'longrun ExpectRestart + RestartCount=1 → finding 0（偽陽性なし）'
+
+# 観測時間下限 = DurationSec - max(2 x SampleIntervalSec, 120) = 3600 - 120 = 3480 s
+$rLrShortRun = @'
+{
+  "GeneratedAt": "2026-12-22T10:00:00",
+  "Verdict": "PASS",
+  "Checks": [ { "Item": "観測時間", "Pass": true, "Detail": "30 s" } ],
+  "Notes": [],
+  "Mode": "attach",
+  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10 },
+  "Summary": { "SampleCount": 4, "OkSampleCount": 4, "AvailabilityPercent": 100.0, "ObservedDurationSec": 30.0 },
+  "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
+}
+'@
+$rLrShortRes = Test-LongRunSummaryArtifact -Text $rLrShortRun -FileName 'x.json'
+Assert-True (Test-HasFinding $rLrShortRes.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + 観測 30 s < 下限 3480 s → INCONSISTENT_PASS（早期終了）'
+$rLrFullRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": 3590.0')) -FileName 'x.json'
+Assert-Equal 0 $rLrFullRun.Findings.Count 'longrun 観測 3590 s >= 下限 3480 s → finding 0（偽陽性なし）'
+# 境界（== 下限）は不合格にしない
+$rLrEdgeRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": 3480.0')) -FileName 'x.json'
+Assert-Equal 0 $rLrEdgeRun.Findings.Count 'longrun 観測 3480 s == 下限 → finding 0（境界含む）'
 
 $eventsGood = @'
 Index,TimestampUtc,Type,Severity,Detail,From,To,Nic,DurationSec,Count,Explained

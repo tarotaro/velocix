@@ -42,6 +42,12 @@
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-17 (VELO-16)
+    更新: VELO-97 — Get-LongRunVerdict の偽 PASS 防止:
+      - ExpectRestart 指定時に再起動観測 0 件を FAIL 化（B3 の偽 PASS 防止）
+      - IPC 成功 0 件のときに証拠依存チェック（Error 状態 / 再起動 / 時刻単調）を
+        Pass=false に（未観測を充足と扱わない）
+      - MinObservedDurationSec 追加（観測時間不足を FAIL 化）
+      正本: docs/BUILD_GUIDE.md セクション 11.5 / docs/ACCEPTANCE_RUNBOOK.md §6。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
     このファイルは「ドットソースして関数定義のみを使う」ことを前提としており、
     単独実行しても何も実行しない。
@@ -708,10 +714,15 @@ function Get-LongRunIntervalStats {
     観測結果の判定（PASS / FAIL）+ チェック一覧 + 注記を組み立てる。
 .DESCRIPTION
     FAIL 条件（いずれか）:
-      - IPC 成功サンプルが 0 件（観測自体が成立していない）
+      - IPC 成功サンプルが 0 件（観測自体が成立していない — 他の証拠依存
+        チェックも「未観測を充足」と扱わない: VELO-97）
       - IPC 可用性 < MinAvailabilityPercent
       - サービス Error 状態の観測
       - 予期しないサービス再起動（uptime-reset かつ ExpectRestart 未指定）
+      - 再起動シナリオ（ExpectRestart 指定）で再起動の観測 0 件 —
+        実施されたことのない再起動を PASS にしない（VELO-97・B3 の偽 PASS 防止）
+      - 観測時間が MinObservedDurationSec 未満（指定時 — 早期終了・
+        大幅不足を PASS にしない: VELO-97）
       - タイムスタンプ逆行
       - サンプル JSON パースエラー（harness の出力壊れ）
       - ManagedMode でサービス終了コードが 0 以外（指定された場合のみ）
@@ -723,6 +734,14 @@ function Get-LongRunIntervalStats {
     ※ 判定の性格: 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが
       当該時間帯に健全だったこと」を示すものであり、5〜24 時間の長時間安定性の
       証明ではない（実機ゲートは別途 — docs/BUILD_GUIDE.md セクション 11）。
+.PARAMETER MinObservedDurationSec
+    観測時間（秒）の下限（VELO-97・既定 0 = チェック追加しない）。
+    Summary.ObservedDurationSec（最初〜最後のサンプル間隔）この値未満なら
+    FAIL。observe-longrun.ps1 は「要求時間 - max(2 x サンプリング間隔, 120 秒)」
+    を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度で、
+    早期終了・大幅不足だけが引っかかる。成果物検査
+    VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を使う —
+    変更時は両者を同期こと）。
 #>
 function Get-LongRunVerdict {
    param(
@@ -734,10 +753,15 @@ function Get-LongRunVerdict {
         [double]$MaxMemoryGrowthMBPerHour = 0,
         [bool]$ManagedMode = $false,
         $ManagedExitCode = $null,
-        [AllowEmptyCollection()][string[]]$ParseErrors = @()
+        [AllowEmptyCollection()][string[]]$ParseErrors = @(),
+        [double]$MinObservedDurationSec = 0
     )
 
     $checks = @()
+    # VELO-97: IPC 成功サンプルが 0 件のとき、Error 状態 / 再起動 / 時刻単調は
+    # 「未観測」で埋まる（空集合では反例が存在しないため自明に真になる）。
+    # 未観測を充足と扱わない — 証拠を要するチェックはすべて Pass=false。
+    $hasEvidence = ($Summary.OkSampleCount -gt 0)
     $checks += [PSCustomObject]@{
         Item   = '有効な観測サンプル（IPC 成功 1 件以上）'
         Pass   = ($Summary.OkSampleCount -gt 0)
@@ -751,23 +775,45 @@ function Get-LongRunVerdict {
     }
     $checks += [PSCustomObject]@{
         Item   = 'サービス Error 状態の未観測'
-        Pass   = (-not $Summary.ErrorStateObserved)
-        Detail = "Error 観測: $($Summary.ErrorStateObserved)"
+        Pass   = ($hasEvidence -and (-not $Summary.ErrorStateObserved))
+        Detail = $(if ($hasEvidence) { "Error 観測: $($Summary.ErrorStateObserved)" } else { 'IPC 成功サンプル 0 件 — 未検証（未観測を充足と扱わない）' })
     }
-    $checks += [PSCustomObject]@{
-        Item   = '予期しないサービス再起動なし'
-        Pass   = (($Summary.RestartCount -eq 0) -or $ExpectRestart)
-        Detail = "uptime-reset $($Summary.RestartCount) 件$(if ($ExpectRestart) { '（-ExpectRestart: 予期イベント）' })"
+    if ($ExpectRestart) {
+        # VELO-97: 再起動シナリオでは再起動の観測が必須（0 回は FAIL）。
+        # 「予期イベント扱い」だけでは実施されていない再起動が PASS 化する穴を塞ぐ。
+        $checks += [PSCustomObject]@{
+            Item   = '再起動シナリオ: サービス再起動の観測（uptime-reset 1 件以上）'
+            Pass   = ($hasEvidence -and ($Summary.RestartCount -gt 0))
+            Detail = $(if ($hasEvidence) {
+                    "uptime-reset $($Summary.RestartCount) 件（-ExpectRestart: 再起動の観測が必要 — 0 件は FAIL）"
+                }
+                else { 'IPC 成功サンプル 0 件 — 未検証（未観測を充足と扱わない）' })
+        }
+    }
+    else {
+        $checks += [PSCustomObject]@{
+            Item   = '予期しないサービス再起動なし'
+            Pass   = ($hasEvidence -and ($Summary.RestartCount -eq 0))
+            Detail = "uptime-reset $($Summary.RestartCount) 件$(if (-not $hasEvidence) { '（IPC 成功サンプル 0 件 — 未検証）' })"
+        }
     }
     $checks += [PSCustomObject]@{
         Item   = 'サンプルタイムスタンプの単調増加'
-        Pass   = ($Summary.TimestampRegressionCount -eq 0)
-        Detail = "逆行 $($Summary.TimestampRegressionCount) 件"
+        Pass   = ($hasEvidence -and ($Summary.TimestampRegressionCount -eq 0))
+        Detail = $(if ($hasEvidence) { "逆行 $($Summary.TimestampRegressionCount) 件" } else { 'IPC 成功サンプル 0 件 — 未検証（未観測を充足と扱わない）' })
     }
     $checks += [PSCustomObject]@{
         Item   = 'サンプル JSON パースエラーなし'
         Pass   = (@($ParseErrors).Count -eq 0)
         Detail = "パースエラー $(@($ParseErrors).Count) 件"
+    }
+    if ($MinObservedDurationSec -gt 0) {
+        # VELO-97: 観測時間不足（早期終了・大幅不足）を PASS にしない。
+        $checks += [PSCustomObject]@{
+            Item   = "観測時間 >= $MinObservedDurationSec s（要求観測時間の下限）"
+            Pass   = ([double]$Summary.ObservedDurationSec -ge $MinObservedDurationSec)
+            Detail = "観測 $($Summary.ObservedDurationSec) s / 下限 $MinObservedDurationSec s"
+        }
     }
     if ($ManagedMode -and $null -ne $ManagedExitCode) {
         $checks += [PSCustomObject]@{

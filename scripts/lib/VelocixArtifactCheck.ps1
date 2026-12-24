@@ -101,6 +101,12 @@
       緩和（Parameters.QuietThresholdMB > 1.0 / QuietRelativePercent > 0.5 —
       条件 7）に支えられた Gate / Acceptance の PASS 主張を
       RELAXED_THRESHOLD_PASS（ERROR）化。T2b は静寂確認を使わないため対象外。
+    更新: VELO-97 — Test-LongRunSummaryArtifact の偽 PASS 防止:
+      記録済み Summary/Parameters と PASS 主張の突き合わせ（OkSampleCount=0 /
+      ExpectRestart=true かつ RestartCount=0 / ObservedDurationSec が
+      下限式 DurationSec - max(2 x SampleIntervalSec, 120 秒) 未満 →
+      INCONSISTENT_PASS ERROR）。下限式は observe-longrun.ps1 /
+      Get-LongRunVerdict と同期（正本: BUILD_GUIDE §11.5・runbook §6）。
     エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
 #>
 
@@ -1391,6 +1397,9 @@ function Test-LongRunSummaryArtifact {
 
     $checks = Get-ArtifactJsonArray -Object $json -Name 'Checks'
     $notes = Get-ArtifactJsonArray -Object $json -Name 'Notes'
+    $summary = Get-ArtifactJsonField -Object $json -Name 'Summary'
+    $parameters = Get-ArtifactJsonField -Object $json -Name 'Parameters'
+    $durationSec = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'DurationSec' } else { $null }
 
     # PASS 整合性: 失敗チェック/FAIL note と PASS の同居は矛盾（不完全な証跡を PASS 扱いしない）
     if ($verdict -eq 'PASS') {
@@ -1409,9 +1418,40 @@ function Test-LongRunSummaryArtifact {
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                     -Message "longrun-summary: Verdict=PASS but Notes contain $($failNotes.Count) 'FAIL:' line(s)"))
         }
+
+        # VELO-97: PASS 整合性 — 記録された Summary/Parameters との突き合わせ。
+        # 生成元 Get-LongRunVerdict 自体はこれらを FAIL にするが、検査器は
+        # harness のバージョンによらず成果物単独で偽 PASS を弾く（編集・
+        # 改ざん・旧 harness 由来の summary でも成立する）。フィールドが
+        # 記録されていない場合は判定材料がないためスキップ（欠落は
+        # MISSING_FIELD 側で別途報告）。
+        if ($null -ne $summary) {
+            $okSampleCount = Get-ArtifactJsonField -Object $summary -Name 'OkSampleCount'
+            if ($null -ne $okSampleCount -and [double]$okSampleCount -eq 0) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message 'longrun-summary: Verdict=PASS but Summary.OkSampleCount=0 — no successful IPC sample (observation never established; must FAIL)'))
+            }
+            $restartCount = Get-ArtifactJsonField -Object $summary -Name 'RestartCount'
+            $expectRestart = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'ExpectRestart' } else { $null }
+            if ($null -ne $expectRestart -and [bool]$expectRestart -and
+                $null -ne $restartCount -and [double]$restartCount -eq 0) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message 'longrun-summary: Verdict=PASS with Parameters.ExpectRestart=true but Summary.RestartCount=0 — restart scenario never observed (B3 false PASS)'))
+            }
+            $observedSec = Get-ArtifactJsonField -Object $summary -Name 'ObservedDurationSec'
+            $sampleIntervalSec = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'SampleIntervalSec' } else { $null }
+            if ($null -ne $durationSec -and $null -ne $observedSec -and $null -ne $sampleIntervalSec) {
+                # 下限式は observe-longrun.ps1 / Get-LongRunVerdict -MinObservedDurationSec
+                # と同一: DurationSec - max(2 x SampleIntervalSec, 120 秒)（三者を同期こと）。
+                $minObservedSec = [Math]::Max(0, [double]$durationSec - [Math]::Max(2 * [double]$sampleIntervalSec, 120))
+                if ([double]$observedSec -lt $minObservedSec) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "longrun-summary: Verdict=PASS but Summary.ObservedDurationSec=$observedSec s is below the required minimum $minObservedSec s (DurationSec=$durationSec, SampleIntervalSec=$sampleIntervalSec) — observation ended short"))
+                }
+            }
+        }
     }
 
-    $summary = Get-ArtifactJsonField -Object $json -Name 'Summary'
     if ($null -ne $summary) {
         Add-MissingFieldFindings -Object $summary -Context 'longrun-summary Summary' `
             -Fields @('SampleCount', 'OkSampleCount', 'AvailabilityPercent') -Findings $findings
@@ -1421,9 +1461,6 @@ function Test-LongRunSummaryArtifact {
         Add-MissingFieldFindings -Object $artifacts -Context 'longrun-summary Artifacts' `
             -Fields @('Samples', 'Events', 'Intervals', 'Summary') -Findings $findings
     }
-
-    $parameters = Get-ArtifactJsonField -Object $json -Name 'Parameters'
-    $durationSec = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'DurationSec' } else { $null }
 
     $extract = [PSCustomObject]@{
         Verdict   = $verdict

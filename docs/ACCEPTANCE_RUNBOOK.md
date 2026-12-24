@@ -762,12 +762,18 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 
 ```powershell
 # 基本形（B1〜B8 共通・attach モード）:
-.\scripts\observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec <秒>
+# ※ サービス pid は Get-CimInstance で取得する（VELO-97）。
+#    Get-Service の ServiceController には PID プロパティがなく
+#    (Get-Service MultiLAN).PID は $null → -ServicePid 0 となり
+#    プロセス生死・ワーキングセットのサンプリングが黙って無効になる。
+.\scripts\observe-longrun.ps1 -Attach `
+    -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
+    -DurationSec <秒>
 ```
 
 | # | シナリオ | 実行コマンド / 操作 | 期待証拠・判定 | 物理操作 |
 |---|---|---|---|---|
-| B1 | 長時間運転 5〜24 時間 | `-DurationSec 18000`（8h）または `86400`（24h）。別ターミナルで観測 + サービスログ保存 | summary: 可用性 >= 99%、Error 状態なし、予期しない再起動なし。メモリ傾向は報告のみ（リーク absence の証明ではない） | なし |
+| B1 | 長時間運転 5〜24 時間 | `-DurationSec 28800`（8h = 28800 秒）または `86400`（24h）。別ターミナルで観測 + サービスログ保存 | summary: 可用性 >= 99%、Error 状態なし、予期しない再起動なし。メモリ傾向は報告のみ（リーク absence の証明ではない） | なし |
 | B2 | NIC フラップ / 再参加 | 観測中にケーブル抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態確認 | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`uptime-reset` なし。**VELO-60 以降: エンジン再構築またぎに統計は累積保持（ADR 0015）ため `stats-reset` は再構築を原因として発生しない** — 発生時は回帰の疑いとしてサービスログと突き合わせ（§9.2/§9.3）。イベント駆動即時再検出の証跡は §9.2 が正本 | **あり**（ケーブル） |
 | B3 | サービス再起動 / 復旧 | 観測中に別ターミナル（管理者）で `sc stop MultiLAN; sc start MultiLAN`（`-ExpectRestart` 併用）。追加で `Stop-Process -Name MultiLAN.Service -Force` → SCM 復旧（`sc qfailure` の設定）での自動再起動も確認 | `uptime-reset` / `ipc-gap` / `process-gone`→`process-back` イベントと復旧、再起動後の `Running` 復帰、Graceful 停止（`sc stop`）の exit 0 | なし（管理者操作） |
 | B4 | Tailscale 併存 | Tailscale 起動状態で観測 + `multilan transfer` トラフィック（§4 の環境と組み合わせ・H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉 | なし |

@@ -1,6 +1,14 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-24 / Qwen4-mac（VELO-94: G1 コード署名の方針と CI 適用境界の確定 —
+最終更新: 2026-12-24 / Qwen4-mac（VELO-97: 長時間観測の偽 PASS 防止 —
+`-ExpectRestart` 時に再起動観測 0 件を FAIL 化 / IPC 成功 0 件時に証拠依存チェックを
+「未観測」を充足と扱わない化 / `MinObservedDurationSec` 観測時間下限の追加 +
+`Test-LongRunSummaryArtifact` の PASS 主張突き合わせ。文書: runbook §6 /
+BUILD_GUIDE §11.3 のサービス pid を `Get-CimInstance Win32_Service` へ
+（`Get-Service` には PID プロパティなし）、B1 8h = 28800 秒に訂正（旧 18000 は 5h）。
+**スクリプト + テスト + 文書のみ・製品コード変更なし・実機ゲート状態は変更なし
+（B1〜B8 は未実施のまま）**。下記 VELO-97 節参照。）
+前回更新: 2026-12-24 / Qwen4-mac（VELO-94: G1 コード署名の方針と CI 適用境界の確定 —
 ADR 0017（`docs/adr/0017-code-signing-policy-g1.md`）+ manifest `signing` セクション +
 `Test-SigningPolicy` / `Test-MSISignatureState` 静的検査 + `inspect-msi.ps1` の署名状態検査 —
 **tooling + テスト + 文書のみ・実署名なし・証明書なし・G2/G3/M1 のゲート状態は変更なし・
@@ -2999,3 +3007,58 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
     `package-msi` ジョブが正本 — macOS では「MSI 署名検査成功」と報告しない）。
   - 署名済み MSI の実機インストール / SmartScreen 挙動（G1-b・G2）。
   - **静的検査の PASS は「方針宣言の静的整合」の合格であり、実署名の検証ではない。**
+
+## VELO-97: 長時間観測の偽 PASS 防止と受入手順の訂正（スクリプト + テスト + 文書・製品コード変更なし・実機ゲート状態は変更なし）
+
+- **背景**: VELO-96 の全量監査で、`observe-longrun.ps1` の判定と受入手順に
+  「未実施・未成立」が PASS 化する穴があることが判明した:
+  - `-ExpectRestart`（B3 再起動シナリオ）指定時でも再起動観測 0 件で PASS していた
+    （再起動チェックが「予期イベント扱い」だけで充足 → B3 の偽 PASS）。
+  - IPC 成功サンプル 0 件のとき「Error 状態なし / 予期しない再起動なし / 時刻単調」
+    が空集合で自明に充足し Pass=true と表示されていた（総合判定は FAIL だったが
+    チェック一覧が誤解を招く）。
+  - 観測時間不足（ハーネスの早期終了）の検査がない。
+  - runbook §6 / BUILD_GUIDE §11.3 のサービス pid 取得が `(Get-Service MultiLAN).PID` —
+    `Get-Service` の ServiceController には PID プロパティがなく $null →
+    `-ServicePid 0` となりプロセス生死・ワーキングセットのサンプリングが黙って無効になる。
+  - B1 の「8h」が `-DurationSec 18000`（= 5h）と書かれていた（8h = 28800 秒）。
+- **変更（スクリプト + テスト + 文書 — 製品コード変更なし）**:
+  - `scripts/lib/VelocixLongRun.ps1`（`Get-LongRunVerdict`）:
+    - `-ExpectRestart` 指定時は**再起動（uptime-reset）観測 0 件なら FAIL** —
+      新チェック項目「再起動シナリオ: サービス再起動の観測」。未指定時の
+      「予期しないサービス再起動なし」は従来どおり（0 件で充足）。
+    - IPC 成功サンプル 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
+      時刻単調増加）は **Pass=false**（「未観測」を充足と扱わない）。
+    - 新パラメータ `-MinObservedDurationSec`（既定 0 = チェック追加しない —
+      後方互換）: `Summary.ObservedDurationSec` が下限未満なら FAIL。
+  - `scripts/observe-longrun.ps1`: 判定へ下限 `DurationSec - max(2 x SampleIntervalSec,
+    120 秒)`（0 切り上げ）を渡す — 通常実行の観測時間は
+    `DurationSec - SampleIntervalSec` 程度のため「大幅不足・早期終了」だけを捕捉。
+    `.EXAMPLE` の pid 取得を `Get-CimInstance Win32_Service` へ修正 + 理由の注記。
+  - `scripts/lib/VelocixArtifactCheck.ps1`（`Test-LongRunSummaryArtifact`）:
+    記録済み `Verdict=PASS` と Summary/Parameters を突き合わせ（フィールド欠落は
+    スキップ — 欠落は MISSING_FIELD 側で別途報告）: `OkSampleCount=0` /
+    `ExpectRestart=true` かつ `RestartCount=0` / `ObservedDurationSec` が
+    同一式（`DurationSec - max(2 x SampleIntervalSec, 120 秒)`）の下限未満 →
+    `INCONSISTENT_PASS` ERROR。harness のバージョンによらず成果物単独で
+    偽 PASS を弾く（編集・改ざん・旧 harness 由来の summary でも成立）。
+  - 文書: `docs/ACCEPTANCE_RUNBOOK.md` §6（共通事項の基本形 + B1 行）/
+    `docs/BUILD_GUIDE.md` §11.3（B1 行）・§11.4（attach コード块）・§11.5（判定仕様）:
+    pid → `(Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId`、
+    B1 8h → `28800` 秒、§11.5 に VELO-97 の FAIL 条件 2 件（再起動シナリオの
+    再起動 0 件 / 観測時間下限）と「IPC 成功 0 件時は証拠依存チェック未充足」を反映。
+  - テスト: `Test-VelocixLongRun.ps1` — ExpectRestart + 再起動 0 件 → FAIL /
+    IPC 0 件の証拠依存チェックが自明に Pass=true にならない（3 項目）/
+    MinObservedDurationSec の不足 FAIL・境界一致 PASS・未指定でチェックなし。
+    `Test-VelocixArtifactCheck.ps1` — INCONSISTENT_PASS 3 種 + 偽陽性制御
+    （充足時 finding 0・境界 == 下限は不合格にしない）。
+- **検証（2026-12-24・macOS / pwsh 7.7.1 — 合成データによるロジック検証）**:
+  - `scripts/tests/Test-VelocixLongRun.ps1` → **142 合格 / 0 失敗**（+15 項目）。
+  - `scripts/tests/Test-VelocixArtifactCheck.ps1` → **245 PASS / 0 FAIL**（+7 項目）。
+  - `scripts/tests/` 全 7 ファイル exit 0 / 全スクリプトの静的パース OK。
+- **未実施（成功扱いにしない）**:
+  - **B1〜B8 の Windows 実機再実施**（長時間運転・再起動シナリオ等 —
+    `docs/ACCEPTANCE_RUNBOOK.md` §6 が正本・すべて未実施のまま）。
+  - 判定変更の実機検証: 合成データでは restart-0 / IPC-0 / 時間不足の FAIL 化を
+    確認したが、実機での実際の再起動・早期終了挙動での再実施は未実施。
+  - `observe-longrun.ps1` 自体の Windows 実機実行（macOS 上的 walk は従来記録）。

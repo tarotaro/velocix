@@ -22,8 +22,17 @@
 
     判定（docs/BUILD_GUIDE.md セクション 11.5 の観測仕様）:
       PASS — 全チェック充足（有効サンプルあり・IPC 可用性・Error 状態なし・
-             予期しない再起動なし・時刻単調・パースエラーなし・managed 終了コード 0）
+             予期しない再起動なし・再起動シナリオ（-ExpectRestart）は再起動が
+             観測されている・観測時間が下限以上・時刻単調・パースエラーなし・
+             managed 終了コード 0）
       FAIL — いずれかのチェック不足（理由は Checks / Notes に列挙）
+      偽 PASS 防止（VELO-97）:
+      - -ExpectRestart 指定時に再起動（uptime-reset）の観測 0 件は FAIL —
+        実施されていない再起動シナリオを PASS にしない（B3）。
+      - IPC 成功 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
+        「未観測」を充足と扱わない（Pass=false）。
+      - 観測時間は「要求時間 - max(2 x サンプリング間隔, 120 秒)」以上が
+        必要（早期終了・大幅不足を PASS にしない）。
       ※ 短時間観測の PASS は「観測パイプラインとサービスライフサイクルが
         当該時間帯に健全だったこと」であり、5〜24 時間の長時間安定性の
         証明ではない（実機ゲートは別途 — セクション 11.4）。
@@ -120,7 +129,11 @@
 
 .EXAMPLE
     # Windows: SCM 登録済みサービスにアタッチして 1 時間観測:
-    ./scripts/observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec 3600
+    # （pid は Get-CimInstance で取得する — Get-Service の ServiceController に
+    #   は PID プロパティがなく、(Get-Service MultiLAN).PID は $null になる: VELO-97）
+    ./scripts/observe-longrun.ps1 -Attach `
+        -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
+        -DurationSec 3600
 
 .EXAMPLE
     # 再起動シナリオ（別ターミナル/管理者で sc stop → sc start する間観測を継続）:
@@ -509,13 +522,21 @@ $evidence = Measure-ServiceLogEvidence -Lines $logLines
 $stderrLines = @()
 if ($serviceLogErr -and (Test-Path $serviceLogErr)) { $stderrLines = @(Get-Content -Path $serviceLogErr) }
 
+# VELO-97: 観測時間不足（早期終了・大幅不足）を FAIL 化する下限。
+# 通常実行の観測時間は DurationSec - SampleIntervalSec 程度（IPC 読み取り
+# 待ちでさらに少し短くなる場合がある）ため、この式は「大幅不足・早期終了」
+# だけを捕捉する。VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact
+# も同じ式を使う — 変更時は両者を同期こと。
+$minObservedDurationSec = [Math]::Max(0, $DurationSec - [Math]::Max(2 * $SampleIntervalSec, 120))
+
 $verdict = Get-LongRunVerdict -Summary $summary `
     -ExpectRestart:$ExpectRestart `
     -MinAvailabilityPercent $MinAvailabilityPercent `
     -MaxMemoryGrowthMBPerHour $MaxMemoryGrowthMBPerHour `
     -ManagedMode:([bool]$ManagedMode) `
     -ManagedExitCode $(if ($ManagedMode -and $null -ne $managedExitCode) { $managedExitCode } else { $null }) `
-    -ParseErrors $parseErrors
+    -ParseErrors $parseErrors `
+    -MinObservedDurationSec $minObservedDurationSec
 
 # --- イベント CSV（1 行 = 1 イベント。空でもヘッダのみ書いて形状を安定）---
 if ($events.Count -gt 0) {
