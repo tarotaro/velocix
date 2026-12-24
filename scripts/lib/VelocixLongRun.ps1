@@ -876,6 +876,58 @@ function Get-LongRunVerdict {
 }
 
 # ---------------------------------------------------------------------------
+# B3 の復帰時間（VELO-101・measure-restart-recovery.ps1 が使用）
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    IPC status の応答が、操作後に起動したインスタンスの Running かを判定する。
+.DESCRIPTION
+    再起動前のインスタンスの uptime は操作後の経過時間より必ず長いため、
+    uptime が経過時間以下のものだけを再起動後と扱う。
+#>
+function Test-RestartedInstanceRunning {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$State,
+        [AllowNull()]$UptimeSeconds,
+        [Parameter(Mandatory = $true)][double]$SecondsSinceOperation
+    )
+    return ($State -eq 'Running' -and $null -ne $UptimeSeconds -and
+        [double]$UptimeSeconds -le $SecondsSinceOperation)
+}
+
+<#
+.SYNOPSIS
+    B3 の復帰時間（操作 → 最初の Running 復帰）を期限と比べて判定する。
+.DESCRIPTION
+    期限は docs/ACCEPTANCE_RUNBOOK.md §6.1 と同じ値にすること（暫定基準 —
+    Windows 実機での妥当性は未確認）。復帰を確認できなければ（$null）FAIL。
+    可用性の判定（Get-LongRunVerdict）とは独立で、B3 は両方の PASS が必要。
+#>
+function Get-RestartRecoveryVerdict {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('B3-a', 'B3-b')][string]$Scenario,
+        [AllowNull()]$ElapsedSec
+    )
+    $limitSec = if ($Scenario -eq 'B3-a') { 30 } else { 90 }
+    if ($null -eq $ElapsedSec) {
+        return [PSCustomObject]@{
+            Verdict = 'FAIL'; ElapsedSec = $null; LimitSec = $limitSec
+            Detail = "復帰を確認できなかった（期限 $limitSec 秒）"
+        }
+    }
+    # 丸める前の値で判定する（30.0004 秒を 30 秒として PASS にしない）。
+    $pass = ([double]$ElapsedSec -ge 0 -and [double]$ElapsedSec -le $limitSec)
+    $shown = [math]::Round([double]$ElapsedSec, 3)
+    return [PSCustomObject]@{
+        Verdict    = $(if ($pass) { 'PASS' } else { 'FAIL' })
+        ElapsedSec = $shown
+        LimitSec   = $limitSec
+        Detail     = "操作から復帰まで $shown 秒 / 期限 $limitSec 秒"
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Measure-ServiceLogEvidence: サービスコンソールログの既知パターン集計
 # ---------------------------------------------------------------------------
 

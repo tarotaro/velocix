@@ -819,7 +819,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 停止時間 T 秒に入る失敗サンプルの上限 K = floor(T / 10) + 1
 ```
 
-| 観測 | 許容停止時間 T | K | 可用性（N=60） | `-MinAvailabilityPercent` | 1 件超過した場合 |
+| 観測 | 復帰期限 T（操作 → 最初の `Running` 復帰） | K | 可用性（N=60） | `-MinAvailabilityPercent` | 1 件超過した場合 |
 |---|---|---|---|---|---|
 | B3-a: `sc.exe stop` → `start` | 30 秒 | 4 | 56/60 = 93.33% | **93** | 55/60 = 91.67% → FAIL |
 | B3-b: 強制終了 → SCM 復旧 | 90 秒（復旧遅延 60 秒 + 起動 30 秒） | 10 | 50/60 = 83.33% | **83** | 49/60 = 81.67% → FAIL |
@@ -828,8 +828,14 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
   B3-b: 51/61 = 83.61% は PASS・50/61 = 81.97% は FAIL）。
 - 既定の 99% は B3 に使わない。再起動中の失敗が 1 件あるだけで 59/60 = 98.33% となり FAIL になる。
   B3-b は復旧遅延だけで 60 秒あるため、正常に復旧しても必ず FAIL になる。
-- 停止時間の「起動 30 秒」「停止〜開始 30 秒」は**受入基準として定めた値**で、Windows での実測値ではない。
-  超過して FAIL になった場合は、結果を FAIL のまま記録する。**実施後に下限を下げて PASS にしない**
+- **復帰期限 T の起点と終点**: 起点は停止操作（`sc.exe stop` / `Stop-Process`）を実行する直前の時刻。
+  終点は、再起動後のサービスが SCM と IPC の両方で最初に `Running` と確認できた時刻。
+  B3-a の 30 秒は**停止と起動を合わせた全体の期限**で、それぞれに 30 秒あるわけではない。
+- **復帰時間は可用性とは別の必須判定**。10 秒間隔のサンプルでは期限の超過を見逃し得るため、
+  `scripts/measure-restart-recovery.ps1` で実測する。可用性が下限以上でも、期限を超えたら FAIL。
+- 30 秒 / 90 秒は**暫定基準**で、Windows 実機での妥当性は未確認。実機で各シナリオを複数回測定し、
+  その結果をもとに基準を再レビューする。それまで B3 を PASS にしない。
+- 期限を超過して FAIL になった場合は、結果を FAIL のまま記録する。**実施後に下限を下げて PASS にしない**
   （基準の変更は、レビューを経てから再実施する）。
 - 下限は 600 秒 / 10 秒間隔専用。どちらかを変える場合は上の式で計算し直し、実施前にレビューを受ける。
 - B3 以外の下限（既定 99%）は変更しない。
@@ -846,20 +852,33 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
     -DurationSec 600 -SampleIntervalSec 10 -ExpectRestart -MinAvailabilityPercent 93
 
 # --- 操作側ターミナル（管理者）。観測開始から 2〜5 分の間に、1 回の観測につき 1 回だけ操作する ---
+# B3-a / B3-b のどちらも、ブロック全体を一度に貼り付けて実行する（途中の手待ちも復帰時間に含まれるため）。
 # sc ではなく sc.exe と書く（Windows PowerShell 5.1 の sc は Set-Content の別名）。
-# 停止は非同期なので、Stopped を待ってから開始する（待たないと start が失敗し得る）。
 
 # B3-a:
-(Get-Date).ToUniversalTime().ToString('o')      # 操作時刻（UTC）を記録
-sc.exe stop MultiLAN
-(Get-Service MultiLAN).WaitForStatus('Stopped', '00:00:30')
-sc.exe query MultiLAN                           # WIN32_EXIT_CODE = 0 を記録（Graceful 停止）
-sc.exe start MultiLAN
-(Get-Service MultiLAN).WaitForStatus('Running', '00:00:30')
+& {
+    $oldPid = (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId
+    $stopped = $null
+    $op = [DateTime]::UtcNow                    # 復帰期限 30 秒の起点
+    sc.exe stop MultiLAN
+    # 停止は非同期なので完了を待つ。ここで 30 秒使い切った時点で、全体の期限超過 = FAIL が確定する。
+    try { (Get-Service MultiLAN).WaitForStatus('Stopped', '00:00:30'); $stopped = [DateTime]::UtcNow }
+    catch { Write-Warning '30 秒以内に停止しませんでした（B3-a は FAIL）' }
+    sc.exe query MultiLAN                       # WIN32_EXIT_CODE = 0 を記録（Graceful 停止）
+    $started = [DateTime]::UtcNow
+    sc.exe start MultiLAN
+    .\scripts\measure-restart-recovery.ps1 -Scenario B3-a -PreviousPid $oldPid `
+        -OperatedAtUtc $op -StoppedAtUtc $stopped -StartedAtUtc $started
+}
 
 # B3-b（手動で start しない — SCM の自動再起動を確認する）:
-(Get-Date).ToUniversalTime().ToString('o')      # 操作時刻（UTC）を記録
-Stop-Process -Name MultiLAN.Service -Force
+& {
+    $oldPid = (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId
+    $op = [DateTime]::UtcNow                    # 復帰期限 90 秒の起点
+    Stop-Process -Id $oldPid -Force
+    .\scripts\measure-restart-recovery.ps1 -Scenario B3-b -PreviousPid $oldPid -OperatedAtUtc $op
+}
+# どちらも exit 0 = 期限内 / 1 = 期限超過・復帰未確認。復帰しなければ手動で開始してよいが、結果は FAIL のまま。
 
 # --- 観測終了後: 失敗サンプルの時刻を操作時刻と照合する ---
 Get-Content .\artifacts\longrun\longrun_samples_<stamp>.jsonl | ConvertFrom-Json |
@@ -870,13 +889,16 @@ Get-Content .\artifacts\longrun\longrun_samples_<stamp>.jsonl | ConvertFrom-Json
 片方しか実施できなければ PARTIAL。
 
 1. ハーネスが PASS（exit 0）で、summary の `Parameters` が上の値と一致する。
-2. `Summary.RestartCount` = 1、`Summary.FinalState` = `Running`。
-3. **失敗サンプルがすべて再起動の時間帯（操作時刻から T 秒以内）にある。** 操作の瞬間に採取中だった
+2. **復帰時間が期限以内**（B3-a 30 秒 / B3-b 90 秒）: `restart_recovery_<シナリオ>_<stamp>.json` が
+   `Verdict` = `PASS`、`ScmChecked` = `true`。期限超過と復帰未確認は、可用性にかかわらず FAIL。
+3. `Summary.RestartCount` = 1、`Summary.FinalState` = `Running`。
+4. **失敗サンプルがすべて再起動の時間帯（`OperatedAtUtc` から `RecoveredAtUtc` まで）にある。** 操作の瞬間に採取中だった
    1 件は時間帯内とみなす。時間帯の外に 1 件でもあれば、可用性が下限以上でも FAIL
    （下げた下限が、再起動と無関係な障害を隠さないようにするため）。
-4. B3-a は停止時の `WIN32_EXIT_CODE` = 0。B3-b は手動操作なしで `Running` に復帰。
+5. B3-a は停止時の `WIN32_EXIT_CODE` = 0。B3-b は手動操作なしで `Running` に復帰。
 
-2〜4 はハーネスの総合判定に含まれないため、担当者が確認し、操作時刻と照合結果を証跡に残す。
+2〜5 はハーネスの総合判定に含まれない。2 は測定スクリプトの終了コードと JSON、3〜5 は担当者の確認で判定し、
+JSON と照合結果を証跡に残す。
 
 - `ipc-gap` は 0 件でもよい（10 秒の間隔内に再起動が終わった場合）。再起動の証拠は `uptime-reset`。
 - `-ServicePid` は開始時の pid だけを追跡する。再起動後は pid が変わるため、`process-gone` の後に

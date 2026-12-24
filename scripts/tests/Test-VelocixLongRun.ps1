@@ -659,6 +659,29 @@ foreach ($case in @(
 $v = Get-LongRunVerdict -Summary (New-B3Summary -SampleCount 60 -FailedCount 4 -NoRestart) -ExpectRestart -MinAvailabilityPercent 83
 Assert-Equal 'FAIL' $v.Verdict 'B3: 再起動の観測 0 件 → 下限 83 でも FAIL'
 
+# VELO-101 レビュー修正: 復帰時間の期限（操作 → 最初の Running 復帰）
+foreach ($case in @(
+        @{ S = 'B3-a'; Sec = 5; Verdict = 'PASS' }
+        @{ S = 'B3-a'; Sec = 30; Verdict = 'PASS' }
+        @{ S = 'B3-a'; Sec = 30.0004; Verdict = 'FAIL' }
+        @{ S = 'B3-a'; Sec = 60; Verdict = 'FAIL' }      # 停止 30 秒 + 起動 30 秒は期限超過
+        @{ S = 'B3-b'; Sec = 90; Verdict = 'PASS' }
+        @{ S = 'B3-b'; Sec = 90.0004; Verdict = 'FAIL' }
+        @{ S = 'B3-b'; Sec = $null; Verdict = 'FAIL' }   # 復帰未確認
+        @{ S = 'B3-a'; Sec = -1; Verdict = 'FAIL' }      # 時刻の異常
+    )) {
+    Assert-Equal $case.Verdict (Get-RestartRecoveryVerdict -Scenario $case.S -ElapsedSec $case.Sec).Verdict "復帰時間: $($case.S) $($case.Sec) 秒 → $($case.Verdict)"
+}
+# 可用性が下限以上でも、復帰が期限を超えれば復帰時間の判定は FAIL（B3 は両方の PASS が必要）
+$v = Get-LongRunVerdict -Summary (New-B3Summary -SampleCount 60 -FailedCount 10) -ExpectRestart -MinAvailabilityPercent 83
+Assert-Equal 'PASS' $v.Verdict '復帰時間: 失敗 10 件は可用性だけなら PASS'
+Assert-Equal 'FAIL' (Get-RestartRecoveryVerdict -Scenario 'B3-b' -ElapsedSec 95).Verdict '復帰時間: 同じ失敗 10 件でも 95 秒なら FAIL'
+
+Assert-True (Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds 2 -SecondsSinceOperation 5) '復帰: 操作後に起動した Running'
+Assert-True (-not (Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds 180 -SecondsSinceOperation 1)) '復帰: 再起動前の Running は数えない'
+Assert-True (-not (Test-RestartedInstanceRunning -State 'Starting' -UptimeSeconds 1 -SecondsSinceOperation 5)) '復帰: Starting は数えない'
+Assert-True (-not (Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds $null -SecondsSinceOperation 5)) '復帰: uptime 不明は数えない'
+
 # VELO-97: IPC 成功 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
 # 時刻単調）は「未観測」を充足と扱わない（空集合での自明に真を塞ぐ）
 $sum = Get-LongRunSummary -Samples @() -Events @()
