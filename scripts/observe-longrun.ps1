@@ -107,7 +107,8 @@
     予期イベント（Info）として扱い、判定 FAIL にしない。
 
 .PARAMETER MinAvailabilityPercent
-    IPC 可用性的下限（%・既定 99）。
+    IPC 可用性の下限（%・既定 99）。-ExpectRestart を指定しても再起動中の失敗サンプルは
+    可用性から除外されないため、再起動シナリオでは下限を明示する（runbook §6.1）。
 
 .PARAMETER MaxMemoryGrowthMBPerHour
     ワーキングセット増加のしきい値（MB/h・既定 0 = 報告のみ・FAIL にしない）。
@@ -143,8 +144,10 @@
         -DurationSec 3600
 
 .EXAMPLE
-    # 再起動シナリオ（別ターミナル/管理者で sc stop → sc start する間観測を継続）:
-    ./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -ExpectRestart
+    # 再起動シナリオ（B3-a: 別ターミナル/管理者で sc.exe stop → sc.exe start する間観測を継続。
+    # 下限の根拠と B3-b の値は docs/ACCEPTANCE_RUNBOOK.md §6.1）:
+    ./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -SampleIntervalSec 10 `
+        -ExpectRestart -MinAvailabilityPercent 93
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-17 (VELO-16)

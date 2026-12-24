@@ -654,7 +654,7 @@ PowerShell 5.1 以上（7 推奨）。再起動シナリオ（B3）は SCM 登�
 |---|---|---|---|---|
 | B1 | 長時間運転 5〜24 時間 | `observe-longrun.ps1 -Attach -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId -DurationSec 28800`（8 時間）または `86400`（24 時間）。別ターミナルで観測し、サービスログも保存（pid は `Get-CimInstance` で取得 — `Get-Service` には PID プロパティがなく `(Get-Service MultiLAN).PID` は `$null`: VELO-97） | summary JSON: 可用性 >= 99%、Error 状態なし、予期しない再起動なし、メモリ傾向は報告のみ（リーク absence の証明ではない） | **未実施** |
 | B2 | NIC フラップ / 再参加 | 観測中にケーブルを抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態を確認しながら | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`stats-reset` がエンジン再構築として説明可能、`uptime-reset` なし（サービスは再起動しない） | **未実施** |
-| B3 | サービス再起動 / 復旧 | 観測中に `sc stop MultiLAN; sc start MultiLAN`（`-ExpectRestart` 指定で実行）。追加でクラッシュ想定（`Stop-Process -Name MultiLAN.Service -Force`）→ SCM 復旧設定（`sc failure`）での自動再起動も確認 | `uptime-reset` / `ipc-gap` / `process-gone`→`process-back` イベントと復旧、再起動後の `Running` 復帰、Graceful 停止（`sc stop`）の exit 0 | **未実施** |
+| B3 | サービス再起動 / 復旧 | 観測を 2 回に分ける（各 `-DurationSec 600 -SampleIntervalSec 10 -ExpectRestart`）。**B3-a**: `sc.exe stop` → `Stopped` を待って `sc.exe start`（`-MinAvailabilityPercent 93`）。**B3-b**: `Stop-Process -Name MultiLAN.Service -Force` → SCM 復旧設定による自動再起動（`-MinAvailabilityPercent 83`） | `uptime-reset` 1 件 / `ipc-gap` / `process-gone`、再起動後の `Running` 復帰、B3-a は Graceful 停止の exit 0。操作から復帰までの時間が B3-a 30 秒 / B3-b 90 秒以内（`measure-restart-recovery.ps1`・暫定基準・必須）。再起動中の失敗サンプルも可用性に含める。判定式と下限の根拠は `docs/ACCEPTANCE_RUNBOOK.md` §6.1 | **未実施** |
 | B4 | Tailscale 併存 | Tailscale 起動状態での観測 + `multilan transfer` トラフィック（M1 ゲートとの組み合わせ、H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉（`docs/VALIDATION_PLAN.md` の H3） | **未実施** |
 | B5 | 停止後の復元 | サービス停止・削除後のネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の読み取りスナップショットと比較 — `nic-inventory.ps1`）、残留ルートなし | **未実施** |
 | B6 | 多数接続 | `multilan transfer` で高接続数（例: 100 接続以上）を観測中に流す | `statistics`: totalConnections/established の増加、IPC の可用性低下なし、予期しない stats-reset なし | **未実施** |
@@ -674,8 +674,9 @@ intervals CSV / summary JSON + サービスログ）と `DEVELOPMENT_STATUS.md` 
   ソケット IPC、Windows はコンソールモードまたは `-ServicePath` 指定の exe）。
 - **attach（`-Attach`）**: 起動中のサービス（SCM サービスや別ターミナルのコンソールモード）に
   接続して観測する。`-ServicePid` 指定時はプロセス生死とワーキングセットもサンプリングする。
-  再起動シナリオ（B3）は「別ターミナル/管理者で `sc stop` → `sc start`」する間このモードで
-  観測を継続し、`-ExpectRestart` と併用する。
+  再起動シナリオ（B3）は「別ターミナル/管理者で `sc.exe stop` → `sc.exe start`」する間このモードで
+  観測を継続し、`-ExpectRestart` と `-MinAvailabilityPercent`（runbook §6.1 の値）を併用する。
+  追跡する pid は開始時のものだけなので、再起動後に `process-back` は出ない。
 
 ```powershell
 # macOS/Linux smoke（サービスを自動起動・5 分観測）
@@ -690,8 +691,10 @@ intervals CSV / summary JSON + サービスログ）と `DEVELOPMENT_STATUS.md` 
     -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
     -DurationSec 28800
 
-# 再起動シナリオ（B3: 別ターミナルで sc stop → sc start する間）
-./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -ExpectRestart
+# 再起動シナリオ（B3-a: 別ターミナルで sc.exe stop → sc.exe start する間。
+# B3-b の強制終了 → SCM 復旧では -MinAvailabilityPercent 83。根拠は runbook §6.1）
+./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -SampleIntervalSec 10 `
+    -ExpectRestart -MinAvailabilityPercent 93
 ```
 
 主要パラメータ: `-DurationSec`（既定 300）/ `-SampleIntervalSec`（既定 10）/ `-PipeName`
@@ -781,6 +784,8 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   打ち切り観測は終了コード 0 でも完全な観測として PASS にしない。成果物検査も
   `EarlyServiceExit=true` と Verdict=PASS の同居を `INCONSISTENT_PASS` ERROR にする）/
   タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
+- 可用性は `round(100 × 成功サンプル数 / 全サンプル数, 2)`。`-ExpectRestart` を指定しても
+  再起動中の失敗サンプルは除外されず、下限も自動では変わらない（B3 の値は runbook §6.1）。
 - IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
   「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。
 - 成果物検査の PASS 整合性（VELO-97 レビュー修正 + 再レビュー修正）:

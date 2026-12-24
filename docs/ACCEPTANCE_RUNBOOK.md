@@ -24,6 +24,8 @@
   preflight は `NOT_READY`、サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない**)
 更新: Claude-mac (Multica) / 2026-12-24 (VELO-91 — **付録H 新設**: 非管理者観測の再試行と証跡レビュー。
   preflight は `NOT_READY`、サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない**)
+更新: Claude-mac (Multica) / 2026-12-24 (VELO-101 — §6.1 追加: B3 の再起動中サンプルの扱いと可用性下限を
+  実施前に固定。**B3 は未実施のまま・ゲート状態の変更なし**)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -788,7 +790,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 |---|---|---|---|---|
 | B1 | 長時間運転 5〜24 時間 | `-DurationSec 28800`（8h = 28800 秒）または `86400`（24h）。別ターミナルで観測 + サービスログ保存 | summary: 可用性 >= 99%、Error 状態なし、予期しない再起動なし。メモリ傾向は報告のみ（リーク absence の証明ではない） | なし |
 | B2 | NIC フラップ / 再参加 | 観測中にケーブル抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態確認 | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`uptime-reset` なし。**VELO-60 以降: エンジン再構築またぎに統計は累積保持（ADR 0015）ため `stats-reset` は再構築を原因として発生しない** — 発生時は回帰の疑いとしてサービスログと突き合わせ（§9.2/§9.3）。イベント駆動即時再検出の証跡は §9.2 が正本 | **あり**（ケーブル） |
-| B3 | サービス再起動 / 復旧 | 観測中に別ターミナル（管理者）で `sc stop MultiLAN; sc start MultiLAN`（`-ExpectRestart` 併用）。追加で `Stop-Process -Name MultiLAN.Service -Force` → SCM 復旧（`sc qfailure` の設定）での自動再起動も確認 | `uptime-reset` / `ipc-gap` / `process-gone`→`process-back` イベントと復旧、再起動後の `Running` 復帰、Graceful 停止（`sc stop`）の exit 0 | なし（管理者操作） |
+| B3 | サービス再起動 / 復旧 | **B3-a**（`sc.exe stop` → `start`・可用性下限 **93**）と **B3-b**（強制終了 → SCM 復旧・可用性下限 **83**）を**別々の観測**で実施する。手順・判定式は **§6.1 が正本** | `uptime-reset` 1 件 / `ipc-gap` / `process-gone`、再起動後の `Running` 復帰、B3-a は Graceful 停止の exit 0。`process-back` は**出ない**（§6.1） | なし（管理者操作） |
 | B4 | Tailscale 併存 | Tailscale 起動状態で観測 + `multilan transfer` トラフィック（§4 の環境と組み合わせ・H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉 | なし |
 | B5 | 停止後の復元 | サービス停止・削除後（管理者）にネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の `nic-inventory.ps1` スナップショットと比較）・残留ルートなし | なし（管理者操作） |
 | B6 | 多数接続 | 観測中に `multilan transfer --connections 100` 以上を流す | `statistics` の totalConnections/established 増加、IPC 可用性低下なし、予期しない stats-reset なし | なし |
@@ -804,6 +806,103 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 管理者操作・定量ゲート（M1）を前提とするためコンソールモードで免除されない（§9.6 の BLOCKED
 記録参照）。B3/B5 の SCM 固有の挙動（復旧アクション・サービス削除後の復元）の検証は引き続き
 管理者の時間帯を要する。
+
+### 6.1 B3 の手順と可用性の判定（VELO-101 — 実施前に固定・**B3 は未実施のまま**）
+
+**再起動中のサンプルの扱い**: 再起動中に採取したサンプルも**分母に含め、失敗は失敗として数える**
+（除外も補正もしない）。ハーネスの計算と同じで、停止時間が可用性にそのまま表れる。
+代わりに、許容する停止時間から下限を決め、`-MinAvailabilityPercent` で明示する。
+
+```text
+可用性(%) = round(100 × IPC 成功サンプル数 / 全サンプル数, 2)     判定: 可用性 >= 下限
+全サンプル数 N = 600 秒 / 10 秒 = 60（終了時刻の丸めで 61 になることがある）
+停止時間 T 秒に入る失敗サンプルの上限 K = floor(T / 10) + 1
+```
+
+| 観測 | 復帰期限 T（操作 → 最初の `Running` 復帰） | K | 可用性（N=60） | `-MinAvailabilityPercent` | 1 件超過した場合 |
+|---|---|---|---|---|---|
+| B3-a: `sc.exe stop` → `start` | 30 秒 | 4 | 56/60 = 93.33% | **93** | 55/60 = 91.67% → FAIL |
+| B3-b: 強制終了 → SCM 復旧 | 90 秒（復旧遅延 60 秒 + 起動 30 秒） | 10 | 50/60 = 83.33% | **83** | 49/60 = 81.67% → FAIL |
+
+- N=61 でも結論は同じ（B3-a: 57/61 = 93.44% は PASS・56/61 = 91.8% は FAIL。
+  B3-b: 51/61 = 83.61% は PASS・50/61 = 81.97% は FAIL）。
+- 既定の 99% は B3 に使わない。再起動中の失敗が 1 件あるだけで 59/60 = 98.33% となり FAIL になる。
+  B3-b は復旧遅延だけで 60 秒あるため、正常に復旧しても必ず FAIL になる。
+- **復帰期限 T の起点と終点**: 起点は停止操作（`sc.exe stop` / `Stop-Process`）を実行する直前の時刻。
+  終点は、再起動後のサービスが SCM と IPC の両方で最初に `Running` と確認できた時刻。
+  B3-a の 30 秒は**停止と起動を合わせた全体の期限**で、それぞれに 30 秒あるわけではない。
+- **復帰時間は可用性とは別の必須判定**。10 秒間隔のサンプルでは期限の超過を見逃し得るため、
+  `scripts/measure-restart-recovery.ps1` で実測する。可用性が下限以上でも、期限を超えたら FAIL。
+- 30 秒 / 90 秒は**暫定基準**で、Windows 実機での妥当性は未確認。実機で各シナリオを複数回測定し、
+  その結果をもとに基準を再レビューする。それまで B3 を PASS にしない。
+- 期限を超過して FAIL になった場合は、結果を FAIL のまま記録する。**実施後に下限を下げて PASS にしない**
+  （基準の変更は、レビューを経てから再実施する）。
+- 下限は 600 秒 / 10 秒間隔専用。どちらかを変える場合は上の式で計算し直し、実施前にレビューを受ける。
+- B3 以外の下限（既定 99%）は変更しない。
+
+**前提**（B3-b）: `sc.exe qfailure MultiLAN` が「1/2 回目 = restart・60000 ミリ秒・リセット 1 日」であること
+（MSI の設定。`sc.exe create` での手動登録には復旧設定がないため、B3-b は実施できず BLOCKED）。
+3 回目の異常終了では再起動しない。G2-b の強制終了も同じ 1 日の回数に入るので、直近 1 日の異常終了が
+1 回以下であることを確認してから行う。
+
+```powershell
+# --- 観測側ターミナル（B3-a と B3-b で 1 回ずつ。B3-b は -MinAvailabilityPercent 83）---
+.\scripts\observe-longrun.ps1 -Attach `
+    -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
+    -DurationSec 600 -SampleIntervalSec 10 -ExpectRestart -MinAvailabilityPercent 93
+
+# --- 操作側ターミナル（管理者）。観測開始から 2〜5 分の間に、1 回の観測につき 1 回だけ操作する ---
+# B3-a / B3-b のどちらも、ブロック全体を一度に貼り付けて実行する（途中の手待ちも復帰時間に含まれるため）。
+# sc ではなく sc.exe と書く（Windows PowerShell 5.1 の sc は Set-Content の別名）。
+
+# B3-a:
+& {
+    $oldPid = (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId
+    $stopped = $null
+    $op = [DateTime]::UtcNow                    # 復帰期限 30 秒の起点
+    sc.exe stop MultiLAN
+    # 停止は非同期なので完了を待つ。ここで 30 秒使い切った時点で、全体の期限超過 = FAIL が確定する。
+    try { (Get-Service MultiLAN).WaitForStatus('Stopped', '00:00:30'); $stopped = [DateTime]::UtcNow }
+    catch { Write-Warning '30 秒以内に停止しませんでした（B3-a は FAIL）' }
+    sc.exe query MultiLAN                       # WIN32_EXIT_CODE = 0 を記録（Graceful 停止）
+    $started = [DateTime]::UtcNow
+    sc.exe start MultiLAN
+    .\scripts\measure-restart-recovery.ps1 -Scenario B3-a -PreviousPid $oldPid `
+        -OperatedAtUtc $op -StoppedAtUtc $stopped -StartedAtUtc $started
+}
+
+# B3-b（手動で start しない — SCM の自動再起動を確認する）:
+& {
+    $oldPid = (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId
+    $op = [DateTime]::UtcNow                    # 復帰期限 90 秒の起点
+    Stop-Process -Id $oldPid -Force
+    .\scripts\measure-restart-recovery.ps1 -Scenario B3-b -PreviousPid $oldPid -OperatedAtUtc $op
+}
+# どちらも exit 0 = 期限内 / 1 = 期限超過・復帰未確認。復帰しなければ手動で開始してよいが、結果は FAIL のまま。
+
+# --- 観測終了後: 失敗サンプルの時刻を操作時刻と照合する ---
+Get-Content .\artifacts\longrun\longrun_samples_<stamp>.jsonl | ConvertFrom-Json |
+    Where-Object { -not $_.ipcOk } | Select-Object seq, timestampUtc, ipcError
+```
+
+**判定**: 各観測は、次を**すべて**満たした場合だけ PASS。B3 は B3-a と B3-b の両方が PASS で PASS、
+片方しか実施できなければ PARTIAL。
+
+1. ハーネスが PASS（exit 0）で、summary の `Parameters` が上の値と一致する。
+2. **復帰時間が期限以内**（B3-a 30 秒 / B3-b 90 秒）: `restart_recovery_<シナリオ>_<stamp>.json` が
+   `Verdict` = `PASS`、`ScmChecked` = `true`。期限超過と復帰未確認は、可用性にかかわらず FAIL。
+3. `Summary.RestartCount` = 1、`Summary.FinalState` = `Running`。
+4. **失敗サンプルがすべて再起動の時間帯（`OperatedAtUtc` から `RecoveredAtUtc` まで）にある。** 操作の瞬間に採取中だった
+   1 件は時間帯内とみなす。時間帯の外に 1 件でもあれば、可用性が下限以上でも FAIL
+   （下げた下限が、再起動と無関係な障害を隠さないようにするため）。
+5. B3-a は停止時の `WIN32_EXIT_CODE` = 0。B3-b は手動操作なしで `Running` に復帰。
+
+2〜5 はハーネスの総合判定に含まれない。2 は測定スクリプトの終了コードと JSON、3〜5 は担当者の確認で判定し、
+JSON と照合結果を証跡に残す。
+
+- `ipc-gap` は 0 件でもよい（10 秒の間隔内に再起動が終わった場合）。再起動の証拠は `uptime-reset`。
+- `-ServicePid` は開始時の pid だけを追跡する。再起動後は pid が変わるため、`process-gone` の後に
+  `process-back` は出ない。これは正常で、復帰は `uptime-reset` と `FinalState` で確認する。
 
 ## 7. エビデンス管理と報告ルール（全ゲート共通）
 
