@@ -452,25 +452,40 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
 **`Test-SigningPolicy`（manifest `signing` ↔ リポジトリ実物 ↔ CI ワークフロー）— 任意 OS・VELO-94 / ADR 0017:**
 
 - **signing セクション:** 存在（G1 方針の機械可読 SSOT）、`policyDocument` の宣言と実在、
-  `status` が許可値（`policy-defined` / `implemented` / `verified`）、
-  `timestampRequired = true`（RFC 3161 タイムスタンプなし署名の禁止）。
+  `status` が許可値（`policy-defined` / `implemented` / `verified` — 大文字小文字を区別する
+  完全一致。`'Verified'` 等の大文字違いは拒否）、
+  `timestampRequired = true`（RFC 3161 タイムスタンプなし署名の禁止 —
+  タイムスタンプなし署名は証明書**有効期限切れ**と同時に検証不能になる）。
 - **未検証 pin:** `verifiedSignedArtifacts` は `true` にできない（実署名 + 署名検証 +
   実機検証の証跡と独立レビューが必要 — G1-b 移行。`verifiedOnRealMachine` pin と同じ契約）。
   `status = 'verified'` は pin と矛盾するため拒否。
 - **対象網羅:** 全コンポーネントの `requiredFiles` の PE（`*.exe` / `*.dll`）と MSI（`*.msi`）が
-  `scope.include` でカバーされること（均一ルール・例外なし）。`scope.exclude` が `*.sys` を pin
-  （ドライバーは G3 の attestation/WHQL 経路）、`scope.include` への `*.sys` 混入を拒否。
+  `scope.include` でカバーされること（均一ルール・例外なし）。`scope.exclude` が `*.sys` との
+  **完全一致**で pin すること（`foo.sys` 等は不可 — ドライバーは G3 の attestation/WHQL 経路）。
+  「例外なしの均一ルール」を無効化する exclude パターン（`*` / `*.*` の全除外、`*.exe` /
+  `*.dll` / `*.msi` の一括除外、manifest の配布 PE に一致するパターン）を拒否。
+  `scope.include` に `.sys` に一致しうるパターン（`*.sys` / `*` / `*.*` 等）の混入も拒否。
 - **未署名成果物の公開防止ゲート（静的部分）:** `ciArtifacts.msi` は `unsigned` を含む名称が必須
-  （pin false の間）。`ciArtifacts.workflow` の実在と、ワークフローの全 `upload-artifact` 名が
-  `ciArtifacts` 宣言と一致すること（未宣言の追加 = 迂回として失敗）。MSI 成果物がワークフローに
-  実在すること（**fail-closed** — 名称変更・削除・非標準フォーマットは全て失敗し、
-  manifest の同時更新を強制する）。
+  （pin false の間）。`ciArtifacts.workflow` の実在に加え、**`.github/workflows/` 以下の全
+  `*.yml` / `*.yaml` を走査**し、全 `upload-artifact` ステップについて:
+  (a) 成果物名が静的に解決可能なこと（`name:` 欠落 / 式 / 非標準フォーマット = **失敗** —
+  解決できない upload を黙って通過させない）、
+  (b) `ciArtifacts` 宣言と一致すること（未宣言の追加 = 迂回として失敗）、
+  (c) `path` が `.msi` に言及する場合 `ciArtifacts.msi` 成果物であること
+  （MSI を他成果物へ持ち込む迂回の遮断）を検査する。MSI 成果物が**全ワークフローのいずれか**に
+  実在すること（**fail-closed** — 名称変更・削除・解決不能は全て失敗し、
+  manifest の同時更新を強制する）。解析はキー順・引用符・末尾コメント・`- uses:` 同行・
+  `if:` 挟み・ブロックスカラ `path` を扱う（独立レビュー M1 回帰テスト済み）。
 - **G1 ゲート整合:** `futureGates` に G1 が存在し `requiresApproval = true`。
-  `verifiedSignedArtifacts = false` の間、G1 の `status` が完了（`done` 等）を宣言できない
-  （未実施を PASS にしない）。
+  `verifiedSignedArtifacts = false` の間、G1 の `status` は**許可値方式**
+  （`not-started` / `in-progress` / `blocked*` のみ通す — `done` / `signed` / `approved` /
+  `closed` / `released` 等の完了・完了示唆値は全て拒否。未実施を PASS にしない）。
 - **限界（誠実な報告）:** これらは「**方針宣言の静的整合**」の検査であり、実署名の検証ではない。
-  ワークフロー YAML の検査は標準フォーマットに依存し、検出できない場合は失敗側に倒れる。
-  実 MSI の実際の署名状態は `inspect-msi.ps1`（Windows 専用）が別途照合する。
+  **対象外（明示）:** `upload-artifact` 以外の公開手段（`gh release` /
+  `action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）は
+  検出しない — 公開リリースゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
+  署名検証と一起で担う。実 MSI の実際の署名状態は `inspect-msi.ps1`（Windows 専用）が
+  別途照合する。
 
 ### 9.3 検証しないもの（→ ゲート）
 
@@ -553,9 +568,13 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
 
 実施済み（VELO-94、2026-12-24、macOS / pwsh 7.7.1 — G1 コード署名方針 / CI 設計）:
 
-- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **226 項目すべて合格**
-  （VELO-68 まで 190 + VELO-94 の `Get-CiUploadArtifactNames` / `Test-SigningPolicy`
-  正常系 + 変異 20 種 / `Test-MSISignatureState` 7 種 + 実リポジトリ統合スモーク = +36。
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **269 項目すべて合格**
+  （VELO-68 まで 190 + VELO-94 の `Get-CiUploadArtifactSteps` / `Test-SigningPolicy` /
+  `Test-MSISignatureState` + 実リポジトリ統合スモーク = +79。内訳: 初回 +36、
+  **独立レビュー（要修正）後の M1/M3 迂回パターン回帰 +43** — レビュアーが実測した
+  全迂回（path/name キー逆順・引用符・式・name 欠落・`if:` 挟み・末尾コメント・
+  別ファイル・MSI の他成果物への path 持ち込み・exclude による均一ルール無効化・
+  大文字違い status・G1 status の禁止語方式迂回等）が error になることのロック。
   **期待値はすべて合成データ由来** — 合成ワークフロー YAML フィクスチャは実 CI ではない）。
 - `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0 — 実 manifest の
   `signing` セクションが `Test-SigningPolicy` の全検査を通過。回帰なし）。

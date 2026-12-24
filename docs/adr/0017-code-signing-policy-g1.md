@@ -54,10 +54,10 @@ M1 残存条件の状態は変更しない。
 
 | 項目 | 選択肢 | 備考 |
 |---|---|---|
-| 証明書種別 | **OV**（Organization Validation）/ **EV**（Extended Validation） | EV: 秘密鍵を HSM/FIPS トークンに保管必須・SmartScreen レピュテーション付与が一般に速い。OV: 取得が容易・クラウド署名サービス対応 |
-| 発行主体 / 署名サービス | (a) 従来 CA の PFX 購入 (b) クラウド署名サービス（Azure Trusted Signing / SSL.com eSigner / DigiCert KeyLocker 等） (c) 自社 HSM + 社内 TSA 運用 | **いずれも未選択**。外部サービス契約は本タスクの範囲外 |
-| 鍵保管と CI 統合 | (a) GitHub Actions Encrypted secrets（PFX エクスポート） — 簡易だが鍵エクスポートが必要（EV は不可） (b) クラウド KMS/HSM + **GitHub OIDC 連合** — 長期秘密情報なし・鍵が HSM を出ない（EV 推奨構成） (c) self-hosted runner + USB トークン — 運用負荷高 | 境界: **秘密鍵は開発マシン・エージェントワークスペースに置かない**。G1-b の CI 署名は所有者承認の隔離ジョブでのみ実行。本タスクの CI は**一切署名しない** |
-| タイムスタンプ | RFC 3161 TSA — **必須**（`signing.timestampRequired = true` を CI が pin） | タイムスタンプなし署名は証明書失効と同時に検証不能になる。TSA の選定は署名サービスに従属 |
+| 証明書種別 | **OV**（Organization Validation）/ **EV**（Extended Validation） | **2023-06-01 以降、OV を含むすべての公開コード署名証明書でハードウェア暗号モジュール（HSM / FIPS トークン等）での鍵保管が必須**（CA/B Forum 要件 — [requirements](https://cabforum.org/working-groups/code-signing/requirements/)・[DigiCert](https://digicert.com/blog/improved-requirements-for-code-signing-key-protection)）。EV は**SmartScreen の優遇がない**: 現行の Microsoft の説明では OV と**同じ手順**でレピュテーションを積む（[SmartScreen reputation](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)・[Code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options)）。EV を選ぶ主な理由は発行時の厳しい身元検証等に変化（「レピュテーションが速い」は旧情報 — 独立レビュー M2 で修正） |
+| 発行主体 / 署名サービス | (a) 従来 CA（HSM / トークン保管・クラウド署名サービス経由が実質形） (b) クラウド署名サービス（Azure **Artifact Signing**（旧 Trusted Signing・改称済み）/ SSL.com eSigner / DigiCert KeyLocker 等） (c) 自社 HSM + 社内 TSA 運用 | **いずれも未選択**。外部サービス契約は本タスクの範囲外。**Azure Artifact Signing の利用可能な国は Microsoft 文書間で食い違う**（[quickstart](https://learn.microsoft.com/azure/artifact-signing/quickstart) は日本の組織を含むが、[code-signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options) は米・加・EU・英のみ）→ **契約前に要確認**（独立レビュー M2） |
+| 鍵保管と CI 統合 | (a) GitHub Actions Encrypted secrets（PFX） — **新規の公開証明書では実質的に選べない**: 上記 CA/B Forum 要件（2023-06-01 以降・OV 含む）により鍵は HSM 内である必要があり、エクスポート不可（※「PFX 不可」は非エクスポート要件からの推論 — CA 文書に PFX の言及はない・独立レビュー M2） (b) クラウド KMS/HSM + **GitHub OIDC 連合** — 長期秘密情報なし・鍵が HSM を出ない（**現行要件下での推奨構成**） (c) self-hosted runner + USB トークン — 運用負荷高 | 境界: **秘密鍵は開発マシン・エージェントワークスペースに置かない**。G1-b の CI 署名は所有者承認の隔離ジョブでのみ実行。本タスクの CI は**一切署名しない** |
+| タイムスタンプ | RFC 3161 TSA — **必須**（`signing.timestampRequired = true` を CI が pin） | タイムスタンプなし署名は証明書**有効期限切れ**と同時に検証不能になる（「失効」は不正確 — 独立レビュー軽微指摘）。TSA の選定は署名サービスに従属 |
 | 署名頻度 | 全リリースビルド / タグトリガーのみ | コスト・運用判断（所有者） |
 
 ### 決定 3: CI の適用境界（静的検査 — 本タスクで実装）
@@ -73,20 +73,31 @@ M1 残存条件の状態は変更しない。
 が実行するため、**CI への追加ステップなしで全 PR に適用される**。検査内容:
 
 - `signing` セクションの構造・`policyDocument` の実在・`status` の許可値
-  （`policy-defined` / `implemented` / `verified`）。
+  （`policy-defined` / `implemented` / `verified` — 大文字小文字を区別する完全一致。
+  `'Verified'` 等の大文字違いは拒否・独立レビュー M3）。
 - **`verifiedSignedArtifacts` は `false` に pin**（`true` にできない — 実署名 + 署名検証 +
   実機検証の証跡と独立レビューが必要。`verifiedOnRealMachine` pin と同じ契約）。
 - `timestampRequired = true` 必須。
 - **対象網羅**: 全コンポーネントの `requiredFiles` の PE ファイル（`*.exe` / `*.dll`）と
-  MSI（`*.msi`）が `scope.include` にカバーされること。`scope.exclude` が `*.sys` を pin し、
-  `scope.include` に `*.sys` が含まれないこと。
+  MSI（`*.msi`）が `scope.include` にカバーされること。`scope.exclude` が `*.sys` との
+  **完全一致**で pin すること（`foo.sys` 等は不可）。「例外なしの均一ルール」を無効化する
+  exclude パターン（`*` / `*.*` の全除外、`*.exe` / `*.dll` / `*.msi` の一括除外、
+  manifest の配布 PE に一致するパターン）と、`scope.include` への `.sys` 一致しうる
+  パターン（`*.sys` / `*` / `*.*` 等）の混入を拒否（独立レビュー M3）。
 - **未署名成果物の公開防止ゲート（静的部分）**: `ciArtifacts.msi` は `unsigned` を含む名称が
-  必須（`verifiedSignedArtifacts = false` の間）。CI ワークフローの全 `upload-artifact` 名が
-  `ciArtifacts` 宣言と一致すること（未宣言の追加 = 失敗）。MSI 成果物
-  （`velocix-msi-unsigned`）がワークフローに実在すること（**fail-closed** — 名称変更・削除・
-  非標準フォーマットは全て失敗し、manifest の同時更新を強制する）。
+  必須（`verifiedSignedArtifacts = false` の間）。`ciArtifacts.workflow` の実在に加え、
+  **`.github/workflows/` 以下の全 `*.yml` / `*.yaml` を走査**し（別ファイルによる迂回の
+  遮断・独立レビュー M1）、全 `upload-artifact` ステップについて:
+  (a) 成果物名が静的に解決可能なこと（`name:` 欠落 / 式 / 非標準フォーマットは**失敗** —
+  解決できない upload を黙って通過させない）、(b) `ciArtifacts` 宣言と一致すること
+  （未宣言の追加 = 失敗）、(c) `path` が `.msi` に言及する場合 `ciArtifacts.msi` 成果物
+  であること（MSI の他成果物への持ち込み遮断）を検査する。MSI 成果物
+  （`velocix-msi-unsigned`）が全ワークフローのいずれかに実在すること
+  （**fail-closed** — 名称変更・削除・解決不能は全て失敗し、manifest の同時更新を強制する）。
 - `futureGates` の G1 が存在し `requiresApproval = true`。`verifiedSignedArtifacts = false`
-  の間、G1 の `status` が完了（`done` / `verified` 等）を宣言できない。
+  の間、G1 の `status` は**許可値方式**（`not-started` / `in-progress` / `blocked*` のみ
+  通す — `done` / `signed` / `approved` / `closed` / `released` 等の完了・完了示唆値は
+  全て拒否。禁止語方式では別の完了値が通るため不可・独立レビュー M3）。
 
 **検査 2 — `inspect-msi.ps1` の署名状態検査（Windows 専用・Windows CI の `package-msi`）:**
 ビルド済み MSI の Authenticode 状態（`Get-AuthenticodeSignature`）を manifest と突合する。
@@ -101,11 +112,15 @@ CI 成果物に混入する経路の**両方**を静的に遮断する。判定�
 公開成果物を発行しない。CI 成果物名は `*-unsigned` のまま維持。
 **本タスクは公開パイプラインを実装しない**（外部公開は範囲外）。
 
-**検査の限界（誠実な報告）:** ワークフロー YAML の検査は標準フォーマット
-（`uses:` → `with:` → `name:`）に依存する。フォーマット変更で名前を検出できない場合は
-「MSI 成果物不在」として**失敗する側**（fail-closed）に倒れる。これは検査の合格を
-「署名済み」の証明と誤読してはならない点でも同様であり、`Test-SigningPolicy` の PASS は
-**方針宣言の静的整合**であって実署名の検証ではない。
+**検査の限界（誠実な報告 — 独立レビュー M1 で改訂）:** ワークフロー YAML の解析は
+キー順・引用符・末尾コメント・`- uses:` 同行・`if:` 挟み・ブロックスカラ `path` を扱う
+（回帰テスト済み）。それでも**静的に解決できない名前**（式・欠落・非標準フォーマット）の
+ステップは全て**失敗する側**（fail-closed）に倒れる — 読めない upload を黙って通過させる
+ことはない。**対象外（明示）:** `upload-artifact` 以外の公開手段（`gh release` /
+`action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）は
+検出しない — 公開リリースゲートは検査 3（G1-b で実装）が全署名対象の署名検証と
+一起で担う。これは検査の合格を「署名済み」の証明と誤読してはならない点でも同様であり、
+`Test-SigningPolicy` の PASS は**方針宣言の静的整合**であって実署名の検証ではない。
 
 ### 決定 4: 開発ビルドとリリースビルドの分離
 
@@ -114,8 +129,11 @@ CI 成果物に混入する経路の**両方**を静的に遮断する。判定�
 - **リリースビルド**（将来の `scripts/sign-release.ps1` — 設計のみ・未実装）が唯一の署名経路:
   所有者承認の証明書 + 隔離 CI ジョブ + **証明書不在時は明示的に失敗**（黙って未署名で
   継続しない）+ 署名後の検証ステップ（決定 3 検査 3）。
-- CI の `package-msi` 成果物（`velocix-msi-unsigned` / `velocix-publish-payload`）は
-  未署名のまま（検査 1・2 が名称と実体を強制）。
+- CI の `package-msi` 成果物（`velocix-msi-unsigned` / `velocix-publish-payload`）は未署名のまま。
+  検査 1 は **MSI 成果物名**に `unsigned` を含め・ワークフローと manifest の突合を強制する
+  （`velocix-publish-payload` には `unsigned` 命名は不要・署名状態の検査もしない —
+  独立レビュー軽微指摘で明確化）。検査 2 は **MSI 成果物**の実際の署名状態（`NotSigned`）を
+  検査する。ペイロード全ファイルの署名検証は検査 3（G1-b）の範囲。
 
 ### 決定 5: G1 完了条件の分離（未実施を PASS にしない）
 
@@ -165,11 +183,18 @@ CI 成果物に混入する経路の**両方**を静的に遮断する。判定�
 
 実施済み（2026-12-24・macOS / pwsh 7.7.1 — 詳細は `DEVELOPMENT_STATUS.md` VELO-94 節）:
 
-- `scripts/tests/Test-VelocixReleaseManifest.ps1`: `Get-CiUploadArtifactNames` /
+- `scripts/tests/Test-VelocixReleaseManifest.ps1`: `Get-CiUploadArtifactSteps` /
   `Test-SigningPolicy` / `Test-MSISignatureState` のユニットテスト（合成フィクスチャ —
-  正常系 + 変異）と実リポジトリ統合スモークが全て合格。
+  正常系 + 変異 + **独立レビュー M1/M3 の迂回パターン回帰**）と実リポジトリ統合スモークが
+  全て合格（269 PASS / 0 FAIL）。
 - `scripts/verify-release-manifest.ps1`（静的）: PASS（error 0）— 実 manifest の `signing`
   セクションが検査を全て通過。
+- 独立レビュー（Claude-mac・PR #83）の指摘 M1〜M3 + 軽微 4 件を修正済み:
+  upload-artifact 突合の fail-open（ディレクトリ全体走査 + 解決不能 = error +
+  MSI path 持ち込み遮断）、決定 2 の証明書情報の陈旧（HSM 要件・SmartScreen・
+  Artifact Signing 改称 — 上記表を改訂）、`Test-SigningPolicy` のその他の素通り
+  （exclude 均一ルール無効化・`*.sys` 完全一致・status 大文字・G1 status 許可値方式）、
+  エラー文/記述の軽微修正（pin 値・`$p`・決定 4 の検査範囲・有効期限切れ）。
 
 **未実施（成功扱いにしない）:**
 

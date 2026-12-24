@@ -5,7 +5,12 @@ ADR 0017（`docs/adr/0017-code-signing-policy-g1.md`）+ manifest `signing` セ�
 `Test-SigningPolicy` / `Test-MSISignatureState` 静的検査 + `inspect-msi.ps1` の署名状態検査 —
 **tooling + テスト + 文書のみ・実署名なし・証明書なし・G2/G3/M1 のゲート状態は変更なし・
 `docs/ACCEPTANCE_RUNBOOK.md` は不変**。実署名 + 署名済み成果物の実機検証は G1-b として
-未着手・BLOCKED — 所有者決定 + 証明書調達が必要。下記 VELO-94 節参照。）
+未着手・BLOCKED — 所有者決定 + 証明書調達が必要。独立レビュー（Claude-mac・PR #83）の
+**要修正指摘 M1（upload-artifact 突合の fail-open）/ M2（ADR 決定 2 の証明書情報が陈旧 —
+CA/B Forum の HSM 要件・SmartScreen の EV 優遇なし・Artifact Signing 改称）/
+M3（Test-SigningPolicy のその他の素通り）+ 軽微 4 件を修正済み** —
+レビュアー実測の全迂回パターンを回帰テストでロック（269 PASS / 0 FAIL）。
+下記 VELO-94 節参照。）
 前回更新: 2026-12-24 / Qwen4-mac（VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の
 schema + validator + 回帰テスト + runbook 整合（`Acceptance` ブロック・`-T7EvidenceFile`・
 偽 PASS 検出・構成チェック）+ 独立レビュー（Claude-mac）指摘 6 + 軽微 3 の修正 +
@@ -2887,13 +2892,19 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
     `futureGates` G1 の description を G1-a/G1-b 分離 + ADR 0017 参照へ拡張
     （**status は `not-started` のまま・requiresApproval=true のまま**・G2/G3/G4 は不変）。
   - `scripts/lib/VelocixReleaseManifest.ps1`（純粋関数 3 つ追加）:
-    `Get-CiUploadArtifactNames`（ワークフロー YAML の upload-artifact 名抽出 —
-    非標準フォーマットは不一致 → 呼び出し側が fail-closed 側に倒れる）、
-    `Test-SigningPolicy`（signing セクション構造 / policyDocument 実在 / status 許可値 /
-    verifiedSignedArtifacts pin / timestampRequired / scope の対象網羅 + `*.sys` 除外 pin /
+    `Get-CiUploadArtifactSteps`（ワークフロー YAML の upload-artifact ステップ解析 —
+    キー順・引用符・末尾コメント・`- uses:` 同行・`if:` 挟み・ブロックスカラ path を扱い、
+    静的に解決できない name は `$null` → 呼び出し側が error（独立レビュー M1 で
+    `Get-CiUploadArtifactNames` から刷新 — 旧関数は非標準フォーマットを黙って無視し
+    fail-open だった））、
+    `Test-SigningPolicy`（signing セクション構造 / policyDocument 実在 / status 許可値
+    （大文字小文字を区別 — M3）/ verifiedSignedArtifacts pin / timestampRequired /
+    scope の対象網羅 + `*.sys` **完全一致** pin + 均一ルール無効化 exclude の拒否（M3）/
     **未署名成果物の公開防止ゲート（静的部分）**: `ciArtifacts.msi` に `unsigned` 必須 +
-    ワークフローの全 upload-artifact 名が `ciArtifacts` 宣言と一致 + MSI 成果物の実在を
-    fail-closed で検査 / G1 ゲートの完了宣言禁止 pin false の間）、
+    **`.github/workflows/` 全 `*.yml`/`*.yaml` 走査**（M1）— 全 upload ステップの
+    (a) 名前解決可能 (b) `ciArtifacts` 宣言一致 (c) path の `.msi` 言及は MSI 成果物のみ
+    + MSI 成果物の実在を fail-closed で検査 / G1 ゲートは**許可値方式**
+    （not-started / in-progress / blocked* のみ — M3））、
     `Test-MSISignatureState`（Authenticode 状態 × 期待状態 unsigned/signed の判定 —
     状態不明は error、未知の文字列は「署名あり側」= fail-closed 方向）。
   - `scripts/verify-release-manifest.ps1` + `scripts/build-release.ps1`（フェーズ [1/4]）:
@@ -2910,16 +2921,45 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
     `docs/REQUIREMENTS.md`・`docs/NETWORK_DESIGN.md`・`AGENTS.md`（ADR 範囲 0001〜0017）/
     `.github/workflows/windows-ci.yml`（コメントのみ — VELO-94 の境界説明。
     ステップ・成果物名・成功条件は不変）。
+- **独立レビュー修正（2026-12-24・Claude-mac レビュー「要修正」— PR #83）**:
+  レビュアーが実測した素通り経路と陈旧情報を修正（いずれも回帰テストでロック）:
+  - **M1（fail-open）**: `Get-CiUploadArtifactNames`（標準フォーマットの正規表現のみ —
+    抽出できない upload を黙って無視）を `Get-CiUploadArtifactSteps` に刷新。
+    `.github/workflows/` **全 `*.yml`/`*.yaml` を走査**し、全 upload ステップについて
+    名前が静的に解決可能であること（式・欠落・非標準は **error**）、`ciArtifacts`
+    宣言との一致、`path` の `.msi` 言及は `ciArtifacts.msi` 成果物のみを強制。
+    レビュアー表の全迂回（path/name キー逆順・引用符・式・name 欠落・`if:` 挟み・
+    末尾コメント・別ファイル `release.yml`・宣言済み成果物への MSI path 持ち込み）が
+    error になることをユニット + エンドツーエンドで確認。`upload-artifact` 以外の
+    公開手段（`gh release` 等）は**対象外と明記**（ADR 0017 決定 3 の限界 +
+    manifest `ciArtifacts.$comment` — 公開ゲートは検査 3 / G1-b）。
+  - **M2（証明書情報の陈旧）**: ADR 決定 2 + manifest `openDecisions` を改訂 —
+    2023-06-01 以降 **OV を含む全公開コード署名証明書で HSM/トークン鍵保管が必須**
+    （CA/B Forum）、**EV の SmartScreen 優遇なし**（OV と同じ手順でレピュテーション —
+    現行 Microsoft 文書）、**Azure Trusted Signing → Artifact Signing 改称** +
+    利用可能国の文書間食い違い（**契約前に要確認**）。「PFX 不可」は非エクスポート
+    要件からの推論であることの明記を含む。
+  - **M3（その他の素通り）**: exclude による均一ルール無効化（`*.exe`/`*.dll`/`*.msi`
+    一括除外・`*`/`*.*`・配布 PE への一致）を拒否 / `*.sys` pin は完全一致必須 /
+    include の `.sys` 一致しうるパターン（`*`/`*.*` 含む）を拒否 / `status` 許可値の
+    大文字小文字区別 / G1 status は**許可値方式**（signed / approved / closed /
+    released 等の完了示唆値を拒否）。
+  - **軽微 4 件**: G1 完了宣言のエラー文（pin 値 true → **false**）/ include `*.sys`
+    エラー文の `$_` 誤用（→ `$p`）/ ADR 決定 4 の「検査 1・2 が名称と実体を強制」
+    を `velocix-publish-payload` に正確化（unsigned 命名・署名状態検査は MSI のみ）/
+    「証明書失効」→「**有効期限切れ**」（ADR + 検査エラー文）。
 - **検証（2026-12-24・macOS / pwsh 7.7.1 — 詳細は `docs/RELEASE_AND_INSTALL.md` §10）**:
-  - `scripts/tests/Test-VelocixReleaseManifest.ps1` → **226 PASS / 0 FAIL**
-    （190 + 36: `Get-CiUploadArtifactNames` 5 / `Test-SigningPolicy` 正常系 2 +
-    変異 20 + 実リポジトリ統合スモーク 1 / `Test-MSISignatureState` 7 —
+  - `scripts/tests/Test-VelocixReleaseManifest.ps1` → **269 PASS / 0 FAIL**
+    （190 + 79: 初回 +36、独立レビュー後の M1/M3 迂回パターン回帰 +43 —
     期待値はすべて合成データ由来）。
   - `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0）。
   - fail-closed ゲートの実測: 実リポジトリレイアウトのコピーで MSI 成果物名を
     `velocix-msi-unsigned` → `velocix-msi` にリネーム → `Test-SigningPolicy` が
     検出（未宣言の成果物 + MSI 成果物不在の error 2 件）。
   - 変更スクリプト全ファイルの静的パース OK。markdown の相対リンク整合確認。
+  - Windows CI（PR #83 の run）: 両ジョブ成功・`msi-signature-state` は Windows 上で
+    実行され実 MSI が `NotSigned` と確認済み（レビュアー確認・修正後の再 run は
+    PR の CI を正本とする）。
 - **未実施（成功扱いにしない）**:
   - **実署名・証明書調達・署名パイプライン**（G1-b — 未着手・BLOCKED。
     引き継ぎ条件は ADR 0017 決定 5: 所有者決定 → 証明書調達 → パイプライン実装 +

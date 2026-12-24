@@ -31,12 +31,14 @@
       - Test-ReleasePrerequisites   : publish 成果物のリリース前提検査
                                       （正常系 + 変異 10 種 — 合成 publish 出力）
       VELO-94 追加（G1 コード署名方針 — docs/adr/0017）:
-      - Get-CiUploadArtifactNames   : CI ワークフロー YAML の upload-artifact 名抽出
-                                      （標準フォーマット / 空 / artifact なし /
-                                      非標準フォーマット → 不一致 = fail-closed 委譲）
+      - Get-CiUploadArtifactSteps   : CI ワークフロー YAML の upload-artifact
+                                      ステップ解析（標準形 / 引用符 / 末尾コメント /
+                                      キー順 / dash 同行 / 式・欠落 name → 解決不能 =
+                                      呼び出し側 error / コメント化 → 0 ステップ）
       - Test-SigningPolicy          : G1 署名方針の静的整合（manifest signing ↔
-                                      リポジトリ ↔ CI ワークフロー — 正常系 +
-                                      変異 20 種 + 実リポジトリ統合スモーク）
+                                      リポジトリ ↔ .github/workflows/ 全走査 —
+                                      正常系 + 変異 + 独立レビュー M1/M3 迂回パターンの
+                                      回帰 + 実リポジトリ統合スモーク）
       - Test-MSISignatureState      : MSI の Authenticode 署名状態判定
                                       （期待 unsigned/signed × NotSigned/Valid/
                                       HashMismatch/NotTrusted/空 — 純粋関数。
@@ -961,15 +963,16 @@ __LAUNCHES__
     Assert-HasErrorFinding $f 'prereq:output' 'Prereq 変異: 出力ディレクトリ不在'
 
     # -----------------------------------------------------------------------
-    # VELO-94: G1 コード署名方針の検査（Get-CiUploadArtifactNames /
+    # VELO-94: G1 コード署名方針の検査（Get-CiUploadArtifactSteps /
     # Test-SigningPolicy / Test-MSISignatureState — docs/adr/0017）。
-    # 合成フィクスチャ（signing-fixture/ 以下・最小の manifest + 方針文書 +
-    # ワークフロー YAML）。期待値はすべて合成データ由来。
+    # 合成フィクスチャ（最小の manifest + 方針文書 + ワークフロー YAML）。
+    # 期待値はすべて合成データ由来。M1 / M3 の回帰ケースは独立レビューで
+    # 実測された迂回パターン由来（いずれも error になること — fail-closed）。
     # -----------------------------------------------------------------------
     Write-Host ''
     Write-Host '--- VELO-94: G1 コード署名方針検査（Test-SigningPolicy）---' -ForegroundColor Cyan
 
-    # --- Get-CiUploadArtifactNames（純粋関数 — YAML テキストのみ）--------------
+    # --- Get-CiUploadArtifactSteps（純粋関数 — YAML テキストのみ）--------------
     $wfSample = @'
 name: Windows CI
 jobs:
@@ -986,19 +989,73 @@ jobs:
           name: velocix-publish-payload
           path: installer/wix/publish
 '@
-    $ciNames = @(Get-CiUploadArtifactNames -WorkflowText $wfSample)
-    Assert-Equal 2 $ciNames.Count 'CiArtifactNames: upload-artifact 名 2 件を抽出'
-    Assert-True ($ciNames -ccontains 'velocix-msi-unsigned') 'CiArtifactNames: MSI 成果物名'
-    Assert-True ($ciNames -ccontains 'velocix-publish-payload') 'CiArtifactNames: ペイロード成果物名'
-    Assert-Equal 0 @(@(Get-CiUploadArtifactNames -WorkflowText '')).Count 'CiArtifactNames: 空テキスト → 空'
-    Assert-Equal 0 @(@(Get-CiUploadArtifactNames -WorkflowText "name: CI`njobs:`n  x:`n    steps: []`n")).Count 'CiArtifactNames: artifact なし → 空'
-    # 非標準フォーマット（uses: の直後に with: がない）はマッチしない —
-    # 呼び出し側（Test-SigningPolicy）は「MSI 成果物不在」として失敗側（fail-closed）に倒れる。
-    Assert-Equal 0 @(@(Get-CiUploadArtifactNames -WorkflowText "      uses: actions/upload-artifact@v4`n      name: not-an-artifact`n")).Count 'CiArtifactNames: 非標準フォーマット → 不一致（fail-closed 委譲）'
+    $steps = @(Get-CiUploadArtifactSteps -WorkflowText $wfSample)
+    Assert-Equal 2 $steps.Count 'CiSteps: upload-artifact ステップ 2 件を抽出'
+    Assert-Equal 'velocix-msi-unsigned' $steps[0].Name 'CiSteps: MSI 成果物名（標準形）'
+    Assert-Equal 'velocix-publish-payload' $steps[1].Name 'CiSteps: ペイロード成果物名（標準形）'
+    Assert-True ($steps[0].Path -like '*.msi') 'CiSteps: MSI ステップの path が収集される（.msi）'
+    Assert-Equal 0 @(@(Get-CiUploadArtifactSteps -WorkflowText '')).Count 'CiSteps: 空テキスト → 0 ステップ'
+    Assert-Equal 0 @(@(Get-CiUploadArtifactSteps -WorkflowText "name: CI`njobs:`n  x:`n    steps: []`n")).Count 'CiSteps: artifact なし → 0 ステップ'
+
+    # 解析変異（独立レビュー M1 回帰 — レビュアー実測の迂回パターン）。
+    # 解決できない name は Name = $null になり、呼び出し側（Test-SigningPolicy）が
+    # 全て error として扱う。解決できるものは manifest 突合の対象になる。
+    $wfHead = "name: Mutant`njobs:`n  x:`n    steps:`n"
+
+    # M1: path: が name: より先（キー順は不問 — 旧実装では error 0 だった）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          path: out`n          name: velocix-signed`n"))
+    Assert-Equal 1 $s.Count 'CiSteps: path→name 順 → 1 ステップ'
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: path→name 順 → name 抽出（キー順は不問）'
+
+    # M1: 引用符付き name（外側引用符を除去して解決）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: `"velocix-signed`"`n          path: out`n"))
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: 二重引用符 name → 解決'
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: 'velocix-signed'`n          path: out`n"))
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: 単一引用符 name → 解決'
+
+    # M1: name 値の末尾コメント（除去して解決）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-signed # artifact`n          path: out`n"))
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: name 末尾コメント → 解決'
+
+    # M1: uses 行の末尾コメント（ステップは認識される — 旧実装では error 0 だった）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4 # v4`n        with:`n          name: velocix-signed`n          path: out`n"))
+    Assert-Equal 1 $s.Count 'CiSteps: uses 行末尾コメント → ステップ認識'
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: uses 行末尾コメント → name 抽出'
+
+    # M1: uses: と with: の間に if:（ステップは認識される — 旧実装では error 0 だった）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        if: always()`n        with:`n          name: velocix-signed`n          path: out`n"))
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: uses/with 間に if: → name 抽出'
+
+    # M1: '- uses:' dash 同行（よくある形式 — ステップとして認識される）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - uses: actions/upload-artifact@v4`n        with:`n          name: velocix-signed`n          path: out`n"))
+    Assert-Equal 1 $s.Count 'CiSteps: - uses: dash 同行 → 1 ステップ'
+    Assert-Equal 'velocix-signed' $s[0].Name 'CiSteps: - uses: dash 同行 → name 抽出'
+
+    # M1: 式 name → 静的解決不能（Name = $null → 呼び出し側が error）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: `${{ github.run_id }}-signed`n          path: out`n"))
+    Assert-True ($null -eq $s[0].Name) 'CiSteps: 式 name → 解決不能（$null → 呼び出し側 error）'
+
+    # M1: name: 欠落（ステップレベルの name: は成果物名ではない — 混同しない）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: Upload artifact`n        uses: actions/upload-artifact@v4`n        with:`n          path: out`n"))
+    Assert-Equal 1 $s.Count 'CiSteps: name: 欠落 → ステップは数える（fail-closed 対象）'
+    Assert-True ($null -eq $s[0].Name) 'CiSteps: name: 欠落 → 解決不能（$null）'
+
+    # M1: コメント化された upload ステップ → 0 ステップ（コメントは数えない）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      # - name: A`n      #   uses: actions/upload-artifact@v4`n      #   with:`n      #     name: velocix-signed`n      #     path: out`n"))
+    Assert-Equal 0 $s.Count 'CiSteps: コメント化 upload → 0 ステップ（コメントはステップではない）'
+
+    # M1: path ブロックスカラ（後続行も収集 — .msi 検出に必要）
+    $s = @(Get-CiUploadArtifactSteps -WorkflowText ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-publish-payload`n          path: |`n            installer/wix/bin/**/*.msi`n"))
+    Assert-True ($s[0].Path -like '*.msi') 'CiSteps: path ブロックスカラ → .msi 行が収集される'
 
     # --- 合成フィクスチャ（Test-SigningPolicy 用・最小構成）--------------------
+    # Test-SigningPolicy は $RepoRoot/.github/workflows/ 以下の全 *.yml / *.yaml を
+    # 走査する（独立レビュー M1 — 旧実装は宣言ファイル 1 件のみで、別ファイル・
+    # フォーマット変異による迂回が error 0 だったため）。フィクスチャのワークフローは
+    # フィクスチャルート直下に置き、ミュータントファイルは同じディレクトリに
+    # 1 件ずつ書いて検証後に削除する（ベースライン windows-ci.yml は常に error 0）。
     Write-FixtureFile 'signing-fixture/docs/adr/0017-fixture.md' "# ADR 0017 (fixture)`n"
-    Write-FixtureFile 'signing-fixture/.github/workflows/windows-ci.yml' $wfSample
+    Write-FixtureFile '.github/workflows/windows-ci.yml' $wfSample
 
     $script:SigningFixtureManifestJson = @'
 {
@@ -1023,7 +1080,7 @@ jobs:
     "timestampRequired": true,
     "verifiedSignedArtifacts": false,
     "ciArtifacts": {
-      "workflow": "signing-fixture/.github/workflows/windows-ci.yml",
+      "workflow": ".github/workflows/windows-ci.yml",
       "msi": "velocix-msi-unsigned",
       "payload": "velocix-publish-payload"
     }
@@ -1063,6 +1120,10 @@ jobs:
     $m = New-SigningFixtureManifest
     $m.signing.status = 'verified'
     Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-status' 'SigningPolicy 変異: status=verified は verifiedSignedArtifacts pin と矛盾'
+    # M3 回帰: 大文字違いの許可値（'Verified'）は拒否（旧実装は通った）
+    $m = New-SigningFixtureManifest
+    $m.signing.status = 'Verified'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-status' 'SigningPolicy M3: status=Verified（大文字違い）→ error（旧: error 0）'
 
     # 変異: verifiedSignedArtifacts = true（pin 違反 — 未検証を主張しない）
     $m = New-SigningFixtureManifest
@@ -1088,6 +1149,39 @@ jobs:
     $m.signing.scope.include = @('*.exe', '*.dll', '*.msi', '*.sys')
     Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 変異: include に *.sys 混入（G1 対象外）'
 
+    # M3 回帰: include のワイルドカード（* / *.* — .sys に一致しうる・旧実装は通った）
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.dll', '*.msi', '*')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: include に *（.sys 一致しうる）→ error（旧: error 0）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.dll', '*.msi', '*.*')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: include に *.*（.sys 一致しうる）→ error（旧: error 0）'
+
+    # M3 回帰: exclude による「例外なしの均一ルール」無効化（いずれも旧実装は error 0）
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*.sys', '*.exe')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude に *.exe（PE 一括除外）→ error（旧: error 0）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*.sys', '*.dll')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude に *.dll（PE 一括除外）→ error（旧: error 0）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*.sys', '*.msi')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude に *.msi（MSI 除外）→ error（旧: error 0）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*', '*.sys')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude に *（全除外）→ error（旧: error 0）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*.*', '*.sys')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude に *.*（全除外）→ error（旧: error 0）'
+    # M3 回帰: *.sys pin は完全一致必须（foo.sys 等は pin と認めない・旧実装は通った）
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('foo.sys')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude が foo.sys のみ（*.sys 完全一致でない）→ error（旧: error 0）'
+    # M3 回帰: exclude パターンが manifest の配布 PE に一致するもの（個別指定除外）
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*.sys', 'Fixture.App.exe')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy M3: exclude が配布 PE（Fixture.App.exe）に一致 → error（旧: error 0）'
+
     # 変異: ciArtifacts — msi 空 / 'unsigned' 含まず / workflow 空・不在
     $m = New-SigningFixtureManifest
     $m.signing.ciArtifacts.msi = ''
@@ -1099,23 +1193,81 @@ jobs:
     $m.signing.ciArtifacts.workflow = ''
     Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: ciArtifacts.workflow 空'
     $m = New-SigningFixtureManifest
-    $m.signing.ciArtifacts.workflow = 'signing-fixture/.github/workflows/missing.yml'
+    $m.signing.ciArtifacts.workflow = '.github/workflows/missing.yml'
     Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: ワークフロー実体不在'
 
-    # 変異: ワークフローに未宣言の upload-artifact 追加（公開防止ゲートの迂回 → 失敗）
-    $wfExtra = $wfSample + "`n      - name: Upload extra`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-extra`n          path: out`n"
-    Write-FixtureFile 'signing-fixture/.github/workflows/extra.yml' $wfExtra
-    $m = New-SigningFixtureManifest
-    $m.signing.ciArtifacts.workflow = 'signing-fixture/.github/workflows/extra.yml'
-    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: 未宣言の upload-artifact（velocix-extra）'
+    # --- M1 回帰（エンドツーエンド）: 独立レビュー実測の迂回パターンは全て error ---
+    # 各ミュータントは .github/workflows/ に書き、検証後に削除する
+    # （ディレクトリ全体走査のため、残すと後続ケースを汚染する）。
+    function Remove-SigningMutantWorkflow {
+        param([string]$Name)
+        Remove-Item -LiteralPath (Join-Path (Join-Path $script:FixtureRoot '.github') (Join-Path 'workflows' $Name)) -Force -ErrorAction SilentlyContinue
+    }
 
-    # 変異: MSI 成果物名がワークフローに実在しない（fail-closed — 検出不能は全て失敗）
-    $wfRenamed = $wfSample.Replace('velocix-msi-unsigned', 'velocix-msi-final')
-    Write-FixtureFile 'signing-fixture/.github/workflows/renamed.yml' $wfRenamed
+    # M1: 別ファイル（release.yml）での標準形 upload — 旧実装は宣言ファイルのみ
+    # 突合のため error 0 だった（未宣言の velocix-signed → 検出必须）。
+    Write-FixtureFile '.github/workflows/release.yml' ($wfHead + "      - name: Upload signed`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-signed`n          path: installer/wix/publish`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: 別ファイル release.yml の標準形 upload（velocix-signed 未宣言）→ error'
+    Remove-SigningMutantWorkflow 'release.yml'
+
+    # M1: path: が name: より先のミュータント → 解決して未宣言として error
+    # （旧実装は抽出できず黙って無視 → error 0 だった）。
+    Write-FixtureFile '.github/workflows/m1-path-first.yml' ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          path: installer/wix/publish`n          name: velocix-signed`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: path→name 順の未宣言 upload → error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-path-first.yml'
+
+    # M1: 引用符付き name のミュータント → 解決して未宣言として error（旧: error 0）
+    Write-FixtureFile '.github/workflows/m1-quoted.yml' ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: `"velocix-signed`"`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: 引用符付き name の未宣言 upload → error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-quoted.yml'
+
+    # M1: 式 name のミュータント → 解決不能として error（旧: error 0）
+    Write-FixtureFile '.github/workflows/m1-expr.yml' ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        with:`n          name: `${{ github.run_id }}-signed`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: 式 name の upload → error（解決不能・旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-expr.yml'
+
+    # M1: name: 欠落のミュータント → 解決不能として error（旧: error 0）
+    Write-FixtureFile '.github/workflows/m1-noname.yml' ($wfHead + "      - name: Upload artifact`n        uses: actions/upload-artifact@v4`n        with:`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: name: 欠落の upload → error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-noname.yml'
+
+    # M1: uses: と with: の間に if: があるミュータント → 認識して error（旧: error 0）
+    Write-FixtureFile '.github/workflows/m1-if.yml' ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4`n        if: always()`n        with:`n          name: velocix-signed`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: uses/with 間に if: の未宣言 upload → error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-if.yml'
+
+    # M1: uses 行の末尾コメントがあるミュータント → 認識して error（旧: error 0）
+    Write-FixtureFile '.github/workflows/m1-comment.yml' ($wfHead + "      - name: A`n        uses: actions/upload-artifact@v4 # v4`n        with:`n          name: velocix-signed`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: uses 行末尾コメントの未宣言 upload → error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-comment.yml'
+
+    # M1: 宣言済み payload 成果物の path を MSI 出力先に変更（MSI を他成果物へ
+    # 持ち込む迂回 — 旧実装は path を見ないため error 0 だった）。
+    Write-FixtureFile '.github/workflows/m1-smuggle.yml' ($wfHead + "      - name: Upload unsigned MSI artifact`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-msi-unsigned`n          path: installer/wix/bin/**/*.msi`n      - name: Upload payload`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-publish-payload`n          path: installer/wix/bin/**/*.msi`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy M1: 宣言済み成果物の path が .msi（MSI 持ち込み）→ error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'm1-smuggle.yml'
+
+    # M1 負対照: upload ステップが全てコメントのファイル → error 0
+    # （コメント化は「削除」として正しく扱われ、誤検出しない）。
+    Write-FixtureFile '.github/workflows/m1-commented-only.yml' ($wfHead + "      # - name: A`n      #   uses: actions/upload-artifact@v4`n      #   with:`n      #     name: velocix-signed`n      #     path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-NoErrorFindings $f 'SigningPolicy M1 負対照: コメント化 upload のみ → error 0（誤検出なし）'
+    Remove-SigningMutantWorkflow 'm1-commented-only.yml'
+
+    # 変異: 宣言済み MSI 成果物が全ワークフローに実在しない
+    # （fail-closed — 名称変更・削除・解決不能は全て失敗し、manifest の同時更新を強制）
     $m = New-SigningFixtureManifest
-    $m.signing.ciArtifacts.workflow = 'signing-fixture/.github/workflows/renamed.yml'
+    $m.signing.ciArtifacts.msi = 'velocix-msi-unsigned-renamed'
     $f = @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot)
-    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy 変異: MSI 成果物名がワークフローに不在（fail-closed）'
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy 変異: 宣言 MSI 成果物が全ワークフローに不在（fail-closed）'
 
     # 変異: futureGates に G1 なし / G1 完了宣言（pin false のまま）/ requiresApproval=false
     $m = New-SigningFixtureManifest
@@ -1124,6 +1276,19 @@ jobs:
     $m = New-SigningFixtureManifest
     $m.futureGates[0].status = 'done'
     Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-gate-g1' 'SigningPolicy 変異: G1 完了宣言だが verifiedSignedArtifacts=false（未実施を PASS にしない）'
+    # M3 回帰: pin が false の間は許可値方式 — 禁止語方式では通った完了・完了示唆値
+    # （signed / approved / closed / released 等）を全て拒否する（旧実装は error 0）。
+    foreach ($badStatus in @('signed', 'approved', 'closed', 'released', 'complete', 'passed')) {
+        $m = New-SigningFixtureManifest
+        $m.futureGates[0].status = $badStatus
+        Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-gate-g1' "SigningPolicy M3: G1 status='$badStatus'（許可値外）→ error（旧: error 0）"
+    }
+    # M3 回帰（負対照）: 完了を宣言しない許可値は error 0
+    foreach ($okStatus in @('not-started', 'in-progress', 'blocked', 'blocked-by-owner-decision')) {
+        $m = New-SigningFixtureManifest
+        $m.futureGates[0].status = $okStatus
+        Assert-NoErrorFindings @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) "SigningPolicy M3: G1 status='$okStatus'（許可値）→ error 0"
+    }
     $m = New-SigningFixtureManifest
     $m.futureGates[0].requiresApproval = $false
     Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-gate-g1' 'SigningPolicy 変異: G1 requiresApproval=false'
