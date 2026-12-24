@@ -74,6 +74,17 @@ public sealed class MultiLANServiceOptions
     /// </summary>
     public NicHealthOptions? NicHealth { get; init; }
 
+    /// <summary>
+    /// File of the per-application rules (VELO-103). Null = <see cref="DefaultAppRulesFile"/> as a
+    /// Windows service; in console mode and when embedded, the rules are kept in memory only, so
+    /// that development runs do not touch an installed service's settings.
+    /// </summary>
+    public string? AppRulesFile { get; set; }
+
+    /// <summary><c>%ProgramData%\VELOCIX\config\app-rules.json</c>.</summary>
+    public static string DefaultAppRulesFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VELOCIX", "config", "app-rules.json");
+
     /// <summary>Throws <see cref="ArgumentOutOfRangeException"/> on invalid values.</summary>
     public MultiLANServiceOptions Validate()
     {
@@ -93,6 +104,8 @@ public sealed class MultiLANServiceOptions
             throw new ArgumentOutOfRangeException(nameof(AcceptLoopRetryDelay), "AcceptLoopRetryDelay must not be negative.");
         if (MaxAcceptLoopRetries < 0)
             throw new ArgumentOutOfRangeException(nameof(MaxAcceptLoopRetries), "MaxAcceptLoopRetries must not be negative.");
+        if (AppRulesFile is not null && !Path.IsPathFullyQualified(AppRulesFile))
+            throw new ArgumentOutOfRangeException(nameof(AppRulesFile), "AppRulesFile must be an absolute path.");
         return this;
     }
 }

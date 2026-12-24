@@ -1,0 +1,184 @@
+using MultiLAN.Core.AppRouting;
+using MultiLAN.Core.Ipc;
+using MultiLAN.Presentation.Localization;
+using MultiLAN.Presentation.Nics;
+using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.ViewModels;
+using Xunit;
+
+namespace MultiLAN.Presentation.Tests;
+
+/// <summary>Per-application rules on the dashboard: the service's state is what is shown (VELO-103).</summary>
+public sealed class AppRulesViewModelTests
+{
+    private const string NicA = "Ethernet (Killer E3100G 2.5G)"; // candidates of MockNicInventory
+    private const string NicB = "Ethernet 2 (USB 2.5GbE)";
+    private const string Vpn = "Tailscale";
+    private const string App = @"C:\Program Files\App\app.exe";
+
+    private readonly LocalizationManager _loc = new(AppLanguage.English);
+
+    private static IpcNicInfo Nic(string name, bool candidate = true, bool selectable = false) => new()
+    {
+        Name = name, Description = "", IsCandidate = candidate, IsExplicitlySelectable = selectable,
+    };
+
+    private static ServiceSnapshot Connected(IpcAppRulesResult? rules, params IpcNicInfo[] nics) => new()
+    {
+        Availability = ServiceAvailability.Connected,
+        Statistics = MockServiceConnection.SampleStatistics(),
+        ServiceNics = nics.Length > 0 ? nics : new[] { Nic(NicA), Nic(NicB) },
+        AppRules = rules,
+    };
+
+    private DashboardViewModel Dashboard(MockServiceConnection service, Func<string?>? pick = null)
+        => new(new MockNicInventory(), service, _loc, pickExecutable: pick);
+
+    [Fact]
+    public void Rules_AreAddedEditedAndRemoved_ThroughTheService()
+    {
+        var service = new MockServiceConnection(Connected(MockServiceConnection.SampleAppRules()));
+        using DashboardViewModel vm = Dashboard(service);
+        AppRulesViewModel rules = vm.AppRules;
+        Assert.True(rules.CanEdit && rules.ShowsEmptyText);
+
+        rules.NewPath = "app.exe";
+        rules.AddCommand.Execute(null);
+        Assert.StartsWith("Enter the full path", rules.Message);
+        Assert.Empty(rules.Rows);
+
+        rules.NewPath = App;
+        rules.AddCommand.Execute(null);
+        Assert.Empty(rules.Message);
+        Assert.Empty(rules.NewPath);
+        Assert.False(rules.ShowsEmptyText);
+        AppRuleRowViewModel row = Assert.Single(rules.Rows);
+        Assert.Equal("app.exe", row.FileName);
+        Assert.Equal("Automatic", row.SelectedOption!.Label);
+
+        rules.NewPath = App.ToUpperInvariant();
+        rules.AddCommand.Execute(null);
+        Assert.Equal("This app has already been added.", rules.Message);
+        Assert.Single(rules.Rows);
+
+        Assert.Equal(new[] { null, null, NicA, NicB }, row.Options.Select(o => o.NicName));
+        row.SelectedOption = row.Options.Single(o => o.NicName == NicB);
+        row.SelectedOption = null; // pushed by WPF while the items are replaced
+        Assert.Equal(new AppRouteRule(App, AppRouteMode.SpecificNic, NicB), Assert.Single(service.Current.AppRules!.Rules));
+        Assert.Same(row, Assert.Single(rules.Rows)); // edited in place: the control keeps its focus
+
+        row.SelectedOption = row.Options.Single(o => o.Mode == AppRouteMode.Excluded);
+        Assert.Equal("When applied: normal Windows routing", row.OutcomeText);
+
+        row.RemoveCommand.Execute(null);
+        Assert.Empty(rules.Rows);
+        Assert.Empty(service.Current.AppRules!.Rules);
+    }
+
+    [Fact]
+    public void RefusedEdit_IsReported_AndTheServiceStateIsShownAgain()
+    {
+        var service = new MockServiceConnection(Connected(MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto))));
+        using DashboardViewModel vm = Dashboard(service);
+        AppRuleRowViewModel row = vm.AppRules.Rows[0];
+        var raised = new List<string?>();
+        row.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        service.FailAppRulesWith = "disk full";
+        row.SelectedOption = row.Options.Single(o => o.Mode == AppRouteMode.Excluded);
+
+        Assert.Equal("Could not change the per-app settings: disk full", vm.AppRules.Message);
+        Assert.Equal(AppRouteMode.Auto, row.SelectedOption!.Mode);
+        Assert.Contains(nameof(row.SelectedOption), raised); // makes the control drop the refused choice
+
+        service.FailAppRulesWith = "disk full";
+        vm.AppRules.NewPath = @"C:\other.exe";
+        vm.AppRules.AddCommand.Execute(null);
+        Assert.Equal(@"C:\other.exe", vm.AppRules.NewPath); // kept for a retry
+        Assert.True(vm.AppRules.CanEdit);
+    }
+
+    [Fact]
+    public void ServiceWithoutTheFeature_AndNoService_AreExplained_AndNotEditable()
+    {
+        var service = new MockServiceConnection(Connected(rules: null));
+        using DashboardViewModel vm = Dashboard(service, pick: () => App);
+        Assert.Equal("The connected service does not support per-app settings.", vm.AppRules.UnavailableText);
+        Assert.False(vm.AppRules.AddCommand.CanExecute(null) || vm.AppRules.BrowseCommand.CanExecute(null) || vm.AppRules.ShowsEmptyText);
+
+        service.Push(Connected(MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto))));
+        Assert.Empty(vm.AppRules.UnavailableText);
+        Assert.Single(vm.AppRules.Rows);
+
+        service.Push(ServiceSnapshot.Unavailable());
+        Assert.Equal("Connect to the service to view and edit these settings.", vm.AppRules.UnavailableText);
+        Assert.Empty(vm.AppRules.Rows); // nothing stale
+    }
+
+    [Fact]
+    public void StorageProblems_AreShown()
+    {
+        var service = new MockServiceConnection(Connected(new IpcAppRulesResult { Rules = Array.Empty<AppRouteRule>(), Revision = "r" }));
+        using DashboardViewModel vm = Dashboard(service);
+        Assert.StartsWith("The connected service does not save", vm.AppRules.NoticeText);
+
+        service.Push(Connected(new IpcAppRulesResult { Rules = Array.Empty<AppRouteRule>(), Revision = "r", IsPersistent = true, Detail = "why" }));
+        Assert.Equal("Some saved settings could not be read: why", vm.AppRules.NoticeText);
+    }
+
+    [Fact]
+    public void Rule_KeepsItsNic_WhileUnavailable_AndRecovers()
+    {
+        IpcAppRulesResult rules = MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.SpecificNic, NicB));
+        var service = new MockServiceConnection(Connected(rules));
+        using DashboardViewModel vm = Dashboard(service);
+        AppRuleRowViewModel row = vm.AppRules.Rows[0];
+        Assert.Equal($"When applied: {NicB} only", row.OutcomeText);
+
+        service.Push(Connected(rules, Nic(NicA), Nic(NicB, candidate: false)));
+        Assert.Equal($"NIC: {NicB} (unavailable)", row.SelectedOption!.Label);
+        Assert.StartsWith("When applied: normal Windows routing", row.OutcomeText);
+
+        _loc.Language = AppLanguage.Japanese;
+        Assert.Equal($"NIC: {NicB}（利用不可）", row.SelectedOption!.Label);
+        _loc.Language = AppLanguage.English;
+
+        service.Push(Connected(rules));
+        Assert.Equal($"When applied: {NicB} only", row.OutcomeText);
+    }
+
+    [Fact]
+    public void VirtualNic_IsNeitherOfferedNorPinned_EvenIfTheServiceCallsItSelectable()
+    {
+        var service = new MockServiceConnection(Connected(
+            MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.SpecificNic, Vpn)), Nic(NicA), Nic(Vpn, selectable: true)));
+        using DashboardViewModel vm = Dashboard(service);
+        AppRuleRowViewModel row = Assert.Single(vm.AppRules.Rows);
+        Assert.StartsWith("When applied: normal Windows routing", row.OutcomeText);
+        Assert.Equal($"NIC: {Vpn} (unavailable)", row.Options.Single(o => o.NicName == Vpn).Label);
+    }
+
+    [Fact]
+    public void Polling_WithoutAChange_DoesNotReplaceTheOptions()
+    {
+        IpcAppRulesResult rules = MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto));
+        var service = new MockServiceConnection(Connected(rules));
+        using DashboardViewModel vm = Dashboard(service);
+        IReadOnlyList<AppRouteOption> options = vm.AppRules.Rows[0].Options;
+        service.Push(Connected(rules));
+        Assert.Same(options, vm.AppRules.Rows[0].Options); // an open drop-down stays open
+    }
+
+    [Fact]
+    public void Browse_AddsThePickedFile_AndCancelDoesNothing()
+    {
+        string? picked = null;
+        var service = new MockServiceConnection(Connected(MockServiceConnection.SampleAppRules()));
+        using DashboardViewModel vm = Dashboard(service, pick: () => picked);
+        vm.AppRules.BrowseCommand.Execute(null);
+        Assert.Empty(vm.AppRules.Rows);
+        picked = App;
+        vm.AppRules.BrowseCommand.Execute(null);
+        Assert.Equal(App, Assert.Single(vm.AppRules.Rows).ExecutablePath);
+    }
+}

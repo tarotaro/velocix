@@ -14,7 +14,22 @@ public readonly record struct ThroughputRate(double ReceivedBitsPerSecond, doubl
 /// <param name="Total">Sum of the physical NICs, or null unless every one of them was measured.</param>
 /// <param name="PerNic">Rates of the NICs that were measured, by NIC name.</param>
 public sealed record ThroughputSample(
-    TimeSpan Time, ThroughputRate? Total, IReadOnlyDictionary<string, ThroughputRate> PerNic);
+    TimeSpan Time, ThroughputRate? Total, IReadOnlyDictionary<string, ThroughputRate> PerNic)
+{
+    /// <summary>Length of the measured interval; zero when nothing was measured.</summary>
+    public TimeSpan Duration { get; init; }
+
+    /// <summary>
+    /// NICs measured during only part of a combined interval (see <see cref="ThroughputHistory"/>):
+    /// their rate is the average of the measured part, and their line must show a break.
+    /// </summary>
+    public IReadOnlySet<string> PartialNics { get; init; } = NoNics;
+
+    /// <summary>Same as <see cref="PartialNics"/>, for <see cref="Total"/>.</summary>
+    public bool IsTotalPartial { get; init; }
+
+    private static readonly IReadOnlySet<string> NoNics = new HashSet<string>();
+}
 
 /// <summary>
 /// Turns the service's cumulative byte counters into measured rates by differencing
@@ -30,8 +45,8 @@ public sealed class ThroughputSampler
     /// </summary>
     public static readonly TimeSpan MinInterval = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Longer spans (sleep, stalled polling) are missing data, not a one-second rate.</summary>
-    public static readonly TimeSpan MaxInterval = TimeSpan.FromSeconds(5);
+    /// <summary>Lower bound of <see cref="MaxInterval"/>.</summary>
+    public static readonly TimeSpan MinMaxInterval = TimeSpan.FromSeconds(5);
 
     /// <summary>Allowed disagreement between the service's wall clock and our monotonic clock.</summary>
     public static readonly TimeSpan ClockTolerance = TimeSpan.FromMilliseconds(250);
@@ -41,6 +56,16 @@ public sealed class ThroughputSampler
 
     private static readonly IReadOnlyDictionary<string, ThroughputRate> NoRates =
         new Dictionary<string, ThroughputRate>();
+
+    /// <summary>
+    /// Longer spans (sleep, stalled polling) are missing data, not a rate. Follows the update
+    /// interval, so that a slow one is not mistaken for a stall.
+    /// </summary>
+    public TimeSpan MaxInterval { get; private set; } = MinMaxInterval;
+
+    /// <summary>Tells the sampler how often snapshots are expected.</summary>
+    public void SetUpdateInterval(TimeSpan interval)
+        => MaxInterval = interval * 2.5 > MinMaxInterval ? interval * 2.5 : MinMaxInterval;
 
     private ServiceSnapshot? _baseline;
     private TimeSpan? _lastTime;
@@ -118,7 +143,10 @@ public sealed class ThroughputSampler
         // A partial sum would understate the total while looking like a measurement.
         bool complete = rates.Count == current.Count && old.Keys.All(current.ContainsKey);
         _lastTime = now;
-        return new ThroughputSample(now, complete ? new ThroughputRate(received, sent) : null, rates);
+        return new ThroughputSample(now, complete ? new ThroughputRate(received, sent) : null, rates)
+        {
+            Duration = TimeSpan.FromSeconds(seconds),
+        };
     }
 
     private ThroughputSample Unmeasured(TimeSpan now)

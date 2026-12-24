@@ -9,6 +9,7 @@ using MultiLAN.Desktop.Tray;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
+using MultiLAN.Presentation.Settings;
 using MultiLAN.Presentation.ViewModels;
 
 namespace MultiLAN.Desktop;
@@ -28,6 +29,7 @@ public partial class App : Application
     private IpcServiceConnection? _serviceConnection;
     private ISystemProxyControl? _systemProxyControl;
     private VelocixTrayIcon? _trayIcon;
+    private MiniMonitorController? _miniMonitor;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -71,14 +73,21 @@ public partial class App : Application
             proxyControl: service,
             // VELO-31: enabling the service-hosted proxy always requires explicit consent.
             confirm: confirm,
-            browserAcceleration: browserAcceleration);
+            browserAcceleration: browserAcceleration,
+            settings: new GuiSettingsSession(new JsonFileGuiSettingsStore(JsonFileGuiSettingsStore.DefaultPath())),
+            applyUpdateInterval: interval => service.PollInterval = interval,
+            pickExecutable: PickExecutable);
 
         var window = new MainWindow { DataContext = viewModel };
+        // The mini monitor must not keep the process alive after the main window has closed.
+        MainWindow = window;
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
         window.Show();
 
         // VELO-56 tray residency: keep running in the notification area so acceleration stays
         // active while the window is closed; "Exit" from the tray is the only real shutdown path.
-        _trayIcon = new VelocixTrayIcon(window, systemProxyControl, LocalizationProvider.Current);
+        _trayIcon = new VelocixTrayIcon(window, systemProxyControl, LocalizationProvider.Current, viewModel.MiniMonitor);
+        _miniMonitor = new MiniMonitorController(viewModel, _trayIcon.ShowWindow);
 
         // Connect + keep refreshing in the background. IpcServiceConnection maps every
         // service-side failure onto an explicit snapshot (Unavailable/Error), so this
@@ -98,6 +107,12 @@ public partial class App : Application
         });
     }
 
+    private static string? PickExecutable()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "*.exe|*.exe", CheckFileExists = true };
+        return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         // VELO-56 restore hook: if browser acceleration is still managing the Windows proxy when
@@ -115,6 +130,7 @@ public partial class App : Application
             System.Diagnostics.Debug.WriteLine($"[MultiLAN] system-proxy restore on exit failed: {ex.Message}");
         }
 
+        _miniMonitor?.Dispose();
         _trayIcon?.Dispose();
 
         // Best effort, NON-blocking: the polling thread may be parked in a

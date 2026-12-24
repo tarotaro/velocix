@@ -8,6 +8,7 @@ using MultiLAN.Core.Health;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
+using MultiLAN.Service.Apps;
 using MultiLAN.Service.Engine;
 using MultiLAN.Service.Ipc;
 using MultiLAN.Service.Nics;
@@ -77,6 +78,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     private readonly ProxyController _proxy;
     private readonly IpcServer _ipcServer;
     private readonly NicSelectionPolicy _selection = new();
+    private readonly AppRulesStore _appRules;
     private readonly Stopwatch _uptime = new();
     private readonly INicChangeSignal? _changeSignal; // VELO-60; owned by the creator, never disposed here
     private readonly IPowerResumeSignal? _powerResumeSignal; // VELO-69; owned by the creator, never disposed here
@@ -159,9 +161,12 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 
         _proxy = new ProxyController(_engineSession, factories.CreateLogger<ProxyController>(), proxyPolicyFactory);
 
+        _appRules = new AppRulesStore(_options.AppRulesFile, factories.CreateLogger<AppRulesStore>(),
+            () => _monitor.GetAll().Where(a => a.IsVirtual).Select(a => a.Name));
+
         var processor = new IpcRequestProcessor(
             BuildStatus, BuildNicList, () => _engineSession.Snapshot(),
-            factories.CreateLogger<IpcRequestProcessor>(), _proxy, this);
+            factories.CreateLogger<IpcRequestProcessor>(), _proxy, this, _appRules);
         _ipcServer = new IpcServer(_options, processor,
             factories.CreateLogger<IpcServer>(), pipeFactory, acceptRetryDelay);
         _ipcServer.FatalError += OnIpcFatalError;
@@ -253,7 +258,32 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             Detail = active
                 ? $"Local proxy listening on {proxy.ListenEndPoint}: only clients explicitly configured to use it are distributed across NICs (no Windows setting changed)."
                 : _engineSession.Detail,
+            Process = ReadProcessUsage(),
+            AppRulesRevision = _appRules.Get().Revision,
         };
+    }
+
+    /// <summary>This process's resource counters, or null when the OS does not provide them.</summary>
+    private IpcProcessUsage? ReadProcessUsage()
+    {
+        try
+        {
+            using Process process = Process.GetCurrentProcess();
+            return new IpcProcessUsage
+            {
+                ProcessId = process.Id,
+                CpuTimeMilliseconds = process.TotalProcessorTime.TotalMilliseconds,
+                ClockMilliseconds = Stopwatch.GetElapsedTime(0).TotalMilliseconds,
+                ProcessorCount = Environment.ProcessorCount,
+                WorkingSetBytes = process.WorkingSet64,
+            };
+        }
+        catch (Exception ex)
+        {
+            // Diagnostics only: the status response must still be answered.
+            _logger.LogDebug(ex, "Reading the process resource counters failed");
+            return null;
+        }
     }
 
     private async Task StopCoreAsync(CancellationToken cancellationToken, IpcServiceState? fromState = null)

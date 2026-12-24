@@ -1,0 +1,150 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using MultiLAN.Core.AppRouting;
+using MultiLAN.Core.Ipc;
+
+namespace MultiLAN.Service.Apps;
+
+/// <summary>Per-application rules as used by the IPC request processor (VELO-103).</summary>
+public interface IAppRulesControl
+{
+    IpcAppRulesResult Get();
+
+    /// <summary>Replaces all rules, or throws <see cref="AppRulesRejectedException"/> and changes nothing.</summary>
+    IpcAppRulesResult Set(IpcAppRulesSetParams parameters);
+}
+
+/// <summary>A change was refused; <see cref="Code"/> is what the client is told.</summary>
+public sealed class AppRulesRejectedException(IpcErrorCode code, string message, Exception? inner = null) : Exception(message, inner)
+{
+    public IpcErrorCode Code => code;
+}
+
+/// <summary>
+/// Owns the per-application routing rules and their file. The service is the only writer
+/// (docs/ARCHITECTURE.md §5): a change is validated, checked against the revision it was based on,
+/// written through a temporary file and only then takes effect.
+///
+/// The rules are stored, not enforced — no traffic depends on them until the WFP phase
+/// (docs/adr/0012) — so a file that cannot be read never stops the service.
+/// </summary>
+public sealed class AppRulesStore : IAppRulesControl
+{
+    private const int CurrentSchema = 1;
+
+    private static readonly JsonSerializerOptions Json = new(IpcJson.Options) { WriteIndented = true };
+
+    private readonly string? _path;
+    private readonly ILogger _logger;
+    private readonly Func<IEnumerable<string>> _virtualNics;
+    private readonly object _lock = new();
+    private IpcAppRulesResult _current;
+    private bool _backUpBeforeSave;
+
+    /// <param name="path">The rules file; null = memory only.</param>
+    /// <param name="virtualNics">Names of the current virtual/VPN adapters, which no rule may name.</param>
+    public AppRulesStore(string? path, ILogger logger, Func<IEnumerable<string>> virtualNics)
+    {
+        _path = path;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _virtualNics = virtualNics ?? throw new ArgumentNullException(nameof(virtualNics));
+        _current = Load();
+    }
+
+    public IpcAppRulesResult Get()
+    {
+        lock (_lock) return _current;
+    }
+
+    public IpcAppRulesResult Set(IpcAppRulesSetParams parameters)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        lock (_lock)
+        {
+            IReadOnlyList<AppRouteRule> rules = Validate(parameters.Rules);
+            if (parameters.BaseRevision != _current.Revision)
+                throw new AppRulesRejectedException(IpcErrorCode.Conflict, "The per-application rules were changed by another client.");
+
+            try
+            {
+                Save(rules);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Per-application rules could not be saved; the previous rules stay in effect");
+                throw new AppRulesRejectedException(IpcErrorCode.OperationFailed, "The rules file could not be written (see service log).", ex);
+            }
+            return _current = Result(rules);
+        }
+    }
+
+    private IReadOnlyList<AppRouteRule> Validate(IReadOnlyList<AppRouteRule?>? requested)
+    {
+        static AppRulesRejectedException Invalid(string message) => new(IpcErrorCode.InvalidParams, message);
+
+        if (requested is null) throw Invalid("A rule list is required.");
+        if (requested.Count > AppRouteRule.MaxRules) throw Invalid($"At most {AppRouteRule.MaxRules} rules are accepted.");
+
+        var virtualNics = new HashSet<string>(_virtualNics(), StringComparer.OrdinalIgnoreCase);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rules = new List<AppRouteRule>(requested.Count);
+        for (int i = 0; i < requested.Count; i++)
+        {
+            AppRouteRule rule = AppRouteRule.Normalize(requested[i])
+                ?? throw Invalid($"Rule {i + 1} is invalid: it needs the full path of an .exe file and, for a specific NIC, its name.");
+            if (!paths.Add(rule.ExecutablePath)) throw Invalid($"Rule {i + 1} repeats an application.");
+            // A NIC that is merely absent is fine: the rule fails open until it returns.
+            if (rule.NicName is { } nic && virtualNics.Contains(nic)) throw Invalid($"Rule {i + 1} names a virtual/VPN adapter: {nic}.");
+            rules.Add(rule);
+        }
+        return rules;
+    }
+
+    private IpcAppRulesResult Result(IReadOnlyList<AppRouteRule> rules, string detail = "") => new()
+    {
+        Rules = rules,
+        Revision = AppRouteRevision.Of(rules),
+        IsPersistent = _path is not null,
+        Detail = detail,
+    };
+
+    private IpcAppRulesResult Load()
+    {
+        if (_path is null || !File.Exists(_path)) return Result(Array.Empty<AppRouteRule>());
+        try
+        {
+            RulesFile file = JsonSerializer.Deserialize<RulesFile>(File.ReadAllText(_path), Json) ?? throw new JsonException("The file is empty.");
+            if (file.Schema != CurrentSchema || file.Rules is null)
+                throw new JsonException($"Unsupported file (schema {file.Schema}).");
+
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<AppRouteRule> usable = file.Rules.Select(AppRouteRule.Normalize).OfType<AppRouteRule>()
+                .Where(r => paths.Add(r.ExecutablePath)).Take(AppRouteRule.MaxRules).ToList();
+            int dropped = file.Rules.Count - usable.Count;
+            if (dropped == 0) return Result(usable);
+
+            _backUpBeforeSave = true;
+            _logger.LogWarning("{Count} invalid per-application rule(s) ignored", dropped);
+            return Result(usable, $"{dropped} invalid rule(s) ignored.");
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            _backUpBeforeSave = true;
+            _logger.LogWarning(ex, "The per-application rules file cannot be read; starting without rules");
+            return Result(Array.Empty<AppRouteRule>(), "The rules file cannot be read (see service log).");
+        }
+    }
+
+    private void Save(IReadOnlyList<AppRouteRule> rules)
+    {
+        if (_path is null) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        if (_backUpBeforeSave && File.Exists(_path)) File.Copy(_path, _path + ".bak", overwrite: true);
+        string temporary = _path + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(new RulesFile(CurrentSchema, rules), Json));
+        File.Move(temporary, _path, overwrite: true);
+        _backUpBeforeSave = false;
+    }
+
+    private sealed record RulesFile(int Schema, IReadOnlyList<AppRouteRule?>? Rules);
+}

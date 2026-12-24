@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MultiLAN.Core.AppRouting;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Health;
 
@@ -43,6 +44,12 @@ public enum IpcErrorCode
     /// already in use). The message states the reason; nothing was changed.
     /// </summary>
     OperationFailed,
+
+    /// <summary>
+    /// The write was based on an outdated state (another client changed it first); nothing was
+    /// changed. Only <c>apps.rules.set</c> answers with it (VELO-103).
+    /// </summary>
+    Conflict,
 }
 
 /// <summary>Lifecycle state of the Windows service host, reported by the <c>status</c> method.</summary>
@@ -145,6 +152,71 @@ public sealed class IpcStatusResult
 
     /// <summary>Optional human-readable detail (why acceleration is inactive, etc.).</summary>
     public string? Detail { get; init; }
+
+    /// <summary>
+    /// Resource counters of the service process (VELO-103). Null when they could not be read or
+    /// the service is older than this field; clients must show "not measured", never zero.
+    /// </summary>
+    public IpcProcessUsage? Process { get; init; }
+
+    /// <summary>
+    /// Revision of the per-application rules (VELO-103), so that clients fetch them only after a
+    /// change. Null = this service has no per-application rules (older than this field).
+    /// </summary>
+    public string? AppRulesRevision { get; init; }
+}
+
+/// <summary>
+/// Result payload of <c>apps.rules</c> and <c>apps.rules.set</c> (VELO-103). The rules are stored
+/// only: they do not affect any traffic until the WFP phase (docs/adr/0012).
+/// </summary>
+public sealed class IpcAppRulesResult
+{
+    public required IReadOnlyList<AppRouteRule> Rules { get; init; }
+
+    /// <summary>Must be sent back as <see cref="IpcAppRulesSetParams.BaseRevision"/>.</summary>
+    public required string Revision { get; init; }
+
+    /// <summary>False when the service keeps the rules in memory only (console mode without a file).</summary>
+    public bool IsPersistent { get; init; }
+
+    /// <summary>Why stored rules could not be loaded; empty when there is no problem.</summary>
+    public string Detail { get; init; } = string.Empty;
+}
+
+/// <summary>Parameters of the <c>apps.rules.set</c> write method: replaces the whole rule set.</summary>
+public sealed class IpcAppRulesSetParams
+{
+    /// <summary>The revision the edit started from; a different current one fails with <see cref="IpcErrorCode.Conflict"/>.</summary>
+    public string? BaseRevision { get; init; }
+
+    /// <summary>All rules. One invalid entry rejects the request (<see cref="IpcErrorCode.InvalidParams"/>).</summary>
+    public IReadOnlyList<AppRouteRule?>? Rules { get; init; }
+
+    /// <summary>Must be true: the interactive user made this change. See <see cref="IpcNicSelectParams.UserConsent"/>.</summary>
+    public bool UserConsent { get; init; }
+}
+
+/// <summary>
+/// Raw resource counters of the service process. CPU is cumulative, so any number of clients
+/// can derive a percentage from their own two readings without disturbing each other.
+/// </summary>
+public sealed class IpcProcessUsage
+{
+    /// <summary>Identifies the process whose counters these are; a new value means a new process.</summary>
+    public required int ProcessId { get; init; }
+
+    /// <summary>User + kernel CPU time consumed since the process started, over all processors.</summary>
+    public required double CpuTimeMilliseconds { get; init; }
+
+    /// <summary>The service's monotonic clock when the counters were read (arbitrary origin).</summary>
+    public required double ClockMilliseconds { get; init; }
+
+    /// <summary>Logical processors available to the process (100% = all of them busy).</summary>
+    public required int ProcessorCount { get; init; }
+
+    /// <summary>Physical memory in use by the process (working set), in bytes.</summary>
+    public required long WorkingSetBytes { get; init; }
 }
 
 /// <summary>Result payload of the <c>nics</c> method: the classified adapter inventory.</summary>

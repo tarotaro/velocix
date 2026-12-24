@@ -303,6 +303,8 @@ dotnet src/MultiLAN.Service/bin/Release/net10.0/MultiLAN.Service.dll --console
   同時接続数・再検出間隔など。既定値は同ファイル参照）。
 - コンソールモードは既定でファイルログを書かない。必要なら環境変数
   `MultiLANService__FileLog__Directory` に絶対パスを指定する（`docs/RELEASE_AND_INSTALL.md` §3.3）。
+- コンソールモードではアプリ別設定もファイルに保存しない。必要なら環境変数
+  `MultiLANService__AppRulesFile` に絶対パスを指定する（VELO-103）。
 
 ### 7.2 Windows サービス登録（**管理者権限必須・CI 対象外・実機未検証**）
 

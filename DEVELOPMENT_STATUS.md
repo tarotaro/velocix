@@ -1,6 +1,9 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-24 / Claude-mac（VELO-101: B3 の再起動中サンプルの扱いと可用性下限を実施前に固定 —
+最終更新: 2026-12-24 / Claude-mac（VELO-103: 24 時間グラフ・更新間隔・サービスの CPU/メモリ・
+アプリ別設定・ミニモニター — コード + テスト + 文書。**アプリ別設定は保存のみで通信には未適用。
+WPF の描画と Windows での動作は未検証・実機ゲートの状態は不変**。下記 VELO-103 節参照。）
+前回更新: 2026-12-24 / Claude-mac（VELO-101: B3 の再起動中サンプルの扱いと可用性下限を実施前に固定 —
 文書 + テスト。**B3 は未実施のまま・実機ゲートの状態は不変**。下記 VELO-101 節参照。）
 前回更新: 2026-12-24 / Qwen4-mac（VELO-97: 長時間観測の偽 PASS 防止 —
 `-ExpectRestart` 時に再起動観測 0 件を FAIL 化 / IPC 成功 0 件時に証拠依存チェックを
@@ -287,6 +290,31 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 （11 プロジェクト）記述を同期（`docs/BROWSER_PROXY.md` は WFP 記述なし・変更なし）。
 文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
 
+## VELO-103: GUI の残機能とミニモニター（コードレベル）
+
+- **24 時間グラフ**: 範囲に 1 / 6 / 24 時間を追加。直近 10 分は全サンプル（最大 2,401 件）、それより長い範囲は
+  5 / 30 / 120 秒の時間加重平均で保持し、1 本の線は平均 720 点まで。保持は合計で最大 2,401 + 3 × 722 件。
+  未計測を含む区間は線でつながず、未計測だけの区間は未計測のまま残す。履歴はメモリ上のみ（終了時に消える）。
+- **更新間隔**: 0.5〜10 秒（既定 1 秒）を GUI で変更できる。「未計測」とする間隔の上限は
+  5 秒と更新間隔の 2.5 倍の大きい方。
+- **CPU / メモリ**: PC 全体ではなく**サービスプロセス**の値。サービスは `status.process` で生のカウンタを返し、
+  GUI が差分から CPU 使用率（100% = 全論理プロセッサ）を計算する。初回・再起動直後・カウンタ減少・
+  取得不可は「未実測」。
+- **アプリ別設定**: 自動 / 特定 NIC / 除外（通常の Windows の経路）を GUI で編集し、サービスが保存する
+  （`apps.rules` / `apps.rules.set`。同意必須・監査ログは件数のみ・楽観的ロック・最大 128 件）。
+  仮想 / VPN アダプターは拒否。指定 NIC が使えないときは通常の Windows の経路とする判定を用意した。
+  **保存と判定ロジックのみで、通信には適用されない**（適用は WFP・G3 が前提。GUI にもそう表示する）。
+- **保存先**: アプリ別設定は `%ProgramData%\VELOCIX\config\app-rules.json`（SCM 起動時。コンソールモードは
+  `MultiLANService:AppRulesFile` に絶対パスを指定しない限りメモリのみ）。更新間隔とミニモニターは
+  `%LOCALAPPDATA%\VELOCIX\gui-settings.json`。どちらも一時ファイル経由で置き換え、読めないファイルは
+  次の保存前に `.bak` へ残す。
+- **ミニモニター**: 最前面・不透明度 20〜100%・クリック透過・位置を保存して復元する。画面外の位置は
+  画面内へ戻す。クリック透過中でも、本体画面とトレイから解除・初期化できる。
+- **テスト**: Core / Service / Presentation のクロスプラットフォームテスト。WPF はビルドのみ確認。
+- **未検証**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（すべて未実施）。
+- **残課題**: MSI は `config` ディレクトリを作成せず、ACL も設定しない。`ProgramData` の既定 ACL を継承するため、
+  アプリ別設定を通信に適用する前に、一般ユーザーが書き換えられない ACL を MSI で設定する必要がある。
+
 ## VELO-99: 実測速度とリアルタイムグラフ（コードレベル）
 
 - **算出**: `ThroughputSampler` が連続する 2 スナップショットの累積バイト数の差分を、サービスが
@@ -298,8 +326,8 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 - **表示**: 受信/送信を別グラフ、範囲 30 秒/1 分/5 分/10 分（既定 1 分）。履歴はメモリ上のみ。
   GUI の既定ポーリング間隔を 5 秒 → 1 秒に変更。
 - **テスト**: `ThroughputTests`（クロスプラットフォーム）。WPF はビルドのみ確認。
-- **未検証・未実装**: 実機での描画・高 DPI・テーマは GUI 受入ゲートに残る。24 時間表示、
-  更新間隔の設定 UI、ホバーでの値表示は未実装。
+- **未検証・未実装**: 実機での描画・高 DPI・テーマは GUI 受入ゲートに残る。ホバーでの値表示は未実装
+  （24 時間表示と更新間隔の設定は VELO-103 で追加）。
 
 ## 製品の主軸
 
@@ -320,7 +348,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算受入（upload）PASS**（2026-12-18・VELO-10/26・合算比 1.967x / 2.00x。download 方向は 2026-12-22 に実測（定量中核 PASS・9 条件は PARTIAL）— 下記 VELO-10 セクションの更新 subsection） |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は 2026-12-22 に実測（定量中核 PASS・9 条件は PARTIAL — 下記 VELO-10 セクションの更新 subsection） |
-| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。VELO-56 でブラウザ高速化カード（GUI 同意導線・トレイ常駐・終了時復元フック・PR #50）と NIC 候補の表示/選択（チェックボックス + 自動モード・`nics.select`・PR #52）を追加。Windows 実機での GUI 実行は**部分検証済み**（2026-12-20 VELO-58: Dashboard 描画/高速化カード/同意ダイアログ/競合拒否/トレイ常駐 — 描画品質・テーマ/言語/高 DPI・トレイメニュー/Exit の実操作は未検証 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C） |
+| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。VELO-56 でブラウザ高速化カード（GUI 同意導線・トレイ常駐・終了時復元フック・PR #50）と NIC 候補の表示/選択（チェックボックス + 自動モード・`nics.select`・PR #52）を追加。VELO-103 で 24 時間グラフ・更新間隔・サービスの CPU/メモリ・アプリ別設定（保存のみ）・ミニモニターを追加（Windows では未検証）。Windows 実機での GUI 実行は**部分検証済み**（2026-12-20 VELO-58: Dashboard 描画/高速化カード/同意ダイアログ/競合拒否/トレイ常駐 — 描画品質・テーマ/言語/高 DPI・トレイメニュー/Exit の実操作は未検証 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C） |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。VELO-56 で NIC 候補の明示/自動選択の書き込みメソッド `nics.select` を追加（同意必須・プロトコル v1 の追加的拡張・PR #52 — `NicSelectionPolicy` が選択を候補インベントリへ射影してエンジン再構築に反映、新規接続のみ・サービス再起動後は自動モードへ・旧サービスは `UnknownMethod` → GUI が選択 UI 無効化）。イベント駆動の即時再検出（`INicChangeSignal`/`SystemNicChangeSignal`・通知のみ・周期再検出はフォールバック）とエンジン再構築またぎの統計保持（`EngineStatisticsAccumulator`・ライブゲージのみ current engine）を追加（VELO-60、ADR 0015）。VELO-69 で電源復帰信号（`IPowerResumeSignal`/`SystemPowerResumeSignal`・`RegisterSuspendResumeNotification` + `RegisterPowerSettingNotification`・ユーザーモードのみ・フェイルセーフ・非 Windows は no-op・ADR 0016）を同一のイベントドレイン経路へ追加 — **実機での OS 電源通知の実発火は未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §10）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **UDP フロー NIC 固定 seam 実装済み（コードレベル・VELO-51、ADR 0013）/ QUIC 非採用維持（VELO-17、ADR 0009）**: ADR 0009 分割 #1 として `MultiLAN.Core.Net.Datagram` に `INicBoundDatagramBinder`/`NicBoundDatagramFlow`（`Socket(Dgram,Udp)` を `bind`+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`+`connect` で 1 ソケット=1 フローに固定）、`DatagramFlowStatistics`（方向別バイト/データグラム数・ペイロード非参照）、共通 NIC 選択 API（`NicBinding.FromAdapter`/IPv6 対応・リンクローカル除外）を追加。キャンセル/タイムアウトは ADR 0003 契約を踏襲（timeout→`TimeoutException`、caller cancel→`OperationCanceledException`）。純粋ロジック+ループバック契約テストで macOS 実測合格。既存 TCP エンジン/CLI は無改変。QUIC は `System.Net.Quic` の egress 保証が弱く合算に寄与しないため実装せず非採用のまま（ADR 0009）。`IP_UNICAST_IF`(UDP) の egress 実効性は実機未検証（VELO-10 ゲート — M6・ADR 0009 U1）。**UDP フロー分散配線（分割 #2）+ ユーザーモード UDP relay 入口 実装済み（コードレベル・VELO-52、ADR 0014）**: `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`（RR/WRR/LeastConn をフロー逐次適用・Adaptive は weighted 縮退・空 NIC は fail-safe）、`MultiLAN.Core.Net.Relay` に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・クライアント 5-tuple ごとに NIC 固定上流フローを開き双方向中継・フローは生涯 1 NIC 固定で不移動・アイドルスイープ回収・`MaxConcurrentFlows` 上限・NIC bind 失敗 fail-safe・ペイロード非参照）、CLI `relay-udp`（`--nic`/`--nic-exact`/`--strategy`/loopback 既定/`--allow-nonloopback`/`--listen6`）を追加。listen と upstream のアドレスファミリは独立（IPv4/IPv6 混在可）。loopback echo 契約テストで macOS 実測合格（IPv4/IPv6 往復・NIC 別フロー分散・上限拒否・アイドル回収・bind 失敗 fail-safe・clean dispose）。QUIC は `relay-udp` 対象外・非実装のまま（ADR 0009 決定 2 維持、起動時に明記）。QUIC spike（分割 #3）/WFP 由来 UDP relay（分割 #4 本来版・U4）は後続 |
@@ -1293,8 +1321,8 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   ADR 0015・周期再検出はフォールバックとして恒存 — **Windows 実機での OS イベント実発火・
   即時検知の実測は未検証**・`docs/ACCEPTANCE_RUNBOOK.md` §9.2）。CLI 単発経路には
   健康管理がない。
-- IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）と `nics.select`
-  （VELO-56・NIC 候補の明示/自動選択）のみ。汎用の設定変更書き込みメソッドは持たない。
+- IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）、`nics.select`
+  （VELO-56・NIC 候補の明示/自動選択）、`apps.rules.set`（VELO-103・アプリ別設定の保存）のみ。汎用の設定変更書き込みメソッドは持たない。
 - Phase 4: エンジン再構築またぎの統計は VELO-60 以降**累積保持**（`EngineStatisticsAccumulator`・
   ADR 0015・ライブゲージは current engine のみ・**実機での境界実測は未検証** —
   `docs/ACCEPTANCE_RUNBOOK.md` §9.3）。スリープ復帰/NIC ホットプラグはイベント駆動の即時再検出 +
@@ -1304,7 +1332,7 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   ADR 0016・VELO-60 と同一のイベントドレイン経路を再利用）だが、**Windows 実機での OS 電源通知の
   実発火・復帰からのレイテンシは未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 手順のみ・未実施）。
   IPC の書き込み経路は「IPC の書き込みメソッド」
-  項目どおり `proxy.start` / `proxy.stop` / `nics.select` に限定（汎用の設定変更は無い）。
+  項目どおり `proxy.start` / `proxy.stop` / `nics.select` / `apps.rules.set` に限定（汎用の設定変更は無い）。
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
   （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
   検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
