@@ -30,7 +30,7 @@ public class NicChangeSignalHostTests
     private static string UniquePipeName() => $"MultiLAN.Ipc.Tests.{Guid.NewGuid():N}";
 
     private static Func<NamedPipeServerStream> TestPipeFactory(string pipeName)
-        => () => new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8);
+        => () => TestPipes.CreateServer(pipeName);
 
     private static MultiLANServiceOptions TestOptions(string pipeName) => new()
     {

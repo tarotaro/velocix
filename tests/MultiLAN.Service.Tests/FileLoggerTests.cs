@@ -132,6 +132,25 @@ public sealed class FileLoggerTests : IDisposable
         Assert.Equal(5000, dropped + entries.Count(e => e.GetProperty("category").GetString() == "MultiLAN.Test"));
     }
 
+    /// <summary>
+    /// VELO-105: the service sets the callback after the writer has started. A write that failed
+    /// before that was never reported.
+    /// </summary>
+    [Fact]
+    public async Task AFailureBeforeTheCallbackIsSet_IsStillReported_Once()
+    {
+        File.WriteAllText(Logs, "a file where the directory should be");
+        using var provider = new FileLoggerProvider(new FileLogOptions(Logs, 1_000_000, 3), TimeSpan.FromHours(1));
+        provider.CreateLogger("MultiLAN.Test").LogInformation("fails");
+        await Task.Delay(500); // the only attempt within the retry delay happens now
+
+        var reports = new List<Exception?>();
+        provider.StateChanged = error => { lock (reports) reports.Add(error); };
+
+        await WaitUntilAsync("the failure report", () => { lock (reports) return reports.Count > 0; });
+        lock (reports) Assert.NotNull(Assert.Single(reports));
+    }
+
     [Fact]
     public void Dispose_WithAnUnwritableLog_ReturnsPromptly_AndLaterCallsAreIgnored()
     {
@@ -237,7 +256,7 @@ public sealed class FileLoggerTests : IDisposable
             await using var host = new MultiLANServiceHost(
                 new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1) },
                 factory, adapterSource: source,
-                pipeFactory: () => new NamedPipeServerStream(pipe, PipeDirection.InOut, 8),
+                pipeFactory: () => TestPipes.CreateServer(pipe),
                 powerResumeSignal: new RegisteredPowerSignal());
             await host.StartAsync();
             source.SetOperationalStatus("ether-b", OperationalStatus.Down);

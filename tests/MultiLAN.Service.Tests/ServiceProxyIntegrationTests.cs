@@ -43,7 +43,7 @@ public class ServiceProxyIntegrationTests
             AcceptLoopRetryDelay = TimeSpan.FromMilliseconds(5),
         },
         adapterSource: source,
-        pipeFactory: () => new NamedPipeServerStream(pipeName, PipeDirection.InOut, 8),
+        pipeFactory: () => TestPipes.CreateServer(pipeName),
         proxyPolicyFactory: LoopbackPolicy);
 
     private static IpcServiceConnection CreateClient(string pipeName)

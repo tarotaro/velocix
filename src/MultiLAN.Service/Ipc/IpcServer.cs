@@ -201,6 +201,11 @@ public sealed class IpcServer : IAsyncDisposable
                 {
                     consecutiveFaults = 0;
                     Interlocked.Exchange(ref _currentPipe, null);
+                    // Create the next instance before this connection can end. Otherwise a fast handler
+                    // disposes the only instance, and on Unix that drops clients already queued on the
+                    // socket (VELO-105). Only this loop takes slots, so a free one stays free. A failure
+                    // is retried, and counted as a fault, by the next iteration.
+                    if (_slots.CurrentCount > 0) pending = TryCreateReplacementPipe();
                     TrackHandler(Task.Run(() => HandleConnectionAsync(pipe, ct)));
                     continue;
                 }
@@ -395,15 +400,18 @@ public sealed class IpcServer : IAsyncDisposable
 
     // ---- pipe creation -----------------------------------------------------------------
 
+    // Asynchronous is required, not a tuning choice: on Windows the async methods of a synchronous
+    // pipe block one thread-pool thread for each pending accept and read (VELO-105).
     private static NamedPipeServerStream CreateDefaultPipe(string pipeName, int maxInstances)
     {
         if (!OperatingSystem.IsWindows())
-            return new NamedPipeServerStream(pipeName, PipeDirection.InOut, maxInstances);
+            return new NamedPipeServerStream(
+                pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
         using WindowsIdentity self = WindowsIdentity.GetCurrent();
         return NamedPipeServerStreamAcl.Create(
             pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte,
-            PipeOptions.None, 0, 0, CreatePipeSecurity(self.User!));
+            PipeOptions.Asynchronous, 0, 0, CreatePipeSecurity(self.User!));
     }
 
     /// <summary>The production pipe ACL for a service running as <paramref name="serviceAccount"/>.</summary>

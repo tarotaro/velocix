@@ -207,7 +207,8 @@ public sealed class G2MockServiceProcessTests
             await gui.Dashboard.ToggleProxyAsync();
 
             Assert.True(gui.Dashboard.IsProxyEnabled, gui.Dashboard.ProxyMessage + service.Output);
-            Assert.Contains("File log cannot be written; the service keeps running", service.Output);
+            // Reported by the log writer thread, so it can arrive after the IPC responses.
+            await service.WaitForOutputAsync("File log cannot be written; the service keeps running");
             Assert.Contains("FileLog:MaxFiles must be a number", service.Output);
         }
         finally { File.Delete(notADirectory); }
@@ -269,6 +270,7 @@ public sealed class G2MockServiceProcessTests
         private const int SigTerm = 15;
         private readonly Process _process;
         private readonly StringBuilder _output = new();
+        private readonly Thread[] _outputReaders;
 
         public ServiceProcess(string pipeName, params (string Name, string Value)[] options)
         {
@@ -288,11 +290,29 @@ public sealed class G2MockServiceProcessTests
             start.Environment["Logging__EventLog__LogLevel__Default"] = "None"; // keep test noise out of the event log
 
             _process = new Process { StartInfo = start };
-            _process.OutputDataReceived += (_, e) => Append(e.Data);
-            _process.ErrorDataReceived += (_, e) => Append(e.Data);
             _process.Start();
-            _process.BeginOutputReadLine();
-            _process.BeginErrorReadLine();
+            // Not BeginOutputReadLine: on Windows it blocks a thread-pool thread per stream for the
+            // life of the process. On a 2-CPU CI runner that is the whole initial pool, and client
+            // connects then time out without having been tried (VELO-105).
+            _outputReaders = [ReadOutput(_process.StandardOutput), ReadOutput(_process.StandardError)];
+        }
+
+        private Thread ReadOutput(StreamReader reader)
+        {
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    while (reader.ReadLine() is { } line)
+                        lock (_output) _output.AppendLine(line);
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                {
+                    // The process was disposed while its output was still being read.
+                }
+            }) { IsBackground = true, Name = "service process output" };
+            thread.Start();
+            return thread;
         }
 
         public string Output
@@ -313,6 +333,17 @@ public sealed class G2MockServiceProcessTests
             }
         }
 
+        public async Task WaitForOutputAsync(string text)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!Output.Contains(text, StringComparison.Ordinal))
+            {
+                if (clock.Elapsed > TimeSpan.FromSeconds(20))
+                    Assert.Fail($"'{text}' never appeared in the service output.{Output}");
+                await Task.Delay(50);
+            }
+        }
+
         public void Kill() => _process.Kill();
 
         public void Terminate() => Assert.Equal(0, SendSignal(_process.Id, SigTerm));
@@ -329,6 +360,8 @@ public sealed class G2MockServiceProcessTests
             {
                 Assert.Fail($"Service process did not exit.{Output}");
             }
+            foreach (Thread reader in _outputReaders)
+                Assert.True(reader.Join(TimeSpan.FromSeconds(20)), $"Service output did not end.{Output}");
             return _process.ExitCode;
         }
 
@@ -340,12 +373,6 @@ public sealed class G2MockServiceProcessTests
                 _process.WaitForExit(10_000);
             }
             _process.Dispose();
-        }
-
-        private void Append(string? line)
-        {
-            if (line is null) return;
-            lock (_output) _output.AppendLine(line);
         }
 
         [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
