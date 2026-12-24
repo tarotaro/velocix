@@ -16,6 +16,7 @@ public sealed record AppRouteOption(AppRouteMode Mode, string? NicName, string L
 public sealed class AppRuleRowViewModel : ObservableObject
 {
     private readonly AppRulesViewModel _owner;
+    private bool _isShowing;
 
     internal AppRuleRowViewModel(AppRulesViewModel owner, AppRouteRule rule)
     {
@@ -38,8 +39,9 @@ public sealed class AppRuleRowViewModel : ObservableObject
         get => Options.FirstOrDefault(o => o.Mode == Rule.Mode && string.Equals(o.NicName, Rule.NicName, StringComparison.OrdinalIgnoreCase));
         set
         {
-            // WPF selectors push null while their items are replaced.
-            if (value is null || value == SelectedOption) return;
+            // While their items are replaced, WPF selectors push null, or their old choice if the new
+            // items contain an equal one. Neither is the user's: asking again would never end (VELO-109).
+            if (_isShowing || value is null || value == SelectedOption) return;
             _owner.RequestChange(this, value);
         }
     }
@@ -52,11 +54,23 @@ public sealed class AppRuleRowViewModel : ObservableObject
     /// <summary>Shows <paramref name="rule"/>, discarding a choice that was not accepted.</summary>
     internal void Show(AppRouteRule rule)
     {
-        Rule = rule;
-        Options = _owner.OptionsFor(rule);
-        OnPropertyChanged(nameof(Options));
-        OnPropertyChanged(nameof(SelectedOption));
-        OnPropertyChanged(nameof(OutcomeText));
+        _isShowing = true;
+        try
+        {
+            Rule = rule;
+            IReadOnlyList<AppRouteOption> options = _owner.OptionsFor(rule);
+            if (!options.SequenceEqual(Options)) // otherwise the selector need not rebuild its items
+            {
+                Options = options;
+                OnPropertyChanged(nameof(Options));
+            }
+            OnPropertyChanged(nameof(SelectedOption));
+            OnPropertyChanged(nameof(OutcomeText));
+        }
+        finally
+        {
+            _isShowing = false;
+        }
     }
 }
 

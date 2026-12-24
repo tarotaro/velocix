@@ -159,6 +159,59 @@ public sealed class AppRulesViewModelTests
         Assert.Empty(service.AppRulesEdits);
     }
 
+    /// <summary>
+    /// Stand-in for a WPF ComboBox bound to a row: when its items are replaced it keeps the item equal to its
+    /// selection and writes that back through the TwoWay binding. A model of WPF, not proof of it (VELO-109).
+    /// </summary>
+    private sealed class FakeSelector
+    {
+        private readonly AppRuleRowViewModel _row;
+        private IReadOnlyList<AppRouteOption> _items;
+
+        public FakeSelector(AppRuleRowViewModel row)
+        {
+            (_row, _items, Selected) = (row, row.Options, row.SelectedOption);
+            row.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(row.SelectedOption)) Selected = row.SelectedOption;
+                if (e.PropertyName != nameof(row.Options) || ReferenceEquals(_items, row.Options)) return;
+                _items = row.Options;
+                Choose(_items.FirstOrDefault(o => o == Selected));
+            };
+        }
+
+        public AppRouteOption? Selected { get; private set; }
+
+        public void Choose(AppRouteOption? option) => _row.SelectedOption = Selected = option;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RouteChange_AsksOnce_AndDecliningRestoresTheSelector(bool nicsChangeMeanwhile)
+    {
+        IpcAppRulesResult stored = MockServiceConnection.SampleAppRules(new AppRouteRule(App, AppRouteMode.Auto));
+        var service = new MockServiceConnection(Connected(stored));
+        var deferred = new Queue<Action>();
+        int asked = 0;
+        using DashboardViewModel vm = Dashboard(service, confirm: (_, _) => ++asked < 0, defer: deferred.Enqueue);
+        AppRuleRowViewModel row = vm.AppRules.Rows[0];
+        var selector = new FakeSelector(row);
+
+        for (int attempt = 1; attempt <= 2; attempt++) // the same choice can be made again
+        {
+            selector.Choose(row.Options.Single(o => o.NicName == NicB));
+            if (nicsChangeMeanwhile) // the options really are replaced while the choice is pending
+                service.Push(attempt == 1 ? Connected(stored, Nic(NicB)) : Connected(stored));
+            for (int i = 0; i < 5 && deferred.TryDequeue(out Action? action); i++) action();
+
+            Assert.Equal(attempt, asked);
+            Assert.Empty(deferred);
+            Assert.Equal(AppRouteMode.Auto, selector.Selected!.Mode);
+            Assert.Empty(service.AppRulesEdits);
+        }
+    }
+
     [Fact]
     public void RefusedEdit_IsReported_AndTheServiceStateIsShownAgain()
     {
