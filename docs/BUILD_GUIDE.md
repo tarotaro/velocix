@@ -652,7 +652,7 @@ PowerShell 5.1 以上（7 推奨）。再起動シナリオ（B3）は SCM 登�
 
 | # | シナリオ | 手順（要点） | 証拠 / 判定 | 状態 |
 |---|---|---|---|---|
-| B1 | 長時間運転 5〜24 時間 | `observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec 18000`（8 時間）または `86400`（24 時間）。別ターミナルで観測し、サービスログも保存 | summary JSON: 可用性 >= 99%、Error 状態なし、予期しない再起動なし、メモリ傾向は報告のみ（リーク absence の証明ではない） | **未実施** |
+| B1 | 長時間運転 5〜24 時間 | `observe-longrun.ps1 -Attach -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId -DurationSec 28800`（8 時間）または `86400`（24 時間）。別ターミナルで観測し、サービスログも保存（pid は `Get-CimInstance` で取得 — `Get-Service` には PID プロパティがなく `(Get-Service MultiLAN).PID` は `$null`: VELO-97） | summary JSON: 可用性 >= 99%、Error 状態なし、予期しない再起動なし、メモリ傾向は報告のみ（リーク absence の証明ではない） | **未実施** |
 | B2 | NIC フラップ / 再参加 | 観測中にケーブルを抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態を確認しながら | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`stats-reset` がエンジン再構築として説明可能、`uptime-reset` なし（サービスは再起動しない） | **未実施** |
 | B3 | サービス再起動 / 復旧 | 観測中に `sc stop MultiLAN; sc start MultiLAN`（`-ExpectRestart` 指定で実行）。追加でクラッシュ想定（`Stop-Process -Name MultiLAN.Service -Force`）→ SCM 復旧設定（`sc failure`）での自動再起動も確認 | `uptime-reset` / `ipc-gap` / `process-gone`→`process-back` イベントと復旧、再起動後の `Running` 復帰、Graceful 停止（`sc stop`）の exit 0 | **未実施** |
 | B4 | Tailscale 併存 | Tailscale 起動状態での観測 + `multilan transfer` トラフィック（M1 ゲートとの組み合わせ、H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉（`docs/VALIDATION_PLAN.md` の H3） | **未実施** |
@@ -682,7 +682,13 @@ intervals CSV / summary JSON + サービスログ）と `DEVELOPMENT_STATUS.md` 
 ./scripts/observe-longrun.ps1 -DurationSec 300
 
 # Windows: SCM サービスにアタッチして 8 時間観測（B1）
-./scripts/observe-longrun.ps1 -Attach -ServicePid (Get-Service MultiLAN).PID -DurationSec 28800
+# ※ pid は Get-CimInstance で取得する。Get-Service の ServiceController には
+#    PID プロパティがなく (Get-Service MultiLAN).PID は $null（VELO-97）。
+#    -ServicePid は ValidateRange(1, …) のため $null / 0 を渡すと引数エラー
+#    で開始できない（fail-fast — 黙って無効にはならない。レビュー修正で文言訂正）。
+./scripts/observe-longrun.ps1 -Attach `
+    -ServicePid (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId `
+    -DurationSec 28800
 
 # 再起動シナリオ（B3: 別ターミナルで sc stop → sc start する間）
 ./scripts/observe-longrun.ps1 -Attach -ServicePid 4321 -DurationSec 600 -ExpectRestart
@@ -765,8 +771,28 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
 
 - FAIL 条件（いずれか）: IPC 成功サンプル 0 件 / IPC 可用性 < `-MinAvailabilityPercent` /
   サービス Error 状態の観測 / 予期しないサービス再起動（`-ExpectRestart` 未指定時の
-  `uptime-reset`）/ タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでの
-  サービス終了コード 0 以外。
+  `uptime-reset`）/ **再起動シナリオ（`-ExpectRestart` 指定時）での再起動
+  （`uptime-reset`）の観測 0 件**（VELO-97 — 実施されていない再起動を PASS にしない）/
+  **観測時間が `max(DurationSec / 2, DurationSec - max(2 x SampleIntervalSec, 120 秒))`
+  未満**（VELO-97 — 大幅不足を PASS にしない。`/ 2` の下限は VELO-97 レビュー修正 —
+  旧式は要求時間 120 秒以下だと下限 0 になりチェックが消えていた。成果物検査
+  `Test-LongRunSummaryArtifact` も同じ式で Verdict=PASS との整合を検査する）/
+  **サービスが観測の完走前に終了（`EarlyServiceExit=true`）**（VELO-97 レビュー修正 —
+  打ち切り観測は終了コード 0 でも完全な観測として PASS にしない。成果物検査も
+  `EarlyServiceExit=true` と Verdict=PASS の同居を `INCONSISTENT_PASS` ERROR にする）/
+  タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
+- IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
+  「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。
+- 成果物検査の PASS 整合性（VELO-97 レビュー修正 + 再レビュー修正）:
+  Verdict=PASS のとき、突き合わせに使うフィールドが**欠落または null**なら
+  `MISSING_FIELD` ERROR（証跡不完全を PASS にしない — 旧実装はスキップして
+  通していた）。対象: `Summary` / `Parameters` 自体、
+  `Summary.ObservedDurationSec`、`Parameters.DurationSec` /
+  `Parameters.SampleIntervalSec` / `Parameters.ExpectRestart`、
+  `EarlyServiceExit`（最上位）、`-ExpectRestart=true` 時の
+  `Summary.RestartCount`。`OkSampleCount` は中核必須（欠落は従来どおり
+  `MISSING_FIELD`）で「存在するが null」も追加報告。harness はすべて常に
+  記録するため正常な成果物には影響しない。
 - 注記のみ（FAIL にしないもの）: メモリ増加がしきい値超過（GC 影響を含むヒューリスティック —
   リーク調査の推奨として記録）/ 説明のない stats-reset（エンジン再構築は既知の挙動）/
   個々の IPC gap（可用性チェックが評価する）。
