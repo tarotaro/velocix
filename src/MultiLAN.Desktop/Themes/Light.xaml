@@ -11,4 +11,11 @@
   <SolidColorBrush x:Key="CandidateBrush" Color="#FF16A34A" />
   <SolidColorBrush x:Key="ExcludedBrush" Color="#FF9AA3B2" />
   <SolidColorBrush x:Key="WarnBrush" Color="#FFB45309" />
+  <!-- Throughput chart: one fixed color per NIC (order validated for color-vision deficiency). -->
+  <SolidColorBrush x:Key="Series1Brush" Color="#FF257DE0" />
+  <SolidColorBrush x:Key="Series2Brush" Color="#FFF47230" />
+  <SolidColorBrush x:Key="Series3Brush" Color="#FF00B894" />
+  <SolidColorBrush x:Key="Series4Brush" Color="#FFF2A600" />
+  <SolidColorBrush x:Key="Series5Brush" Color="#FFEE7FAC" />
+  <SolidColorBrush x:Key="Series6Brush" Color="#FF008A17" />
 </ResourceDictionary>

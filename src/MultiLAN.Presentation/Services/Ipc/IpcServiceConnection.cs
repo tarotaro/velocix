@@ -24,7 +24,8 @@ namespace MultiLAN.Presentation.Services.Ipc;
 /// <see cref="ConnectAsync"/> and <see cref="RefreshAsync"/> never throw for service-side
 /// problems (only caller cancellation propagates as <see cref="OperationCanceledException"/>),
 /// which is what makes the background polling loop safe. Statistics come from the service's
-/// real <see cref="EngineStatistics"/> — the GUI never computes or invents transfer numbers.
+/// real <see cref="EngineStatistics"/> — this class never computes or invents transfer
+/// numbers (rates are derived from them by <see cref="Throughput.ThroughputSampler"/>).
 /// </summary>
 public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAsyncDisposable
 {
@@ -321,6 +322,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         IsAccelerationActive = status.AccelerationActive,
         Detail = status.Detail,
         Statistics = statistics,
+        ServiceUptimeSeconds = status.UptimeSeconds,
         Proxy = proxy,
         ProxyControlSupported = proxySupported,
         // VELO-56: null on services older than the selection field — the GUI then disables the

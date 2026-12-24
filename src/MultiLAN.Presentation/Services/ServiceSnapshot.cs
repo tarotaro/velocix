@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 
@@ -52,6 +53,18 @@ public sealed class ServiceSnapshot
     public IReadOnlyList<IpcNicInfo>? ServiceNics { get; init; }
 
     public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// When this snapshot was received, on the monotonic clock (unaffected by wall-clock
+    /// changes). Rates are derived from intervals between these.
+    /// </summary>
+    public TimeSpan MonotonicTime { get; init; } = Stopwatch.GetElapsedTime(0);
+
+    /// <summary>
+    /// Seconds the service has been up; null when unknown. Reveals a restart, after which the
+    /// cumulative counters start over.
+    /// </summary>
+    public long? ServiceUptimeSeconds { get; init; }
 
     /// <summary>True when live statistics are present and can be shown as real data.</summary>
     public bool HasLiveStatistics => Availability == ServiceAvailability.Connected && Statistics is not null;

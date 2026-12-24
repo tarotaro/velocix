@@ -115,6 +115,7 @@ public class IpcServiceConnectionTests
         Assert.Equal(ServiceAvailability.Connected, connection.Current.Availability);
         Assert.NotNull(connection.Current.Statistics);
         Assert.Equal(2048, connection.Current.Statistics!.TotalBytesSent);
+        Assert.Equal(5, connection.Current.ServiceUptimeSeconds);
         Assert.True(connection.Current.HasLiveStatistics);
 
         // One request per method, correct names, current protocol version, correlation ids.

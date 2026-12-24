@@ -40,6 +40,8 @@ VELOCIX Network Accelerator の変更履歴。
 - **Phase 3 — WPF ダッシュボード GUI**: MVVM + クロスプラットフォーム Presentation 層、
   サービス状態・NIC 一覧・リンク速度（OS 報告値）・転送統計の表示、日英/ダーク・ライト/高 DPI 対応
   （VELO-6・描画品質の実機検証は未実施）。
+  NIC 別・合計の実測速度と 30 秒〜10 分のリアルタイムグラフ、GUI の更新間隔 5 秒 → 1 秒
+  （VELO-99・グラフの描画は実機未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
   名前パイプ IPC 読み取りメソッド（`status` / `nics` / `statistics`・`docs/adr/0004`）、
   同意必須の `proxy.start` / `proxy.stop` とサービス常駐ローカルプロキシ（`docs/adr/0011`）、

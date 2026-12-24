@@ -245,7 +245,7 @@ Copy-Item "$env:ProgramData\VELOCIX\logs" artifacts\g2\service-logs -Recurse
 #     実機確認が本項）
 
 # --- G2-d: GUI ⇄ サービス実接続 ----------------------------------------------
-# MultiLAN.Desktop.exe を起動 → 5 秒ポーリングで接続 → ライブ統計（NIC 一覧/状態）表示
+# MultiLAN.Desktop.exe を起動 → 1 秒ポーリングで接続 → ライブ統計（NIC 一覧/状態）表示
 # サービス停止中 → GUI が Unavailable 表示（クラッシュしない）→ サービス開始 → 自動再接続
 # （任意）新旧バージョン混在 → ProtocolMismatch を明示（嘘データを出ない — RELEASE_AND_INSTALL §3.4）
 ```

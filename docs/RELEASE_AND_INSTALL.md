@@ -243,7 +243,7 @@ Get-Content "$env:ProgramData\VELOCIX\logs\service-*.jsonl" -Encoding UTF8 | Sel
 
 - サービスは SCM により起動時自動開始（ユーザーの GUI 起動と無関係）。
 - GUI はいつでも起動できる。サービス未接続でも**明示的な unavailable 表示**で動作し、クラッシュしない。
-- GUI ⇄ サービスは 5 秒ポーリング + リクエストごとの短命パイプ接続（`NamedPipeIpcTransport`）のため、
+- GUI ⇄ サービスは 1 秒ポーリング + リクエストごとの短命パイプ接続（`NamedPipeIpcTransport`）のため、
   サービスの再起動・アップグレードは次ポーリングで自動的に追いつく（GUI の再起動不要）。
 
 | 状況 | GUI の挙動 |

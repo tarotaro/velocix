@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:MultiLAN.Desktop.Localization"
+             xmlns:controls="clr-namespace:MultiLAN.Desktop.Controls"
              xmlns:conv="clr-namespace:MultiLAN.Desktop.Converters"
              xmlns:vm="clr-namespace:MultiLAN.Presentation.ViewModels;assembly=MultiLAN.Presentation"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -12,6 +13,50 @@
   <UserControl.Resources>
     <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVis" />
     <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+    <Style x:Key="ThroughputChartStyle" TargetType="controls:ThroughputChartControl">
+      <Setter Property="Height" Value="140" />
+      <Setter Property="GridBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="TotalBrush" Value="{DynamicResource ForegroundBrush}" />
+      <Setter Property="Series1Brush" Value="{DynamicResource Series1Brush}" />
+      <Setter Property="Series2Brush" Value="{DynamicResource Series2Brush}" />
+      <Setter Property="Series3Brush" Value="{DynamicResource Series3Brush}" />
+      <Setter Property="Series4Brush" Value="{DynamicResource Series4Brush}" />
+      <Setter Property="Series5Brush" Value="{DynamicResource Series5Brush}" />
+      <Setter Property="Series6Brush" Value="{DynamicResource Series6Brush}" />
+      <Setter Property="OtherBrush" Value="{DynamicResource ExcludedBrush}" />
+    </Style>
+
+    <!-- Must match ThroughputChartControl.BrushFor. -->
+    <Style x:Key="LegendSwatchStyle" TargetType="Rectangle">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="3" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Fill" Value="{DynamicResource ExcludedBrush}" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Slot}" Value="-1">
+          <Setter Property="Fill" Value="{DynamicResource ForegroundBrush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Slot}" Value="0">
+          <Setter Property="Fill" Value="{DynamicResource Series1Brush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Slot}" Value="1">
+          <Setter Property="Fill" Value="{DynamicResource Series2Brush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Slot}" Value="2">
+          <Setter Property="Fill" Value="{DynamicResource Series3Brush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Slot}" Value="3">
+          <Setter Property="Fill" Value="{DynamicResource Series4Brush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Slot}" Value="4">
+          <Setter Property="Fill" Value="{DynamicResource Series5Brush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Slot}" Value="5">
+          <Setter Property="Fill" Value="{DynamicResource Series6Brush}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
   </UserControl.Resources>
 
   <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
@@ -125,6 +170,100 @@
         </Border>
       </UniformGrid>
 
+      <!-- Measured throughput (VELO-99): derived from transferred bytes, never from link speed.
+           Unmeasured intervals are breaks in the line. -->
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel DataContext="{Binding Throughput}">
+          <DockPanel Margin="0,0,0,8">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <TextBlock Text="{loc:Loc Throughput.Range}" Style="{StaticResource SubtleText}"
+                         VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ComboBox MinWidth="110" ItemsSource="{Binding Ranges}" DisplayMemberPath="Label"
+                        SelectedItem="{Binding SelectedRange, Mode=TwoWay}"
+                        AutomationProperties.Name="{loc:Loc Throughput.Range}" />
+            </StackPanel>
+            <TextBlock Text="{loc:Loc Throughput.Title}" Style="{StaticResource SectionHeaderText}"
+                       VerticalAlignment="Center" Margin="0" />
+          </DockPanel>
+
+          <!-- Separate scales: receive and send usually differ by orders of magnitude. -->
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,12,0">
+              <TextBlock Text="{loc:Loc Throughput.Received}" Style="{StaticResource MetricLabelText}" />
+              <TextBlock Text="{Binding TotalReceivedText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,10" />
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="78" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="{Binding ReceivedAxisMaxText}" Style="{StaticResource SubtleText}" VerticalAlignment="Top" />
+                <TextBlock Text="{Binding ReceivedAxisMidText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+                <TextBlock Text="0" Style="{StaticResource SubtleText}" VerticalAlignment="Bottom" />
+                <controls:ThroughputChartControl Grid.Column="1" Chart="{Binding ReceivedChart}"
+                                                 AutomationProperties.Name="{loc:Loc Throughput.Received}"
+                                                 Style="{StaticResource ThroughputChartStyle}" />
+                <DockPanel Grid.Row="1" Grid.Column="1" Margin="0,4,0,0">
+                  <TextBlock DockPanel.Dock="Right" Text="{loc:Loc Throughput.Now}" Style="{StaticResource SubtleText}" />
+                  <TextBlock Text="{Binding RangeStartText}" Style="{StaticResource SubtleText}" />
+                </DockPanel>
+              </Grid>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="12,0,0,0">
+              <TextBlock Text="{loc:Loc Throughput.Sent}" Style="{StaticResource MetricLabelText}" />
+              <TextBlock Text="{Binding TotalSentText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,10" />
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="78" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="{Binding SentAxisMaxText}" Style="{StaticResource SubtleText}" VerticalAlignment="Top" />
+                <TextBlock Text="{Binding SentAxisMidText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+                <TextBlock Text="0" Style="{StaticResource SubtleText}" VerticalAlignment="Bottom" />
+                <controls:ThroughputChartControl Grid.Column="1" Chart="{Binding SentChart}"
+                                                 AutomationProperties.Name="{loc:Loc Throughput.Sent}"
+                                                 Style="{StaticResource ThroughputChartStyle}" />
+                <DockPanel Grid.Row="1" Grid.Column="1" Margin="0,4,0,0">
+                  <TextBlock DockPanel.Dock="Right" Text="{loc:Loc Throughput.Now}" Style="{StaticResource SubtleText}" />
+                  <TextBlock Text="{Binding RangeStartText}" Style="{StaticResource SubtleText}" />
+                </DockPanel>
+              </Grid>
+            </StackPanel>
+          </Grid>
+
+          <TextBlock Text="{loc:Loc Throughput.NoData}" Style="{StaticResource SubtleText}" Margin="0,8,0,0"
+                     Visibility="{Binding HasData, Converter={StaticResource InverseBoolToVis}}" />
+
+          <ItemsControl ItemsSource="{Binding Legend}" Focusable="False" Margin="0,10,0,0">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Margin="0,0,24,4">
+                  <Rectangle Style="{StaticResource LegendSwatchStyle}" />
+                  <TextBlock Text="{Binding Name}" Style="{StaticResource BodyText}" Margin="8,0,8,0" />
+                  <TextBlock Text="{Binding RateText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <TextBlock Text="{loc:Loc Throughput.Note}" Style="{StaticResource SubtleText}" Margin="0,6,0,0" />
+        </StackPanel>
+      </Border>
+
       <!-- Totals -->
       <Border Style="{StaticResource CardStyle}">
         <StackPanel>
@@ -205,11 +344,11 @@
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>
-                <GridViewColumn Width="140">
+                <GridViewColumn Width="190">
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.MeasuredThroughput}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding MeasuredThroughputText}" Style="{StaticResource SubtleText}" />
+                      <TextBlock Text="{Binding MeasuredThroughputText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" />
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>
