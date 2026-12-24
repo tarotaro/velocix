@@ -68,6 +68,22 @@
             Wait="yes" />
       </Component>
 
+      <!--
+        VELO-98: log directory of the service (manifest service.logDirectory). The service runs
+        as LocalService, so the MSI grants exactly that account modify rights (create, append and
+        delete for the rotation) next to SYSTEM and Administrators. The DACL is protected (P):
+        the ProgramData default, which lets every user create files, is not inherited.
+        Native MsiLockPermissionsEx table, no custom action. Uninstall removes the directory only
+        when it is empty, so logs survive (manifest uninstall.keep).
+      -->
+      <Component Id="VelocixLogDirectory" Directory="VelocixLogsFolder" Bitness="always64"
+                 Guid="F3B5EF62-1ADB-47E8-955C-6ED637C2CDAF">
+        <CreateFolder>
+          <PermissionEx Id="VelocixLogDirectoryAcl"
+                        Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)" />
+        </CreateFolder>
+      </Component>
+
     </ComponentGroup>
   </Fragment>
 

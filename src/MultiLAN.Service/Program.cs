@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MultiLAN.Core.Detection;
 using MultiLAN.Service;
+using MultiLAN.Service.Logging;
 
 // Phase 4 service host entry point (VELO-7).
 //
@@ -40,6 +41,14 @@ builder.Logging.AddSimpleConsole(o =>
 if (OperatingSystem.IsWindows())
     builder.Logging.AddEventLog();
 
+// VELO-98: bounded JSON log under %ProgramData%\VELOCIX\logs. On by default as a Windows service;
+// console mode writes one only when MultiLANService:FileLog:Directory is set.
+var fileLogProblems = new List<string>();
+FileLogOptions? fileLogOptions = FileLogOptions.Load(builder.Configuration, windowsServiceMode, fileLogProblems);
+FileLoggerProvider? fileLog = fileLogOptions is null ? null : new FileLoggerProvider(fileLogOptions);
+if (fileLog is not null)
+    builder.Services.AddSingleton<ILoggerProvider>(_ => fileLog); // via a factory, so the container disposes (flushes) it
+
 // VELO-60: the production NIC change-signal source (user-mode NetworkChange notification;
 // no admin rights, no drivers, no Windows setting changes). Registered as a singleton so
 // the container disposes it (OS unsubscribe) at shutdown; the host only subscribes/unsubscribes.
@@ -64,9 +73,11 @@ builder.Services.AddHostedService(sp => new MultiLANServiceLifetime(
     sp.GetRequiredService<ILogger<MultiLANServiceLifetime>>(),
     exitCode =>
     {
-        // Environment.Exit skips container disposal, and the console logger writes from a
-        // queue: dispose the logging first or the reason for the exit is lost.
-        sp.GetRequiredService<ILoggerFactory>().Dispose();
+        // Environment.Exit skips container disposal, and the console and file loggers write from
+        // a queue: dispose them first or the reason for the exit is lost. The factory does not
+        // dispose providers that come from the container.
+        foreach (ILoggerProvider provider in sp.GetServices<ILoggerProvider>())
+            provider.Dispose();
         Environment.Exit(exitCode);
     }));
 
@@ -74,6 +85,22 @@ if (windowsServiceMode)
     builder.Services.AddWindowsService(o => o.ServiceName = MultiLANServiceOptions.DefaultServiceName);
 
 using IHost host = builder.Build();
+
+ILogger fileLogStatus = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger<FileLoggerProvider>();
+foreach (string problem in fileLogProblems)
+    fileLogStatus.LogWarning("File log setting ignored: {Problem}", problem);
+if (fileLog is not null)
+{
+    fileLog.StateChanged = error =>
+    {
+        if (error is null)
+            fileLogStatus.LogInformation("File log is being written again");
+        else
+            fileLogStatus.LogWarning(error, "File log cannot be written; the service keeps running and retries");
+    };
+    fileLogStatus.LogInformation("File log directory: {Directory} (at most {MaxFiles} files of {MaxFileBytes} bytes)",
+        fileLogOptions!.Directory, fileLogOptions.MaxFiles, fileLogOptions.MaxFileBytes);
+}
 
 // RunAsync completes when the host shuts down (Ctrl+C in console mode, SCM stop/shutdown
 // in service mode). On a fatal failure (start failure, IPC retry limit) it never completes:

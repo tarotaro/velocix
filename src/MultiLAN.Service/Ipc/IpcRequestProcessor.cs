@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.Server;
+using MultiLAN.Service.Logging;
 using MultiLAN.Service.Nics;
 using MultiLAN.Service.Proxy;
 
@@ -113,7 +114,7 @@ public sealed class IpcRequestProcessor
                 _logger.LogInformation("Audit: write request {RequestId} {Method} -> {Outcome} in {ElapsedMs} ms",
                     id, request.Method, response.Ok ? "ok" : response.Error?.Code.ToString(), sw.Elapsed.TotalMilliseconds);
             else
-                _logger.LogInformation("Request {RequestId} {Method} ok in {ElapsedMs} ms",
+                _logger.LogInformation(ServiceLogEvents.ReadRequestCompleted, "Request {RequestId} {Method} ok in {ElapsedMs} ms",
                     id, request.Method, sw.Elapsed.TotalMilliseconds);
             return response;
         }

@@ -217,7 +217,7 @@ Get-ChildItem "C:\Program Files\VELOCIX"  # manifest requiredFiles のレイア�
 #   （GUI は Unavailable → 自動再接続を観察）。アンインストール:
 msiexec /x VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\uninstall.log
 # 確認: サービス登録消滅 / %ProgramFiles%\VELOCIX 削除 / ショートカット削除。
-#   %ProgramData%\VELOCIX は保持（現状書き込みを行わないため不在でも正常 — RELEASE_AND_INSTALL §5）
+#   %ProgramData%\VELOCIX\logs のログは保持される（RELEASE_AND_INSTALL §5）
 
 # --- G2-b: SCM ライフサイクル（再インストール後） ------------------------------
 sc.exe start MultiLAN ; sc.exe stop MultiLAN     # Graceful 停止/開始（終了コード 0）
@@ -230,6 +230,11 @@ Get-WinEvent -LogName Application -MaxEvents 50 | Where-Object ProviderName -mat
 Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\MultiLAN'
 #   ※ ソース自動登録の有無は G2 の実機確認項目（RELEASE_AND_INSTALL §3.3）。未登録なら
 #     手動登録手順を記録する
+# ファイルログ（VELO-98・RELEASE_AND_INSTALL §3.3）: 作成・ACL・証跡の行を確認し、すぐに保存する
+icacls "$env:ProgramData\VELOCIX\logs"           # SYSTEM / Administrators = F、LOCAL SERVICE = M のみ・継承なし
+Get-Content "$env:ProgramData\VELOCIX\logs\service-*.jsonl" -Encoding UTF8 |
+  Select-String 'service host started|Power notification|NIC inventory changed|proxy.start -> ok'
+Copy-Item "$env:ProgramData\VELOCIX\logs" artifacts\g2\service-logs -Recurse
 # （推奨）マシン再起動 → サービスの自動開始と GUI の自動再接続を確認
 
 # --- G2-c: 名前パイプ ACL の強制（ADR 0004 §8 / ADR 0011 §6） ------------------
@@ -253,6 +258,7 @@ Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\MultiLAN
 - `Get-Service` / `sc qfailure` 等のコマンドトランスクリプト（`Start-Transcript` /
   `Tee-Object` で保存）
 - イベントログのエクスポート（`wevtutil epl Application artifacts\g2\application.evtx` 等）
+- サービスのファイルログ（`artifacts\g2\service-logs\` — G2-b でコピー）
 - GUI のスクリーンショット（接続時 / Unavailable 時 / 権限不足時）
 - インストールレイアウトの一覧（`Get-ChildItem` 出力）
 
@@ -303,9 +309,12 @@ macOS で「domain sockets の path length」エラーが出る場合は、`TMPD
 | G2M-12 | 操作直前にサービスを失った場合、失敗理由を表示し成功と表示しない | G2-d |
 | G2M-13 | GUI 異常終了後、次回起動の GUI がサービスなしでも退避ファイルから復元 | §5.4 C/D |
 | G2M-14 | 再試行上限超過 → 診断ログ・ポート解放・終了コード 1 → 再起動後に再接続、プロキシは無効（VELO-87） | G2-b 復旧の契機（SCM 再起動を除く） |
+| G2M-15 | ファイルログに起動・電源通知の登録結果・`proxy.start -> ok` が残り、強制終了後も読める。ポーリングの行は残らない（VELO-98） | G2-b の証跡（SCM と ACL を除く） |
+| G2M-16 | ログを書けない・設定値が不正でも、サービスは動き続けて警告を出す（VELO-98） | 実機項目なし |
+| G2M-17 | 起動失敗の理由がファイルログに残る（VELO-98） | G2-b 復旧の契機 |
 
 **モックである部分**: NIC 一覧、パイプ ACL の拒否（クライアント側で例外を注入）、Windows プロキシ設定
-（メモリ上）、同意ダイアログ、クラッシュ後の再起動（テストが起動する）。G2M-08〜10 と G2M-14 は実際の
+（メモリ上）、同意ダイアログ、クラッシュ後の再起動（テストが起動する）。G2M-08〜10 と G2M-14〜17 は実際の
 `MultiLAN.Service` をコンソールモードの子プロセスとして起動するが、SCM には登録しない。
 
 **実機でなお必要な項目と解除条件**:
@@ -314,6 +323,7 @@ macOS で「domain sockets の path length」エラーが出る場合は、`TMPD
 |---|---|---|
 | SCM 開始/停止、強制終了後の約 60 秒での自動復旧、再起動後の自動開始、遅延起動 | §2.2 G2-b | 管理者セッションと操作の承認 |
 | イベントログの出力とソース登録 | §2.2 G2-b | 同上 |
+| ファイルログの LocalService による書き込みと ACL（VELO-98） | §2.2 G2-b | 同上 |
 | パイプ ACL の実拒否（非対話・非管理者）と許可側 | §2.2 G2-c | 管理者が登録した SCM サービス + 第二ユーザーセッション |
 | WPF の描画・テーマ・高 DPI・実ダイアログ | §2.2 G2-d、§8 | Windows の対話セッション |
 | 実 WinINET 設定の適用/復元 | §5.4 | 競合のないプロキシ設定の Windows ユーザー |

@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-24 / Qwen4-mac（VELO-94: G1 コード署名の方針と CI 適用境界の確定 —
+最終更新: 2026-12-24 / Claude-mac（VELO-98: サービスの受入証跡をファイルログに保存 —
+コード + テスト + MSI 定義 + 文書。**実機ゲートの状態は不変**。下記 VELO-98 節参照。）
+前回更新: 2026-12-24 / Qwen4-mac（VELO-94: G1 コード署名の方針と CI 適用境界の確定 —
 ADR 0017（`docs/adr/0017-code-signing-policy-g1.md`）+ manifest `signing` セクション +
 `Test-SigningPolicy` / `Test-MSISignatureState` 静的検査 + `inspect-msi.ps1` の署名状態検査 —
 **tooling + テスト + 文書のみ・実署名なし・証明書なし・G2/G3/M1 のゲート状態は変更なし・
@@ -2999,3 +3001,17 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
     `package-msi` ジョブが正本 — macOS では「MSI 署名検査成功」と報告しない）。
   - 署名済み MSI の実機インストール / SmartScreen 挙動（G1-b・G2）。
   - **静的検査の PASS は「方針宣言の静的整合」の合格であり、実署名の検証ではない。**
+
+## VELO-98: サービスの受入証跡をファイルログに保存（コード + テスト + MSI 定義 + 文書）
+
+- **背景**: イベントログは既定で Warning 以上しか記録しないため、SCM 運用では `proxy.start -> ok`・NIC 変化・
+  電源通知の登録成功（いずれも Information）が残らない見込みだった（VELO-96 監査の指摘 B）。
+- **変更**: `src/MultiLAN.Service/Logging/` に上限付きの JSON Lines ログを追加した。仕様・設定・制約の正本は
+  `docs/RELEASE_AND_INSTALL.md` §3.3。MSI が `%ProgramData%\VELOCIX\logs` を LocalService 書き込み可の ACL で作成し、
+  `inspect-msi.ps1` がビルド済み MSI と manifest を照合する。
+- **併せて修正**: 異常終了時に `ILoggerFactory.Dispose()` だけではログが書き切られない問題。DI 登録の
+  プロバイダーは破棄されないため、プロバイダーを直接破棄するようにした（コンソールログにも有効）。
+- **検証（macOS・.NET 10.0.16）**: `dotnet test MultiLAN.sln -c Release` 764 合格 / 0 失敗（追加前 731）。
+  `scripts/tests/` 7 本と `verify-release-manifest.ps1` も合格。
+- **未検証**: WiX は macOS でビルドできないため、MSI 定義と `inspect-msi.ps1` の追加検査は PR の Windows CI に委ねる。
+  SCM 配下（LocalService）での書き込み、ACL の実強制、アップグレード時の ACL 適用は **G2 に残る**。

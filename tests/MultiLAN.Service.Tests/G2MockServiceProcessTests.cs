@@ -160,6 +160,100 @@ public sealed class G2MockServiceProcessTests
         await gui.WaitForAsync(vm => vm.ServiceAvailability == ServiceAvailability.Unavailable, "stop", refresh: true);
     }
 
+    /// <summary>
+    /// VELO-98: the acceptance evidence reaches the file of the real executable, also when the
+    /// process is killed, and polling does not fill the bounded log.
+    /// </summary>
+    [Fact]
+    [Trait("Case", "G2M-15")]
+    public async Task FileLog_KeepsAuditEvidence_AcrossAKill_WithoutPollingNoise()
+    {
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("velo98");
+        try
+        {
+            string logs = Path.Combine(temp.FullName, "logs");
+            string pipe = G2Gui.UniquePipeName();
+            await using var gui = new G2Gui(pipe);
+            using var service = new ServiceProcess(pipe, ("FileLog__Directory", logs));
+            await service.WaitForGuiAsync(gui);
+            await gui.Dashboard.ToggleProxyAsync();
+            Assert.True(gui.Dashboard.IsProxyEnabled, gui.Dashboard.ProxyMessage + service.Output);
+
+            await FileLogReader.WaitForAsync(logs, "proxy.start -> ok", service);
+            service.Kill();
+            await service.WaitForExitAsync();
+
+            string log = FileLogReader.ReadAll(logs);
+            Assert.Contains("MultiLAN service host started", log);
+            Assert.Contains("Power notification", log); // succeeded, FAILED or not wired: the outcome is on record
+            Assert.Contains(" status ok in ", service.Output);
+            Assert.DoesNotContain(" status ok in ", log);
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+    [Fact]
+    [Trait("Case", "G2M-16")]
+    public async Task FileLog_Unwritable_DoesNotStopTheService()
+    {
+        string notADirectory = Path.GetTempFileName();
+        try
+        {
+            string pipe = G2Gui.UniquePipeName();
+            await using var gui = new G2Gui(pipe);
+            using var service = new ServiceProcess(pipe,
+                ("FileLog__Directory", Path.Combine(notADirectory, "logs")), ("FileLog__MaxFiles", "many"));
+            await service.WaitForGuiAsync(gui);
+            await gui.Dashboard.ToggleProxyAsync();
+
+            Assert.True(gui.Dashboard.IsProxyEnabled, gui.Dashboard.ProxyMessage + service.Output);
+            Assert.Contains("File log cannot be written; the service keeps running", service.Output);
+            Assert.Contains("FileLog:MaxFiles must be a number", service.Output);
+        }
+        finally { File.Delete(notADirectory); }
+    }
+
+    [Fact]
+    [Trait("Case", "G2M-17")]
+    public async Task FileLog_KeepsTheReasonOfAFatalExit()
+    {
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("velo98");
+        try
+        {
+            using var service = new ServiceProcess("anonymous", ("FileLog__Directory", temp.FullName));
+            Assert.Equal(1, await service.WaitForExitAsync());
+            Assert.Contains("Service host failed to start; exiting non-zero", FileLogReader.ReadAll(temp.FullName));
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+    private static class FileLogReader
+    {
+        /// <summary>FileShare.ReadWrite: the service still has the file open for writing.</summary>
+        public static string ReadAll(string directory)
+        {
+            var text = new StringBuilder();
+            if (!Directory.Exists(directory)) return "";
+            foreach (string path in Directory.GetFiles(directory).Order())
+            {
+                using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                text.Append(reader.ReadToEnd());
+            }
+            return text.ToString();
+        }
+
+        public static async Task WaitForAsync(string directory, string text, ServiceProcess service)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!ReadAll(directory).Contains(text, StringComparison.Ordinal))
+            {
+                if (clock.Elapsed > TimeSpan.FromSeconds(20))
+                    Assert.Fail($"'{text}' never reached the log file.{service.Output}");
+                await Task.Delay(50);
+            }
+        }
+    }
+
     /// <summary>Reported as skipped (not passed) on Windows, where SIGTERM does not exist.</summary>
     private sealed class UnixFactAttribute : FactAttribute
     {

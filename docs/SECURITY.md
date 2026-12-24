@@ -25,6 +25,7 @@
 4. インストールは管理者権限を要する（`installRequiresElevation = true` を CI で強制）。
    コンソールモードは管理者不要（`consoleModeRequiresElevation = false` に pin）。
 5. **資格情報・TLS 鍵は保存も転送もしない**。IPC ペイロードにも認証情報を持たせない。
+   サービスのファイルログは、資格情報に見える文字列を伏せて書く（`docs/RELEASE_AND_INSTALL.md` §3.3）。
 6. 上記 1〜5 は manifest 宣言として CI が検証する（`docs/RELEASE_AND_INSTALL.md` §9）。
 
 ## 2. TLS・暗号の扱い（非復号方針）

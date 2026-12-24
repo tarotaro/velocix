@@ -144,8 +144,9 @@
     Install layout (design section 1.3):
       %ProgramFiles%\VELOCIX\   (64-bit)  — binaries + appsettings.json
       Start Menu\Programs\VELOCIX\ (all users) — shortcut
-    %ProgramData%\VELOCIX and %LOCALAPPDATA%\VELOCIX are NOT created or written by the MSI
-    (they are future per-machine / per-user data roots — design section 4).
+      %ProgramData%\VELOCIX\logs\ — empty directory with a restricted ACL (Service.wxs, VELO-98)
+    The MSI writes no files below %ProgramData%\VELOCIX and does not touch
+    %LOCALAPPDATA%\VELOCIX (design section 4).
 
     StandardDirectory cannot be a direct child of <Wix> (WiX v5: its parents are Package,
     Fragment or Module). Placing it in a Fragment links it in via the Directory="INSTALLFOLDER"
@@ -158,6 +159,12 @@
 
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="VelocixStartMenuFolder" Name="VELOCIX" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="VelocixDataFolder" Name="VELOCIX">
+        <Directory Id="VelocixLogsFolder" Name="logs" />
+      </Directory>
     </StandardDirectory>
   </Fragment>
 
