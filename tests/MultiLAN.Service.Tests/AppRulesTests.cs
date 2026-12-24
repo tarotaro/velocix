@@ -1,4 +1,3 @@
-using System.IO.Pipes;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.AppRouting;
@@ -128,7 +127,7 @@ public sealed class AppRulesTests : IDisposable
         await using var host = new MultiLANServiceHost(
             new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1), AppRulesFile = FilePath },
             adapterSource: new MutableAdapterSource(),
-            pipeFactory: () => new NamedPipeServerStream(pipe, PipeDirection.InOut, 8));
+            pipeFactory: () => TestPipes.CreateServer(pipe));
         await host.StartAsync();
         await using var client = new IpcServiceConnection(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
         await client.ConnectAsync();
@@ -198,7 +197,7 @@ public sealed class AppRulesTests : IDisposable
         MultiLANServiceHost Host() => new(
             new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1), AppRulesFile = FilePath },
             adapterSource: new MutableAdapterSource(),
-            pipeFactory: () => new NamedPipeServerStream(pipe, PipeDirection.InOut, 8));
+            pipeFactory: () => TestPipes.CreateServer(pipe));
         IpcServiceConnection Client() => new(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
 
         await using IpcServiceConnection first = Client(), second = Client();
