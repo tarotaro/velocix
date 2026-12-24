@@ -207,7 +207,8 @@ public sealed class G2MockServiceProcessTests
             await gui.Dashboard.ToggleProxyAsync();
 
             Assert.True(gui.Dashboard.IsProxyEnabled, gui.Dashboard.ProxyMessage + service.Output);
-            Assert.Contains("File log cannot be written; the service keeps running", service.Output);
+            // Reported by the log writer thread, so it can arrive after the IPC responses.
+            await service.WaitForOutputAsync("File log cannot be written; the service keeps running");
             Assert.Contains("FileLog:MaxFiles must be a number", service.Output);
         }
         finally { File.Delete(notADirectory); }
@@ -310,6 +311,17 @@ public sealed class G2MockServiceProcessTests
                 if (_process.HasExited || clock.Elapsed > TimeSpan.FromSeconds(60))
                     Assert.Fail($"Service process never became reachable ({gui.Dashboard.ServiceDetail}).{Output}");
                 await Task.Delay(100);
+            }
+        }
+
+        public async Task WaitForOutputAsync(string text)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!Output.Contains(text, StringComparison.Ordinal))
+            {
+                if (clock.Elapsed > TimeSpan.FromSeconds(20))
+                    Assert.Fail($"'{text}' never appeared in the service output.{Output}");
+                await Task.Delay(50);
             }
         }
 

@@ -201,6 +201,11 @@ public sealed class IpcServer : IAsyncDisposable
                 {
                     consecutiveFaults = 0;
                     Interlocked.Exchange(ref _currentPipe, null);
+                    // Create the next instance before this connection can end. Otherwise a fast handler
+                    // disposes the only instance, and on Unix that drops clients already queued on the
+                    // socket (VELO-105). Only this loop takes slots, so a free one stays free. A failure
+                    // is retried, and counted as a fault, by the next iteration.
+                    if (_slots.CurrentCount > 0) pending = TryCreateReplacementPipe();
                     TrackHandler(Task.Run(() => HandleConnectionAsync(pipe, ct)));
                     continue;
                 }
