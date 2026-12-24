@@ -78,20 +78,28 @@ M1 残存条件の状態は変更しない。
 - **`verifiedSignedArtifacts` は `false` に pin**（`true` にできない — 実署名 + 署名検証 +
   実機検証の証跡と独立レビューが必要。`verifiedOnRealMachine` pin と同じ契約）。
 - `timestampRequired = true` 必須。
-- **対象網羅**: 全コンポーネントの `requiredFiles` の PE ファイル（`*.exe` / `*.dll`）と
-  MSI（`*.msi`）が `scope.include` にカバーされること。`scope.exclude` が `*.sys` との
-  **完全一致**で pin すること（`foo.sys` 等は不可）。「例外なしの均一ルール」を無効化する
-  exclude パターン（`*` / `*.*` の全除外、`*.exe` / `*.dll` / `*.msi` の一括除外、
-  manifest の配布 PE に一致するパターン）と、`scope.include` への `.sys` 一致しうる
-  パターン（`*.sys` / `*` / `*.*` 等）の混入を拒否（独立レビュー M3）。
+- **対象網羅（集合 pin）**: `scope.include` / `scope.exclude` は方針宣言値の集合
+  （include = `*.exe` / `*.dll` / `*.msi`、exclude = `*.sys` のみ — ドライバーは G3 の
+  attestation/WHQL 経路）と**大文字小文字を区別する集合完全一致**でなければならない。
+  パターンの列挙変異（`*.ms?` / `*.s?s` 等）・追加・削除・重複・ワイルドカードは全て
+  失敗 — 方針変更にはコード + manifest の同時更新と独立レビューが必要（独立レビュー M3 +
+  再レビューの任意指摘として採用: 列挙に基づく遮断は本質的に網羅不完全だった）。
+  網羅検査（`requiredFiles` の PE / MSI が `scope.include` にカバーされること）は
+  pin 緩和時の防御として残す。
 - **未署名成果物の公開防止ゲート（静的部分）**: `ciArtifacts.msi` は `unsigned` を含む名称が
   必須（`verifiedSignedArtifacts = false` の間）。`ciArtifacts.workflow` の実在に加え、
   **`.github/workflows/` 以下の全 `*.yml` / `*.yaml` を走査**し（別ファイルによる迂回の
   遮断・独立レビュー M1）、全 `upload-artifact` ステップについて:
   (a) 成果物名が静的に解決可能なこと（`name:` 欠落 / 式 / 非標準フォーマットは**失敗** —
   解決できない upload を黙って通過させない）、(b) `ciArtifacts` 宣言と一致すること
-  （未宣言の追加 = 失敗）、(c) `path` が `.msi` に言及する場合 `ciArtifacts.msi` 成果物
-  であること（MSI の他成果物への持ち込み遮断）を検査する。MSI 成果物
+  （未宣言の追加 = 失敗）、(c) `path` が `ciArtifacts.paths` の宣言と**完全一致**すること
+  （成果物ごとの許可 path を manifest が SSOT として宣言する — 再レビュー R1:
+  `.msi` 文字列検索では MSI 出力ディレクトリ（`installer/wix/bin` 等）への持ち込みが
+  素通りしたため。式 path・path 欠落（upload-artifact のデフォルト = ワークスペース全体）
+  も遮断。宣言済み成果物の path 宣言欠落・未宣言エントリも失敗）、(d) **件数照合**
+  （再レビュー R2: コメント行を除く `actions/upload-artifact` 出現行数 = 解析済み
+  ステップ数 — 引用符付き `uses:` / `"uses":` キー / フロー記法 `- { uses: ... }` 等、
+  解析できない書き方があっても fail-closed）を検査する。MSI 成果物
   （`velocix-msi-unsigned`）が全ワークフローのいずれかに実在すること
   （**fail-closed** — 名称変更・削除・解決不能は全て失敗し、manifest の同時更新を強制する）。
 - `futureGates` の G1 が存在し `requiresApproval = true`。`verifiedSignedArtifacts = false`
@@ -112,15 +120,20 @@ CI 成果物に混入する経路の**両方**を静的に遮断する。判定�
 公開成果物を発行しない。CI 成果物名は `*-unsigned` のまま維持。
 **本タスクは公開パイプラインを実装しない**（外部公開は範囲外）。
 
-**検査の限界（誠実な報告 — 独立レビュー M1 で改訂）:** ワークフロー YAML の解析は
-キー順・引用符・末尾コメント・`- uses:` 同行・`if:` 挟み・ブロックスカラ `path` を扱う
-（回帰テスト済み）。それでも**静的に解決できない名前**（式・欠落・非標準フォーマット）の
-ステップは全て**失敗する側**（fail-closed）に倒れる — 読めない upload を黙って通過させる
-ことはない。**対象外（明示）:** `upload-artifact` 以外の公開手段（`gh release` /
-`action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）は
-検出しない — 公開リリースゲートは検査 3（G1-b で実装）が全署名対象の署名検証と
-一起で担う。これは検査の合格を「署名済み」の証明と誤読してはならない点でも同様であり、
-`Test-SigningPolicy` の PASS は**方針宣言の静的整合**であって実署名の検証ではない。
+**検査の限界（誠実な報告 — 独立レビュー M1 + 再レビュー R1/R2 で改訂）:**
+ワークフロー YAML の解析はキー順・引用符・末尾コメント・`- uses:` 同行・`if:` 挟み・
+ブロックスカラ `path` を扱い（回帰テスト済み）、解析できない書き方は**件数照合**
+（`actions/upload-artifact` 出現行数 ≠ 解析済みステップ数 → 失敗）と
+**path 完全一致**（`ciArtifacts.paths` 宣言以外 = 失敗）で塞ぐ。それでも静的に
+解決できない名前・path・書き方の upload は全て**失敗する側**（fail-closed）に倒れる —
+読めない upload を黙って通過させることはない。**対象外（明示）:**
+`upload-artifact` 以外の公開手段（`gh release` / `action-gh-release` 等の GitHub
+Release 公開・ローカル composite action 内の upload）と**フォーク版 action**
+（`someone/upload-artifact` 等 — `actions/upload-artifact` 以外のリポジトリ名は
+件数照合にも掛からない）は検出しない — 公開リリースゲートは検査 3（G1-b で実装）が
+全署名対象の署名検証と一起で担う。これは検査の合格を「署名済み」の証明と誤読しては
+ならない点でも同様であり、`Test-SigningPolicy` の PASS は**方針宣言の静的整合**であって
+実署名の検証ではない。
 
 ### 決定 4: 開発ビルドとリリースビルドの分離
 
@@ -185,16 +198,23 @@ CI 成果物に混入する経路の**両方**を静的に遮断する。判定�
 
 - `scripts/tests/Test-VelocixReleaseManifest.ps1`: `Get-CiUploadArtifactSteps` /
   `Test-SigningPolicy` / `Test-MSISignatureState` のユニットテスト（合成フィクスチャ —
-  正常系 + 変異 + **独立レビュー M1/M3 の迂回パターン回帰**）と実リポジトリ統合スモークが
-  全て合格（269 PASS / 0 FAIL）。
+  正常系 + 変異 + **独立レビュー M1/M3・再レビュー R1/R2 の迂回パターン回帰**）と
+  実リポジトリ統合スモークが全て合格（284 PASS / 0 FAIL）。
 - `scripts/verify-release-manifest.ps1`（静的）: PASS（error 0）— 実 manifest の `signing`
   セクションが検査を全て通過。
 - 独立レビュー（Claude-mac・PR #83）の指摘 M1〜M3 + 軽微 4 件を修正済み:
   upload-artifact 突合の fail-open（ディレクトリ全体走査 + 解決不能 = error +
-  MSI path 持ち込み遮断）、決定 2 の証明書情報の陈旧（HSM 要件・SmartScreen・
+  path 完全一致）、決定 2 の証明書情報の旧情報（HSM 要件・SmartScreen・
   Artifact Signing 改称 — 上記表を改訂）、`Test-SigningPolicy` のその他の素通り
-  （exclude 均一ルール無効化・`*.sys` 完全一致・status 大文字・G1 status 許可値方式）、
+  （exclude 均一ルール無効化・status 大文字・G1 status 許可値方式）、
   エラー文/記述の軽微修正（pin 値・`$p`・決定 4 の検査範囲・有効期限切れ）。
+- 再レビュー（Claude-mac・PR #83）の指摘 R1・R2 を修正済み:
+  **R1**（payload への MSI 出力ディレクトリ持ち込み — `path` に `.msi` 文字列が
+  無いケースが素通り）→ `ciArtifacts.paths` 宣言との完全一致必須化、
+  **R2**（引用符付き `uses:` / `"uses":` キー / フロー記法でステップ解析不能）→
+  件数照合による fail-closed。任意指摘（scope パターンの集合 pin・フォーク版
+  action の対象外明記・旧情報の表記）も反映。レビュアー実測の error 0 7 件を
+  回帰テスト化し、実ワークフロー形状での再測定（7/7 検出・ベースライン error 0）で確認。
 
 **未実施（成功扱いにしない）:**
 

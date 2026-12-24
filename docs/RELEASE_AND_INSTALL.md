@@ -459,31 +459,39 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
 - **未検証 pin:** `verifiedSignedArtifacts` は `true` にできない（実署名 + 署名検証 +
   実機検証の証跡と独立レビューが必要 — G1-b 移行。`verifiedOnRealMachine` pin と同じ契約）。
   `status = 'verified'` は pin と矛盾するため拒否。
-- **対象網羅:** 全コンポーネントの `requiredFiles` の PE（`*.exe` / `*.dll`）と MSI（`*.msi`）が
-  `scope.include` でカバーされること（均一ルール・例外なし）。`scope.exclude` が `*.sys` との
-  **完全一致**で pin すること（`foo.sys` 等は不可 — ドライバーは G3 の attestation/WHQL 経路）。
-  「例外なしの均一ルール」を無効化する exclude パターン（`*` / `*.*` の全除外、`*.exe` /
-  `*.dll` / `*.msi` の一括除外、manifest の配布 PE に一致するパターン）を拒否。
-  `scope.include` に `.sys` に一致しうるパターン（`*.sys` / `*` / `*.*` 等）の混入も拒否。
+- **対象網羅（集合 pin）:** `scope.include` / `scope.exclude` は方針宣言値の集合
+  （include = `*.exe` / `*.dll` / `*.msi`、exclude = `*.sys` のみ — ドライバーは G3 の
+  attestation/WHQL 経路）と**大文字小文字を区別する集合完全一致**でなければならない
+  （列挙変異 `*.ms?` / `*.s?s` 等・追加・削除・重複・ワイルドカードは全て失敗 —
+  方針変更にはコード + manifest の同時更新と独立レビューが必要）。
+  網羅検査（`requiredFiles` の PE / MSI が `scope.include` にカバーされること）は
+  pin 緩和時の防御として残る。
 - **未署名成果物の公開防止ゲート（静的部分）:** `ciArtifacts.msi` は `unsigned` を含む名称が必須
   （pin false の間）。`ciArtifacts.workflow` の実在に加え、**`.github/workflows/` 以下の全
   `*.yml` / `*.yaml` を走査**し、全 `upload-artifact` ステップについて:
   (a) 成果物名が静的に解決可能なこと（`name:` 欠落 / 式 / 非標準フォーマット = **失敗** —
   解決できない upload を黙って通過させない）、
   (b) `ciArtifacts` 宣言と一致すること（未宣言の追加 = 迂回として失敗）、
-  (c) `path` が `.msi` に言及する場合 `ciArtifacts.msi` 成果物であること
-  （MSI を他成果物へ持ち込む迂回の遮断）を検査する。MSI 成果物が**全ワークフローのいずれか**に
+  (c) `path` が `ciArtifacts.paths` の宣言と**完全一致**すること（成果物ごとの許可 path を
+  manifest が SSOT として宣言 — MSI 出力ディレクトリへの持ち込み・式 path・
+  path 欠落 = upload-artifact デフォルトのワークスペース全体の遮断。宣言済み成果物の
+  path 宣言欠落・未宣言エントリも失敗 — 再レビュー R1）、
+  (d) **件数照合**（コメント行を除く `actions/upload-artifact` 出現行数 = 解析済み
+  ステップ数 — 引用符付き `uses:` / `"uses":` キー / フロー記法等の解析できない書き方が
+  あっても失敗 — 再レビュー R2）を検査する。MSI 成果物が**全ワークフローのいずれか**に
   実在すること（**fail-closed** — 名称変更・削除・解決不能は全て失敗し、
   manifest の同時更新を強制する）。解析はキー順・引用符・末尾コメント・`- uses:` 同行・
-  `if:` 挟み・ブロックスカラ `path` を扱う（独立レビュー M1 回帰テスト済み）。
+  `if:` 挟み・ブロックスカラ `path` を扱う（独立レビュー M1 + 再レビュー R1/R2
+  回帰テスト済み）。
 - **G1 ゲート整合:** `futureGates` に G1 が存在し `requiresApproval = true`。
   `verifiedSignedArtifacts = false` の間、G1 の `status` は**許可値方式**
   （`not-started` / `in-progress` / `blocked*` のみ通す — `done` / `signed` / `approved` /
   `closed` / `released` 等の完了・完了示唆値は全て拒否。未実施を PASS にしない）。
 - **限界（誠実な報告）:** これらは「**方針宣言の静的整合**」の検査であり、実署名の検証ではない。
   **対象外（明示）:** `upload-artifact` 以外の公開手段（`gh release` /
-  `action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）は
-  検出しない — 公開リリースゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
+  `action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）と
+  **フォーク版 action**（`someone/upload-artifact` 等）は検出しない —
+  公開リリースゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
   署名検証と一起で担う。実 MSI の実際の署名状態は `inspect-msi.ps1`（Windows 専用）が
   別途照合する。
 
@@ -568,14 +576,22 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
 
 実施済み（VELO-94、2026-12-24、macOS / pwsh 7.7.1 — G1 コード署名方針 / CI 設計）:
 
-- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **269 項目すべて合格**
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **284 項目すべて合格**
   （VELO-68 まで 190 + VELO-94 の `Get-CiUploadArtifactSteps` / `Test-SigningPolicy` /
-  `Test-MSISignatureState` + 実リポジトリ統合スモーク = +79。内訳: 初回 +36、
-  **独立レビュー（要修正）後の M1/M3 迂回パターン回帰 +43** — レビュアーが実測した
+  `Test-MSISignatureState` + 実リポジトリ統合スモーク = +94。内訳: 初回 +36、
+  **独立レビュー（要修正）後の M1/M3 迂回パターン回帰 +43**、
+  **再レビュー（要修正 R1/R2）後の回帰 +15** — レビュアーが実測した
   全迂回（path/name キー逆順・引用符・式・name 欠落・`if:` 挟み・末尾コメント・
-  別ファイル・MSI の他成果物への path 持ち込み・exclude による均一ルール無効化・
-  大文字違い status・G1 status の禁止語方式迂回等）が error になることのロック。
+  別ファイル・MSI の他成果物への path 持ち込み（**出力ディレクトリ指定を含む —
+  現在は `ciArtifacts.paths` 完全一致必須**）・exclude による均一ルール無効化・
+  大文字違い status・G1 status の禁止語方式迂回・**解析できない uses: の書き方
+  （引用符 / `"uses":` キー / フロー記法 — 現在は件数照合で fail-closed）**等）が
+  error になることのロック。
   **期待値はすべて合成データ由来** — 合成ワークフロー YAML フィクスチャは実 CI ではない）。
+- 再レビュー R1/R2 の再測定（実 `windows-ci.yml` + 実 manifest のコピーに 1 件ずつ
+  変異を適用）: レビュアー表の error 0 7 件（payload の path = MSI 出力ディレクトリ
+  3 件・uses: の引用符 / キー / フロー記法 4 件）を **7/7 検出**、
+  ベースライン（変異なし）は error 0（誤検出なし）。
 - `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0 — 実 manifest の
   `signing` セクションが `Test-SigningPolicy` の全検査を通過。回帰なし）。
 - fail-closed ゲートの実測: 実リポジトリのレイアウトコピーで CI 成果物名を

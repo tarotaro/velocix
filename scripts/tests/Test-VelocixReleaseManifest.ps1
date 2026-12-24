@@ -1082,7 +1082,11 @@ jobs:
     "ciArtifacts": {
       "workflow": ".github/workflows/windows-ci.yml",
       "msi": "velocix-msi-unsigned",
-      "payload": "velocix-publish-payload"
+      "payload": "velocix-publish-payload",
+      "paths": {
+        "velocix-msi-unsigned": "installer/wix/bin/**/*.msi",
+        "velocix-publish-payload": "installer/wix/publish"
+      }
     }
   },
   "futureGates": [
@@ -1261,6 +1265,98 @@ jobs:
     $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
     Assert-NoErrorFindings $f 'SigningPolicy M1 負対照: コメント化 upload のみ → error 0（誤検出なし）'
     Remove-SigningMutantWorkflow 'm1-commented-only.yml'
+
+    # --- R1 回帰（再レビュー）: MSI 出力ディレクトリ等への path 持ち込み ----------
+    # 旧検査は path に '.msi' 文字列がある場合のみ検出しており、MSI の出力
+    # ディレクトリそのもの（installer/wix/bin 等）への持ち込みが error 0 だった。
+    # 現在は ciArtifacts.paths の宣言との完全一致必須（ディレクトリ・Glob 拡張・
+    # 親ディレクトリ・式・欠落は全て不一致 = error）。
+    # 各変異は「MSI ステップ（宣言 path 一致）+ payload ステップ（変異 path）」の
+    # 2 ステップ構成 — payload の宣言済み path 不一致のみが error になること。
+    function New-R1PayloadMutant {
+        param([string]$PathLine)
+        return ($wfHead + "      - name: Upload unsigned MSI artifact`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-msi-unsigned`n          path: installer/wix/bin/**/*.msi`n      - name: Upload payload`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-publish-payload`n" + $PathLine + "`n")
+    }
+    # R1 表行 2: path = MSI 出力ディレクトリ（前回の表の最終行ケース — 旧: error 0）
+    Write-FixtureFile '.github/workflows/r1-bin-dir.yml' (New-R1PayloadMutant '          path: installer/wix/bin')
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: payload path = MSI 出力ディレクトリ（installer/wix/bin）→ error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'r1-bin-dir.yml'
+    # R1 表行 3: path = Glob 拡張（installer/wix/bin/** — 旧: error 0）
+    Write-FixtureFile '.github/workflows/r1-bin-glob.yml' (New-R1PayloadMutant '          path: installer/wix/bin/**')
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: payload path = installer/wix/bin/** → error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'r1-bin-glob.yml'
+    # R1 表行 4: path = 親ディレクトリ（installer/wix — 旧: error 0）
+    Write-FixtureFile '.github/workflows/r1-wix-dir.yml' (New-R1PayloadMutant '          path: installer/wix')
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: payload path = 親ディレクトリ（installer/wix）→ error（旧: error 0）'
+    Remove-SigningMutantWorkflow 'r1-wix-dir.yml'
+    # R1 追加: 式 path（宣言と完全一致しない — upload-artifact の式展開も遮断）
+    Write-FixtureFile '.github/workflows/r1-expr-path.yml' (New-R1PayloadMutant '          path: ${{ env.PAYLOAD_OUT }}')
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: payload path = 式 → error（完全一致必須）'
+    Remove-SigningMutantWorkflow 'r1-expr-path.yml'
+    # R1 追加: path 欠落（upload-artifact のデフォルト = ワークスペース全体 =
+    # MSI 出力ディレクトリを含む — 最大の持ち込み経路を遮断）
+    Write-FixtureFile '.github/workflows/r1-no-path.yml' ($wfHead + "      - name: Upload unsigned MSI artifact`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-msi-unsigned`n          path: installer/wix/bin/**/*.msi`n      - name: Upload payload`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-publish-payload`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: payload path 欠落（デフォルト = ワークスペース全体）→ error'
+    Remove-SigningMutantWorkflow 'r1-no-path.yml'
+    # R1 追加: 宣言済み成果物に paths 宣言がない（fail-closed — 未宣言 path を
+    # 黙って許可しない）
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.PSObject.Properties.Remove('paths')
+    $f = @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: 宣言済み成果物の paths 宣言欠落 → error（fail-closed）'
+    # R1 追加: paths に未宣言の成果物のエントリがある（stale 宣言の防止）
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.paths | Add-Member -NotePropertyName 'velocix-old' -NotePropertyValue 'out'
+    $f = @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R1: paths に未宣言の成果物エントリ → error'
+
+    # --- R2 回帰（再レビュー）: 解析できない uses: の書き方は件数照合で error ----
+    # 以下の書き方はすべて有効な YAML だが、ステップ解析の正規表現に一致しない。
+    # 件数照合（コメント行を除く actions/upload-artifact 出現行数 = 解析済み
+    # ステップ数）により、個別の書き方に対応しなくても fail-closed になる。
+    # R2 表行 1: 二重引用符付き uses（旧: error 0）
+    Write-FixtureFile '.github/workflows/r2-dquote.yml' ($wfHead + "      - name: A`n        uses: `"actions/upload-artifact@v4`"`n        with:`n          name: velocix-signed`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R2: uses: "actions/upload-artifact@v4"（二重引用符）→ error（件数照合・旧: error 0）'
+    Remove-SigningMutantWorkflow 'r2-dquote.yml'
+    # R2 表行 2: 単一引用符付き uses（旧: error 0）
+    Write-FixtureFile '.github/workflows/r2-squote.yml' ($wfHead + "      - name: A`n        uses: 'actions/upload-artifact@v4'`n        with:`n          name: velocix-signed`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' "SigningPolicy R2: uses: 'actions/upload-artifact@v4'（単一引用符）→ error（件数照合・旧: error 0）"
+    Remove-SigningMutantWorkflow 'r2-squote.yml'
+    # R2 表行 3: "uses": キー（引用符付きキー — 旧: error 0）
+    Write-FixtureFile '.github/workflows/r2-quoted-key.yml' ($wfHead + "      - name: A`n        `"uses`": actions/upload-artifact@v4`n        with:`n          name: velocix-signed`n          path: out`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R2: "uses": キー → error（件数照合・旧: error 0）'
+    Remove-SigningMutantWorkflow 'r2-quoted-key.yml'
+    # R2 表行 4: フロー記法 - { uses: ..., with: { ... } }（旧: error 0）
+    Write-FixtureFile '.github/workflows/r2-flow.yml' ($wfHead + "      - { uses: actions/upload-artifact@v4, with: { name: velocix-signed, path: out } }`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy R2: フロー記法 - { uses: ... } → error（件数照合・旧: error 0）'
+    Remove-SigningMutantWorkflow 'r2-flow.yml'
+    # R2 負対照: ベースライン（2 uses 行 = 2 ステップ）は件数照合を満たす
+    # （正常系テストで担保 — ここではコメント行に参照があっても数えないことを確認）。
+    Write-FixtureFile '.github/workflows/r2-comment-ref.yml' ($wfHead + "      # 参照コメント: actions/upload-artifact@v4`n      - name: Upload unsigned MSI artifact`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-msi-unsigned`n          path: installer/wix/bin/**/*.msi`n      - name: Upload payload`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-publish-payload`n          path: installer/wix/publish`n")
+    $f = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-NoErrorFindings $f 'SigningPolicy R2 負対照: コメント行の参照は数えない → error 0'
+    Remove-SigningMutantWorkflow 'r2-comment-ref.yml'
+
+    # --- 任意指摘（採用）: scope パターンの集合 pin -------------------------------
+    # 列挙変異（*.ms? / *.s?s 等）も集合完全一致で拒否する。
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.dll', '*.ms?')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 集合 pin: include に *.ms?（列挙変異）→ error'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.dll', '*.msi', '*.s?s')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 集合 pin: include に *.s?s（列挙変異）→ error'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @('*.sys', '*.ms?')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 集合 pin: exclude に *.ms?（列挙変異）→ error'
 
     # 変異: 宣言済み MSI 成果物が全ワークフローに実在しない
     # （fail-closed — 名称変更・削除・解決不能は全て失敗し、manifest の同時更新を強制）

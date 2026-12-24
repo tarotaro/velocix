@@ -827,10 +827,12 @@ function Get-CiUploadArtifactSteps {
                      読めない upload を黙って通過させない・独立レビュー M1）。
             RawName: 解析前の name: 生値（診断用）。不在なら $null。
             Path   : with.path の連結テキスト（インライン値 + ブロックスカラ /
-                     YAML リスト項目の後続行を含む）。不在なら空文字列。
-                     .msi への言及検出に使う（path が .msi を含む upload は
-                     ciArtifacts.msi 成果物にのみ許可 — MSI の他成果物への
-                     持ち込み遮断・独立レビュー M1）。
+                     YAML リスト項目の後続行を含む。path: キー行より深い
+                     インデントの行のみ — 兄弟キーの値（if-no-files-found: 等）
+                     を混入させない）。不在なら空文字列。
+                     ciArtifacts.paths の宣言との完全一致突合に使う
+                     （宣言と不一致の path = error — MSI 出力ディレクトリへの
+                     持ち込み・式 path・path 欠落の遮断・再レビュー R1）。
             Line   : uses: 行の行番号（1 始まり・診断用）。
         解析規則（fail-closed 方向）:
           - コメント行（先頭非空白文字が #）はどのマッチにも含めない
@@ -877,6 +879,7 @@ function Get-CiUploadArtifactSteps {
         $rawName = $null
         $nameSet = $false
         $pathSet = $false
+        $pathIndent = -1
         $pathLines = New-Object System.Collections.ArrayList
         $inWith = $false
 
@@ -898,14 +901,18 @@ function Get-CiUploadArtifactSteps {
             }
             if (-not $pathSet -and $l2.Trimmed -match '^path:\s*(.*)$') {
                 $pathSet = $true
+                $pathIndent = $l2.Indent
                 $v = $Matches[1]
                 if ($v -notmatch '^[|>]' -and -not [string]::IsNullOrWhiteSpace($v)) {
                     [void]$pathLines.Add($v)  # インライン値（| / > は後続行を収集）
                 }
                 continue
             }
-            if ($pathSet) {
-                # path ブロックスカラ / YAML リスト項目の後続行。
+            if ($pathSet -and $l2.Indent -gt $pathIndent) {
+                # path ブロックスカラ / YAML リスト項目の後続行
+                # （path: キー行より深いインデントの行のみ — 同インデントの
+                # 兄弟キー（実ワークフローの if-no-files-found: 等）は収集しない。
+                # 兄弟キーが path 値に混入すると完全一致突合が壊れる）。
                 [void]$pathLines.Add($l2.Trimmed)
             }
         }
@@ -1009,34 +1016,45 @@ function Test-SigningPolicy {
                                  verifiedOnRealMachine pin と同じ契約）。
           signing-timestamp    : timestampRequired = true 必須（RFC 3161 タイムスタンプなしの
                                  署名は証明書有効期限切れと同時に検証不能になる）。
-          signing-scope        : scope.include が全コンポーネントの requiredFiles の PE ファイル
-                                 （*.exe / *.dll）と MSI（*.msi）をカバーすること。
-                                 scope.exclude が *.sys との完全一致で pin すること
-                                 （foo.sys 等は不可 — 将来のカーネルドライバーは G3 の
-                                 attestation/WHQL 経路）。scope.include に .sys に一致しうる
-                                 パターン（*.sys / * / *.* 等）を含めないこと。
-                                 exclude が配布 PE / MSI と一致・除外するパターンを含まないこと
-                                 （ワイルドカード * / *.* も含む — 「例外なしの均一ルール」の
-                                 無効化を防ぐ・独立レビュー M3）。
+          signing-scope        : scope.include / scope.exclude が方針宣言値の集合と
+                                 大文字小文字を区別する集合完全一致
+                                 （include = *.exe / *.dll / *.msi、exclude = *.sys のみ —
+                                 再レビューの任意指摘として採用: パターンの列挙変異
+                                 （*.ms? / *.s?s 等）・追加・削除・重複・ワイルドカードは
+                                 全て error。旧「個別パターン走査」方式は網羅不完全だった）。
+                                 網羅検査（requiredFiles の PE / MSI が include で
+                                 カバーされること）は pin 緩和時の防御として残す。
           signing-ci-artifacts : ciArtifacts.msi は 'unsigned' を含む名称が必須
                                  （verifiedSignedArtifacts=false の間 — 未署名 MSI を
                                  署名済みと誤認させる名称の防止）。ciArtifacts.workflow の実在。
                                  .github/workflows/ 以下の全 *.yml / *.yaml を走査し、
-                                 全 upload-artifact ステップが (a) 静的に解決可能な名前を
-                                 持つこと（name: 欠落 / 式 / 非標準フォーマット = error —
-                                 独立レビュー M1: 解決できない upload を黙って通過させない）、
+                                 全 upload-artifact について:
+                                 (a) 静的に解決可能な名前を持つこと（name: 欠落 / 式 /
+                                 非標準フォーマット = error — 独立レビュー M1:
+                                 解決できない upload を黙って通過させない）、
                                  (b) ciArtifacts 宣言と一致すること（未宣言の追加 = 失敗）、
-                                 (c) path が .msi に言及する場合 ciArtifacts.msi 成果物
-                                 であること（MSI の他成果物への持ち込み遮断）を検査する。
+                                 (c) path が ciArtifacts.paths の宣言と完全一致すること
+                                 （再レビュー R1: 成果物ごとの許可 path を manifest が
+                                 SSOT として宣言する — '.msi' 文字列検索では MSI 出力
+                                 ディレクトリ（installer/wix/bin 等）への持ち込みが
+                                 素通りしたため。式 path・path 欠落（デフォルト =
+                                 ワークスペース全体）も遮断。宣言済み成果物の path
+                                 宣言欠落・未宣言エントリも error）、
+                                 (d) 件数照合（再レビュー R2: コメント行を除く
+                                 actions/upload-artifact 出現行数 = 解析済みステップ数 —
+                                 引用符付き uses: / "uses": キー / フロー記法
+                                 - { uses: ... } 等は解析できない書き方でも
+                                 fail-closed）を検査する。
                                  MSI 成果物が全ワークフローのいずれかに実在すること
                                  （fail-closed — 名称変更・削除・解決不能は全て失敗し、
                                  manifest の同時更新を強制する）。
-                                 対象外（明示・独立レビュー M1）: upload-artifact 以外の
-                                 公開手段（gh release / action-gh-release 等の
-                                 GitHub Release 公開・ローカル composite action 内の
-                                 upload）は検出しない — 公開リリースゲートは G1-b の
-                                 検査 3（ADR 0017 決定 3）で全署名対象の署名検証と
-                                 一起に実装する。
+                                 対象外（明示・独立レビュー M1 / 再レビュー）:
+                                 upload-artifact 以外の公開手段（gh release /
+                                 action-gh-release 等の GitHub Release 公開・ローカル
+                                 composite action 内の upload）とフォーク版 action
+                                 （someone/upload-artifact 等）は検出しない —
+                                 公開リリースゲートは G1-b の検査 3（ADR 0017 決定 3）
+                                 で全署名対象の署名検証と一起に実装する。
           signing-gate-g1      : futureGates に G1 が存在し requiresApproval=true。
                                  verifiedSignedArtifacts=false の間、G1 の status は
                                  完了を宣言しない許可値のみ通す（not-started /
@@ -1134,42 +1152,27 @@ function Test-SigningPolicy {
         }
     }
 
-    # *.sys は G1 除外（G3 の attestation/WHQL 経路）— exclude は *.sys との完全一致で
-    # pin すること（foo.sys 等の別パターンは pin と認めない・独立レビュー M3）。
-    # include に .sys に一致しうるパターン（*.sys / * / *.* 等）の混入禁止。
-    $sysExcluded = @($exclude | Where-Object { ([string]$_).Equals('*.sys', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-    if (-not $sysExcluded) {
-        Add-SFinding 'error' 'signing-scope' 'signing.scope.exclude が *.sys との完全一致で pin されていません（foo.sys 等の特定パターンは不可 — 将来のカーネルドライバーは G3 の attestation/WHQL 署名・G1 の Authenticode 対象外 — ADR 0017 決定 1）'
+    # パターン集合 pin（再レビューの任意指摘 — 採用）: include / exclude は現在の
+    # 方針宣言値と**集合して完全一致**（大文字小文字を区別）しなければならない。
+    # パターンの列挙変異（*.ms? / *.s?s 等）・追加・削除・重複・ワイルドカードは
+    # 全て error — 方針変更にはコード + manifest の同時更新と独立レビューが必要。
+    # これは旧「個別パターン走査」方式（*.sys 完全一致 pin + ワイルドカード /
+    # PE 一致除外の検出）の置き換え: 列挙に基づく遮断は本質的に網羅不完全
+    # （*.ms? 等の列挙変異が素通りした — 独立レビュー M3 + 再レビュー）。
+    # 現行方針: include = 配布 PE（*.exe / *.dll）+ MSI（*.msi）、
+    # exclude = *.sys のみ（ドライバーは G3 の attestation/WHQL 経路 —
+    # ADR 0017 決定 1）。上の網羅検査は pin 緩和時の防御として残す。
+    $allowedInclude = @('*.exe', '*.dll', '*.msi')
+    $allowedExclude = @('*.sys')
+    $includeStrs = @($include | ForEach-Object { [string]$_ })
+    $excludeStrs = @($exclude | ForEach-Object { [string]$_ })
+    if ($includeStrs.Count -ne $allowedInclude.Count -or
+        @($includeStrs | Where-Object { $allowedInclude -cnotcontains $_ }).Count -gt 0) {
+        Add-SFinding 'error' 'signing-scope' "signing.scope.include が方針宣言値の集合 ($($allowedInclude -join ', ') — 大文字小文字を区別する集合完全一致) から外れています（実際: [$($includeStrs -join ', ')]）— パターンの列挙変異（*.ms? 等）・追加・削除・重複・ワイルドカードは不可（方針変更にはコード + manifest の同時更新と独立レビューが必要 — ADR 0017 決定 1）"
     }
-    foreach ($p in $include) {
-        $ps = [string]$p
-        if ($ps.IndexOf('.sys', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $ps -eq '*' -or $ps -eq '*.*') {
-            Add-SFinding 'error' 'signing-scope' "signing.scope.include に .sys ファイルに一致しうるパターンが含まれています（'$ps'）— ドライバーは G1 対象外（G3 — ADR 0017 決定 1）"
-        }
-    }
-
-    # exclude が「例外なしの均一ルール」を無効化するパターンを検出する（独立レビュー M3）:
-    # ワイルドカード除外（* / *.* — 全ファイル除外）と、配布 PE / MSI に一致・除外する
-    # パターン（*.exe / *.dll / *.msi 等の一括除外 + manifest requiredFiles の PE への
-    # 一致）を拒否する。正当な除外は *.sys のみ（G3 経路）。
-    foreach ($x in $exclude) {
-        $xs = [string]$x
-        if ($xs -eq '*' -or $xs -eq '*.*') {
-            Add-SFinding 'error' 'signing-scope' "signing.scope.exclude にワイルドカード除外 '$xs' が含まれています（全ファイル除外は「例外なしの均一ルール」を無効化 — ADR 0017 決定 1）"
-            continue
-        }
-        if ($xs -match '(?i)\.(exe|dll|msi)$') {
-            Add-SFinding 'error' 'signing-scope' "signing.scope.exclude に PE / MSI の一括除外 '$xs' が含まれています（配布 PE / MSI は例外なしの署名対象 — ADR 0017 決定 1）"
-            continue
-        }
-        foreach ($c in @($Manifest.components)) {
-            foreach ($f in @($c.requiredFiles)) {
-                $file = [string]$f
-                if ($file -match '\.(exe|dll)$' -and $file -like $xs) {
-                    Add-SFinding 'error' 'signing-scope' "signing.scope.exclude '$xs' が配布 PE ファイル $($c.id)/$file に一致します（例外なしの均一ルール — ADR 0017 決定 1）"
-                }
-            }
-        }
+    if ($excludeStrs.Count -ne $allowedExclude.Count -or
+        @($excludeStrs | Where-Object { $allowedExclude -cnotcontains $_ }).Count -gt 0) {
+        Add-SFinding 'error' 'signing-scope' "signing.scope.exclude が方針宣言値の集合 ($($allowedExclude -join ', ') — 大文字小文字を区別する集合完全一致) から外れています（実際: [$($excludeStrs -join ', ')]）— 正当な除外は *.sys のみ（ドライバーは G3 の attestation/WHQL 経路 — 一括除外 / ワイルドカード / 特定パターン / 列挙変異は不可 — ADR 0017 決定 1）"
     }
 
     # --- ciArtifacts（未署名成果物の公開防止ゲート・静的部分）----------------------
@@ -1199,12 +1202,20 @@ function Test-SigningPolicy {
 
     # .github/workflows/ 以下の全 *.yml / *.yaml を走査する（単一ファイルの突合では
     # 別ファイル / フォーマット変異による迂回を許すため — 独立レビュー M1）。
-    # 全 upload-artifact ステップについて:
+    # 全 upload-artifact について:
     #   (a) 静的に解決可能な名前があること（name: 欠落 / 式 / 非標準フォーマットは
     #       error — 解決できない upload を黙って通過させない。fail-closed）、
     #   (b) ciArtifacts 宣言と一致すること（未宣言の追加 = 公開防止ゲートの迂回）、
-    #   (c) path が .msi に言及する場合 ciArtifacts.msi 成果物であること
-    #       （MSI を unsigned 以外の成果物へ持ち込む迂回の遮断）。
+    #   (c) path が ciArtifacts.paths の宣言と**完全一致**すること
+    #       （再レビュー R1 — '.msi' 文字列検索では MSI の出力ディレクトリ
+    #       （installer/wix/bin 等）への持ち込みが素通りしたため、成果物ごとの
+    #       許可 path を manifest に宣言し完全一致を必須にする。式 path・
+    #       path 欠落（デフォルト = ワークスペース全体 = MSI 含む）も遮断）、
+    #   (d) 件数照合（再レビュー R2 — 引用符付き uses: / "uses": キー /
+    #       フロー記法 - { uses: ... } 等はステップとして解析できない。
+    #       コメント行を除く actions/upload-artifact 出現行数と解析済み
+    #       ステップ数が一致しなければ error — 個別の書き方に対応しなくても
+    #       fail-closed）。
     $wfDir = Join-Path (Join-Path $RepoRoot '.github') 'workflows'
     if (-not (Test-Path -LiteralPath $wfDir -PathType Container)) {
         Add-SFinding 'error' 'signing-ci-artifacts' '.github/workflows/ ディレクトリがありません（upload-artifact を突合できません — fail-closed — 独立レビュー M1）'
@@ -1216,16 +1227,62 @@ function Test-SigningPolicy {
             Add-SFinding 'error' 'signing-ci-artifacts' '.github/workflows/ に *.yml / *.yaml ファイルがありません（upload-artifact を突合できません — fail-closed — 独立レビュー M1）'
         }
 
+        # 宣言済み成果物名（workflow / paths / $ で始まるメタデータ除外 — R1）。
         $declared = @()
         if ($null -ne $ci) {
             $declared = @($ci.PSObject.Properties |
-                Where-Object { $_.Name -cne 'workflow' -and -not [string]::IsNullOrWhiteSpace([string]$_.Value) } |
+                Where-Object {
+                    $_.Name -cne 'workflow' -and $_.Name -cne 'paths' -and
+                    -not $_.Name.StartsWith('$') -and
+                    -not [string]::IsNullOrWhiteSpace([string]$_.Value)
+                } |
                 ForEach-Object { [string]$_.Value })
         }
+
+        # R1: 宣言済み成果物それぞれに ciArtifacts.paths の完全一致 path 宣言が
+        # 必須（欠落は fail-closed — 未宣言の path を黙って許可しない）。
+        $pathsMap = if ($null -ne $ci) { $ci.paths } else { $null }
+        function Get-SDeclaredArtifactPath {
+            param([string]$ArtifactName)
+            if ($null -eq $pathsMap) { return $null }
+            $prop = @($pathsMap.PSObject.Properties | Where-Object { $_.Name -ceq $ArtifactName })
+            if ($prop.Count -eq 0) { return $null }
+            $v = [string]$prop[0].Value
+            if ([string]::IsNullOrWhiteSpace($v)) { return $null }
+            return $v
+        }
+        foreach ($d in $declared) {
+            if ($null -eq (Get-SDeclaredArtifactPath -ArtifactName $d)) {
+                Add-SFinding 'error' 'signing-ci-artifacts' "宣言済み成果物 '$d' に signing.ciArtifacts.paths の path 宣言がありません（成果物ごとの許可 path は必須 — 完全一致突合の前提。fail-closed — 再レビュー R1）"
+            }
+        }
+        # R1: paths に未宣言の成果物のエントリがないこと（ stale 宣言の防止）。
+        if ($null -ne $pathsMap) {
+            foreach ($p in @($pathsMap.PSObject.Properties)) {
+                if ($p.Name.StartsWith('$')) { continue }
+                if ($declared -cnotcontains $p.Name) {
+                    Add-SFinding 'error' 'signing-ci-artifacts' "signing.ciArtifacts.paths に未宣言の成果物 '$($p.Name)' のエントリがあります（ciArtifacts に成果物を宣言するか paths エントリを削除してください — fail-closed — 再レビュー R1）"
+                }
+            }
+        }
+
         $allNames = New-Object System.Collections.ArrayList
         foreach ($wf in $wfFiles) {
             $wfText = Get-Content -LiteralPath $wf.FullName -Raw
-            foreach ($step in @(Get-CiUploadArtifactSteps -WorkflowText $wfText)) {
+            $wfSteps = @(Get-CiUploadArtifactSteps -WorkflowText $wfText)
+
+            # R2: 件数照合 — コメント行を除き actions/upload-artifact を含む行は
+            # 全て upload ステップでなければならない。解析できない書き方
+            # （引用符 / "uses": キー / フロー記法等）は steps に現れないため
+            # 不一致 = error（fail-closed — 個別の書き方への対応を不要にする）。
+            $uaLineCount = @(($wfText -split "\r?\n") | Where-Object {
+                    -not $_.TrimStart().StartsWith('#') -and $_ -imatch 'actions/upload-artifact'
+                }).Count
+            if ($uaLineCount -gt $wfSteps.Count) {
+                Add-SFinding 'error' 'signing-ci-artifacts' "$($wf.Name): actions/upload-artifact の参照が $($uaLineCount) 行ありますがステップとして解析できたのは $($wfSteps.Count) 件です（引用符付き uses: / "uses": キー / フロー記法 - { uses: ... } 等 — 解析できない upload を黙って通過させない。fail-closed: 標準形（uses: actions/upload-artifact@vN → with: → name: / path:）に修正してください — ADR 0017 決定 3 / 再レビュー R2）"
+            }
+
+            foreach ($step in $wfSteps) {
                 if ($null -eq $step.Name) {
                     Add-SFinding 'error' 'signing-ci-artifacts' "upload-artifact の成果物名を静的に解決できません（$($wf.Name) 行 $($step.Line) — name: 欠落 / 式 / 非標準フォーマット）— fail-closed: 標準形に修正するか manifest を同時更新してください（ADR 0017 決定 3 / 独立レビュー M1）"
                     continue
@@ -1233,13 +1290,14 @@ function Test-SigningPolicy {
                 [void]$allNames.Add($step.Name)
                 if ($declared -cnotcontains $step.Name) {
                     Add-SFinding 'error' 'signing-ci-artifacts' "CI upload-artifact '$($step.Name)'（$($wf.Name) 行 $($step.Line)）が manifest signing.ciArtifacts に宣言されていません（未署名成果物の名称は manifest で管理 — 同時更新が必要 — ADR 0017 決定 3）"
+                    continue
                 }
-                # MSI の持ち込み遮断: path が .msi に言及する upload は
-                # ciArtifacts.msi 成果物にのみ許可する。
-                if (-not [string]::IsNullOrWhiteSpace($msiArtifact) -and
-                    -not [string]::IsNullOrWhiteSpace($step.Path) -and
-                    $step.Path -imatch '\.msi' -and $step.Name -cne $msiArtifact) {
-                    Add-SFinding 'error' 'signing-ci-artifacts' "upload-artifact '$($step.Name)'（$($wf.Name) 行 $($step.Line)）の path が .msi に言及していますが signing.ciArtifacts.msi ('$msiArtifact') 成果物ではありません — MSI は unsigned を含む名称の成果物にのみ収録してください（他成果物への MSI 持ち込みの遮断 — ADR 0017 決定 3）"
+                # R1: path は ciArtifacts.paths の宣言と完全一致（順序・大文字小文字
+                # 含む）でなければならない。不一致（ MSI 出力ディレクトリへの持ち込み・
+                # 式・欠落 = デフォルトのワークスペース全体 upload・任意の値）は全て error。
+                $declaredPath = Get-SDeclaredArtifactPath -ArtifactName $step.Name
+                if ($null -ne $declaredPath -and $step.Path -cne $declaredPath) {
+                    Add-SFinding 'error' 'signing-ci-artifacts' "upload-artifact '$($step.Name)'（$($wf.Name) 行 $($step.Line)）の path が signing.ciArtifacts.paths の宣言 ('$declaredPath') と完全一致しません（実際: '$($step.Path)'）— 成果物ごとの許可 path は manifest が SSOT（MSI の他成果物への持ち込み・式 path・path 欠落の遮断 — 再レビュー R1）"
                 }
             }
         }

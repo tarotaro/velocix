@@ -186,10 +186,14 @@
     "timestampRequired": true,
     "verifiedSignedArtifacts": false,
     "ciArtifacts": {
-      "$comment": "Unsigned-artifact publication guard (static part — ADR 0017 decision 3, revised after independent review M1): ALL *.yml/*.yaml under .github/workflows/ are scanned; every upload-artifact step must have a statically resolvable name (unresolvable = fail, never silently skipped), that name must be declared here, and any step whose path mentions .msi must use the ciArtifacts.msi artifact (blocks smuggling the MSI into other artifacts). The MSI artifact must be named '*unsigned*' while verifiedSignedArtifacts=false and must actually exist in at least one workflow (fail-closed). Publication means OTHER than upload-artifact (gh release / action-gh-release, composite-action uploads) are NOT detected here — the public-release gate (all sign targets verified signed before publishing) is a G1-b implementation item (ADR 0017 check 3), not built by this task.",
+      "$comment": "Unsigned-artifact publication guard (static part — ADR 0017 decision 3, revised after independent review M1 + re-review R1/R2): ALL *.yml/*.yaml under .github/workflows/ are scanned. Every upload-artifact step must have a statically resolvable name (unresolvable = fail, never silently skipped), that name must be declared here, and the step's path must EXACTLY match the artifact's declared path in 'paths' (per-artifact allowed paths — closes MSI smuggling via the MSI output DIRECTORY, expression paths, and missing paths which default to the whole workspace). Count-match: non-comment lines mentioning actions/upload-artifact must equal the number of parsed steps (fail-closed against quoted uses:, \"uses\": keys, flow-style - { uses: ... } spellings). The MSI artifact must be named '*unsigned*' while verifiedSignedArtifacts=false and must actually exist in at least one workflow (fail-closed). NOT detected (documented out of scope): publication means other than upload-artifact (gh release / action-gh-release, composite-action uploads) and FORKED actions (someone/upload-artifact) — the public-release gate (all sign targets verified signed before publishing) is a G1-b implementation item (ADR 0017 check 3), not built by this task.",
       "workflow": ".github/workflows/windows-ci.yml",
       "msi": "velocix-msi-unsigned",
-      "payload": "velocix-publish-payload"
+      "payload": "velocix-publish-payload",
+      "paths": {
+        "velocix-msi-unsigned": "installer/wix/bin/**/*.msi",
+        "velocix-publish-payload": "installer/wix/publish"
+      }
     },
     "openDecisions": [
       "Certificate type and issuer: OV vs EV — since 2023-06-01 hardware key storage (HSM/FIPS token) is REQUIRED for ALL public code-signing certificates including OV (CA/B Forum), and EV has NO SmartScreen reputation advantage (same reputation-building procedure as OV per current Microsoft guidance) — issuer / signing service NOT selected, no external contract (ADR 0017 decision 2, revised after independent review). Azure Artifact Signing (renamed from Trusted Signing) country availability differs across Microsoft docs (quickstart lists Japanese organizations; code-signing-options page lists US/CA/EU/UK only) — VERIFY before contracting.",

@@ -27,9 +27,11 @@
 #     CI は**一切署名しない** — verify-release-manifest.ps1 内の Test-SigningPolicy が
 #     manifest 'signing' セクション ↔ リポジトリ実物 ↔ .github/workflows/ 以下の全
 #     ワークフローの upload-artifact ステップ（velocix-msi-unsigned /
-#     velocix-publish-payload — 未宣言の追加・解決不能な名前・MSI の他成果物への
-#     path 持ち込みは全て失敗）の静的整合を検査する（未署名成果物の公開防止ゲート・
-#     fail-closed — 独立レビュー M1 後はディレクトリ全体走査）。inspect-msi.ps1 は
+#     velocix-publish-payload — 未宣言の追加・解決不能な名前・manifest
+#     ciArtifacts.paths 宣言との path 完全一致不一致・解析不能な書き方は全て失敗）
+#     の静的整合を検査する（未署名成果物の公開防止ゲート・fail-closed —
+#     独立レビュー M1 → ディレクトリ全体走査、再レビュー R1/R2 → path 完全一致 +
+#     件数照合）。inspect-msi.ps1 は
 #     ビルド済み MSI の実際の Authenticode 状態が NotSigned であることを照合する
 #     （Windows 専用）。実署名 + 署名済み成果物の実機検証は G1-b
 #     （未着手・BLOCKED — 所有者決定 + 証明書調達）。
