@@ -49,6 +49,12 @@ private（mixed-case）+ CA が LaunchConditions 前に無条件上書きする�
 コマンドラインの外部プロパティ（大文字のみ PUBLIC 名）によるバイパスも遮断（P2）。静的検査は
 大文字のみゲートプロパティと結果プロパティ以外を参照する条件（stale レジストリマーカーの
 再導入を含む）を拒否する。実機での実際の検出 → 停止/許可の動作は引き続き G2。
+更新: Qwen4-mac (Multica) / 2026-12-24 (VELO-94) — **G1 コード署名の方針と CI 適用境界を確定**
+（`docs/adr/0017-code-signing-policy-g1.md` + manifest `signing` セクション + `Test-SigningPolicy`
+静的検査 + `inspect-msi.ps1` の署名状態検査 — セクション 8.1/9）。署名対象（publish ペイロードの
+PE + MSI・将来の `.sys` は除外 = G3 経路）・タイムスタンプ必須・開発/リリースビルド分離・
+未署名成果物の公開防止ゲートを機械検証可能にした。**実署名は行っていない**（G1-b は未着手・
+BLOCKED — 所有者決定 + 証明書調達が必要）。G2/G3/M1 の状態は変更なし。
 位置づけ: 既存の Core / Desktop / Service / CLI 成果物を、将来の **Windows 11 x64 配布**へつなげる
 リリース・インストーラー設計。物理 NIC 帯域合算の実機受入や WFP ドライバー実装には着手しない。
 関連: `docs/adr/0001-target-framework.md`（.NET 10）、`docs/adr/0004-service-host-and-ipc.md`（Service/IPC）、
@@ -330,7 +336,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 
 | ID | ゲート | 内容 | 前提・必要もの |
 |---|---|---|---|
-| G1 | コード署名 | 全バイナリ + 将来 MSI の Authenticode 署名。証明書調達、CI 署名パイプライン、SmartScreen レピュテーション | 明示的承認 + 証明書調達 |
+| G1 | コード署名 | **G1-a（方針 / CI 設計）は VELO-94 で定義済み**: 署名方針・対象・CI 適用境界を `docs/adr/0017-code-signing-policy-g1.md`（SSOT への pointer は manifest `signing` セクション）で確定 — 対象 = publish ペイロード内の全 PE（`*.exe` / `*.dll`）+ MSI、将来の `*.sys` は除外（G3 の attestation/WHQL 経路）、RFC 3161 タイムスタンプ必須、開発/リリースビルド分離、未署名成果物の公開防止ゲート（静的検査 `Test-SigningPolicy` + `inspect-msi.ps1` の署名状態検査 — セクション 9）。**G1-b（実署名 + 署名済み成果物の実機検証）は未着手・BLOCKED**: 所有者決定（証明書種別 OV/EV・発行主体/署名サービス・鍵保管と CI 統合・TSA・署名頻度・SmartScreen レピュテーション受容 — manifest `signing.openDecisions`）+ 証明書調達 + 署名パイプライン実装が前提。**実署名は行っていない。CI は一切署名しない**（CI の MSI は未署名のまま・成果物名 `velocix-msi-unsigned`） | G1-b: 明示的承認 + 所有者決定 + 証明書調達（外部契約は本リポジトリの作業範囲外） |
 | G2 | 実機サービス登録 | Windows 11 実機での SCM 登録・開始/停止/復旧、イベントログソース、実パイプ ACL 強制（非対話ユーザー拒否）、GUI⇄サービス実接続、スリープ復帰時の NIC 再検出 | 管理者権限 + Windows 11 x64 実機。手順: `docs/BUILD_GUIDE.md` §7、`DEVELOPMENT_STATUS.md` 実機受入ゲート 8 |
 | G3 | WFP ドライバー（Phase 5） | トラフィック誘導用カーネルドライバー + ドライバー署名（WHQL/attestation）+ HVCI/メモリ整合性との互換性 + live WFP 登録・実トラフィック誘導。**テスト署名は開発 VM まで**。managed ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み（VELO-32/40/43/44・ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、WFP オジェクト/フィルターを一切登録しておらず、live 検証は未実施 | **M1 ゲート（物理 NIC 帯域合算の実機実証）通過が前提**。明示的承認。本 manifest のいかなるパッケージにも含まれない |
 | G4 | MSI パッケージング | **一部実装済み（VELO-22 + VELO-41 + VELO-48/68）**: WiX v5 MSI（`ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、マージ publish、ビルド済み MSI のレイアウト/サービス登録表の静的検査、`product.version` ↔ アセンブリ/`.wixproj` 同期検証（`installer/wix/`・`scripts/inspect-msi.ps1`・`Directory.Build.props`）。**VELO-41 でリリース publish パイプラインを実装**: 再現可能な共通入口 `scripts/build-release.ps1`（同一のバージョン入力から publish 成果物 + MSI を生成）、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + ペイロード成果物保存。**インストール時 .NET 10 ランタイム存在検出（VELO-48 実装 + VELO-68 改修・レビュー P1/P2）**: 公式 WiX Netfx 拡張（`WixToolset.Netfx.wixext 5.0.2`）の `netfx:DotNetCompatibilityCheck` による**フレームワーク単位**存在検出（`Microsoft.WindowsDesktop.App` / `Microsoft.NETCore.App` を hostfxr ベースのバンドル済み NetCoreCheck.exe で個別検査・`Version 10.0.0` + `RollForward Minor` = 最小バージョン契約）+ `Launch` 条件（どちらか不足なら明確なエラーで停止・自動導入なし。メッセージは MSI 255 文字制限内。旧 VELO-48 の `sharedhost` レジストリマーカー方式は stale マーカー / フレームワーク欠落を検出できないため置換。ゲートプロパティは private 名 + CA の無条件上書きで msiexec コマンドライン偽装も遮断）、SSOT `packaging.runtimePrerequisite`、`Test-InstallerRuntimeCheck`（任意 OS）+ `inspect-msi.ps1` の `Wix4NetFxDotNetCheck`/`CustomAction`/`Binary`/シーケンス/`LaunchCondition` 検査（Windows）— セクション 3.6。**未実装（本ゲートに残る）**: 署名付きインストーラー（G1 前提）、実機インストール/登録検証 + **実機でのランタイム検出の実動作（検出 → 停止/許可、ならびにセクション 3.6 に明記した x-copy 導入・hostfxr 解決端数の実挙動）**（G2。VELO-41/48/68 の検査はいずれも静的であり実機動作の証明ではない）。CI がビルドする MSI は未署名でインストールもしない | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
@@ -342,6 +348,31 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 > イベントログ・パイプ ACL・GUI 実接続の統合チェックリストと PASS/PARTIAL/FAIL 判定は
 > `docs/ACCEPTANCE_RUNBOOK.md` §2（他の残存実機ゲート全体も同文書）。
 
+### 8.1 G1 コード署名の方針（VELO-94 — 方針/CI 設計レベル。実署名は行っていない）
+
+G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-signing-policy-g1.md`**
+（機械可読の宣言は `installer/release-manifest.json` の `signing` セクション）。要点:
+
+- **対象（公開リリース前に必須）:** マージ publish ペイロード内の**すべての PE バイナリ**
+  （`*.exe` / `*.dll`）+ **MSI**。ベンダー由来バイナリ（WiX Netfx 拡張の `netfxca.dll` 等）も
+  同梱 PE という均一ルールで対象。例外なしの均一ルール = 機械検証可能。
+- **除外:** 将来のカーネルドライバー `*.sys` は G1 の Authenticode 経路**対象外** —
+  カーネルモードは attestation/WHQL 署名で **G3** の範囲（ADR 0012・`docs/DRIVER_DESIGN.md`）。
+  非 PE ファイル・開発ビルドも対象外（開発ビルドは永遠に署名しない）。
+- **未決定（所有者の意思決定が必要 — manifest `signing.openDecisions`）:** 証明書種別
+  （OV vs EV）・発行主体/署名サービス・鍵保管と CI 統合（secrets / OIDC 連合 / トークン）・
+  TSA・署名頻度・SmartScreen レピュテーション受容。いずれも**選択・契約・調達していない**。
+- **CI の境界（本タスクで静的検査を実装）:** `Test-SigningPolicy`（任意 OS — `verify-release-manifest.ps1`
+  + `build-release.ps1` フェーズ 1 + CI に組み込み済み）が manifest `signing` ↔ リポジトリ実物 ↔
+  ワークフローの整合を検査し、`inspect-msi.ps1`（Windows）がビルド済み MSI の実際の
+  Authenticode 状態（`verifiedSignedArtifacts = false` の間は `NotSigned` 必須）を照合する。
+  **CI は一切署名しない。** CI の PASS は「方針宣言の静的整合」の合格であって実署名の検証ではない。
+- **完了条件の分離:** **G1-a**（方針/CI 設計 — 本項目・独立レビュー通過で完了）と
+  **G1-b**（実署名 + 署名済み成果物の実機検証 — 未着手・BLOCKED、引き継ぎ条件は
+  ADR 0017 決定 5）。`signing.verifiedSignedArtifacts` は `false` に pin されており、
+  `true` にする変更は実署名 + 署名検証 + 実機検証の証跡と独立レビューを必須とする
+  （CI が反転を検出して失敗する）。
+
 ## 9. CI と静的検証
 
 ### 9.1 実行するもの
@@ -349,11 +380,11 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 | 検証 | ローカル（任意 OS） | CI（windows-ci.yml） |
 |---|---|---|
 | `scripts/tests/Test-VelocixReleaseManifest.ps1` — 検証ロジックの単体テスト（合成データ + 実リポジトリ統合スモーク。VELO-41 で前提検査 +42、VELO-48 でランタイム検出、VELO-68 でフレームワーク単位検出 + P1/P2 回帰ロックに書き換え） | 可 | **はい** |
-| `scripts/verify-release-manifest.ps1` — マニフェスト ↔ リポジトリ実物の静的整合 + バージョン同期（`Directory.Build.props`）+ WiX 同一性（`.wixproj`）+ **インストール時ランタイム検出認可（`Test-InstallerRuntimeCheck`・VELO-48/68）**（読み取り専用） | 可 | **はい** |
+| `scripts/verify-release-manifest.ps1` — マニフェスト ↔ リポジトリ実物の静的整合 + バージョン同期（`Directory.Build.props`）+ WiX 同一性（`.wixproj`）+ **インストール時ランタイム検出認可（`Test-InstallerRuntimeCheck`・VELO-48/68）** + **G1 署名方針の静的整合（`Test-SigningPolicy`・VELO-94 — セクション 8.1）**（読み取り専用） | 可 | **はい** |
 | `scripts/verify-release-manifest.ps1 -CheckPublishOutput` — 各コンポーネントを win-x64 framework-dependent で publish し、`requiredFiles` + `runtimeconfig.json` のランタイム宣言 + 実アセンブリバージョン ↔ manifest を検証 | 可（win-x64 向け publish は macOS/Linux でも可） | **はい** |
 | **`scripts/verify-release-prerequisites.ps1`（VELO-41）** — マージ publish 成果物の .NET 10 ランタイム宣言（runtimeconfig.json）/ Windows x64（PE マシン AMD64）/ framework-dependent 契約 / アセンブリバージョンを PASS/FAIL で検査（静的・PE ヘッダーとメタデータのみ） | 可 | **はい（`package-msi`・MSI ビルドより前）** |
 | **`scripts/build-release.ps1`（VELO-41）** — 上記を 1 本の入口から: バージョン入力整合 → マージ publish → 前提検査 →（`-BuildMsi`・Windows）MSI ビルド + inspect | publish/検査は任意 OS。**`-BuildMsi` は Windows のみ** | （CI は同じスクリプトを個別ステップで実行） |
-| **`scripts/publish-components.ps1` + `dotnet build installer/wix` + `scripts/inspect-msi.ps1`** — マージ publish → WiX v5 で MSI ビルド → ビルド済み MSI の File / ServiceInstall / ServiceControl / Property / **Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition（ランタイム検出・VELO-48/68）** テーブルを manifest と突き合わせ | publish/検証ロジックは任意 OS。**MSI ビルド + inspect は Windows のみ** | **はい（Windows runner）** |
+| **`scripts/publish-components.ps1` + `dotnet build installer/wix` + `scripts/inspect-msi.ps1`** — マージ publish → WiX v5 で MSI ビルド → ビルド済み MSI の File / ServiceInstall / ServiceControl / Property / **Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition（ランタイム検出・VELO-48/68）** / **Authenticode 署名状態（`verifiedSignedArtifacts = false` の間は `NotSigned` 必須・VELO-94）** テーブルを manifest と突き合わせ | publish/検証ロジックは任意 OS。**MSI ビルド + inspect は Windows のみ** | **はい（Windows runner）** |
 
 ### 9.2 静的検証チェック一覧
 
@@ -393,6 +424,12 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
   `*Tests.dll` / `accept-*.ps1` / テストランナー）が非収録。
 - **ServiceInstall / ServiceControl:** `serviceName` の行が存在、`StartType=auto(2)` /
   `ServiceType=ownProcess(16)` / `StartName=LocalService`、`displayName` 一致。
+- **Authenticode 署名状態（`msi-signature-state`・VELO-94 / ADR 0017）:**
+  `signing.verifiedSignedArtifacts = false` の間（現状は常に pin）、ビルド済み MSI の
+  `Get-AuthenticodeSignature` 状態が `NotSigned` でなければならない（判定ロジック
+  `Test-MSISignatureState` は純粋関数として任意 OS でユニットテスト済み）。未署名 MSI の
+  「署名済み」振る舞いと、意図せず署名/改変された MSI の CI 成果物への混入の両方を遮断する。
+  状態の読取り不能は error（判定不能を PASS にしない）。実署名 + 署名済み検証は G1-b（未着手）。
 
 **`verify-release-prerequisites.ps1` / `Test-ReleasePrerequisites`（publish 成果物 ↔ manifest target）— 任意 OS・VELO-41:**
 
@@ -411,6 +448,29 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 - **バージョン:** 主アセンブリのバージョン core = manifest.product.version core
   （`prereq:assembly-version:<id>` — 「同一のバージョン入力」の成果物側確認。
   メタデータ読取り不能は warning）。
+
+**`Test-SigningPolicy`（manifest `signing` ↔ リポジトリ実物 ↔ CI ワークフロー）— 任意 OS・VELO-94 / ADR 0017:**
+
+- **signing セクション:** 存在（G1 方針の機械可読 SSOT）、`policyDocument` の宣言と実在、
+  `status` が許可値（`policy-defined` / `implemented` / `verified`）、
+  `timestampRequired = true`（RFC 3161 タイムスタンプなし署名の禁止）。
+- **未検証 pin:** `verifiedSignedArtifacts` は `true` にできない（実署名 + 署名検証 +
+  実機検証の証跡と独立レビューが必要 — G1-b 移行。`verifiedOnRealMachine` pin と同じ契約）。
+  `status = 'verified'` は pin と矛盾するため拒否。
+- **対象網羅:** 全コンポーネントの `requiredFiles` の PE（`*.exe` / `*.dll`）と MSI（`*.msi`）が
+  `scope.include` でカバーされること（均一ルール・例外なし）。`scope.exclude` が `*.sys` を pin
+  （ドライバーは G3 の attestation/WHQL 経路）、`scope.include` への `*.sys` 混入を拒否。
+- **未署名成果物の公開防止ゲート（静的部分）:** `ciArtifacts.msi` は `unsigned` を含む名称が必須
+  （pin false の間）。`ciArtifacts.workflow` の実在と、ワークフローの全 `upload-artifact` 名が
+  `ciArtifacts` 宣言と一致すること（未宣言の追加 = 迂回として失敗）。MSI 成果物がワークフローに
+  実在すること（**fail-closed** — 名称変更・削除・非標準フォーマットは全て失敗し、
+  manifest の同時更新を強制する）。
+- **G1 ゲート整合:** `futureGates` に G1 が存在し `requiresApproval = true`。
+  `verifiedSignedArtifacts = false` の間、G1 の `status` が完了（`done` 等）を宣言できない
+  （未実施を PASS にしない）。
+- **限界（誠実な報告）:** これらは「**方針宣言の静的整合**」の検査であり、実署名の検証ではない。
+  ワークフロー YAML の検査は標準フォーマットに依存し、検出できない場合は失敗側に倒れる。
+  実 MSI の実際の署名状態は `inspect-msi.ps1`（Windows 専用）が別途照合する。
 
 ### 9.3 検証しないもの（→ ゲート）
 
@@ -491,6 +551,22 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
   `inspect-msi.ps1` 検査は Windows 専用（Windows CI runner が正本 — macOS では「MSI ビルド成功」
   と報告しない）。実機での実際の検出 → 停止/許可の動作は G2 のまま未実施。
 
+実施済み（VELO-94、2026-12-24、macOS / pwsh 7.7.1 — G1 コード署名方針 / CI 設計）:
+
+- `scripts/tests/Test-VelocixReleaseManifest.ps1` → **226 項目すべて合格**
+  （VELO-68 まで 190 + VELO-94 の `Get-CiUploadArtifactNames` / `Test-SigningPolicy`
+  正常系 + 変異 20 種 / `Test-MSISignatureState` 7 種 + 実リポジトリ統合スモーク = +36。
+  **期待値はすべて合成データ由来** — 合成ワークフロー YAML フィクスチャは実 CI ではない）。
+- `scripts/verify-release-manifest.ps1`（静的）→ PASS（error 0 / warning 0 — 実 manifest の
+  `signing` セクションが `Test-SigningPolicy` の全検査を通過。回帰なし）。
+- fail-closed ゲートの実測: 実リポジトリのレイアウトコピーで CI 成果物名を
+  `velocix-msi-unsigned` → `velocix-msi` に変更 → `Test-SigningPolicy` が検出
+  （未宣言の成果物 + MSI 成果物不在の error — 公開防止ゲートが機能することの確認）。
+- **これらは「G1 方針宣言（ADR 0017 + manifest `signing`）の静的整合」の合格であり、
+  実署名・署名済み成果物の実機検証ではない**（G1-b — 未着手・BLOCKED）。
+  `inspect-msi.ps1` の `msi-signature-state` 検査の Windows 上での実行は
+  Windows CI runner の該当 PR の CI run が正本（macOS では「MSI 署名検査成功」と報告しない）。
+
 未実施（この環境では成功扱いにしない）:
 
 - **実 MSI のビルド**は Windows 専用（WiX の MSI 生成は macOS では「未定義動作」）。この環境では
@@ -502,7 +578,9 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
   manifest 整合を PASS（error 0 / warning 0）、未署名成果物 `velocix-msi-unsigned` を生成。
 - **実 MSI のインストール・アップグレード・アンインストールの実行**（G2 — 管理者 + 実機必須）。
 - **SCM でのサービス登録・開始/停止/復旧、イベントログ、実パイプ ACL 強制**（G2）。
-- **コード署名**（G1 — MSI は未署名）、**WFP ドライバー**（G3）。
+- **コード署名**（G1 — MSI は未署名。方針 / CI 設計は VELO-94 で定義済みだが
+  **実署名・署名済み成果物の実機検証は G1-b として未着手・BLOCKED** —
+  セクション 8.1 / `docs/adr/0017-code-signing-policy-g1.md`）、**WFP ドライバー**（G3）。
 - Windows 実機での GUI 実行、実インストール体験、WiX ビルド + `inspect-msi.ps1` の
   Windows CI runner 上での実行結果（PR の CI run で確認すること — macOS 実施結果のみで
   Windows 成功と報告しない）。
@@ -511,6 +589,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 
 - `docs/adr/0001-target-framework.md` — .NET 10 LTS。
 - `docs/adr/0004-service-host-and-ipc.md` — サービスホスト・IPC・エラー契約・セキュリティ。
+- `docs/adr/0017-code-signing-policy-g1.md` — G1 コード署名の方針と CI 適用境界（VELO-94 — セクション 8.1）。
 - `docs/ARCHITECTURE.md` §4（セキュリティと権限）・§5（設定モデル — 正本 Service・アトミック永続化）。
 - `docs/BUILD_GUIDE.md` §7（サービスの実行と登録）、§10（マニフェスト検証）。
 - `DEVELOPMENT_STATUS.md` — 実機受入ゲート一覧（サービス登録・GUI・帯域合算）。

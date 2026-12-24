@@ -27,7 +27,7 @@
 |---|---|
 | マイルストーン M0〜M8 とゲート（次へ進む条件） | `docs/ROADMAP.md` |
 | M1 定量ゲート（9 条件）・テストマトリクス T1〜T7 | `docs/VALIDATION_PLAN.md` §3.2/§3.3 |
-| 設計・コンポーネント構成・設計原則 | `docs/ARCHITECTURE.md` ＋ `docs/adr/`（0001〜0016） |
+| 設計・コンポーネント構成・設計原則 | `docs/ARCHITECTURE.md` ＋ `docs/adr/`（0001〜0017） |
 | 主機能（ブラウザ・一般通信向けローカルプロキシ）の範囲と受入 | `docs/BROWSER_PROXY.md` |
 | Service/インストーラーのゲート G1〜G4 定義 | `docs/RELEASE_AND_INSTALL.md` §3/§8/§10 |
 | ビルド・実機受入手順（§7 サービス登録 / §9 物理 NIC / §11 長時間） | `docs/BUILD_GUIDE.md` |

@@ -30,6 +30,17 @@
                                       target メジャー抽出 / ランタイム同梱検出
       - Test-ReleasePrerequisites   : publish 成果物のリリース前提検査
                                       （正常系 + 変異 10 種 — 合成 publish 出力）
+      VELO-94 追加（G1 コード署名方針 — docs/adr/0017）:
+      - Get-CiUploadArtifactNames   : CI ワークフロー YAML の upload-artifact 名抽出
+                                      （標準フォーマット / 空 / artifact なし /
+                                      非標準フォーマット → 不一致 = fail-closed 委譲）
+      - Test-SigningPolicy          : G1 署名方針の静的整合（manifest signing ↔
+                                      リポジトリ ↔ CI ワークフロー — 正常系 +
+                                      変異 20 種 + 実リポジトリ統合スモーク）
+      - Test-MSISignatureState      : MSI の Authenticode 署名状態判定
+                                      （期待 unsigned/signed × NotSigned/Valid/
+                                      HashMismatch/NotTrusted/空 — 純粋関数。
+                                      inspect-msi.ps1 の判定ロジック）
 
     注意（誠実な報告）:
        このテストは「検証ロジック」を検証するもので、実 MSI のビルド・
@@ -950,6 +961,183 @@ __LAUNCHES__
     Assert-HasErrorFinding $f 'prereq:output' 'Prereq 変異: 出力ディレクトリ不在'
 
     # -----------------------------------------------------------------------
+    # VELO-94: G1 コード署名方針の検査（Get-CiUploadArtifactNames /
+    # Test-SigningPolicy / Test-MSISignatureState — docs/adr/0017）。
+    # 合成フィクスチャ（signing-fixture/ 以下・最小の manifest + 方針文書 +
+    # ワークフロー YAML）。期待値はすべて合成データ由来。
+    # -----------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '--- VELO-94: G1 コード署名方針検査（Test-SigningPolicy）---' -ForegroundColor Cyan
+
+    # --- Get-CiUploadArtifactNames（純粋関数 — YAML テキストのみ）--------------
+    $wfSample = @'
+name: Windows CI
+jobs:
+  package-msi:
+    steps:
+      - name: Upload unsigned MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: velocix-msi-unsigned
+          path: installer/wix/bin/**/*.msi
+      - name: Upload payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: velocix-publish-payload
+          path: installer/wix/publish
+'@
+    $ciNames = @(Get-CiUploadArtifactNames -WorkflowText $wfSample)
+    Assert-Equal 2 $ciNames.Count 'CiArtifactNames: upload-artifact 名 2 件を抽出'
+    Assert-True ($ciNames -ccontains 'velocix-msi-unsigned') 'CiArtifactNames: MSI 成果物名'
+    Assert-True ($ciNames -ccontains 'velocix-publish-payload') 'CiArtifactNames: ペイロード成果物名'
+    Assert-Equal 0 @(@(Get-CiUploadArtifactNames -WorkflowText '')).Count 'CiArtifactNames: 空テキスト → 空'
+    Assert-Equal 0 @(@(Get-CiUploadArtifactNames -WorkflowText "name: CI`njobs:`n  x:`n    steps: []`n")).Count 'CiArtifactNames: artifact なし → 空'
+    # 非標準フォーマット（uses: の直後に with: がない）はマッチしない —
+    # 呼び出し側（Test-SigningPolicy）は「MSI 成果物不在」として失敗側（fail-closed）に倒れる。
+    Assert-Equal 0 @(@(Get-CiUploadArtifactNames -WorkflowText "      uses: actions/upload-artifact@v4`n      name: not-an-artifact`n")).Count 'CiArtifactNames: 非標準フォーマット → 不一致（fail-closed 委譲）'
+
+    # --- 合成フィクスチャ（Test-SigningPolicy 用・最小構成）--------------------
+    Write-FixtureFile 'signing-fixture/docs/adr/0017-fixture.md' "# ADR 0017 (fixture)`n"
+    Write-FixtureFile 'signing-fixture/.github/workflows/windows-ci.yml' $wfSample
+
+    $script:SigningFixtureManifestJson = @'
+{
+  "manifestVersion": 1,
+  "product": { "name": "Fixture Product", "internalName": "Fixture", "version": "0.1.0" },
+  "components": [
+    {
+      "id": "Fixture.App",
+      "kind": "gui",
+      "project": "src/Fixture.App/Fixture.App.csproj",
+      "assemblyName": "Fixture.App",
+      "entryPoint": "Fixture.App.exe",
+      "runtime": "Microsoft.WindowsDesktop.App",
+      "requiredFiles": ["Fixture.App.exe", "Fixture.App.dll", "Fixture.App.deps.json"]
+    }
+  ],
+  "packaging": { "format": "wix-msi" },
+  "signing": {
+    "status": "policy-defined",
+    "policyDocument": "signing-fixture/docs/adr/0017-fixture.md",
+    "scope": { "include": ["*.exe", "*.dll", "*.msi"], "exclude": ["*.sys"] },
+    "timestampRequired": true,
+    "verifiedSignedArtifacts": false,
+    "ciArtifacts": {
+      "workflow": "signing-fixture/.github/workflows/windows-ci.yml",
+      "msi": "velocix-msi-unsigned",
+      "payload": "velocix-publish-payload"
+    }
+  },
+  "futureGates": [
+    { "id": "G1", "name": "code-signing", "description": "fixture gate", "status": "not-started", "requiresApproval": true }
+  ]
+}
+'@
+    $signRoot = $script:FixtureRoot
+    function New-SigningFixtureManifest {
+        return ($script:SigningFixtureManifestJson | ConvertFrom-Json -Depth 32)
+    }
+
+    # 正常系: error 0（宣言がすべて整合している）
+    $sigFindings = @(Test-SigningPolicy -Manifest (New-SigningFixtureManifest) -RepoRoot $signRoot)
+    Assert-NoErrorFindings $sigFindings 'SigningPolicy 正常系: error 0'
+    Assert-True ($sigFindings.Count -eq 0) 'SigningPolicy 正常系: 指摘 0 件'
+
+    # 変異: signing セクション丸ごと欠落
+    $m = New-SigningFixtureManifest
+    $m.PSObject.Properties.Remove('signing')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-section' 'SigningPolicy 変異: signing セクション欠落'
+
+    # 変異: policyDocument 空 / 実在しない
+    $m = New-SigningFixtureManifest
+    $m.signing.policyDocument = ''
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-policy-doc' 'SigningPolicy 変異: policyDocument 空'
+    $m = New-SigningFixtureManifest
+    $m.signing.policyDocument = 'signing-fixture/docs/adr/nope.md'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-policy-doc' 'SigningPolicy 変異: policyDocument の実体不在'
+
+    # 変異: status が許可値外 / 'verified' は pin と矛盾
+    $m = New-SigningFixtureManifest
+    $m.signing.status = 'signed'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-status' 'SigningPolicy 変異: status 許可値外（signed）'
+    $m = New-SigningFixtureManifest
+    $m.signing.status = 'verified'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-status' 'SigningPolicy 変異: status=verified は verifiedSignedArtifacts pin と矛盾'
+
+    # 変異: verifiedSignedArtifacts = true（pin 違反 — 未検証を主張しない）
+    $m = New-SigningFixtureManifest
+    $m.signing.verifiedSignedArtifacts = $true
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-verified-pin' 'SigningPolicy 変異: verifiedSignedArtifacts=true（pin 違反）'
+
+    # 変異: timestampRequired = false（タイムスタンプなし署名の禁止）
+    $m = New-SigningFixtureManifest
+    $m.signing.timestampRequired = $false
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-timestamp' 'SigningPolicy 変異: timestampRequired=false'
+
+    # 変異: scope — MSI / DLL の未カバー・*.sys 除外 pin 欠落・include への *.sys 混入
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.dll')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 変異: include に *.msi なし（MSI 未カバー）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.msi')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 変異: include に *.dll なし（配布 DLL 未カバー）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.exclude = @()
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 変異: exclude に *.sys pin なし（ドライバーは G3 経路）'
+    $m = New-SigningFixtureManifest
+    $m.signing.scope.include = @('*.exe', '*.dll', '*.msi', '*.sys')
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-scope' 'SigningPolicy 変異: include に *.sys 混入（G1 対象外）'
+
+    # 変異: ciArtifacts — msi 空 / 'unsigned' 含まず / workflow 空・不在
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.msi = ''
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: ciArtifacts.msi 空'
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.msi = 'velocix-msi'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: MSI 成果物名に unsigned なし'
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.workflow = ''
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: ciArtifacts.workflow 空'
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.workflow = 'signing-fixture/.github/workflows/missing.yml'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: ワークフロー実体不在'
+
+    # 変異: ワークフローに未宣言の upload-artifact 追加（公開防止ゲートの迂回 → 失敗）
+    $wfExtra = $wfSample + "`n      - name: Upload extra`n        uses: actions/upload-artifact@v4`n        with:`n          name: velocix-extra`n          path: out`n"
+    Write-FixtureFile 'signing-fixture/.github/workflows/extra.yml' $wfExtra
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.workflow = 'signing-fixture/.github/workflows/extra.yml'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-ci-artifacts' 'SigningPolicy 変異: 未宣言の upload-artifact（velocix-extra）'
+
+    # 変異: MSI 成果物名がワークフローに実在しない（fail-closed — 検出不能は全て失敗）
+    $wfRenamed = $wfSample.Replace('velocix-msi-unsigned', 'velocix-msi-final')
+    Write-FixtureFile 'signing-fixture/.github/workflows/renamed.yml' $wfRenamed
+    $m = New-SigningFixtureManifest
+    $m.signing.ciArtifacts.workflow = 'signing-fixture/.github/workflows/renamed.yml'
+    $f = @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot)
+    Assert-HasErrorFinding $f 'signing-ci-artifacts' 'SigningPolicy 変異: MSI 成果物名がワークフローに不在（fail-closed）'
+
+    # 変異: futureGates に G1 なし / G1 完了宣言（pin false のまま）/ requiresApproval=false
+    $m = New-SigningFixtureManifest
+    $m.futureGates = @($m.futureGates | Where-Object { $_.id -cne 'G1' })
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-gate-g1' 'SigningPolicy 変異: futureGates に G1 なし'
+    $m = New-SigningFixtureManifest
+    $m.futureGates[0].status = 'done'
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-gate-g1' 'SigningPolicy 変異: G1 完了宣言だが verifiedSignedArtifacts=false（未実施を PASS にしない）'
+    $m = New-SigningFixtureManifest
+    $m.futureGates[0].requiresApproval = $false
+    Assert-HasErrorFinding @(Test-SigningPolicy -Manifest $m -RepoRoot $signRoot) 'signing-gate-g1' 'SigningPolicy 変異: G1 requiresApproval=false'
+
+    # --- Test-MSISignatureState（純粋関数 — inspect-msi.ps1 の判定ロジック）----
+    Assert-True ($null -eq (Test-MSISignatureState -SignatureStatus 'NotSigned' -ExpectedState 'unsigned')) 'SigState: unsigned 期待 + NotSigned → 一致（$null）'
+    Assert-True ($null -ne (Test-MSISignatureState -SignatureStatus 'Valid' -ExpectedState 'unsigned')) 'SigState: unsigned 期待 + Valid → error（署名済み混入の遮断）'
+    Assert-True ($null -ne (Test-MSISignatureState -SignatureStatus 'HashMismatch' -ExpectedState 'unsigned')) 'SigState: unsigned 期待 + HashMismatch → error（改変混入の遮断）'
+    Assert-True ($null -ne (Test-MSISignatureState -SignatureStatus '' -ExpectedState 'unsigned')) 'SigState: 状態不明（空）→ error（判定不能を PASS にしない）'
+    Assert-True ($null -eq (Test-MSISignatureState -SignatureStatus 'Valid' -ExpectedState 'signed')) 'SigState: signed 期待 + Valid → 一致（$null）'
+    Assert-True ($null -ne (Test-MSISignatureState -SignatureStatus 'NotSigned' -ExpectedState 'signed')) 'SigState: signed 期待 + NotSigned → error（未署名を署名済みと偽る経路の遮断）'
+    Assert-True ($null -ne (Test-MSISignatureState -SignatureStatus 'NotTrusted' -ExpectedState 'signed')) 'SigState: signed 期待 + NotTrusted → error（検証不能な署名）'
+
+    # -----------------------------------------------------------------------
     # 実リポジトリのマニフェスト against 実リポジトリ（統合スモーク）
     # -----------------------------------------------------------------------
     $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -960,6 +1148,8 @@ __LAUNCHES__
     Assert-NoErrorFindings $realPkgFindings '実リポジトリ: packaging/version 同期が整合（error 0）'
     $realRcFindings = @(Test-InstallerRuntimeCheck -Manifest $realManifest -RepoRoot $repoRoot)
     Assert-NoErrorFindings $realRcFindings '実リポジトリ: インストール時ランタイム検出の認可が整合（error 0）'
+    $realSigFindings = @(Test-SigningPolicy -Manifest $realManifest -RepoRoot $repoRoot)
+    Assert-NoErrorFindings $realSigFindings '実リポジトリ: G1 署名方針（signing セクション + CI 成果物境界）が整合（error 0）'
 }
 finally {
     if (Test-Path -LiteralPath $script:FixtureRoot) {

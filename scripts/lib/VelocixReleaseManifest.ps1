@@ -811,6 +811,286 @@ function Test-InstallerRuntimeCheck {
 }
 
 # ---------------------------------------------------------------------------
+# Test-SigningPolicy — G1 コード署名方針の静的検証（VELO-94 / ADR 0017）
+# ---------------------------------------------------------------------------
+function Get-CiUploadArtifactNames {
+    <#
+        GitHub Actions ワークフロー YAML テキストから upload-artifact の成果物名を抽出する
+        （純粋関数 — ファイル I/O なし・VELO-94）。標準フォーマット
+        （uses: actions/upload-artifact@vN → with: → name:）を行う順にマッチする。
+        非標準フォーマットはマッチしない → 呼び出し側は「成果物が見つからない」として
+        失敗側（fail-closed）に倒れること（Test-SigningPolicy が実装）。
+    #>
+    param([string]$WorkflowText)
+
+    $names = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrWhiteSpace($WorkflowText)) { return $names }
+    $pattern = 'uses:\s*actions/upload-artifact\S*\s*\r?\n\s*with:\s*\r?\n\s*name:\s*([A-Za-z0-9][A-Za-z0-9._-]*)'
+    foreach ($m in [regex]::Matches($WorkflowText, $pattern)) {
+        [void]$names.Add($m.Groups[1].Value)
+    }
+    return $names
+}
+
+function Test-MSISignatureState {
+    <#
+        Authenticode 署名状態（Get-AuthenticodeSignature の .Status 文字列）を期待状態
+        （'unsigned' / 'signed'）と突き合わせ、期待外なら指摘を返す純粋関数（VELO-94）。
+        一致する場合は $null。
+          - 期待 'unsigned'（verifiedSignedArtifacts=false 中の CI 成果物）:
+            Status が 'NotSigned' こと。それ以外（Valid / NotTrusted / HashMismatch /
+            UnknownError 等 = 署名または署名の試みが存在する）はすべて error —
+            未署名 MSI が「署名済み」として振る舞う経路と、意図せず署名/改変された
+            MSI の CI 成果物への混入の両方を遮断する。
+          - 期待 'signed'（G1-b 移行後 — 現状 pin により到達不可）:
+            Status が 'Valid' こと。NotSigned は error（未署名を署名済みと偽る経路）、
+            その他の非 Valid は error（署名は存在するが検証不能）。
+        判定は 'NotSigned' の大文字小文字厳密比較（未知の文字列は「署名あり側」=
+        期待 'unsigned' では error となる fail-closed 方向）。
+        空 / 空白（状態不明）は常に error（判定不能を PASS にしない）。
+    #>
+    param(
+        [AllowNull()][string]$SignatureStatus,
+        [Parameter(Mandatory)][ValidateSet('unsigned', 'signed')][string]$ExpectedState
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SignatureStatus)) {
+        return [pscustomobject]@{
+            Level = 'error'; Check = 'msi-signature-state'
+            Message = 'Authenticode 署名状態を読取できません（判定不能 — 未検証を PASS にしない）'
+        }
+    }
+
+    $hasSignature = ($SignatureStatus -cne 'NotSigned')
+    if ($ExpectedState -eq 'unsigned') {
+        if ($hasSignature) {
+            return [pscustomobject]@{
+                Level = 'error'; Check = 'msi-signature-state'
+                Message = "MSI に署名（または署名の試み）が存在します（Status=$SignatureStatus）— signing.verifiedSignedArtifacts=false の間、CI がビルドした MSI は NotSigned でなければなりません（未署名成果物との混同・改変混入の遮断 — ADR 0017 決定 3）"
+            }
+        }
+        return $null
+    }
+
+    # ExpectedState = 'signed'
+    if (-not $hasSignature) {
+        return [pscustomobject]@{
+            Level = 'error'; Check = 'msi-signature-state'
+            Message = "MSI が未署名です（Status=NotSigned）— 期待状態 'signed'（未署名成果物を署名済みとして提示する経路の遮断）"
+        }
+    }
+    if ($SignatureStatus -cne 'Valid') {
+        return [pscustomobject]@{
+            Level = 'error'; Check = 'msi-signature-state'
+            Message = "MSI の署名状態が Valid ではありません（Status=$SignatureStatus）— 署名済み成果物には検証可能な署名と タイムスタンプが必要です（G1-b 検証項目 — ADR 0017 決定 5）"
+        }
+    }
+    return $null
+}
+
+function Test-SigningPolicy {
+    <#
+        戻り値: 指摘の配列（PSCustomObject @{ Level; Check; Message }）— Test-ReleaseManifest と
+        同じ形。G1 コード署名方針（VELO-94 / docs/adr/0017-code-signing-policy-g1.md）の
+        静的整合を検証する — manifest 'signing' セクション ↔ リポジトリ実物 ↔ CI ワークフロー:
+
+          signing-section      : manifest.signing の存在（G1 方針の機械可読 SSOT）。
+          signing-policy-doc   : policyDocument の宣言と実在（方針 ADR）。
+          signing-status       : status が許可値（policy-defined / implemented / verified）。
+                                 'verified' は verifiedSignedArtifacts=true を要求するが、
+                                 そのフラグは false に pin されている（G1-b 移行はコード変更 +
+                                 独立レビューを必須とする）。
+          signing-verified-pin : verifiedSignedArtifacts は true にできない（実署名 + 署名検証 +
+                                 実機検証の証跡と独立レビューが必要 — 未検証を主張しない。
+                                 verifiedOnRealMachine pin と同じ契約）。
+          signing-timestamp    : timestampRequired = true 必須（RFC 3161 タイムスタンプなしの
+                                 署名は証明書失効と同時に検証不能になる）。
+          signing-scope        : scope.include が全コンポーネントの requiredFiles の PE ファイル
+                                 （*.exe / *.dll）と MSI（*.msi）をカバーすること。
+                                 scope.exclude が *.sys を pin すること（将来のカーネルドライバーは
+                                 G3 の attestation/WHQL 経路 — G1 の Authenticode 対象外）。
+                                 scope.include に *.sys を含めないこと。
+          signing-ci-artifacts : ciArtifacts.msi は 'unsigned' を含む名称が必須
+                                 （verifiedSignedArtifacts=false の間 — 未署名 MSI を
+                                 署名済みと誤認させる名称の防止）。ciArtifacts.workflow の
+                                 実在と、そのワークフローの全 upload-artifact 名が
+                                 ciArtifacts 宣言と一致すること（未宣言の追加 = 失敗）。
+                                 MSI 成果物がワークフローに実在すること（fail-closed —
+                                 名称変更・削除・非標準フォーマットは全て失敗し、
+                                 manifest の同時更新を強制する）。
+          signing-gate-g1      : futureGates に G1 が存在し requiresApproval=true。
+                                 verifiedSignedArtifacts=false の間、G1 の status が
+                                 完了（done / complete / completed / verified / passed）を
+                                 宣言できない（未実施を PASS にしない）。
+
+        これは「方針宣言の静的整合」であり、実署名の証明ではない（G1-b）。
+        ビルド済み MSI の実際の Authenticode 状態検査は scripts/inspect-msi.ps1
+        （Windows 専用・Test-MSISignatureState を利用）が別途行う。
+    #>
+    param(
+        [Parameter(Mandatory)]$Manifest,
+        [Parameter(Mandatory)][string]$RepoRoot
+    )
+
+    $findings = New-Object System.Collections.ArrayList
+    function Add-SFinding {
+        param([string]$Level, [string]$Check, [string]$Message)
+        [void]$findings.Add([pscustomobject]@{ Level = $Level; Check = $Check; Message = $Message })
+    }
+
+    $signing = $Manifest.signing
+    if ($null -eq $signing) {
+        Add-SFinding 'error' 'signing-section' 'manifest.signing がありません（G1 コード署名方針の機械可読 SSOT 宣言が必要 — docs/adr/0017-code-signing-policy-g1.md）'
+        return $findings
+    }
+
+    # --- policyDocument（方針 ADR の実在）--------------------------------------
+    $policyDoc = [string]$signing.policyDocument
+    if ([string]::IsNullOrWhiteSpace($policyDoc)) {
+        Add-SFinding 'error' 'signing-policy-doc' 'signing.policyDocument は必須（方針 ADR へのパス）'
+    }
+    else {
+        $policyDocPath = Join-Path $RepoRoot ($policyDoc.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+        if (-not (Test-Path -LiteralPath $policyDocPath -PathType Leaf)) {
+            Add-SFinding 'error' 'signing-policy-doc' "方針文書が存在しません: $policyDoc"
+        }
+    }
+
+    # --- status（許可値 + 'verified' は pin と矛盾するため不可）------------------
+    $allowedSigningStatuses = @('policy-defined', 'implemented', 'verified')
+    $signingStatus = [string]$signing.status
+    if ($allowedSigningStatuses -notcontains $signingStatus) {
+        Add-SFinding 'error' 'signing-status' "signing.status がサポート範囲外: '$signingStatus'（サポート: $($allowedSigningStatuses -join ', ')）"
+    }
+
+    # --- verifiedSignedArtifacts pin（未検証を主張しない）------------------------
+    $verifiedSigned = $signing.verifiedSignedArtifacts
+    if ($verifiedSigned -isnot [bool] -or $verifiedSigned -ne $false) {
+        Add-SFinding 'error' 'signing-verified-pin' 'signing.verifiedSignedArtifacts は true にできない（実署名 + 署名検証 + 実機検証の証跡と独立レビューが必要 — G1-b 移行。未検証を主張しない）'
+    }
+    if ($signingStatus -ceq 'verified' -and ($verifiedSigned -isnot [bool] -or $verifiedSigned -ne $true)) {
+        Add-SFinding 'error' 'signing-status' "signing.status='verified' は verifiedSignedArtifacts=true を要求しますが、そのフラグは false に pin されています（G1-b 移行には証跡 + 独立レビュー + コード/pin の更新が必要 — ADR 0017 決定 5）"
+    }
+
+    # --- timestampRequired（タイムスタンプなし署名は証明書失効で無効）-------------
+    if ($signing.timestampRequired -isnot [bool] -or $signing.timestampRequired -ne $true) {
+        Add-SFinding 'error' 'signing-timestamp' 'signing.timestampRequired は true でなければなりません（RFC 3161 タイムスタンプなしの署名は証明書失効と同時に検証不能になる）'
+    }
+
+    # --- scope（対象網羅 + *.sys 除外 pin）---------------------------------------
+    $scope = $signing.scope
+    $include = @(); if ($null -ne $scope) { $include = @($scope.include) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } }
+    $exclude = @(); if ($null -ne $scope) { $exclude = @($scope.exclude) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } }
+    if ($include.Count -eq 0) {
+        Add-SFinding 'error' 'signing-scope' 'signing.scope.include が空（署名対象の宣言が必要 — ADR 0017 決定 1）'
+    }
+
+    # 配布 PE ファイル（requiredFiles の *.exe / *.dll）の網羅。
+    foreach ($c in @($Manifest.components)) {
+        foreach ($f in @($c.requiredFiles)) {
+            $file = [string]$f
+            if ($file -match '\.(exe|dll)$') {
+                $covered = $false
+                foreach ($p in $include) {
+                    if ($file -like ([string]$p)) { $covered = $true; break }
+                }
+                if (-not $covered) {
+                    Add-SFinding 'error' 'signing-scope' "配布 PE ファイルが signing.scope.include でカバーされていません: $($c.id)/$file（公開前に署名対象 — 均一ルールに例外なし）"
+                }
+            }
+        }
+    }
+
+    # MSI の網羅（packaging.format が msi のとき *.msi パターン必須）。
+    $pkgFormat = [string]$Manifest.packaging.format
+    if ($pkgFormat -match 'msi') {
+        $msiCovered = @($include | Where-Object { ([string]$_).EndsWith('.msi', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+        if (-not $msiCovered) {
+            Add-SFinding 'error' 'signing-scope' 'packaging.format が MSI ですが signing.scope.include に *.msi パターンがありません（インストーラーは署名対象の trust anchor — ADR 0017 決定 1）'
+        }
+    }
+
+    # *.sys は G1 除外（G3 の attestation/WHQL 経路）— exclude に pin、include に混入禁止。
+    $sysExcluded = @($exclude | Where-Object { ([string]$_).EndsWith('.sys', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    if (-not $sysExcluded) {
+        Add-SFinding 'error' 'signing-scope' 'signing.scope.exclude が *.sys を pin していません（将来のカーネルドライバーは G3 の attestation/WHQL 署名 — G1 の Authenticode 対象外 — ADR 0017 決定 1）'
+    }
+    foreach ($p in $include) {
+        if (([string]$p).EndsWith('.sys', [StringComparison]::OrdinalIgnoreCase)) {
+            Add-SFinding 'error' 'signing-scope' "signing.scope.include に *.sys パターンが含まれています（'$_'）— ドライバーは G1 対象外（G3 — ADR 0017 決定 1）"
+        }
+    }
+
+    # --- ciArtifacts（未署名成果物の公開防止ゲート・静的部分）----------------------
+    $ci = $signing.ciArtifacts
+    $msiArtifact = if ($null -ne $ci) { [string]$ci.msi } else { '' }
+    $workflowRel = if ($null -ne $ci) { [string]$ci.workflow } else { '' }
+
+    if ([string]::IsNullOrWhiteSpace($msiArtifact)) {
+        Add-SFinding 'error' 'signing-ci-artifacts' 'signing.ciArtifacts.msi は必須（ビルド済み MSI を収める CI 成果物名の宣言）'
+    }
+    elseif ($verifiedSigned -isnot [bool] -or $verifiedSigned -ne $true) {
+        # verifiedSignedArtifacts=false の間（現状は常に）は 'unsigned' を含む名称が必須。
+        if ($msiArtifact -notlike '*unsigned*') {
+            Add-SFinding 'error' 'signing-ci-artifacts' "signing.ciArtifacts.msi ('$msiArtifact') は 'unsigned' を含まなければなりません（未署名 MSI を署名済みと誤認させる名称の防止 — ADR 0017 決定 3）"
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($workflowRel)) {
+        Add-SFinding 'error' 'signing-ci-artifacts' 'signing.ciArtifacts.workflow は必須（CI ワークフローへのパス — upload-artifact 名との突合対象）'
+    }
+    else {
+        $workflowPath = Join-Path $RepoRoot ($workflowRel.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+        if (-not (Test-Path -LiteralPath $workflowPath -PathType Leaf)) {
+            Add-SFinding 'error' 'signing-ci-artifacts' "CI ワークフローが存在しません: $workflowRel"
+        }
+        else {
+            $workflowText = Get-Content -LiteralPath $workflowPath -Raw
+            $uploaded = @(Get-CiUploadArtifactNames -WorkflowText $workflowText)
+
+            # ワークフローの全 upload-artifact 名が ciArtifacts 宣言と一致すること
+            # （未宣言の成果物追加 = 公開防止ゲートの 迂回 → 失敗）。
+            $declared = @()
+            if ($null -ne $ci) {
+                $declared = @($ci.PSObject.Properties |
+                    Where-Object { $_.Name -cne 'workflow' -and -not [string]::IsNullOrWhiteSpace([string]$_.Value) } |
+                    ForEach-Object { [string]$_.Value })
+            }
+            foreach ($u in $uploaded) {
+                if ($declared -cnotcontains $u) {
+                    Add-SFinding 'error' 'signing-ci-artifacts' "CI upload-artifact '$u' が manifest signing.ciArtifacts に宣言されていません（未署名成果物の名称は manifest で管理 — 同時更新が必要 — ADR 0017 決定 3）"
+                }
+            }
+
+            # MSI 成果物がワークフローに実在すること（fail-closed — 検出できない場合は
+            # 全て失敗し、manifest / ワークフローの同時更新を強制する）。
+            if (-not [string]::IsNullOrWhiteSpace($msiArtifact) -and $uploaded -cnotcontains $msiArtifact) {
+                Add-SFinding 'error' 'signing-ci-artifacts' "CI ワークフローに '$msiArtifact' という名前の upload-artifact がありません（名称変更・削除・非標準フォーマット — fail-closed。実在確認と manifest の同時更新が必要 — ADR 0017 決定 3）"
+            }
+        }
+    }
+
+    # --- futureGates の G1 整合（未実施を PASS にしない）--------------------------
+    $g1Gates = @($Manifest.futureGates | Where-Object { [string]$_.id -ceq 'G1' })
+    if ($g1Gates.Count -eq 0) {
+        Add-SFinding 'error' 'signing-gate-g1' 'futureGates に G1（コード署名ゲート）がありません（宣言が必要 — docs/RELEASE_AND_INSTALL.md セクション 8）'
+    }
+    else {
+        $g1 = $g1Gates[0]
+        if ($g1.requiresApproval -isnot [bool] -or $g1.requiresApproval -ne $true) {
+            Add-SFinding 'error' 'signing-gate-g1' 'G1 は requiresApproval=true でなければなりません（実署名には明示的な承認が必要）'
+        }
+        $completedGateStatuses = @('done', 'complete', 'completed', 'verified', 'passed')
+        if (($verifiedSigned -isnot [bool] -or $verifiedSigned -ne $true) -and
+            $completedGateStatuses -contains ([string]$g1.status).ToLowerInvariant()) {
+            Add-SFinding 'error' 'signing-gate-g1' "G1 の status ('$($g1.status)') が完了を宣言していますが signing.verifiedSignedArtifacts は true に pin されています（未実施を PASS にしない — G1-b の証跡と独立レビューが必要 — ADR 0017 決定 5）"
+        }
+    }
+
+    return $findings
+}
+
+# ---------------------------------------------------------------------------
 # Get-PeMachineId — PE/COFF Machine フィールドの読取り（VELO-41）
 # ---------------------------------------------------------------------------
 function Get-PeMachineId {

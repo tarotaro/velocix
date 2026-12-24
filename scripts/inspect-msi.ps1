@@ -38,11 +38,17 @@
             Description が 255 文字以内（MSI 列制限 — ICE03/WIX1076）、条件が全結果プロパティの
             "= 0" を要求し、Installed と結果プロパティ以外のプロパティを参照しない
             （レビュー P1/P2 — stale レジストリマーカー / msiexec 外部プロパティの遮断）
+      - Authenticode 署名状態（VELO-94 / ゲート G1 方針の静的強制 — ADR 0017）:
+          * manifest signing.verifiedSignedArtifacts = false の間（現状は常に pin）、
+            ビルド済み MSI の Get-AuthenticodeSignature の状態が NotSigned こと
+            （Test-MSISignatureState — 純粋関数は任意 OS でユニットテスト済み）。
+            未署名 MSI の「署名済み」振る舞いと、意図せず署名/改変された MSI の
+            CI 成果物への混入の両方を遮断する。実署名 + 実機検証は G1-b（未着手）。
 
     これは「MSI ファイルレイアウトとサービス登録表の静的整合」であり、Windows 実機での
-    インストール成功・サービスの実登録/開始/復旧・署名ではない（ゲート G1 署名 / G2 実機
-    サービス登録 / docs/RELEASE_AND_INSTALL.md セクション 8）。CI はこの検査までを成功条件と
-    する。
+    インストール成功・サービスの実登録/開始/復旧・署名済みであることの証明ではない
+    （ゲート G1 署名は G1-b で実施 / G2 実機サービス登録 /
+    docs/RELEASE_AND_INSTALL.md セクション 8）。CI はこの検査までを成功条件とする。
 
 .PARAMETER MsiPath
     検査する MSI。省略時は installer/wix/bin/**/VELOCIX-*-x64.msi を探索する。
@@ -481,6 +487,32 @@ finally {
     # COM オブジェクトの解放。
     if ($null -ne $db) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db) }
     if ($null -ne $installer) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer) }
+}
+
+# --- VELO-94: Authenticode 署名状態検査（G1 方針の静的強制 — 読み取り専用）-------
+# manifest signing.verifiedSignedArtifacts = false の間（現状は常に pin）、CI がビルドした
+# MSI は NotSigned でなければならない（Test-MSISignatureState — 純粋関数は任意 OS で
+# ユニットテスト済み）。これにより (a) 未署名 MSI が「署名済み」として振る舞う経路と
+# (b) 意図せず署名/改変された MSI の CI 成果物への混入を遮断する。実署名 + 実機検証は
+# G1-b（未着手・BLOCKED — docs/adr/0017-code-signing-policy-g1.md 決定 5）。
+if ($null -eq $manifest.signing) {
+    Add-Finding 'error' 'msi-signature-state' 'manifest signing セクションがありません（期待署名状態を判定できません — Test-SigningPolicy が別途指摘します）'
+}
+else {
+    $expectedSigState = if ([bool]$manifest.signing.verifiedSignedArtifacts) { 'signed' } else { 'unsigned' }
+    try {
+        $sig = Get-AuthenticodeSignature -FilePath $MsiPath
+        $sigFinding = Test-MSISignatureState -SignatureStatus ([string]$sig.Status) -ExpectedState $expectedSigState
+        if ($null -ne $sigFinding) {
+            Add-Finding $sigFinding.Level 'msi-signature-state' $sigFinding.Message
+        }
+        else {
+            Write-Host "  [OK] msi-signature-state — Authenticode status '$($sig.Status)' は期待状態 '$expectedSigState' と一致" -ForegroundColor Green
+        }
+    }
+    catch {
+        Add-Finding 'error' 'msi-signature-state' "Authenticode 署名状態を読取できません（判定不能 — 未検証を PASS にしない）: $($_.Exception.Message)"
+    }
 }
 
 # --- 結果 -------------------------------------------------------------------

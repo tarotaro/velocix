@@ -12,10 +12,11 @@
     フェーズ（すべて通って初めて exit 0）:
       [1/4] バージョン入力整合 — installer/release-manifest.json ↔ Directory.Build.props
             （VelocixProductVersion）↔ installer/wix/*.wixproj（ProductVersion 等）の
-            静的検証（Test-ReleaseManifest + Test-PackagingConsistency —
+            静的検証（Test-ReleaseManifest + Test-PackagingConsistency +
+            Test-SigningPolicy（VELO-94 / ADR 0017 — G1 署名方針の静的整合）—
             verify-release-manifest.ps1 の静的モードと同じ検査）。バージョン入力が
             乖離していれば成果物を生成する前に失敗する（「同一のバージョン入力」の
-            強制）。
+            強制）。署名方針宣言の乖離も同様に失敗する（実署名はしない）。
       [2/4] マージ publish — scripts/publish-components.ps1（win-x64
             framework-dependent・*.pdb 除外・requiredFiles 確認）。
       [3/4] ランタイム前提 静的検査 — scripts/verify-release-prerequisites.ps1
@@ -109,6 +110,9 @@ Write-Host '--- [1/4] バージョン入力整合（読み取り専用・静的�
 $manifest = Read-ReleaseManifestJson -ManifestPath $ManifestPath
 $versionFindings = @(Test-ReleaseManifest -Manifest $manifest -RepoRoot $RepoRoot)
 $versionFindings += @(Test-PackagingConsistency -Manifest $manifest -RepoRoot $RepoRoot)
+# G1 コード署名方針の静的整合（VELO-94 / ADR 0017）— 署名方針・CI 成果物境界の宣言が
+# 壊れていないことを成果物生成前に失敗させる（実署名は行わない — G1-b は未着手）。
+$versionFindings += @(Test-SigningPolicy -Manifest $manifest -RepoRoot $RepoRoot)
 
 Write-Host "  manifest product.version : $($manifest.product.version)"
 Write-Host "  Directory.Build.props    : $(Get-DirectoryBuildPropsVersion -RepoRoot $RepoRoot)"

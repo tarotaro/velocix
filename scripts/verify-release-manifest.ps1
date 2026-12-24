@@ -25,6 +25,11 @@
         コンソールモードは管理者不要 false に固定）
       - 将来ゲート（署名 G1 / 実機サービス登録 G2 / WFP G3 / MSI G4）が
         requiresApproval=true で宣言されていること
+      - G1 コード署名方針（signing セクション: 対象網羅 / *.sys 除外 pin /
+        タイムスタンプ必須 / verifiedSignedArtifacts=false pin / CI 成果物名の
+        'unsigned' 必須 + ワークフロー突合 fail-closed / G1 ゲート整合 —
+        VELO-94 / docs/adr/0017-code-signing-policy-g1.md）。
+        これは「方針宣言の静的整合」であり実署名の証明ではない（G1-b は未着手）。
 
     -CheckPublishOutput 指定時のみ追加で実行する（ビルド成果物を書き込むが、
     ソース・ネットワーク・サービス登録には一切の変更を加えない）:
@@ -110,6 +115,12 @@ $findings += @(Test-PackagingConsistency -Manifest $manifest -RepoRoot $RepoRoot
 # インストール時 .NET ランタイム存在検出の認可 ↔ manifest（packaging.runtimePrerequisite）の
 # 静的整合（VELO-48 / ゲート G4 残項目）。実機での検出動作は G2（本検査は認可の静的整合のみ）。
 $findings += @(Test-InstallerRuntimeCheck -Manifest $manifest -RepoRoot $RepoRoot)
+
+# G1 コード署名方針（manifest signing セクション ↔ リポジトリ実物 ↔ CI ワークフロー）の
+# 静的整合（VELO-94 / docs/adr/0017-code-signing-policy-g1.md）。これは「方針宣言の静的整合」
+# であり実署名の証明ではない（実署名 + 実機検証は G1-b — 未着手・BLOCKED）。ビルド済み MSI の
+# 実際の Authenticode 状態検査は scripts/inspect-msi.ps1（Windows 専用）が別途行う。
+$findings += @(Test-SigningPolicy -Manifest $manifest -RepoRoot $RepoRoot)
 
 # ---------------------------------------------------------------------------
 # [2/2] （任意）publish 成果物のパッケージ構成検査

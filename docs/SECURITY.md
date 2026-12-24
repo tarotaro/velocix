@@ -107,6 +107,15 @@
   宣言ルート外ファイル）を CI が検証し、反転を検出して失敗する。
 - CI がビルドする MSI は**未署名**で、CI はインストールしない。署名（G1）・実機インストール
   検証（G2）は別ゲート。
+- **コード署名（G1）の方針と CI 適用境界**は VELO-94 で確定: 署名方針の SSOT は
+  `docs/adr/0017-code-signing-policy-g1.md`（機械可読宣言は manifest `signing` セクション）。
+  対象 = publish ペイロード内の全 PE + MSI、`*.sys` は除外（G3 の attestation/WHQL 経路）、
+  タイムスタンプ必須。`Test-SigningPolicy`（任意 OS・CI 組み込み）が未署名成果物の公開防止
+  ゲート（CI 成果物名 + ワークフロー突合・fail-closed）と `verifiedSignedArtifacts = false`
+  pin を静的強制し、`inspect-msi.ps1`（Windows）がビルド済み MSI の実際の署名状態
+  （`NotSigned` 必須）を照合する。**実署名は行っていない**（G1-b は未着手・BLOCKED —
+  証明書は存在せず、CI は一切署名しない）。詳細は
+  `docs/RELEASE_AND_INSTALL.md` §8.1。
 - アンインストールは宣言ルート（`installRoot` / `startMenuRoot`）に限定し、
   ユーザーデータ（ProgramData / LOCALAPPDATA）は保持する。
 
