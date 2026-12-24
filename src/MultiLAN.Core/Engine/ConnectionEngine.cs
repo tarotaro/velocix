@@ -29,6 +29,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
     private readonly INicBoundConnector _connector;
     private readonly EngineOptions _options;
     private readonly NicHealthTracker? _health;
+    private readonly ITcpRttSampler _rttSampler;
 
     private readonly object _planLock = new();
     private IReadOnlyList<NicBinding> _plan = Array.Empty<NicBinding>();
@@ -49,12 +50,18 @@ public sealed class ConnectionEngine : IAsyncDisposable
     /// health state (ADR 0003/0008). Null (default) = no health management, behaviour
     /// unchanged from before VELO-15.
     /// </param>
+    /// <param name="rttSampler">
+    /// Reads each connection's TCP RTT for the statistics (VELO-102). Null (default) = the
+    /// OS's TCP_INFO, which reports unknown where it is unavailable. Never affects NIC
+    /// selection or the connection itself.
+    /// </param>
     public ConnectionEngine(
         IReadOnlyList<NicBinding> bindings,
         EngineOptions? options = null,
         INicBoundConnector? connector = null,
         IReadOnlyDictionary<string, long>? linkSpeeds = null,
-        NicHealthTracker? health = null)
+        NicHealthTracker? health = null,
+        ITcpRttSampler? rttSampler = null)
     {
         ArgumentNullException.ThrowIfNull(bindings);
         if (bindings.Count == 0)
@@ -74,6 +81,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
             : null;
         _connector = connector ?? new NicBoundConnector();
         _health = health;
+        _rttSampler = rttSampler ?? new TcpInfoRttSampler();
         _activeByBinding = new int[bindings.Count];
     }
 
@@ -123,7 +131,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
                     _adaptive?.RecordConnectResult(binding, success: true, sw.Elapsed);
                     _health?.RecordConnectSuccess(binding.NicName);
 
-                    var engineConnection = new EngineConnection(connection, stats, _options, OnConnectionClosed);
+                    var engineConnection = new EngineConnection(connection, stats, _options, OnConnectionClosed, _rttSampler);
                     _openConnections[engineConnection] = 0;
                     return engineConnection;
                 }
@@ -219,10 +227,14 @@ public sealed class ConnectionEngine : IAsyncDisposable
     /// (including in-flight and failed ones). Per-NIC rollups group by the NIC a
     /// connection was established on, falling back to its planned NIC, so a connection
     /// that failed on one NIC and established on another rolls up under the NIC that
-    /// carried it.
+    /// carried it. Open connections are asked for their current TCP RTT first; each
+    /// connection contributes its latest RTT as one sample, so polling never inflates counts.
     /// </summary>
     public EngineStatistics Snapshot()
     {
+        foreach (KeyValuePair<EngineConnection, byte> open in _openConnections)
+            open.Key.RefreshTcpRtt();
+
         ConnectionStatistics[] all;
         lock (_statisticsLock) all = _statistics.ToArray();
 
@@ -234,6 +246,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
         var perNic = new Dictionary<string, NicRollup>(StringComparer.Ordinal);
         var failures = new List<ConnectionFailureInfo>();
         var latenciesMs = new List<double>();
+        var tcpRttsMs = new List<double>();
 
         int established = 0, closed = 0, failed = 0, cancelled = 0, pending = 0;
         long totalSent = 0, totalReceived = 0;
@@ -271,6 +284,12 @@ public sealed class ConnectionEngine : IAsyncDisposable
                 latenciesMs.Add(ms);
             }
 
+            if (s.TcpRtt is { } rtt)
+            {
+                rollup.TcpRttsMs.Add(rtt.TotalMilliseconds);
+                tcpRttsMs.Add(rtt.TotalMilliseconds);
+            }
+
             if (s.Status is ConnectionStatus.Failed or ConnectionStatus.Cancelled)
             {
                 failures.Add(new ConnectionFailureInfo
@@ -302,6 +321,8 @@ public sealed class ConnectionEngine : IAsyncDisposable
                 AverageConnectLatency = Average(r.LatenciesMs),
                 MaxConnectLatency = r.LatenciesMs.Count > 0 ? TimeSpan.FromMilliseconds(r.LatenciesMs.Max()) : null,
                 ConnectLatencySamples = r.LatenciesMs.Count,
+                AverageTcpRtt = Average(r.TcpRttsMs),
+                TcpRttSamples = r.TcpRttsMs.Count,
             });
         }
 
@@ -321,6 +342,8 @@ public sealed class ConnectionEngine : IAsyncDisposable
             AverageConnectLatency = Average(latenciesMs),
             MaxConnectLatency = latenciesMs.Count > 0 ? TimeSpan.FromMilliseconds(latenciesMs.Max()) : null,
             ConnectLatencySamples = latenciesMs.Count,
+            AverageTcpRtt = Average(tcpRttsMs),
+            TcpRttSamples = tcpRttsMs.Count,
             Failures = failures,
         };
     }
@@ -553,5 +576,6 @@ public sealed class ConnectionEngine : IAsyncDisposable
         public long BytesSent;
         public long BytesReceived;
         public readonly List<double> LatenciesMs = new();
+        public readonly List<double> TcpRttsMs = new();
     }
 }

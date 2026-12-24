@@ -176,6 +176,14 @@ public class DashboardViewModel : ObservableObject, IDisposable
         ? DisplayFormat.Bytes(s.TotalBytesReceived + ProxyDirectBytesReceived)
         : _loc.Get("Stats.Unavailable");
 
+    /// <summary>
+    /// Average OS-measured TCP RTT across the engine's connections (VELO-102). Direct proxy
+    /// connections do not go through the engine and are not included.
+    /// </summary>
+    public string TcpRttText => _snapshot.Statistics is { } s
+        ? DisplayFormat.TcpRttOrNull(s.AverageTcpRtt, s.TcpRttSamples) ?? _loc.Get("Value.NotMeasured")
+        : _loc.Get("Stats.Unavailable");
+
     // EngineStatistics already includes accelerated proxy traffic. Direct proxy traffic is
     // intentionally kept outside the engine, so add only the direct counters here to avoid
     // double-counting NIC-pinned bytes while still showing LAN/VPN/Tailscale proxy activity.
@@ -585,6 +593,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ConnectionCount));
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
+        OnPropertyChanged(nameof(TcpRttText));
         RaiseProxyChanged();
         RaiseSelectionChanged();
     }
@@ -611,6 +620,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(AccelerationStateText));
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
+        OnPropertyChanged(nameof(TcpRttText));
         OnPropertyChanged(nameof(MeasuredDisclaimer));
         RaiseProxyChanged();
         RaiseSelectionChanged();

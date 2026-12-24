@@ -145,6 +145,8 @@ public static class OutputFormatter
                 s.TotalBytesReceived,
                 AverageConnectLatencyMs = s.AverageConnectLatency?.TotalMilliseconds,
                 MaxConnectLatencyMs = s.MaxConnectLatency?.TotalMilliseconds,
+                AverageTcpRttMs = s.AverageTcpRtt?.TotalMilliseconds,
+                s.TcpRttSamples,
             },
             PerNic = s.PerNic.Select(n => new
             {
@@ -160,6 +162,8 @@ public static class OutputFormatter
                 n.BytesReceived,
                 AverageConnectLatencyMs = n.AverageConnectLatency?.TotalMilliseconds,
                 MaxConnectLatencyMs = n.MaxConnectLatency?.TotalMilliseconds,
+                AverageTcpRttMs = n.AverageTcpRtt?.TotalMilliseconds,
+                n.TcpRttSamples,
             }),
             Failures = s.Failures.Select(f => new { f.ConnectionId, f.NicName, f.Reason }),
         };
@@ -169,7 +173,8 @@ public static class OutputFormatter
     public static string EngineStatsToCsv(EngineStatistics s)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,Established,Closed,Failed,Cancelled,Attempts,BytesSent,BytesReceived,AvgConnectLatencyMs,MaxConnectLatencyMs");
+        // New columns go at the end: consumers may read the earlier ones by position.
+        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,Established,Closed,Failed,Cancelled,Attempts,BytesSent,BytesReceived,AvgConnectLatencyMs,MaxConnectLatencyMs,AvgTcpRttMs,TcpRttSamples");
         foreach (var n in s.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -182,7 +187,8 @@ public static class OutputFormatter
                 n.ConnectAttempts.ToString(CultureInfo.InvariantCulture),
                 n.BytesSent.ToString(CultureInfo.InvariantCulture),
                 n.BytesReceived.ToString(CultureInfo.InvariantCulture),
-                LatencyMs(n.AverageConnectLatency), LatencyMs(n.MaxConnectLatency)));
+                LatencyMs(n.AverageConnectLatency), LatencyMs(n.MaxConnectLatency),
+                LatencyMs(n.AverageTcpRtt), n.TcpRttSamples.ToString(CultureInfo.InvariantCulture)));
         }
         sb.AppendLine(string.Join(",",
             Csv("TOTAL"), Csv(""), "",
@@ -193,7 +199,8 @@ public static class OutputFormatter
             "",
             s.TotalBytesSent.ToString(CultureInfo.InvariantCulture),
             s.TotalBytesReceived.ToString(CultureInfo.InvariantCulture),
-            LatencyMs(s.AverageConnectLatency), LatencyMs(s.MaxConnectLatency)));
+            LatencyMs(s.AverageConnectLatency), LatencyMs(s.MaxConnectLatency),
+            LatencyMs(s.AverageTcpRtt), s.TcpRttSamples.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
 

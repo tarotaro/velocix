@@ -65,6 +65,7 @@ MSI のビルド + レイアウト/サービス登録表の静的検査までを
 | ブラウザ高速化（WinINET） | ゲート A〜E（同意導線・トレイ・復元・NIC 表示/選択） | 同 §5.4 |
 | VELO-60/56 統合後差分 | イベント駆動再検出・統計保持境界・`nics.select` 実サービス経路 | 同 §9 |
 | VELO-69 電源復帰信号 | OS 電源通知の実発火・復帰レイテンシ | 同 §10 |
+| VELO-102 TCP RTT | `SIO_TCP_INFO` の実取得・物理 NIC ごとの RTT | 同 §0.1（G2 / B ゲートと併せて実施） |
 | B1〜B8 | 長時間運転 / NIC フラップ / 再起動 / Tailscale 併存 / 復元 / 多数接続 / Speedtest 形式 / スリープ復帰 | 同 §6（シナリオ正本は `docs/BUILD_GUIDE.md` §11.3） |
 | 物理 NIC 受入（upload） | `accept-physical-nics.ps1` による単独/複数 NIC 比較 | `docs/BUILD_GUIDE.md` §9（**2026-12-18 に PASS — 範囲は upload・CLI 受入経路のみ**） |
 

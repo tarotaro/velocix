@@ -398,7 +398,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   `transfer --bytes 65537` がちょうど 65537 バイト送信されることを JSON で再確認）。
 - Windows CI（windows-latest）での restore/build/test は PR の CI run で確認すること。
 
-> RTT サンプリング（TCP_INFO）は Windows 依存のため未実装。統計のレイテンシは接続レイテンシ
+> RTT サンプリング（TCP_INFO）は本フェーズでは未実装（VELO-102 で追加）。本フェーズの統計のレイテンシは接続レイテンシ
 > （connect 開始〜確立）のみ。エンジンでの送出 NIC 実測・帯域合算は実機受入ゲート（ADR 0002）
 > で検証 — upload 方向は 2026-12-18 に PASS（下記 VELO-10 セクション）、download 方向は
 > 2026-12-22 に実測（定量中核 PASS・9 条件は PARTIAL — 同節の更新 subsection・runbook 付録F.2/F.6）。
@@ -1282,7 +1282,7 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   2026-12-22 に 2 系統カウンタで検証済み（pktmon は非管理者で NOT_OBSERVABLE —
   NIC カウンタフォールバックをゲートオーナー受理・付録F.2）。pktmon の独立確認は
   2026-12-18 upload run が唯一の実績。
-- 統計のレイテンシは接続レイテンシのみ。RTT（TCP_INFO）サンプリングは未実装（Windows 依存、後続フェーズ）。
+- RTT（TCP_INFO）サンプリングは VELO-102 で実装。Windows でのみ取得でき、物理 NIC ごとの値は実機未検証。
 - エンジンは TCP クライアント側のみ。発信側フォワードプロキシ（VELO-11）に加え、リッスン側
   TCP 中継（VELO-13、`TcpRelayListener`）を追加。認証・TLS 終端・プロトコル解釈・UDP は未着手。
 - 障害検知: Adaptive 分散方式（VELO-14）は接続成功率ベースで不健全 NIC を新規接続から
@@ -3250,3 +3250,16 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   198 合格 / 0 失敗（+14）、`scripts/tests/` 全 7 本と `verify-release-manifest.ps1` も合格。
 - **未検証**: SCM の状態確認（`Win32_Service`）を含む Windows での実行。30 秒 / 90 秒は**暫定基準**で、
   実機での複数回測定と再レビューが必要。**B1〜B8 はすべて未実施のまま。**
+
+## VELO-102: TCP_INFO による RTT を接続統計に追加（コード + テスト + 文書）
+
+- **追加**: `ITcpRttSampler` / `TcpInfoRttSampler`（`SIO_TCP_INFO`）。接続ごとの RTT を統計に記録し、
+  NIC 別・全体の `AverageTcpRtt` と `TcpRttSamples`（測定できた接続の数）を IPC `statistics`・CLI の表 / JSON / CSV・
+  GUI に出す。接続レイテンシのフィールドは変更なし。IPC は追加フィールドのみで、プロトコル版は据え置き。
+- **未取得時**: 未対応 OS・未接続・取得失敗・未計測は null（GUI「未実測」、CLI `n/a`、CSV 空欄）。
+  取得失敗は通信に影響しない。仕様の正本は `docs/NETWORK_DESIGN.md` §8。
+- **併せて修正**: CLI の表は、接続レイテンシがない NIC を `0.0` と表示していた。`n/a` に変更。
+- **検証（macOS）**: `dotnet build` / `dotnet test MultiLAN.sln -c Release` 835 件合格（+36）。macOS では実 API を
+  呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
+  ループバックで照合するテストは、Windows で実行したときだけ有効になる。
+- **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**

@@ -44,6 +44,15 @@ public static class DisplayFormat
     }
 
     /// <summary>
+    /// Formats an average TCP RTT with its connection count, e.g. "1.25 ms (n=4)"; null when
+    /// it was not measured, so callers substitute a localized label instead of a number.
+    /// </summary>
+    public static string? TcpRttOrNull(TimeSpan? average, int samples)
+        => average is { } rtt && samples > 0
+            ? string.Format(CultureInfo.InvariantCulture, "{0:0.00} ms (n={1})", rtt.TotalMilliseconds, samples)
+            : null;
+
+    /// <summary>
     /// Formats a link speed in bits/second with decimal (1000) scaling, e.g.
     /// 2_500_000_000 → "2.5 Gbps". A negative value (unknown) returns null so callers can
     /// substitute a localized "unknown" label.

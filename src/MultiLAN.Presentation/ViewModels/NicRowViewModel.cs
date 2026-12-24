@@ -124,6 +124,14 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// <summary>Per-NIC bytes received from live stats, or a localized "unavailable" label.</summary>
     public string ReceivedText => _stats is null ? _loc.Get("Stats.Unavailable") : DisplayFormat.Bytes(_stats.BytesReceived);
 
+    /// <summary>
+    /// Average OS-measured TCP RTT of this NIC's connections (VELO-102), or a localized "not
+    /// measured"/"unavailable" label. Never filled in from the connect latency.
+    /// </summary>
+    public string TcpRttText => _stats is null
+        ? _loc.Get("Stats.Unavailable")
+        : DisplayFormat.TcpRttOrNull(_stats.AverageTcpRtt, _stats.TcpRttSamples) ?? _loc.Get("Value.NotMeasured");
+
     /// <summary>Connections currently established on this NIC (0 when no live stats).</summary>
     public int ConnectionsEstablished => _stats?.ConnectionsEstablished ?? 0;
 
@@ -174,6 +182,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         _stats = stats;
         OnPropertyChanged(nameof(SentText));
         OnPropertyChanged(nameof(ReceivedText));
+        OnPropertyChanged(nameof(TcpRttText));
         OnPropertyChanged(nameof(ConnectionsEstablished));
         OnPropertyChanged(nameof(HasLiveStatistics));
     }
@@ -222,6 +231,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(StatusDetailText));
         OnPropertyChanged(nameof(SentText));
         OnPropertyChanged(nameof(ReceivedText));
+        OnPropertyChanged(nameof(TcpRttText));
         OnPropertyChanged(nameof(Address));
     }
 
