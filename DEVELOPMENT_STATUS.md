@@ -3272,6 +3272,8 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検査**: `inspect-msi.ps1` のディレクトリ判定を純粋関数 `Test-MsiDataDirectories` に移し、MSI が
   `%ProgramData%\VELOCIX` 配下のファイルを配布・削除しないことも確認する。
 - **検証（macOS・pwsh 7）**: `Test-VelocixReleaseManifest.ps1` 300 合格 / 0 失敗、`verify-release-manifest.ps1` 合格。
-  宣言した DACL を一時ディレクトリに適用するテストは Windows でだけ動く。MSI のビルドと検査は PR の Windows CI で行う。
+  宣言した DACL を一時ディレクトリに適用するテストは Windows でだけ動く。
+- **未実施**: MSI のビルドと `inspect-msi.ps1`、上記の Windows 限定テスト。PR #93 の Windows CI は GitHub の
+  支払い / 利用上限の問題で開始されず（2026-12-25）、macOS では WiX をビルドできない。
 - **未検証**: 実機でのインストール・修復・再インストール、一般ユーザーの拒否、`LocalService` での読み書き。
   手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。**G2 の状態は変更なし。**
