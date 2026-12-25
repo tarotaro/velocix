@@ -3277,7 +3277,13 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   （ICE61 の警告 1 件、error 0）。Windows 限定の ACL テストは**失敗**した。親に適用した OWNER RIGHTS が `config` に継承され、
   非昇格の所有者が次の ACL を適用できなかったため。製品の DACL は変えず、テストだけを修正した（実行ユーザーの ACE を
   テスト時に足す。所有者が ACL を変更できないことは別の項目で確認する）。
-- **未実施**: 修正後の ACL テストの Windows での再実行。PR #93 の Windows CI は GitHub の支払い / 利用上限の問題で
-  開始されていない（2026-12-25）。
+- **検証（Windows・Claude-win・2026-12-25・非昇格 pwsh 7.6.11）**: コミット 302002a では拒否テスト後の
+  `locked-*` を削除できず中断した（OW により所有者は RC だけを持ち、`RemoveDirectory` に必要な SYNCHRONIZE がない）。
+  後始末も失敗し、`velocix-manifest-test-*` が %TEMP% に残っていた。拒否テストの DACL に実行ユーザーの
+  DELETE|SYNCHRONIZE（WRITE_DAC なし）だけを足して修正した。あわせて、ループ変数 `$pass` が PASS 件数
+  `$script:Pass` を上書きしていたので名前を変えた（まとめの件数が少なく出ていた。合否は正しかった）。
+  修正後は `Test-VelocixReleaseManifest.ps1` が 312 合格 / 0 失敗、SKIP なし、%TEMP% に残るものなし。
+  昇格したセッションでの実行（所有者の拒否が SKIP になる経路）は未実施。
+- **未実施**: PR #93 の Windows CI は GitHub の支払い / 利用上限の問題で開始されていない（2026-12-25）。
 - **未検証**: 実機でのインストール・修復・再インストール、一般ユーザーの拒否、`LocalService` での読み書き。
   手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。**G2 の状態は変更なし。**

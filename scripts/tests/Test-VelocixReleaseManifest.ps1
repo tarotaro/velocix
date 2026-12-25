@@ -1484,19 +1484,20 @@ jobs:
         $rulesFile = Join-Path $aclConfig 'app-rules.json'
         [void](New-Item -ItemType Directory -Path $aclConfig -Force)
         Set-Content -LiteralPath $rulesFile -Value 'keep me' -NoNewline
-        foreach ($pass in 1, 2) {
+        # ループ変数を $pass にしない: PowerShell は大小文字を区別せず、$script:Pass（PASS 件数）を上書きする。
+        foreach ($round in 1, 2) {
             foreach ($target in @(@($aclRoot, $service.dataDirectory.sddl), @($aclConfig, $service.configDirectory.sddl))) {
                 Set-TestDirectoryAcl $target[0] ($target[1] + $userAce)
             }
-            $newFile = Join-Path $aclConfig "new-$pass.json"
+            $newFile = Join-Path $aclConfig "new-$round.json"
             Set-Content -LiteralPath $newFile -Value '{}' -NoNewline
             foreach ($path in @($aclConfig, $rulesFile, $newFile)) {
                 $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
                 $actual = @($rules | ForEach-Object { '{0}={1:x}' -f $_.IdentityReference.Value, [int]$_.FileSystemRights } | Sort-Object -Unique) -join ' '
-                Assert-Equal $expectedAcl $actual "DataDir Windows: 適用 $pass 回目の $(Split-Path -Leaf $path) の ACL"
+                Assert-Equal $expectedAcl $actual "DataDir Windows: 適用 $round 回目の $(Split-Path -Leaf $path) の ACL"
             }
-            Assert-True (Get-Acl -LiteralPath $aclConfig).AreAccessRulesProtected "DataDir Windows: 適用 $pass 回目の config は継承なし"
-            Assert-Equal 'keep me' (Get-Content -LiteralPath $rulesFile -Raw) "DataDir Windows: 適用 $pass 回目で既存ファイルを保持"
+            Assert-True (Get-Acl -LiteralPath $aclConfig).AreAccessRulesProtected "DataDir Windows: 適用 $round 回目の config は継承なし"
+            Assert-Equal 'keep me' (Get-Content -LiteralPath $rulesFile -Raw) "DataDir Windows: 適用 $round 回目で既存ファイルを保持"
         }
 
         # OWNER RIGHTS の効果: 宣言どおりの DACL を付けた後、非昇格の所有者は ACL を書き換えられない。
@@ -1505,10 +1506,12 @@ jobs:
         }
         else {
             foreach ($name in 'dataDirectory', 'configDirectory') {
-                # 空のまま FixtureRoot の直下に置く。親の権限で削除できるので、後に残らない。
+                # 空のまま FixtureRoot の直下に置く。削除（RemoveDirectory は DELETE|SYNCHRONIZE で開く）のため、
+                # 実行ユーザーに DELETE|SYNCHRONIZE だけを足す。WRITE_DAC は与えないので拒否の確認は変わらない。
+                # 足さないと OW により所有者は RC しか持たず、削除できない（FixtureRoot ごと %TEMP% に残る）。
                 $locked = Join-Path $script:FixtureRoot "locked-$name"
                 [void](New-Item -ItemType Directory -Path $locked)
-                Set-TestDirectoryAcl $locked $service.$name.sddl
+                Set-TestDirectoryAcl $locked ($service.$name.sddl + "(A;;0x110000;;;$userSid)")
                 $denied = $false
                 try { Set-TestDirectoryAcl $locked "D:PAI$userAce" }
                 catch {
