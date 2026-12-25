@@ -1467,6 +1467,18 @@ jobs:
     # Windows のみ: 宣言した DACL を一時ディレクトリに 2 回適用し、OS の解釈・継承・ファイル保持を確認する。
     # MSI の動作（適用・修復・再インストール）の確認ではない — それは G2。
     if ($IsWindows) {
+        function Set-TestDirectoryAcl([string]$Path, [string]$Sddl) {
+            $security = [System.Security.AccessControl.DirectorySecurity]::new()
+            $security.SetSecurityDescriptorSddlForm($Sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+            [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]::new($Path), $security)
+        }
+        # 宣言どおりの DACL は、所有者でも昇格していなければ変更できない（親に適用した時点で config にも
+        # 継承される）。非昇格でも適用・再適用・後始末ができるよう、ここだけ実行ユーザーの ACE を足す。
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $userSid = $identity.User.Value
+        $userAce = "(A;OICI;FA;;;$userSid)"
+        $expectedAcl = @('S-1-3-4=20000', 'S-1-5-18=1f01ff', 'S-1-5-19=1301bf', 'S-1-5-32-544=1f01ff', "$userSid=1f01ff" |
+                Sort-Object -Unique) -join ' '
         $aclRoot = Join-Path $script:FixtureRoot 'acl'
         $aclConfig = Join-Path $aclRoot 'config'
         $rulesFile = Join-Path $aclConfig 'app-rules.json'
@@ -1474,19 +1486,40 @@ jobs:
         Set-Content -LiteralPath $rulesFile -Value 'keep me' -NoNewline
         foreach ($pass in 1, 2) {
             foreach ($target in @(@($aclRoot, $service.dataDirectory.sddl), @($aclConfig, $service.configDirectory.sddl))) {
-                $security = [System.Security.AccessControl.DirectorySecurity]::new()
-                $security.SetSecurityDescriptorSddlForm($target[1], [System.Security.AccessControl.AccessControlSections]::Access)
-                [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]::new($target[0]), $security)
+                Set-TestDirectoryAcl $target[0] ($target[1] + $userAce)
             }
             $newFile = Join-Path $aclConfig "new-$pass.json"
             Set-Content -LiteralPath $newFile -Value '{}' -NoNewline
             foreach ($path in @($aclConfig, $rulesFile, $newFile)) {
                 $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
                 $actual = @($rules | ForEach-Object { '{0}={1:x}' -f $_.IdentityReference.Value, [int]$_.FileSystemRights } | Sort-Object -Unique) -join ' '
-                Assert-Equal 'S-1-3-4=20000 S-1-5-18=1f01ff S-1-5-19=1301bf S-1-5-32-544=1f01ff' $actual "DataDir Windows: 適用 $pass 回目の $(Split-Path -Leaf $path) の ACL"
+                Assert-Equal $expectedAcl $actual "DataDir Windows: 適用 $pass 回目の $(Split-Path -Leaf $path) の ACL"
             }
             Assert-True (Get-Acl -LiteralPath $aclConfig).AreAccessRulesProtected "DataDir Windows: 適用 $pass 回目の config は継承なし"
             Assert-Equal 'keep me' (Get-Content -LiteralPath $rulesFile -Raw) "DataDir Windows: 適用 $pass 回目で既存ファイルを保持"
+        }
+
+        # OWNER RIGHTS の効果: 宣言どおりの DACL を付けた後、非昇格の所有者は ACL を書き換えられない。
+        if ([System.Security.Principal.WindowsPrincipal]::new($identity).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            Write-Host 'SKIP: DataDir の所有者による ACL 変更の拒否（昇格中は Administrators として許可されるため）'
+        }
+        else {
+            foreach ($name in 'dataDirectory', 'configDirectory') {
+                # 空のまま FixtureRoot の直下に置く。親の権限で削除できるので、後に残らない。
+                $locked = Join-Path $script:FixtureRoot "locked-$name"
+                [void](New-Item -ItemType Directory -Path $locked)
+                Set-TestDirectoryAcl $locked $service.$name.sddl
+                $denied = $false
+                try { Set-TestDirectoryAcl $locked "D:PAI$userAce" }
+                catch {
+                    # PowerShell が例外を包むため、連鎖をたどって判定する。
+                    for ($e = $_.Exception; $null -ne $e; $e = $e.InnerException) {
+                        if ($e -is [System.UnauthorizedAccessException]) { $denied = $true }
+                    }
+                }
+                Assert-True $denied "DataDir Windows: $name の所有者（非昇格）は ACL を変更できない"
+                [System.IO.Directory]::Delete($locked)
+            }
         }
     }
     else {

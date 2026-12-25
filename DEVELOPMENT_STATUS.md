@@ -3273,7 +3273,11 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   `%ProgramData%\VELOCIX` 配下のファイルを配布・削除しないことも確認する。
 - **検証（macOS・pwsh 7）**: `Test-VelocixReleaseManifest.ps1` 300 合格 / 0 失敗、`verify-release-manifest.ps1` 合格。
   宣言した DACL を一時ディレクトリに適用するテストは Windows でだけ動く。
-- **未実施**: MSI のビルドと `inspect-msi.ps1`、上記の Windows 限定テスト。PR #93 の Windows CI は GitHub の
-  支払い / 利用上限の問題で開始されず（2026-12-25）、macOS では WiX をビルドできない。
+- **検証（Windows・Codex-win・2026-12-25・コミット 4eff0ef）**: `build-release.ps1 -BuildMsi` と `inspect-msi.ps1` は合格
+  （ICE61 の警告 1 件、error 0）。Windows 限定の ACL テストは**失敗**した。親に適用した OWNER RIGHTS が `config` に継承され、
+  非昇格の所有者が次の ACL を適用できなかったため。製品の DACL は変えず、テストだけを修正した（実行ユーザーの ACE を
+  テスト時に足す。所有者が ACL を変更できないことは別の項目で確認する）。
+- **未実施**: 修正後の ACL テストの Windows での再実行。PR #93 の Windows CI は GitHub の支払い / 利用上限の問題で
+  開始されていない（2026-12-25）。
 - **未検証**: 実機でのインストール・修復・再インストール、一般ユーザーの拒否、`LocalService` での読み書き。
   手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。**G2 の状態は変更なし。**
