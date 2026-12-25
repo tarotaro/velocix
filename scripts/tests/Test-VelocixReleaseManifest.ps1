@@ -1411,6 +1411,87 @@ jobs:
     Assert-NoErrorFindings $realRcFindings '実リポジトリ: インストール時ランタイム検出の認可が整合（error 0）'
     $realSigFindings = @(Test-SigningPolicy -Manifest $realManifest -RepoRoot $repoRoot)
     Assert-NoErrorFindings $realSigFindings '実リポジトリ: G1 署名方針（signing セクション + CI 成果物境界）が整合（error 0）'
+
+    # -----------------------------------------------------------------------
+    # VELO-110: ProgramData ディレクトリ（作成 / ACL / データ保持）
+    # -----------------------------------------------------------------------
+    # 実ファイル（Service.wxs / Package.wxs）から MSI 相当の行を組み立てる。WiX 自体は実行しない。
+    [xml]$wixService = Get-Content -LiteralPath (Join-Path $repoRoot 'installer/wix/Service.wxs') -Raw -Encoding UTF8
+    [xml]$wixPackage = Get-Content -LiteralPath (Join-Path $repoRoot 'installer/wix/Package.wxs') -Raw -Encoding UTF8
+    function New-DirectoryTables {
+        $folders = @($wixService.SelectNodes("//*[local-name()='CreateFolder']"))
+        return @{
+            Service          = $realManifest.service | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+            DirectoryRows    = @(@($wixPackage.SelectNodes("//*[local-name()='StandardDirectory' or local-name()='Directory']")) |
+                    ForEach-Object { , @($_.GetAttribute('Id'), $_.ParentNode.GetAttribute('Id'), $_.GetAttribute('Name')) })
+            CreateFolderRows = @($folders | ForEach-Object { , @($_.ParentNode.GetAttribute('Directory')) })
+            AclRows          = @($folders | ForEach-Object { , @($_.ParentNode.GetAttribute('Directory'), 'CreateFolder', $_.FirstChild.GetAttribute('Sddl')) })
+            FileRows         = @(, @('app.exe', 'INSTALLFOLDER'))
+            RemoveFileRows   = @(, @('RemoveStartMenu', 'VelocixStartMenuFolder'))
+        }
+    }
+    $tables = New-DirectoryTables
+    Assert-NoErrorFindings @(Test-MsiDataDirectories @tables) 'DataDir: WiX 定義と manifest が一致（error 0）'
+
+    foreach ($case in @(
+            @('VelocixLogsFolder', 'msi-log-directory'),
+            @('VelocixConfigFolder', 'msi-config-directory'),
+            @('VelocixDataFolder', 'msi-data-directory'))) {
+        $tables = New-DirectoryTables
+        $tables.CreateFolderRows = @($tables.CreateFolderRows | Where-Object { $_[0] -cne $case[0] })
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) $case[1] "DataDir 変異: $($case[0]) を作成しない"
+        $tables = New-DirectoryTables
+        $tables.AclRows = @($tables.AclRows | Where-Object { $_[0] -cne $case[0] })
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) $case[1] "DataDir 変異: $($case[0]) の ACL なし"
+        $tables = New-DirectoryTables
+        foreach ($row in $tables.AclRows) { if ($row[0] -ceq $case[0]) { $row[2] += '(A;OICI;FA;;;BU)' } }
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) $case[1] "DataDir 変異: $($case[0]) に Users の権限を追加"
+    }
+    $tables = New-DirectoryTables
+    $tables.Service.configDirectory = $null
+    Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) 'msi-config-directory' 'DataDir 変異: manifest の宣言なし'
+    $tables = New-DirectoryTables
+    $tables.FileRows += , @('app-rules.json', 'VelocixConfigFolder')
+    Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) 'msi-user-data' 'DataDir 変異: 設定ファイルを配布（上書きの恐れ）'
+    foreach ($folder in @('VelocixConfigFolder', 'VelocixDataFolder')) {
+        $tables = New-DirectoryTables
+        $tables.RemoveFileRows += , @('Purge', $folder)
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) 'msi-user-data' "DataDir 変異: $folder のファイルを削除"
+    }
+
+    # 最小権限: 許可する ACE を固定する（manifest と WiX を同時に緩めた場合も検出する）。
+    $service = $realManifest.service
+    Assert-Equal 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;RC;;;OW)' $service.configDirectory.sddl 'DataDir: config の DACL'
+    Assert-Equal 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;LS)(A;OICI;RC;;;OW)' $service.dataDirectory.sddl 'DataDir: VELOCIX の DACL'
+
+    # Windows のみ: 宣言した DACL を一時ディレクトリに 2 回適用し、OS の解釈・継承・ファイル保持を確認する。
+    # MSI の動作（適用・修復・再インストール）の確認ではない — それは G2。
+    if ($IsWindows) {
+        $aclRoot = Join-Path $script:FixtureRoot 'acl'
+        $aclConfig = Join-Path $aclRoot 'config'
+        $rulesFile = Join-Path $aclConfig 'app-rules.json'
+        [void](New-Item -ItemType Directory -Path $aclConfig -Force)
+        Set-Content -LiteralPath $rulesFile -Value 'keep me' -NoNewline
+        foreach ($pass in 1, 2) {
+            foreach ($target in @(@($aclRoot, $service.dataDirectory.sddl), @($aclConfig, $service.configDirectory.sddl))) {
+                $security = [System.Security.AccessControl.DirectorySecurity]::new()
+                $security.SetSecurityDescriptorSddlForm($target[1], [System.Security.AccessControl.AccessControlSections]::Access)
+                [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]::new($target[0]), $security)
+            }
+            $newFile = Join-Path $aclConfig "new-$pass.json"
+            Set-Content -LiteralPath $newFile -Value '{}' -NoNewline
+            foreach ($path in @($aclConfig, $rulesFile, $newFile)) {
+                $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+                $actual = @($rules | ForEach-Object { '{0}={1:x}' -f $_.IdentityReference.Value, [int]$_.FileSystemRights } | Sort-Object -Unique) -join ' '
+                Assert-Equal 'S-1-3-4=20000 S-1-5-18=1f01ff S-1-5-19=1301bf S-1-5-32-544=1f01ff' $actual "DataDir Windows: 適用 $pass 回目の $(Split-Path -Leaf $path) の ACL"
+            }
+            Assert-True (Get-Acl -LiteralPath $aclConfig).AreAccessRulesProtected "DataDir Windows: 適用 $pass 回目の config は継承なし"
+            Assert-Equal 'keep me' (Get-Content -LiteralPath $rulesFile -Raw) "DataDir Windows: 適用 $pass 回目で既存ファイルを保持"
+        }
+    }
+    else {
+        Write-Host 'SKIP: DataDir の実 ACL 確認（Windows のみ）'
+    }
 }
 finally {
     if (Test-Path -LiteralPath $script:FixtureRoot) {

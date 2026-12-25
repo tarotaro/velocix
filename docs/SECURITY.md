@@ -44,6 +44,7 @@
 | 領域 | 方針 |
 |---|---|
 | サービス | 既定アカウント `LocalService`（最小権限）+ 復旧設定。NIC 情報の読み取りは管理者不要 API が中心 |
+| 設定ディレクトリ | MSI が `%ProgramData%\VELOCIX\config` と親の ACL を限定し、一般ユーザーの変更を防ぐ（`docs/RELEASE_AND_INSTALL.md` §4.1）。実機での強制は未検証（G2） |
 | GUI | **一切昇格しない**（UAC プロンプトを出さない）。サービス開始/停止は SCM 経由のみ |
 | WinINET プロキシ変更 | HKCU の per-user 設定のため**対話ユーザーの GUI プロセスが所有**（LocalSystem からの HKCU 変更を避ける・管理者不要 — `docs/BROWSER_PROXY.md` §7.1） |
 | NIC 検出 | 読み取りのみ（`System.Net.NetworkInformation`）。管理者権限不要 |

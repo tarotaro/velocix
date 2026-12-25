@@ -89,6 +89,9 @@ VELOCIX Network Accelerator の変更履歴。
   `LICENSE` はライセンス種別が所有者判断で確定できないため**保留**（VELO-76 の報告参照 —
   リポジトリ履歴・ビルドメタデータ・公開情報いずれにもライセンス記載なし）。
 
+- **設定ディレクトリの保護（VELO-110）**: MSI が `%ProgramData%\VELOCIX\config` を作成し、書き込みを
+  SYSTEM / Administrators / LocalService に限定する。既存の設定ファイルは変更しない。**実機でのインストールは未検証（G2）**
+
 ### 修正 — 実装済み（コードレベル）
 
 - **サービスのファイルログ（VELO-98）**: 受入証跡を `%ProgramData%\VELOCIX\logs` に JSON Lines で残す（5 MiB × 10 世代）。

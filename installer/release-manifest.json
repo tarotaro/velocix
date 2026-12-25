@@ -79,6 +79,16 @@
       "path": "%ProgramData%\\VELOCIX\\logs",
       "sddl": "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)"
     },
+    "configDirectory": {
+      "$comment": "VELO-110: machine-wide settings written by the service. Same grants as logDirectory, plus OWNER RIGHTS limited to read-control so that an owner cannot rewrite the DACL. The MSI ships no file here and never overwrites or deletes one. Real-machine enforcement is gate G2.",
+      "path": "%ProgramData%\\VELOCIX\\config",
+      "sddl": "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;RC;;;OW)"
+    },
+    "dataDirectory": {
+      "$comment": "VELO-110: parent of logs and config. Protected so that no ordinary user can rename or replace them; LocalService may only list it.",
+      "path": "%ProgramData%\\VELOCIX",
+      "sddl": "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;LS)(A;OICI;RC;;;OW)"
+    },
     "registration": "implemented (VELO-22): WiX MSI ServiceInstall/ServiceControl (installer/wix, native Windows Installer tables) + util:ServiceConfig restart recovery. Delayed-auto-start tuning and real-machine registration/start/stop/recovery remain gate G2. Interim manual procedure: sc.exe (docs/BUILD_GUIDE.md section 7.2)",
     "verifiedOnRealMachine": false
   },

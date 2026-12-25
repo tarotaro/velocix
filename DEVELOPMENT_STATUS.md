@@ -3263,3 +3263,15 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
   ループバックで照合するテストは、Windows で実行したときだけ有効になる。
 - **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**
+
+## VELO-110: 設定ディレクトリの作成と ACL を MSI に追加（MSI 定義 + テスト + 文書）
+
+- **追加**: MSI が `%ProgramData%\VELOCIX\config` を作成し、SYSTEM / Administrators = フルコントロール、
+  `LocalService` = 変更に限定する。親の `%ProgramData%\VELOCIX` も `ProgramData` の既定 ACL を継承しない。
+  カスタムアクションは使わない。理由と残る制約の正本は `docs/RELEASE_AND_INSTALL.md` §4.1。
+- **検査**: `inspect-msi.ps1` のディレクトリ判定を純粋関数 `Test-MsiDataDirectories` に移し、MSI が
+  `%ProgramData%\VELOCIX` 配下のファイルを配布・削除しないことも確認する。
+- **検証（macOS・pwsh 7）**: `Test-VelocixReleaseManifest.ps1` 300 合格 / 0 失敗、`verify-release-manifest.ps1` 合格。
+  宣言した DACL を一時ディレクトリに適用するテストは Windows でだけ動く。MSI のビルドと検査は PR の Windows CI で行う。
+- **未検証**: 実機でのインストール・修復・再インストール、一般ユーザーの拒否、`LocalService` での読み書き。
+  手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。**G2 の状態は変更なし。**

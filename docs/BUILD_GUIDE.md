@@ -315,7 +315,11 @@ GUI 実接続の統合チェックリスト）は `docs/ACCEPTANCE_RUNBOOK.md` �
 # 管理者 PowerShell:
 dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
 sc.exe create MultiLAN binPath= "C:\tools\multilan-service\MultiLAN.Service.exe" start= auto
-# ログディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する（S-1-5-19 = LocalService）
+# データディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する
+#   （S-1-5-19 = LocalService、S-1-3-4 = OWNER RIGHTS — RELEASE_AND_INSTALL §3.3 / §4.1）
+New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\config" | Out-Null
+icacls "$env:ProgramData\VELOCIX" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:RX" "*S-1-3-4:(OI)(CI)(RC)"
+icacls "$env:ProgramData\VELOCIX\config" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M" "*S-1-3-4:(OI)(CI)(RC)"
 New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\logs" | Out-Null
 icacls "$env:ProgramData\VELOCIX\logs" /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M"
 sc.exe start MultiLAN

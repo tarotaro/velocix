@@ -220,7 +220,7 @@ Get-ChildItem "C:\Program Files\VELOCIX"  # manifest requiredFiles のレイア�
 #   （GUI は Unavailable → 自動再接続を観察）。アンインストール:
 msiexec /x VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\uninstall.log
 # 確認: サービス登録消滅 / %ProgramFiles%\VELOCIX 削除 / ショートカット削除。
-#   %ProgramData%\VELOCIX\logs のログは保持される（RELEASE_AND_INSTALL §5）
+#   %ProgramData%\VELOCIX\logs のログと config の設定は保持される（RELEASE_AND_INSTALL §5）
 
 # --- G2-b: SCM ライフサイクル（再インストール後） ------------------------------
 sc.exe start MultiLAN ; sc.exe stop MultiLAN     # Graceful 停止/開始（終了コード 0）
@@ -251,6 +251,31 @@ Copy-Item "$env:ProgramData\VELOCIX\logs" artifacts\g2\service-logs -Recurse
 # MultiLAN.Desktop.exe を起動 → 1 秒ポーリングで接続 → ライブ統計（NIC 一覧/状態）表示
 # サービス停止中 → GUI が Unavailable 表示（クラッシュしない）→ サービス開始 → 自動再接続
 # （任意）新旧バージョン混在 → ProtocolMismatch を明示（嘘データを出ない — RELEASE_AND_INSTALL §3.4）
+
+# --- G2-e: 設定ディレクトリの ACL と保持（VELO-110・RELEASE_AND_INSTALL §4.1） ----
+# 管理者 PowerShell。インストール済みの状態で始める
+$config = "$env:ProgramData\VELOCIX\config"
+function Show-ConfigState {
+  icacls "$env:ProgramData\VELOCIX" ; icacls $config ; icacls "$config\*"
+  Get-FileHash "$config\*" | Format-Table Hash, Path -AutoSize
+}
+Set-Content "$config\g2-keep.txt" 'keep'         # 保持の確認用（製品の設定ではない）
+Show-ConfigState | Tee-Object artifacts\g2\config-installed.txt
+#   config: SYSTEM / Administrators = F、LOCAL SERVICE = M、OWNER RIGHTS = Rc のみ・(I) なし
+#   VELOCIX: 同上。ただし LOCAL SERVICE = RX で (OI)(CI) なし
+icacls $config /grant "*S-1-5-32-545:(OI)(CI)M"  # 修復の確認用に ACL を崩す
+msiexec /fa VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\repair.log        # 完了を待つ
+Show-ConfigState | Tee-Object artifacts\g2\config-repaired.txt         # ACL が元どおり・ハッシュ不変
+msiexec /x VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\uninstall-config.log
+Show-ConfigState | Tee-Object artifacts\g2\config-uninstalled.txt      # ファイルが残る
+msiexec /i VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\reinstall.log
+Show-ConfigState | Tee-Object artifacts\g2\config-reinstalled.txt      # ACL・ハッシュが同じ
+Remove-Item "$config\g2-keep.txt"
+# 非昇格の通常ユーザー: 一覧・作成・名前変更がすべて「アクセス拒否」になる
+#   Get-ChildItem $env:ProgramData\VELOCIX\config
+#   Set-Content $env:ProgramData\VELOCIX\config\x.txt x
+#   Rename-Item $env:ProgramData\VELOCIX\config config2
+# LocalService の書き込み: VELO-103 のマージ後、GUI でアプリ別ルールを保存し、app-rules.json の更新を確認する
 ```
 
 ### 2.3 エビデンス保存先
@@ -271,7 +296,7 @@ Copy-Item "$env:ProgramData\VELOCIX\logs" artifacts\g2\service-logs -Recurse
 
 | 判定 | 基準 |
 |---|---|
-| PASS | G2-a〜d すべてが期待どおり（インストール/アップグレード/アンインストール、登録・開始/停止/復旧、イベントログ、ACL 強制、GUI 再接続）。遅延起動の調整結果も記録済み |
+| PASS | G2-a〜e すべてが期待どおり（インストール/アップグレード/アンインストール、登録・開始/停止/復旧、イベントログ、ACL 強制、GUI 再接続）。遅延起動の調整結果も記録済み |
 | PARTIAL | 主要項目は確認できたが、一部サブ項目を環境で実施不能（例: 第二ユーザーセッションが用意できない → ACL 拒否側未確認）。**理由を明記し、PASS にしない** |
 | FAIL | 期待に反する挙動（サービス未登録/未開始、復旧しない、ACL が反転、GUI クラッシュ、ネットワーク設定の変更の観測） |
 
