@@ -42,6 +42,8 @@ VELOCIX Network Accelerator の変更履歴。
   （VELO-6・描画品質の実機検証は未実施）。
   NIC 別・合計の実測速度と 30 秒〜10 分のリアルタイムグラフ、GUI の更新間隔 5 秒 → 1 秒
   （VELO-99・グラフの描画は実機未検証）。
+- **本体画面の DPI 変更**: DPI の異なるモニターへ移しても論理サイズを保ち、最小サイズ（820×520）を下回らないようにした
+  （VELO-114・判定ロジックの単体テストのみ。Windows 実機では未検証）。
 - **接続統計の TCP RTT**: OS の実測値（`SIO_TCP_INFO`）を接続レイテンシとは別に、統計・IPC・CLI・GUI へ追加。
   取得できない場合は「未実測」/ `n/a`（VELO-102・Windows 実機の物理 NIC では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
