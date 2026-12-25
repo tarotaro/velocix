@@ -72,18 +72,36 @@ public static class WindowPlacement
         ArgumentNullException.ThrowIfNull(workAreas);
         if (workAreas.Count == 0) return saved ?? default;
 
-        if (saved is { } p)
-        {
-            ScreenRect best = workAreas.MaxBy(a => Overlap(p.X, width, a.X, a.Width) * Overlap(p.Y, height, a.Y, a.Height));
-            if (Overlap(p.X, width, best.X, best.Width) > 0 && Overlap(p.Y, height, best.Y, best.Height) > 0)
-                return new ScreenPoint(Fit(p.X, width, best.X, best.Width), Fit(p.Y, height, best.Y, best.Height));
-        }
-
-        ScreenRect primary = workAreas[0];
-        return new ScreenPoint(
-            Fit(primary.X + primary.Width - width - Margin, width, primary.X, primary.Width),
-            Fit(primary.Y + Margin, height, primary.Y, primary.Height));
+        return saved is { } p
+            ? Resize(new ScreenRect(p.X, p.Y, width, height), width, height, workAreas)
+            : DefaultPosition(width, height, workAreas[0]);
     }
+
+    /// <summary>
+    /// Where a window goes when it gets another size: fully into the monitor that <paramref name="current"/>
+    /// overlaps most. Choosing by the old size matters after a DPI change: a window that grew across
+    /// the border could otherwise fall back to the monitor it came from, and change size again.
+    /// </summary>
+    public static ScreenPoint Resize(ScreenRect current, int width, int height, IReadOnlyList<ScreenRect> workAreas)
+    {
+        ArgumentNullException.ThrowIfNull(workAreas);
+        if (workAreas.Count == 0) return new ScreenPoint(current.X, current.Y);
+
+        long OverlapWith(ScreenRect a)
+            => Overlap(current.X, current.Width, a.X, a.Width) * Overlap(current.Y, current.Height, a.Y, a.Height);
+        ScreenRect best = workAreas.MaxBy(OverlapWith);
+        return OverlapWith(best) > 0
+            ? new ScreenPoint(Fit(current.X, width, best.X, best.Width), Fit(current.Y, height, best.Y, best.Height))
+            : DefaultPosition(width, height, workAreas[0]);
+    }
+
+    /// <summary>Physical pixels that show <paramref name="logicalLength"/> (1/96 inch units) in full at <paramref name="dpi"/>.</summary>
+    public static int ToPixels(double logicalLength, uint dpi)
+        => (int)Math.Ceiling(Math.Round(logicalLength * dpi / 96, 3)); // rounded first: no extra pixel for floating-point noise
+
+    private static ScreenPoint DefaultPosition(int width, int height, ScreenRect primary) => new(
+        Fit(primary.X + primary.Width - width - Margin, width, primary.X, primary.Width),
+        Fit(primary.Y + Margin, height, primary.Y, primary.Height));
 
     private static long Overlap(long start, long length, long areaStart, long areaLength)
         => Math.Max(0, Math.Min(start + length, areaStart + areaLength) - Math.Max(start, areaStart));

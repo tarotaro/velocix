@@ -20,6 +20,8 @@ public partial class MiniMonitorWindow : Window
 {
     private readonly MiniMonitorViewModel _state;
     private readonly Action _openMainWindow;
+    private readonly double _logicalWidth;
+    private bool _dragging;
 
     public MiniMonitorWindow(DashboardViewModel dashboard, Action openMainWindow)
     {
@@ -27,6 +29,7 @@ public partial class MiniMonitorWindow : Window
         _openMainWindow = openMainWindow;
         DataContext = dashboard;
         InitializeComponent();
+        _logicalWidth = Width; // WPF overwrites Width with whatever size the window gets
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -63,23 +66,62 @@ public partial class MiniMonitorWindow : Window
         ScreenPoint? target = _state.Position;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            ScreenPoint? placed = MoveTo(target);
-            // Entering a monitor with another DPI resizes the window, so fit it once more.
-            if (placed is not null) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => MoveTo(placed));
+            MoveTo(target);
+            // The monitor may have another DPI, and so need another size. Start again from the
+            // target: the position just used was worked out for the old size.
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                FitToDpi();
+                MoveTo(target);
+            });
         });
     }
 
-    private ScreenPoint? MoveTo(ScreenPoint? target)
+    private void MoveTo(ScreenPoint? target)
     {
         nint handle = new WindowInteropHelper(this).Handle;
-        if (handle == 0 || !Native.GetWindowRect(handle, out Native.Rect rect)) return null;
-        ScreenRect[] workAreas = WinForms.Screen.AllScreens
-            .OrderByDescending(s => s.Primary)
-            .Select(s => new ScreenRect(s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height))
-            .ToArray();
-        ScreenPoint point = WindowPlacement.Restore(target, rect.Right - rect.Left, rect.Bottom - rect.Top, workAreas);
+        if (handle == 0 || !Native.GetWindowRect(handle, out Native.Rect rect)) return;
+        ScreenPoint point = WindowPlacement.Restore(target, rect.Right - rect.Left, rect.Bottom - rect.Top, WorkAreas());
         Native.SetWindowPos(handle, 0, point.X, point.Y, 0, 0, Native.NoSize | Native.NoZOrder | Native.NoActivate);
-        return point;
+    }
+
+    private static ScreenRect[] WorkAreas() => WinForms.Screen.AllScreens
+        .OrderByDescending(s => s.Primary)
+        .Select(s => new ScreenRect(s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height))
+        .ToArray();
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        // Not while dragging: a size change at the border between two monitors can move most of the
+        // window back over it, and the DPI would flip to and fro.
+        if (!_dragging) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, FitToDpi);
+    }
+
+    /// <summary>
+    /// Gives the window the pixel size its content needs at the DPI of its monitor. WPF does not do
+    /// this reliably (VELO-112): the content is scaled, but the window can keep its old pixels.
+    /// Does nothing when the size is right already.
+    /// </summary>
+    private void FitToDpi()
+    {
+        nint handle = new WindowInteropHelper(this).Handle;
+        if (handle == 0 || Content is not UIElement content || !Native.GetWindowRect(handle, out Native.Rect rect)) return;
+        uint dpi = Native.GetDpiForWindow(handle);
+        if (dpi == 0) return;
+
+        content.InvalidateMeasure();
+        content.Measure(new Size(_logicalWidth, double.PositiveInfinity));
+        int width = WindowPlacement.ToPixels(_logicalWidth, dpi);
+        int height = WindowPlacement.ToPixels(content.DesiredSize.Height, dpi);
+        var current = new ScreenRect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        if (Math.Abs(current.Width - width) <= 1 && Math.Abs(current.Height - height) <= 1) return; // WPF may round differently
+
+        ScreenPoint point = WindowPlacement.Resize(current, width, height, WorkAreas());
+        // While it sizes to its content, WPF replaces the size given here with that of the old layout.
+        SizeToContent = SizeToContent.Manual;
+        Native.SetWindowPos(handle, 0, point.X, point.Y, width, height, Native.NoZOrder | Native.NoActivate);
+        SizeToContent = SizeToContent.Height;
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -91,7 +133,10 @@ public partial class MiniMonitorWindow : Window
             return;
         }
         if (e.ButtonState != MouseButtonState.Pressed) return;
-        DragMove(); // returns when the button is released
+        _dragging = true;
+        try { DragMove(); } // returns when the button is released
+        finally { _dragging = false; }
+        FitToDpi();
         if (Native.GetWindowRect(new WindowInteropHelper(this).Handle, out Native.Rect rect))
             _state.Position = new ScreenPoint(rect.Left, rect.Top);
     }
@@ -124,6 +169,9 @@ public partial class MiniMonitorWindow : Window
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
         public static extern nint SetWindowLongPtr(nint window, int index, nint value);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetDpiForWindow(nint window);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

@@ -215,5 +215,36 @@ public sealed class GuiSettingsTests : IDisposable
         Assert.Equal(new ScreenPoint(1644, 16), WindowPlacement.Restore(null, 260, 100, new[] { Primary, Left }));
         Assert.Equal(new ScreenPoint(0, 0), WindowPlacement.Restore(null, 4000, 4000, new[] { Primary }));
         Assert.Equal(new ScreenPoint(3, 4), WindowPlacement.Restore(new ScreenPoint(3, 4), 1, 1, Array.Empty<ScreenRect>()));
+        Assert.Equal(new ScreenPoint(3, 4), WindowPlacement.Resize(new ScreenRect(3, 4, 1, 1), 2, 2, Array.Empty<ScreenRect>()));
+    }
+
+    [Theory]
+    [InlineData(260, 96, 260)]
+    [InlineData(260, 192, 520)]
+    [InlineData(112.4, 144, 169)] // rounded up: nothing is cut off
+    [InlineData(112.3, 120, 141)]
+    [InlineData(100.00000001, 96, 100)]
+    public void LogicalSize_IsScaledToTheMonitor(double logical, uint dpi, int pixels)
+        => Assert.Equal(pixels, WindowPlacement.ToPixels(logical, dpi));
+
+    // Left is at 200 % here, Primary at 100 %: the window is 260 x 112 on one and 520 x 224 on the other.
+    [Theory]
+    [InlineData(-2000, 50, 260, 112, 520, 224, -2000, 50)] // grows in place
+    [InlineData(-140, 50, 260, 112, 520, 224, -520, 50)] // dropped across the border, more of it on Left: stays on Left
+    [InlineData(-300, 1150, 260, 112, 520, 224, -520, 976)] // grows in the corner
+    [InlineData(-200, 50, 520, 224, 260, 112, 0, 50)] // shrinks on Primary
+    [InlineData(5000, 50, 520, 224, 260, 112, 1644, 16)] // nowhere on screen
+    public void Resize_KeepsTheWindowOnItsMonitor(int x, int y, int width, int height, int newWidth, int newHeight, int expectedX, int expectedY)
+        => Assert.Equal(new ScreenPoint(expectedX, expectedY),
+            WindowPlacement.Resize(new ScreenRect(x, y, width, height), newWidth, newHeight, new[] { Primary, Left }));
+
+    [Fact]
+    public void Reset_FromAnotherDpi_EndsAtTheDefaultPosition()
+    {
+        ScreenRect[] areas = { Primary, Left };
+        ScreenPoint first = WindowPlacement.Restore(null, 520, 224, areas); // still the size of the 200 % monitor
+        ScreenPoint resized = WindowPlacement.Resize(new ScreenRect(first.X, first.Y, 520, 224), 260, 112, areas);
+        Assert.Equal(new ScreenPoint(1384, 16), resized); // 260 px short, as found in VELO-112 ...
+        Assert.Equal(new ScreenPoint(1644, 16), WindowPlacement.Restore(null, 260, 112, areas)); // ... so the target is used again
     }
 }
