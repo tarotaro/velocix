@@ -26,9 +26,18 @@ namespace MultiLAN.Core.Benchmark;
 public sealed class MultiNicBenchmark
 {
     private readonly INicBoundConnector _connector;
+    private readonly IProcessResourceProbe _resourceProbe;
 
     public MultiNicBenchmark(INicBoundConnector? connector = null)
-        => _connector = connector ?? new NicBoundConnector();
+        : this(connector, new CurrentProcessResourceProbe())
+    {
+    }
+
+    internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe)
+    {
+        _connector = connector ?? new NicBoundConnector();
+        _resourceProbe = resourceProbe;
+    }
 
     public async Task<BenchmarkResult> RunAsync(
         IReadOnlyList<NicBinding> nics, BenchmarkOptions options, CancellationToken cancellationToken = default)
@@ -61,6 +70,7 @@ public sealed class MultiNicBenchmark
             : Array.Empty<byte>();
         if (payload.Length > 0) Random.Shared.NextBytes(payload);
 
+        var resources = ProcessResourceObserver.Start(_resourceProbe);
         var sw = Stopwatch.StartNew();
         var tasks = plan.Select(binding => Task.Run(async () =>
         {
@@ -137,7 +147,9 @@ public sealed class MultiNicBenchmark
         await Task.WhenAll(tasks).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         sw.Stop();
+        DateTimeOffset endedAtUtc = DateTimeOffset.UtcNow;
         double elapsed = sw.Elapsed.TotalSeconds;
+        ProcessResourceUsage processUsage = resources.Stop(elapsed);
 
         var perNic = nics.Select(n =>
         {
@@ -160,13 +172,14 @@ public sealed class MultiNicBenchmark
 
         return new BenchmarkResult
         {
-            StartedAtUtc = DateTimeOffset.UtcNow.AddSeconds(-elapsed),
+            StartedAtUtc = endedAtUtc.AddSeconds(-elapsed),
             DurationSeconds = elapsed,
             Host = options.Host,
             Port = options.Port,
             Strategy = options.Strategy.ToString(),
             Direction = options.Direction,
             PerNic = perNic,
+            ProcessUsage = processUsage,
         };
     }
 

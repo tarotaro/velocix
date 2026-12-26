@@ -126,7 +126,7 @@ public class OutputFormatterTests
             .Select(l => l.TrimEnd('\r')).ToArray();
         // Historical columns remain the leading prefix of the header (contract preserved).
         Assert.StartsWith("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds", lines[0]);
-        Assert.EndsWith("BytesReceived,Direction", lines[0]);
+        Assert.Contains(",Seconds,BytesReceived,Direction,", lines[0]);
         Assert.Contains("4000000", lines[1]);
         Assert.Contains("Download", lines[1]);
         Assert.Contains("TOTAL", lines[2]);
