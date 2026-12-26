@@ -3263,3 +3263,13 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
   ループバックで照合するテストは、Windows で実行したときだけ有効になる。
 - **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**
+
+## VELO-117: CLI の NIC 一覧にエラー・破棄カウンターを追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceiveErrors` / `ReceiveDiscards` /
+  `TransmitErrors` / `TransmitDiscards`。CSV は末尾に 4 列追加。既存のフィールド・列順・表形式の出力は変更なし。
+- **未取得時**: JSON は `null`、CSV は空欄で、実測の `0` と区別する。失敗した NIC・項目だけが未取得になり、
+  列挙・候補判定・NIC 選択には影響しない。仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **検証（macOS）**: Release ビルド警告 0、全テスト 842 件合格（+5）。値あり・実測ゼロ・欠測・複数 NIC の分離は
+  合成データで確認した。実際の `list --all --json` / `--csv` も実行し、macOS が公開しない送信破棄だけが未取得になった。
+- **未検証**: Windows 実機の物理 NIC での値と、非管理者での実行。**実機ゲートの状態は変更なし。**
