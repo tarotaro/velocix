@@ -7,15 +7,22 @@ namespace MultiLAN.Core.Detection;
 /// <summary>
 /// Live adapter source backed by <see cref="NetworkInterface.GetAllNetworkInterfaces"/>.
 /// Reads name/description/ifIndex/type/status/speed/MTU/MAC and the unicast,
-/// gateway and DNS addresses. No values are hardcoded; everything is read at runtime.
+/// gateway and DNS addresses, plus the cumulative error/discard counters. No values are hardcoded; everything is read at runtime.
 /// </summary>
 public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
 {
+    private readonly Func<IEnumerable<NetworkInterface>> _enumerate;
+
+    public SystemNetworkAdapterSource() : this(NetworkInterface.GetAllNetworkInterfaces) { }
+
+    /// <summary>Test seam: supplies the interfaces instead of the live OS enumeration.</summary>
+    internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate) => _enumerate = enumerate;
+
     public IReadOnlyList<AdapterDescriptor> GetAdapters()
     {
         var result = new List<AdapterDescriptor>();
 
-        foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+        foreach (NetworkInterface nic in _enumerate())
         {
             IPInterfaceProperties props;
             try
@@ -63,6 +70,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
                 Mtu = mtu,
                 MacAddress = FormatMac(nic.GetPhysicalAddress()),
                 IsReceiveOnly = false, // not derivable portably via NetworkInterface
+                ErrorCounters = ReadErrorCounters(nic),
                 UnicastAddresses = unicast,
                 GatewayAddresses = gateways,
                 DnsAddresses = dns,
@@ -70,6 +78,41 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Reads the counters of one adapter (GetIfEntry2 on Windows; no elevation needed). Never
+    /// throws: a failure leaves only the affected values null, so it cannot affect enumeration.
+    /// </summary>
+    private static AdapterErrorCounters ReadErrorCounters(NetworkInterface nic)
+    {
+        IPInterfaceStatistics stats;
+        try { stats = nic.GetIPStatistics(); }
+        catch (Exception) { return AdapterErrorCounters.Unknown; }
+
+        return new AdapterErrorCounters
+        {
+            ReceiveErrors = ReadCounter(() => stats.IncomingPacketsWithErrors),
+            ReceiveDiscards = ReadCounter(() => stats.IncomingPacketsDiscarded),
+            TransmitErrors = ReadCounter(() => stats.OutgoingPacketsWithErrors),
+#pragma warning disable CA1416 // Not published on macOS: throws there, which ReadCounter reports as unknown.
+            TransmitDiscards = ReadCounter(() => stats.OutgoingPacketsDiscarded),
+#pragma warning restore CA1416
+        };
+    }
+
+    private static long? ReadCounter(Func<long> read)
+    {
+        try
+        {
+            // .NET casts the OS's unsigned 64-bit counter to long; a negative value is not a count.
+            long value = read();
+            return value >= 0 ? value : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static string FormatMac(PhysicalAddress mac)

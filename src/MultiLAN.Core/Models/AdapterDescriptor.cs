@@ -32,6 +32,9 @@ public sealed class AdapterDescriptor
     public string MacAddress { get; init; } = string.Empty;
     public bool IsReceiveOnly { get; init; }
 
+    /// <summary>Cumulative OS error/discard counters (diagnostic only; never used for NIC selection).</summary>
+    public AdapterErrorCounters ErrorCounters { get; init; } = AdapterErrorCounters.Unknown;
+
     public IReadOnlyList<IpAddressInfo> UnicastAddresses { get; init; } = Array.Empty<IpAddressInfo>();
     public IReadOnlyList<IPAddress> GatewayAddresses { get; init; } = Array.Empty<IPAddress>();
     public IReadOnlyList<IPAddress> DnsAddresses { get; init; } = Array.Empty<IPAddress>();

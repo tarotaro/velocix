@@ -33,6 +33,11 @@ public static class OutputFormatter
                 .Select(u => new { Address = u.Address.ToString(), u.PrefixLength }).ToList(),
             Gateways = a.Descriptor.GatewayAddresses.Select(g => g.ToString()).ToList(),
             Dns = a.Descriptor.DnsAddresses.Select(d => d.ToString()).ToList(),
+            // Cumulative OS counters; null = could not be read, 0 = measured zero.
+            a.Descriptor.ErrorCounters.ReceiveErrors,
+            a.Descriptor.ErrorCounters.ReceiveDiscards,
+            a.Descriptor.ErrorCounters.TransmitErrors,
+            a.Descriptor.ErrorCounters.TransmitDiscards,
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -40,7 +45,9 @@ public static class OutputFormatter
     public static string AdaptersToCsv(IReadOnlyList<AdapterInfo> adapters)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason");
+        // The counters are appended after the historical columns so consumers that read by position
+        // are unaffected. An empty field means the counter could not be read.
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards");
         foreach (var a in adapters)
         {
             string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
@@ -53,10 +60,16 @@ public static class OutputFormatter
                 a.Descriptor.Mtu.ToString(CultureInfo.InvariantCulture),
                 Csv(a.Descriptor.MacAddress),
                 a.IsCandidate ? "true" : "false", a.IsVirtual ? "true" : "false",
-                Csv(ipv4), Csv(a.ExclusionReason)));
+                Csv(ipv4), Csv(a.ExclusionReason),
+                Counter(a.Descriptor.ErrorCounters.ReceiveErrors),
+                Counter(a.Descriptor.ErrorCounters.ReceiveDiscards),
+                Counter(a.Descriptor.ErrorCounters.TransmitErrors),
+                Counter(a.Descriptor.ErrorCounters.TransmitDiscards)));
         }
         return sb.ToString();
     }
+
+    private static string Counter(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
 
     public static string BenchmarkToJson(BenchmarkResult result)
     {

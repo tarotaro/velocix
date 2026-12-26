@@ -114,7 +114,7 @@ multilan proxy --port 18080 --log proxy.jsonl --stats-interval 5
 ```bash
 # 物理候補 NIC を一覧（仮想/VPN/無線は既定で除外）
 multilan list                 # 表形式
-multilan list --all --json    # 除外理由付きで全件を JSON
+multilan list --all --json    # 除外理由付きで全件を JSON（NIC 別の累積エラー・破棄数を含む。null = 未取得）
 
 # 受信側（LAN 内の別マシン、または同一ホスト）で TCP シンクを起動
 multilan sink --port 5201
