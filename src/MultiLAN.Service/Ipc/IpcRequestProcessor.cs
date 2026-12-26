@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.Server;
+using MultiLAN.Service.Apps;
 using MultiLAN.Service.Logging;
 using MultiLAN.Service.Nics;
 using MultiLAN.Service.Proxy;
@@ -34,6 +35,7 @@ public sealed class IpcRequestProcessor
     private readonly Func<EngineStatistics> _statistics;
     private readonly IProxyControl? _proxy;
     private readonly INicSelectionControl? _nicSelection;
+    private readonly IAppRulesControl? _appRules;
     private readonly ILogger _logger;
 
     /// <summary>Lowest proxy port accepted over IPC (privileged ports are refused).</summary>
@@ -44,14 +46,17 @@ public sealed class IpcRequestProcessor
 
     /// <param name="proxy">Proxy control (VELO-31); null = the proxy methods answer <see cref="IpcErrorCode.UnknownMethod"/>.</param>
     /// <param name="nicSelection">NIC-selection control (VELO-56); null = <c>nics.select</c> answers <see cref="IpcErrorCode.UnknownMethod"/>.</param>
+    /// <param name="appRules">Per-application rules (VELO-103); null = their methods answer <see cref="IpcErrorCode.UnknownMethod"/>.</param>
     public IpcRequestProcessor(
         Func<IpcStatusResult> status,
         Func<IpcNicListResult> nics,
         Func<EngineStatistics> statistics,
         ILogger logger,
         IProxyControl? proxy = null,
-        INicSelectionControl? nicSelection = null)
+        INicSelectionControl? nicSelection = null,
+        IAppRulesControl? appRules = null)
     {
+        _appRules = appRules;
         _proxy = proxy;
         _nicSelection = nicSelection;
         _status = status ?? throw new ArgumentNullException(nameof(status));
@@ -86,12 +91,14 @@ public sealed class IpcRequestProcessor
         bool isProxyMethod = request.Method is IpcMethods.ProxyStatus or IpcMethods.ProxyStart or IpcMethods.ProxyStop;
         if (!IpcMethods.IsKnown(request.Method)
             || (isProxyMethod && _proxy is null)
-            || (request.Method == IpcMethods.NicsSelect && _nicSelection is null))
+            || (request.Method == IpcMethods.NicsSelect && _nicSelection is null)
+            || (request.Method is IpcMethods.AppRules or IpcMethods.AppRulesSet && _appRules is null))
         {
             _logger.LogWarning("Rejected request {RequestId}: unknown method '{Method}'", id, request.Method);
             string supported = "status, nics, statistics";
             if (_proxy is not null) supported += ", proxy.status, proxy.start, proxy.stop";
             if (_nicSelection is not null) supported += ", nics.select";
+            if (_appRules is not null) supported += ", apps.rules, apps.rules.set";
             return IpcResponse.Failure(id, IpcErrorCode.UnknownMethod,
                 $"Unknown method '{request.Method}'. Supported: {supported}.");
         }
@@ -108,6 +115,8 @@ public sealed class IpcRequestProcessor
                 IpcMethods.ProxyStart => await ProxyStartAsync(request, cancellationToken).ConfigureAwait(false),
                 IpcMethods.ProxyStop => IpcResponse.Success(id, await _proxy!.StopAsync(cancellationToken).ConfigureAwait(false)),
                 IpcMethods.NicsSelect => await NicSelectAsync(request, cancellationToken).ConfigureAwait(false),
+                IpcMethods.AppRules => IpcResponse.Success(id, _appRules!.Get()),
+                IpcMethods.AppRulesSet => SetAppRules(request),
                 _ => throw new InvalidOperationException("unreachable — IsKnown already filtered"),
             };
             if (IpcMethods.IsWrite(request.Method))
@@ -129,6 +138,11 @@ public sealed class IpcRequestProcessor
             // parameter problem (the message lists only NIC names — no secrets), nothing changed.
             _logger.LogWarning("Audit: write request {RequestId} {Method} -> InvalidParams: {Reason}", id, request.Method, ex.Message);
             return IpcResponse.Failure(id, IpcErrorCode.InvalidParams, ex.Message);
+        }
+        catch (AppRulesRejectedException ex)
+        {
+            _logger.LogWarning("Audit: write request {RequestId} {Method} -> {Code}: {Reason}", id, request.Method, ex.Code, ex.Message);
+            return IpcResponse.Failure(id, ex.Code, ex.Message);
         }
         catch (Exception ex)
         {
@@ -200,5 +214,32 @@ public sealed class IpcRequestProcessor
         _logger.LogInformation("Audit: nics.select requested by request {RequestId} ({Description}, user consent given)",
             request.Id, requested == 0 ? "automatic mode" : $"{requested} NIC name(s)");
         return IpcResponse.Success(request.Id, await _nicSelection!.SelectAsync(parameters, cancellationToken).ConfigureAwait(false));
+    }
+
+    private IpcResponse SetAppRules(IpcRequest request)
+    {
+        IpcAppRulesSetParams parameters;
+        try
+        {
+            parameters = request.Params is { ValueKind: JsonValueKind.Object } p
+                ? p.Deserialize<IpcAppRulesSetParams>(IpcJson.Options) ?? new IpcAppRulesSetParams()
+                : new IpcAppRulesSetParams();
+        }
+        catch (JsonException)
+        {
+            return IpcResponse.Failure(request.Id, IpcErrorCode.InvalidParams, "apps.rules.set parameters are malformed.");
+        }
+
+        if (!parameters.UserConsent)
+        {
+            _logger.LogWarning("Audit: write request {RequestId} apps.rules.set rejected: no user consent", request.Id);
+            return IpcResponse.Failure(request.Id, IpcErrorCode.ConsentRequired,
+                "Changing the per-application rules requires explicit user confirmation (userConsent: true).");
+        }
+
+        // Paths can contain user names, so only the count is logged.
+        _logger.LogInformation("Audit: apps.rules.set requested by request {RequestId} ({Count} rule(s), user consent given)",
+            request.Id, parameters.Rules?.Count ?? 0);
+        return IpcResponse.Success(request.Id, _appRules!.Set(parameters));
     }
 }

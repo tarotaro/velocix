@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MultiLAN.Core.AppRouting;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 
@@ -27,13 +28,18 @@ namespace MultiLAN.Presentation.Services.Ipc;
 /// real <see cref="EngineStatistics"/> — this class never computes or invents transfer
 /// numbers (rates are derived from them by <see cref="Throughput.ThroughputSampler"/>).
 /// </summary>
-public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAsyncDisposable
+public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAppRulesConnection, IAsyncDisposable
 {
     private readonly IpcServiceConnectionOptions _options;
     private readonly IIpcTransport _transport;
 
+    // Released to end the current wait early when the interval changes.
+    private readonly SemaphoreSlim _pollIntervalChanged = new(0, 1);
+    private long _pollIntervalTicks;
+
     private volatile ServiceSnapshot _current;
     private volatile IReadOnlyList<IpcNicInfo>? _serviceNicList;
+    private volatile IpcAppRulesResult? _appRules; // last fetched; valid while the status reports its revision
     private int _requestId;
     private CancellationTokenSource? _pollCts;
     private Task? _pollLoop;
@@ -43,6 +49,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     {
         _options = options ?? new IpcServiceConnectionOptions();
         _transport = transport ?? new NamedPipeIpcTransport(_options);
+        _pollIntervalTicks = _options.PollInterval.Ticks;
         _current = ServiceSnapshot.Unavailable("Service not connected.");
     }
 
@@ -81,9 +88,10 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
+            IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
 
             _serviceNicList = nics.Nics;
-            Push(Connected(status, statistics, proxy, proxySupported, nics));
+            Push(Connected(status, statistics, proxy, proxySupported, nics, appRules));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -116,8 +124,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
+            IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
 
-            Push(Connected(status, statistics, proxy, proxySupported, nics));
+            Push(Connected(status, statistics, proxy, proxySupported, nics, appRules));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -126,6 +135,22 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         catch (Exception ex)
         {
             Push(MapFailure(ex));
+        }
+    }
+
+    /// <summary>
+    /// Interval of the background refresh loop. A change takes effect immediately: a running
+    /// loop refreshes once and then continues at the new interval.
+    /// </summary>
+    public TimeSpan PollInterval
+    {
+        get => TimeSpan.FromTicks(Interlocked.Read(ref _pollIntervalTicks));
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero);
+            if (Interlocked.Exchange(ref _pollIntervalTicks, value.Ticks) == value.Ticks) return;
+            try { _pollIntervalChanged.Release(); }
+            catch (SemaphoreFullException) { } // a wake-up is already pending
         }
     }
 
@@ -142,7 +167,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         {
             if (_pollCts is not null) return; // already polling
 
-            TimeSpan pollInterval = interval ?? _options.PollInterval;
+            if (interval is { } requested) PollInterval = requested;
             CancellationTokenSource cts = new();
             _pollCts = cts;
 
@@ -158,7 +183,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
                 {
                     try
                     {
-                        await Task.Delay(pollInterval, token).ConfigureAwait(false);
+                        await _pollIntervalChanged.WaitAsync(PollInterval, token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -314,9 +339,58 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
     }
 
+    // ---- per-application rules (VELO-103) -------------------------------------------------
+
+    /// <summary>The rules, fetched only when the status reports a revision other than the last one.</summary>
+    private async Task<IpcAppRulesResult?> GetAppRulesAsync(IpcStatusResult status, CancellationToken cancellationToken)
+    {
+        if (status.AppRulesRevision is null) return null; // a service without this feature is never asked
+        if (_appRules is { } known && known.Revision == status.AppRulesRevision) return known;
+        IpcAppRulesResult rules = await RequestAsync<IpcAppRulesResult>(IpcMethods.AppRules, cancellationToken).ConfigureAwait(false);
+        _appRules = rules;
+        return rules;
+    }
+
+    /// <summary>
+    /// Replaces the rules. <paramref name="userConsent"/> is sent as it is. Never throws for service-side problems; pushes a fresh snapshot either way.
+    /// </summary>
+    public async Task<AppRulesCommandResult> SetAppRulesAsync(
+        string baseRevision, IReadOnlyList<AppRouteRule> rules, bool userConsent, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        if (_disposed) return new AppRulesCommandResult(false, null, "The service connection is closed.");
+
+        AppRulesCommandResult result;
+        try
+        {
+            _appRules = await RequestAsync<IpcAppRulesResult>(IpcMethods.AppRulesSet, cancellationToken,
+                new IpcAppRulesSetParams { BaseRevision = baseRevision, Rules = rules, UserConsent = userConsent }).ConfigureAwait(false);
+            result = new AppRulesCommandResult(true, null, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (IpcServiceException ex)
+        {
+            result = new AppRulesCommandResult(false, ex.Code, $"{ex.Code}: {ex.Message}");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            result = new AppRulesCommandResult(false, null, "Access denied: insufficient permissions for the service pipe.");
+        }
+        catch (Exception ex)
+        {
+            result = new AppRulesCommandResult(false, null, $"Service unreachable: {ex.Message}");
+        }
+
+        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
     private static ServiceSnapshot Connected(
         IpcStatusResult status, EngineStatistics statistics, IpcProxyStatusResult? proxy, bool proxySupported,
-        IpcNicListResult nics) => new()
+        IpcNicListResult nics, IpcAppRulesResult? appRules) => new()
     {
         Availability = ServiceAvailability.Connected,
         IsAccelerationActive = status.AccelerationActive,
@@ -329,6 +403,8 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         // selection controls rather than implying a mode the service does not report.
         NicSelection = nics.Selection,
         ServiceNics = nics.Nics,
+        ProcessUsage = status.Process,
+        AppRules = appRules,
     };
 
     // ---- request helpers ------------------------------------------------------------------

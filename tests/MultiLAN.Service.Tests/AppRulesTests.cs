@@ -1,0 +1,237 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using MultiLAN.Core.AppRouting;
+using MultiLAN.Core.Engine;
+using MultiLAN.Core.Ipc;
+using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.Services.Ipc;
+using MultiLAN.Service.Apps;
+using MultiLAN.Service.Ipc;
+using Xunit;
+
+namespace MultiLAN.Service.Tests;
+
+/// <summary>Per-application rules in the service: validation, conflicts, storage and IPC (VELO-103).</summary>
+public sealed class AppRulesTests : IDisposable
+{
+    private static readonly AppRouteRule Pinned = new(@"C:\a.exe", AppRouteMode.SpecificNic, "イーサネット 2");
+    private static readonly AppRouteRule Excluded = new(@"C:\b.exe", AppRouteMode.Excluded);
+
+    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("velocix-rules-");
+    private string FilePath => Path.Combine(_directory.FullName, "config", "app-rules.json");
+
+    public void Dispose() => _directory.Delete(recursive: true);
+
+    private AppRulesStore Store(string? path) => new(path, NullLogger.Instance, () => new[] { "Tailscale" });
+
+    private static IpcAppRulesSetParams Edit(string? revision, params AppRouteRule?[] rules)
+        => new() { BaseRevision = revision, Rules = rules, UserConsent = true };
+
+    private static IpcErrorCode Rejected(AppRulesStore store, IpcAppRulesSetParams edit)
+        => Assert.Throws<AppRulesRejectedException>(() => store.Set(edit)).Code;
+
+    // ---- storage ------------------------------------------------------------------------------
+
+    [Fact]
+    public void Rules_SurviveARestart_WithTheSameRevision()
+    {
+        AppRulesStore store = Store(FilePath);
+        IpcAppRulesResult saved = store.Set(Edit(store.Get().Revision, Pinned, Excluded));
+        Assert.True(saved.IsPersistent);
+
+        IpcAppRulesResult loaded = Store(FilePath).Get();
+        Assert.Equal(new[] { Pinned, Excluded }, loaded.Rules);
+        Assert.Equal(saved.Revision, loaded.Revision);
+        Assert.Empty(loaded.Detail);
+        Assert.Equal(new[] { FilePath }, Directory.GetFiles(Path.GetDirectoryName(FilePath)!)); // no temporary file left
+    }
+
+    [Fact]
+    public void WithoutAFile_RulesAreKeptInMemory_AndSaidToBe()
+    {
+        AppRulesStore store = Store(null);
+        IpcAppRulesResult result = store.Set(Edit(store.Get().Revision, Excluded));
+        Assert.False(result.IsPersistent);
+        Assert.Equal(new[] { Excluded }, store.Get().Rules);
+    }
+
+    [Theory]
+    [InlineData("{ not json", 0)]
+    [InlineData("null", 0)]
+    [InlineData("""{"schema":2,"rules":[]}""", 0)]
+    [InlineData("""{"schema":1,"rules":[{"executablePath":"C:\\a.exe","mode":"Teleport"}]}""", 0)]
+    [InlineData("""{"schema":1,"rules":[null,{"executablePath":"C:\\b.exe","mode":"Excluded"},{"executablePath":"c:\\B.EXE","mode":"Auto"}]}""", 1)]
+    public void DamagedFile_KeepsWhatIsUsable_IsReported_AndBackedUpBeforeTheNextSave(string content, int usable)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        File.WriteAllText(FilePath, content);
+
+        AppRulesStore store = Store(FilePath);
+        Assert.Equal(usable, store.Get().Rules.Count);
+        Assert.NotEmpty(store.Get().Detail);
+        Assert.Equal(content, File.ReadAllText(FilePath));
+
+        store.Set(Edit(store.Get().Revision, Pinned));
+        Assert.Equal(content, File.ReadAllText(FilePath + ".bak"));
+        Assert.Empty(store.Get().Detail);
+        Assert.Equal(new[] { Pinned }, Store(FilePath).Get().Rules);
+    }
+
+    [Fact]
+    public void FailedSave_ChangesNothing()
+    {
+        File.WriteAllText(Path.Combine(_directory.FullName, "config"), "a file where the directory should be");
+        AppRulesStore store = Store(FilePath);
+        Assert.Equal(IpcErrorCode.OperationFailed, Rejected(store, Edit(store.Get().Revision, Pinned)));
+        Assert.Empty(store.Get().Rules);
+    }
+
+    [Fact]
+    public void StoredRule_WhoseNicBecameVirtual_IsTreatedAsExcluded_UntilItIsPhysicalAgain()
+    {
+        AppRulesStore before = Store(FilePath);
+        before.Set(Edit(before.Get().Revision, Pinned, Excluded));
+        string file = File.ReadAllText(FilePath);
+
+        string[] virtualNics = { };
+        var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics);
+        IpcAppRulesResult physical = store.Get();
+        Assert.Equal(new[] { Pinned, Excluded }, physical.Rules);
+
+        virtualNics = new[] { Pinned.NicName! }; // detected only after the rules were loaded
+        IpcAppRulesResult disabled = store.Get();
+        Assert.Equal(new[] { new AppRouteRule(Pinned.ExecutablePath, AppRouteMode.Excluded), Excluded }, disabled.Rules);
+        Assert.Contains($"virtual/VPN adapter ({Pinned.NicName})", disabled.Detail);
+        Assert.NotEqual(physical.Revision, disabled.Revision); // clients fetch the change
+        Assert.Equal(file, File.ReadAllText(FilePath));
+
+        virtualNics = Array.Empty<string>();
+        Assert.Equal(physical.Rules, store.Get().Rules);
+        Assert.Empty(store.Get().Detail);
+
+        // The other rules stay editable meanwhile, and saving accepts the rules as shown.
+        virtualNics = new[] { Pinned.NicName! };
+        IpcAppRulesResult saved = store.Set(Edit(disabled.Revision, disabled.Rules[0]));
+        Assert.Equal(new[] { disabled.Rules[0] }, saved.Rules);
+        Assert.Empty(saved.Detail);
+    }
+
+    [Fact]
+    public async Task HostRestart_WithTheNicNowVirtual_DisablesTheRule_AndSaysWhy()
+    {
+        AppRulesStore before = Store(FilePath);
+        before.Set(Edit(before.Get().Revision, Pinned with { NicName = "vpn0" }));
+        File.WriteAllText(FilePath, File.ReadAllText(FilePath).Replace("vpn0", "Tailscale")); // virtual in the adapter source
+
+        string pipe = $"vr-{Guid.NewGuid():N}"[..15];
+        await using var host = new MultiLANServiceHost(
+            new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1), AppRulesFile = FilePath },
+            adapterSource: new MutableAdapterSource(),
+            pipeFactory: () => TestPipes.CreateServer(pipe));
+        await host.StartAsync();
+        await using var client = new IpcServiceConnection(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
+        await client.ConnectAsync();
+        Assert.Equal(AppRouteMode.Excluded, Assert.Single(client.Current.AppRules!.Rules).Mode);
+        Assert.Contains("Tailscale", client.Current.AppRules!.Detail);
+    }
+
+    // ---- validation ---------------------------------------------------------------------------
+
+    [Fact]
+    public void EditOfAnOutdatedRevision_IsAConflict()
+    {
+        AppRulesStore store = Store(null);
+        string original = store.Get().Revision;
+        store.Set(Edit(original, Pinned));
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(store, Edit(original, Excluded)));
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(store, Edit(null, Excluded)));
+        Assert.Equal(new[] { Pinned }, store.Get().Rules);
+    }
+
+    [Fact]
+    public void OneInvalidRule_RejectsTheWholeEdit()
+    {
+        AppRulesStore store = Store(null);
+        string revision = store.Get().Revision;
+        void Invalid(params AppRouteRule?[] rules) => Assert.Equal(IpcErrorCode.InvalidParams, Rejected(store, Edit(revision, rules)));
+
+        Invalid(Excluded, null);
+        Invalid(Excluded, new AppRouteRule("b.exe", AppRouteMode.Auto));
+        Invalid(Excluded, new AppRouteRule(@"C:\c.exe", AppRouteMode.SpecificNic));
+        Invalid(Excluded, new AppRouteRule(@"c:\B.exe", AppRouteMode.Auto)); // same application
+        Invalid(Excluded, new AppRouteRule(@"C:\c.exe", AppRouteMode.SpecificNic, "tailscale")); // virtual
+        Invalid(Enumerable.Range(0, AppRouteRule.MaxRules + 1).Select(i => new AppRouteRule($@"C:\{i}.exe", AppRouteMode.Auto)).ToArray());
+        Assert.Equal(IpcErrorCode.InvalidParams, Rejected(store, new IpcAppRulesSetParams { BaseRevision = revision }));
+        Assert.Empty(store.Get().Rules);
+    }
+
+    // ---- IPC ----------------------------------------------------------------------------------
+
+    private static IpcResponse Send(IAppRulesControl? control, string method, object? parameters = null)
+        => new IpcRequestProcessor(
+            () => throw new InvalidOperationException(), () => throw new InvalidOperationException(), () => throw new InvalidOperationException(),
+            NullLogger.Instance, appRules: control).Process(new IpcRequest
+        {
+            Id = 1, Method = method, Protocol = IpcProtocol.Version,
+            Params = parameters is null ? null : JsonSerializer.SerializeToElement(parameters, IpcJson.Options),
+        });
+
+    [Fact]
+    public void Request_NeedsConsentAndWellFormedParameters()
+    {
+        AppRulesStore store = Store(null);
+        string revision = store.Get().Revision;
+        Assert.Equal(IpcErrorCode.ConsentRequired, Send(store, IpcMethods.AppRulesSet, new { baseRevision = revision, rules = Array.Empty<object>() }).Error!.Code);
+        Assert.Equal(IpcErrorCode.InvalidParams, Send(store, IpcMethods.AppRulesSet, new { rules = "x", userConsent = true }).Error!.Code);
+        Assert.Equal(IpcErrorCode.Conflict, Send(store, IpcMethods.AppRulesSet, Edit("old", Excluded)).Error!.Code);
+        Assert.True(Send(store, IpcMethods.AppRulesSet, Edit(revision, Excluded)).Ok);
+        Assert.Equal(new[] { Excluded }, Send(store, IpcMethods.AppRules).Result!.Value.Deserialize<IpcAppRulesResult>(IpcJson.Options)!.Rules);
+        Assert.Equal(IpcErrorCode.UnknownMethod, Send(null, IpcMethods.AppRules).Error!.Code);
+        Assert.Equal(IpcErrorCode.UnknownMethod, Send(null, IpcMethods.AppRulesSet).Error!.Code);
+    }
+
+    [Fact]
+    public async Task OverThePipe_TwoClientsStayInStep_AndRulesSurviveAServiceRestart()
+    {
+        string pipe = $"vr-{Guid.NewGuid():N}"[..15];
+        MultiLANServiceHost Host() => new(
+            new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1), AppRulesFile = FilePath },
+            adapterSource: new MutableAdapterSource(),
+            pipeFactory: () => TestPipes.CreateServer(pipe));
+        IpcServiceConnection Client() => new(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
+
+        await using IpcServiceConnection first = Client(), second = Client();
+        await using (MultiLANServiceHost host = Host())
+        {
+            await host.StartAsync();
+            await first.ConnectAsync();
+            await second.ConnectAsync();
+            string revision = first.Current.AppRules!.Revision;
+
+            AppRulesCommandResult saved = await first.SetAppRulesAsync(revision, new[] { Pinned }, userConsent: true);
+            Assert.True(saved.Success, saved.Error);
+            Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
+
+            AppRulesCommandResult unconfirmed = await first.SetAppRulesAsync(first.Current.AppRules!.Revision, new[] { Excluded }, userConsent: false);
+            Assert.Equal(IpcErrorCode.ConsentRequired, unconfirmed.ErrorCode);
+            Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
+
+            AppRulesCommandResult stale = await second.SetAppRulesAsync(revision, new[] { Excluded }, userConsent: true);
+            Assert.Equal(IpcErrorCode.Conflict, stale.ErrorCode);
+            Assert.Equal(new[] { Pinned }, second.Current.AppRules!.Rules); // refreshed to the current rules
+
+            IpcAppRulesResult unchanged = second.Current.AppRules!;
+            await second.RefreshAsync();
+            Assert.Same(unchanged, second.Current.AppRules); // fetched once per revision
+
+            // The selected NICs do not depend on the rules: they are stored, not enforced.
+            Assert.Equal(IpcNicSelectionMode.Auto, second.Current.NicSelection!.Mode);
+        }
+
+        await using MultiLANServiceHost restarted = Host();
+        await restarted.StartAsync();
+        await using IpcServiceConnection third = Client();
+        await third.ConnectAsync();
+        Assert.Equal(new[] { Pinned }, third.Current.AppRules!.Rules);
+    }
+}

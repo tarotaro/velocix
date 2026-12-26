@@ -305,6 +305,55 @@ public class IpcServiceConnectionTests
     }
 
     [Fact]
+    public async Task PollInterval_Change_TakesEffectWithoutWaitingForTheOldInterval()
+    {
+        using var polled = new SemaphoreSlim(0);
+        var transport = new FakeTransport
+        {
+            Responder = _ =>
+            {
+                polled.Release();
+                throw new TimeoutException("not running");
+            },
+        };
+        await using var connection = new IpcServiceConnection(
+            new IpcServiceConnectionOptions { PollInterval = TimeSpan.FromHours(1) }, transport);
+        connection.StartPolling();
+
+        connection.PollInterval = TimeSpan.FromMilliseconds(20);
+
+        for (int i = 0; i < 3; i++) // more than the single wake-up: the new interval is in use
+            Assert.True(await polled.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => connection.PollInterval = TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task ProcessUsage_IsPassedOn_AndNullFromAnOlderService()
+    {
+        var usage = new IpcProcessUsage
+        {
+            ProcessId = 7, CpuTimeMilliseconds = 1.5, ClockMilliseconds = 2.5, ProcessorCount = 4, WorkingSetBytes = 1024,
+        };
+        IpcStatusResult status = RunningStatus();
+        var transport = new FakeTransport()
+            .EnqueueOk(new IpcStatusResult
+            {
+                State = status.State, Version = status.Version, UptimeSeconds = status.UptimeSeconds,
+                AccelerationActive = status.AccelerationActive, CandidateNicCount = status.CandidateNicCount, Process = usage,
+            })
+            .EnqueueOk(NicList()).EnqueueOk(SampleStats());
+        await using var connection = new IpcServiceConnection(transport: transport);
+        await connection.ConnectAsync();
+        Assert.Equivalent(usage, connection.Current.ProcessUsage);
+
+        await using var old = new IpcServiceConnection(
+            transport: new FakeTransport().EnqueueOk(RunningStatus()).EnqueueOk(NicList()).EnqueueOk(SampleStats()));
+        await old.ConnectAsync();
+        Assert.Equal(ServiceAvailability.Connected, old.Current.Availability);
+        Assert.Null(old.Current.ProcessUsage);
+    }
+
+    [Fact]
     public async Task Dispose_StopsPolling_AndLaterConnectThrows()
     {
         var transport = new FakeTransport()

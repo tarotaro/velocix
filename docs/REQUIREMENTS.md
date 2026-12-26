@@ -161,7 +161,7 @@
 | 物理 NIC 検出・NIC 指定 TCP・CLI 計測（§2/§3） | コードレベル実装済み。upload 方向の CLI 受入ゲートは **PASS**（2026-12-18・VELO-10/26・合算比 1.967x/2.00x — upload 記録の範囲は CLI 受入経路） |
 | 帯域合算の正本定量ゲート（M1・§6） | **PARTIAL（2026-12-22 に実施・定量中核 PASS — VELO-10・runbook 付録F）** — 正本 `verify-bandwidth.ps1` upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x（両方向 `Verdict=PASS`・NIC カウンタ 24 checks・pktmon は非管理者で NOT_OBSERVABLE → フォールバック受理）— ただし **T2b（MultiConn）・T7（スリープ復帰後）・30秒×5回反復 CoV は未実施（9 条件は未充足・付録F.2/F.6）**。4.0〜4.7Gbps 目標圏への到達は LAN 内実測の記録であって保証値ではない |
 | ブラウザ・一般通信向けプロキシ（主機能・§4） | Windows 実機で Chrome/Edge の 2 NIC 分散を NIC カウンターで確認済み。**合計帯域の向上は未検証**。残受入項目は PARTIAL/BLOCKED（runbook §0.1/§5） |
-| GUI（§4） | コードレベルで**部分実装**（NIC 別/合計の実測速度と 30秒〜10分のグラフは VELO-99 で追加。24時間表示・更新間隔の変更・CPU/メモリ表示・アプリ別設定・ミニモニターは未実装）。Windows 実機での実行・描画品質は**未検証** |
+| GUI（§4） | コードレベルで**部分実装**（NIC 別/合計の実測速度と グラフは VELO-99、24時間表示・更新間隔の変更・サービスの CPU/メモリ表示・アプリ別設定・ミニモニターは VELO-103 で追加。**アプリ別設定は保存のみで、通信への適用は未実装**）。Windows 実機での実行・描画品質は**未検証** |
 | Windows Service（§4/§5） | コードレベル実装済み。G2 は **PARTIAL**（インストール/サービス開始/GUI接続を確認・G2-b/c 等未実施 — runbook §2/付録B） |
 | WFP 透過リダイレクト（§4） | 設計境界 + コードレベル実装済み・live 未検証。**G3 は未着手**（G1+M1 前提 — `docs/adr/0012`） |
 | UDP/QUIC（§4） | **ユーザーモード UDP はコードレベル実装済み**（VELO-51/52・`docs/adr/0013` UDP フロー NIC 固定 seam / `docs/adr/0014` フロー単位 NIC 分散 + ユーザーモード UDP relay・CLI `relay-udp`・ループバック/契約テスト合格）。`IP_UNICAST_IF`(UDP) の egress 実効性（IPv6 NIC 固定を含む）と帯域合算は**実機未検証**（VELO-10 ゲートへ委任 — `docs/adr/0009` U1）。**QUIC は非実装 — 非採用維持**（`docs/adr/0009` 決定 2）。QUIC spike / WFP 由来 UDP relay は後続（未実装） |

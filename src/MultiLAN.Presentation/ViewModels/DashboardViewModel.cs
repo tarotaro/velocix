@@ -8,6 +8,7 @@ using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Mvvm;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.Settings;
 
 namespace MultiLAN.Presentation.ViewModels;
 
@@ -32,6 +33,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
     private readonly IProxyControlConnection? _proxyControl;
     private readonly INicSelectionConnection? _nicSelection;
     private readonly Func<string, string, bool>? _confirm;
+
+    private readonly ProcessUsageSampler _processUsage = new();
 
     private ServiceSnapshot _snapshot;
     private int _candidateNicCount;
@@ -68,6 +71,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// implements <see cref="INicSelectionConnection"/>, otherwise the selection controls stay
     /// disabled (an older service reports no selection and the GUI never implies one).
     /// </param>
+    /// <param name="settings">Stored GUI settings (VELO-103); null = defaults, kept in memory only.</param>
+    /// <param name="applyUpdateInterval">Changes how often <paramref name="service"/> is polled.</param>
+    /// <param name="pickExecutable">File dialog for the per-application rules; null = typing only.</param>
     public DashboardViewModel(
         INicInventory inventory,
         IServiceConnection service,
@@ -76,7 +82,11 @@ public class DashboardViewModel : ObservableObject, IDisposable
         IProxyControlConnection? proxyControl = null,
         Func<string, string, bool>? confirm = null,
         BrowserAccelerationViewModel? browserAcceleration = null,
-        INicSelectionConnection? nicSelection = null)
+        INicSelectionConnection? nicSelection = null,
+        GuiSettingsSession? settings = null,
+        Action<TimeSpan>? applyUpdateInterval = null,
+        Func<string?>? pickExecutable = null,
+        Action<Action>? defer = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
@@ -84,6 +94,14 @@ public class DashboardViewModel : ObservableObject, IDisposable
         _dispatch = dispatch ?? (action => action());
         BrowserAcceleration = browserAcceleration;
         Throughput = new ThroughputViewModel(_loc);
+        settings ??= new GuiSettingsSession();
+        Settings = new SettingsViewModel(settings, _loc, interval =>
+        {
+            Throughput.SetUpdateInterval(interval);
+            applyUpdateInterval?.Invoke(interval);
+        });
+        AppRules = new AppRulesViewModel(service as IAppRulesConnection, _loc, pickExecutable, confirm, defer);
+        MiniMonitor = new MiniMonitorViewModel(settings);
 
         Nics = new ObservableCollection<NicRowViewModel>();
         RefreshCommand = new RelayCommand(Refresh);
@@ -109,6 +127,15 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     /// <summary>Measured per-NIC and total rates with the real-time chart (VELO-99).</summary>
     public ThroughputViewModel Throughput { get; }
+
+    /// <summary>Update interval and settings-file problems (VELO-103).</summary>
+    public SettingsViewModel Settings { get; }
+
+    /// <summary>Per-application routing rules (VELO-103).</summary>
+    public AppRulesViewModel AppRules { get; }
+
+    /// <summary>Mini monitor window state (VELO-103).</summary>
+    public MiniMonitorViewModel MiniMonitor { get; }
 
     /// <summary>True when the browser-acceleration section should be shown.</summary>
     public bool HasBrowserAcceleration => BrowserAcceleration is not null;
@@ -183,6 +210,15 @@ public class DashboardViewModel : ObservableObject, IDisposable
     public string TcpRttText => _snapshot.Statistics is { } s
         ? DisplayFormat.TcpRttOrNull(s.AverageTcpRtt, s.TcpRttSamples) ?? _loc.Get("Value.NotMeasured")
         : _loc.Get("Stats.Unavailable");
+
+    /// <summary>CPU use of the service process, 100% = all logical processors.</summary>
+    public string CpuUsageText => ResourceText(_processUsage.CpuPercent is { } percent ? DisplayFormat.Percent(percent) : null);
+
+    /// <summary>Working set of the service process.</summary>
+    public string MemoryUsageText => ResourceText(_processUsage.WorkingSetBytes is { } bytes ? DisplayFormat.Bytes(bytes) : null);
+
+    private string ResourceText(string? measured) => measured
+        ?? _loc.Get(_snapshot.Availability == Services.ServiceAvailability.Connected ? "Value.NotMeasured" : "Stats.Unavailable");
 
     // EngineStatistics already includes accelerated proxy traffic. Direct proxy traffic is
     // intentionally kept outside the engine, so add only the direct counters here to avoid
@@ -543,7 +579,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
         // Service-side NIC view (VELO-56): per-NIC health (link down / cooldown / rejoin) so
         // disconnect/recovery is visible per row; null when the service does not report it.
         IReadOnlyList<IpcNicInfo>? serviceNics = snapshot.ServiceNics;
-        Throughput.Update(snapshot, VirtualNicNames(serviceNics));
+        HashSet<string> virtualNics = VirtualNicNames(serviceNics);
+        Throughput.Update(snapshot, virtualNics);
+        _processUsage.Add(snapshot);
         foreach (NicRowViewModel row in Nics)
         {
             row.UpdateMeasuredRate(Throughput.LatestRate(row.Name));
@@ -553,6 +591,13 @@ public class DashboardViewModel : ObservableObject, IDisposable
                 snapshot.NicSelection is { Mode: IpcNicSelectionMode.Explicit } selection
                     && ContainsName(selection.Names, row.Name));
         }
+
+        // The service's live view wins: the local inventory is only read at startup and refresh.
+        AppRules.Update(snapshot, (serviceNics is null
+                ? Nics.Where(row => row.IsExplicitlySelectable).Select(row => row.Name)
+                : serviceNics.Where(nic => nic.IsCandidate || nic.IsExplicitlySelectable).Select(nic => nic.Name))
+            .Where(name => !virtualNics.Contains(name))
+            .ToList());
 
         // Re-sync the selection draft checkboxes from the service's reported selection (no-op
         // while the user has unapplied edits) and re-evaluate the browser-acceleration gate.
@@ -594,6 +639,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
         OnPropertyChanged(nameof(TcpRttText));
+        OnPropertyChanged(nameof(CpuUsageText));
+        OnPropertyChanged(nameof(MemoryUsageText));
         RaiseProxyChanged();
         RaiseSelectionChanged();
     }
@@ -621,6 +668,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TotalSentText));
         OnPropertyChanged(nameof(TotalReceivedText));
         OnPropertyChanged(nameof(TcpRttText));
+        OnPropertyChanged(nameof(CpuUsageText));
+        OnPropertyChanged(nameof(MemoryUsageText));
         OnPropertyChanged(nameof(MeasuredDisclaimer));
         RaiseProxyChanged();
         RaiseSelectionChanged();
@@ -632,6 +681,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
         _loc.PropertyChanged -= _locHandler;
         BrowserAcceleration?.Dispose();
         Throughput.Dispose();
+        Settings.Dispose();
+        AppRules.Dispose();
+        MiniMonitor.Dispose();
         foreach (NicRowViewModel row in Nics)
             row.Dispose();
     }

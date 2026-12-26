@@ -26,10 +26,15 @@ public sealed record ThroughputChart(double MaxBitsPerSecond, IReadOnlyList<Char
     /// <param name="samples">Samples in time order; the last one marks "now".</param>
     /// <param name="range">Visible time span.</param>
     /// <param name="series">Per line: color slot and value selector (null = not measured).</param>
+    /// <param name="isPartial">
+    /// True when the line's value covers only part of the sample's interval. The value is then
+    /// drawn as a separate point, so the unmeasured part still shows as a break.
+    /// </param>
     public static ThroughputChart Build(
         IReadOnlyList<ThroughputSample> samples,
         TimeSpan range,
-        IReadOnlyList<(int Slot, Func<ThroughputSample, double?> Value)> series)
+        IReadOnlyList<(int Slot, Func<ThroughputSample, double?> Value)> series,
+        Func<ThroughputSample, int, bool>? isPartial = null)
     {
         if (samples.Count == 0) return Empty;
 
@@ -50,8 +55,10 @@ public sealed record ThroughputChart(double MaxBitsPerSecond, IReadOnlyList<Char
                     open = null;
                     continue;
                 }
-                if (open is null) segments.Add(open = new List<ChartPoint>());
+                bool partial = isPartial?.Invoke(sample, slot) ?? false;
+                if (open is null || partial) segments.Add(open = new List<ChartPoint>());
                 open.Add(new ChartPoint((sample.Time - start) / range, rate / max));
+                if (partial) open = null;
             }
             lines.Add(new ChartSeries(slot, segments));
         }

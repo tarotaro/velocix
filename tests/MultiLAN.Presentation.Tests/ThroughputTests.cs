@@ -316,11 +316,11 @@ public sealed class ThroughputTests
     }
 
     [Fact]
-    public void Ranges_CoverThirtySecondsToTenMinutes_AndHistoryIsBounded()
+    public void Ranges_CoverThirtySecondsToTwentyFourHours_AndIndividualSamplesAreBounded()
     {
         (DashboardViewModel vm, MockServiceConnection service, _) = Dashboard();
         using var __ = vm;
-        Assert.Equal(new double[] { 30, 60, 300, 600 }, vm.Throughput.Ranges.Select(r => r.Range.TotalSeconds));
+        Assert.Equal(new double[] { 30, 60, 300, 600, 3600, 21600, 86400 }, vm.Throughput.Ranges.Select(r => r.Range.TotalSeconds));
 
         for (int t = 0; t <= 700; t++)
             service.Push(At(t, new[] { Nic(NicA, t * 1_000L) }));
@@ -329,6 +329,128 @@ public sealed class ThroughputTests
         vm.Throughput.SelectedRange = vm.Throughput.Ranges[0];
         ChartSeries total = vm.Throughput.ReceivedChart.Series.Single(s => s.Slot == ChartSeries.TotalSlot);
         Assert.Equal(31, Assert.Single(total.Segments).Count);
+    }
+
+    // ---- update interval ----------------------------------------------------------------------
+
+    [Fact]
+    public void SlowUpdateInterval_IsStillMeasured_ButAStallIsNot()
+    {
+        var sampler = new ThroughputSampler();
+        sampler.SetUpdateInterval(TimeSpan.FromSeconds(10));
+        Assert.Equal(800, Feed(sampler, At(0, new[] { Nic(NicA, 0) }), At(10, new[] { Nic(NicA, 1_000) }))!.Total!.Value.ReceivedBitsPerSecond);
+        AssertUnmeasured(Feed(sampler, At(36, new[] { Nic(NicA, 2_000) })));
+
+        sampler.SetUpdateInterval(TimeSpan.FromSeconds(0.5));
+        Assert.Equal(16_000, Feed(sampler, At(36.5, new[] { Nic(NicA, 3_000) }))!.Total!.Value.ReceivedBitsPerSecond);
+        AssertUnmeasured(Feed(sampler, At(42, new[] { Nic(NicA, 4_000) })));
+    }
+
+    // ---- 24-hour history ----------------------------------------------------------------------
+
+    private static ThroughputSample Measured(double t, double seconds, double? a, double? b = null)
+    {
+        var nics = new Dictionary<string, ThroughputRate>();
+        if (a is { } x) nics[NicA] = new ThroughputRate(x, 0);
+        if (b is { } y) nics[NicB] = new ThroughputRate(y, 0);
+        return new ThroughputSample(TimeSpan.FromSeconds(t), a is null ? null : new ThroughputRate(a.Value + (b ?? 0), 0), nics)
+        {
+            Duration = a is null && b is null ? TimeSpan.Zero : TimeSpan.FromSeconds(seconds),
+        };
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0.25)] // the fastest the sampler accepts
+    public void History_OverTwentyFiveHours_StaysBounded_AndCoversTheLastTwentyFour(double interval)
+    {
+        var history = new ThroughputHistory();
+        const double end = 25 * 3600;
+        for (double t = 0; t <= end; t += interval) history.Add(Measured(t, interval, 1e6));
+
+        Assert.InRange(history.Count, 1, ThroughputHistory.MaxRawSamples + 3 * (ThroughputHistory.BucketsPerRange + 2));
+        Assert.Equal(end - 600, history.Raw[0].Time.TotalSeconds);
+        foreach (double hours in new double[] { 1, 6, 24 })
+        {
+            IReadOnlyList<ThroughputSample> samples = history.For(TimeSpan.FromHours(hours));
+            Assert.InRange(samples.Count, ThroughputHistory.BucketsPerRange, ThroughputHistory.BucketsPerRange + 2);
+            double bucket = hours * 3600 / ThroughputHistory.BucketsPerRange;
+            Assert.InRange(samples[0].Time.TotalSeconds, end - hours * 3600, end - hours * 3600 + bucket);
+            Assert.Equal(end, samples[^1].Time.TotalSeconds); // the unfinished bucket is included
+            Assert.All(samples, s => Assert.Equal(1e6, s.Total!.Value.ReceivedBitsPerSecond, 3));
+        }
+    }
+
+    [Fact]
+    public void LongRange_AveragesByMeasuredTime()
+    {
+        var history = new ThroughputHistory();
+        history.Add(Measured(0, 1, 8e6));
+        history.Add(Measured(3, 3, 0));
+        ThroughputSample point = Assert.Single(history.For(TimeSpan.FromHours(24)));
+        Assert.Equal(2e6, point.Total!.Value.ReceivedBitsPerSecond, 3);
+        Assert.False(point.IsTotalPartial);
+    }
+
+    [Fact]
+    public void LongRange_WithUnmeasuredTime_KeepsTheMeasuredAverage_ButMarksItPartial()
+    {
+        var history = new ThroughputHistory();
+        history.Add(Measured(1, 1, 4e6, 1e6));
+        history.Add(Measured(2, 1, null, 1e6)); // NIC A (and so the total) not measured
+        history.Add(Measured(3, 1, 4e6, 1e6));
+        ThroughputSample point = Assert.Single(history.For(TimeSpan.FromHours(24)));
+
+        Assert.Equal(4e6, point.PerNic[NicA].ReceivedBitsPerSecond, 3); // not diluted to 2.67e6
+        Assert.Equal(5e6, point.Total!.Value.ReceivedBitsPerSecond, 3);
+        Assert.True(point.IsTotalPartial);
+        Assert.Equal(new[] { NicA }, point.PartialNics);
+    }
+
+    [Fact]
+    public void LongRange_BucketWithoutAnyMeasurement_StaysUnmeasured()
+    {
+        var history = new ThroughputHistory();
+        history.Add(Measured(1, 1, null));
+        ThroughputSample point = Assert.Single(history.For(TimeSpan.FromHours(24)));
+        Assert.Null(point.Total);
+        Assert.Empty(point.PerNic);
+        Assert.False(point.IsTotalPartial);
+    }
+
+    [Fact]
+    public void Chart_DrawsAPartialPointSeparately()
+    {
+        ThroughputSample[] samples = Enumerable.Range(0, 5).Select(t => Point(t, 1e6) with { IsTotalPartial = t == 2 }).ToArray();
+        ThroughputChart chart = ThroughputChart.Build(samples, TimeSpan.FromSeconds(4),
+            new (int, Func<ThroughputSample, double?>)[] { (ChartSeries.TotalSlot, s => s.Total?.ReceivedBitsPerSecond) },
+            (s, _) => s.IsTotalPartial);
+        Assert.Equal(new[] { 2, 1, 2 }, Assert.Single(chart.Series).Segments.Select(s => s.Count));
+    }
+
+    [Fact]
+    public void Dashboard_TwentyFourHourRange_ShowsRestartAndCounterDecreaseAsBreaks()
+    {
+        (DashboardViewModel vm, MockServiceConnection service, _) = Dashboard();
+        using var __ = vm;
+        vm.Throughput.SelectedRange = vm.Throughput.Ranges[^1];
+        Assert.Equal(TimeSpan.FromHours(24), vm.Throughput.SelectedRange.Range);
+        Assert.Contains("120 seconds", vm.Throughput.ResolutionText);
+
+        const int restart = 3600, end = 7200;
+        for (int t = 0; t <= end; t++)
+        {
+            int up = t < restart ? t : t - restart;
+            service.Push(At(t, new[] { Nic(NicA, up * 125_000L) }, uptime: up));
+        }
+
+        ChartSeries total = vm.Throughput.ReceivedChart.Series.Single(s => s.Slot == ChartSeries.TotalSlot);
+        Assert.True(total.Segments.Count >= 3, $"{total.Segments.Count} segment(s)"); // before, the restart's point, after
+        Assert.InRange(total.Segments.Sum(s => s.Count), 60, 62);
+        Assert.All(total.Segments.SelectMany(s => s), p => Assert.Equal(1, p.Y, 6)); // 1 Mbps throughout, no spike or dip
+
+        vm.Throughput.SelectedRange = vm.Throughput.Ranges[0];
+        Assert.Empty(vm.Throughput.ResolutionText);
     }
 
     [Fact]

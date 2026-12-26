@@ -63,6 +63,12 @@ public class MultiLANServiceHostTests
         Assert.Equal(ServiceAvailability.Connected, client.Current.Availability);
         Assert.NotNull(client.Current.Statistics); // engine session exists (2 loopback candidates)
 
+        // Resource counters of this very process, over the real pipe (VELO-103).
+        IpcProcessUsage usage = Assert.IsType<IpcProcessUsage>(client.Current.ProcessUsage);
+        Assert.Equal(Environment.ProcessId, usage.ProcessId);
+        Assert.Equal(Environment.ProcessorCount, usage.ProcessorCount);
+        Assert.True(usage.CpuTimeMilliseconds > 0 && usage.WorkingSetBytes > 0);
+
         // NIC inventory: both Ethernet adapters are candidates, Tailscale is excluded as virtual.
         Assert.NotNull(client.ServiceNicList);
         IpcNicInfo tailscale = Assert.Single(client.ServiceNicList!, n => n.Name == "Tailscale");
