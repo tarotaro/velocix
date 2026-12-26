@@ -258,4 +258,23 @@ public class ProcessResourceUsageTests
         Assert.Null(result.ProcessUsage.WorkingSetEndBytes);
         Assert.NotEmpty(result.ProcessUsage.Errors);
     }
+
+    [Theory]
+    [InlineData(BenchmarkDirection.Upload)]
+    [InlineData(BenchmarkDirection.Download)]
+    public async Task Benchmark_SlowStartObservation_DoesNotConsumeTheMeasurementWindow(BenchmarkDirection direction)
+    {
+        // The start readings take longer than the whole 1 s run.
+        var probe = new FakeProbe { Processors = () => { Thread.Sleep(1500); return 8; } };
+        probe.Cpu.Enqueue(() => TimeSpan.FromSeconds(1));
+        probe.Cpu.Enqueue(() => TimeSpan.FromSeconds(2));
+        probe.WorkingSet.Enqueue(() => 100);
+        probe.WorkingSet.Enqueue(() => 200);
+
+        BenchmarkResult result = await RunLoopbackAsync(direction, probe);
+
+        Assert.True(result.TotalTransferredBytes > 0);
+        Assert.InRange(result.DurationSeconds, 0.9, 30);
+        Assert.Equal(TimeSpan.FromSeconds(1), result.ProcessUsage!.CpuTime);
+    }
 }

@@ -60,7 +60,6 @@ public sealed class MultiNicBenchmark
         var errorsByNic = new ConcurrentDictionary<string, ConcurrentQueue<string>>();
 
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
         var deadlineToken = runCts.Token;
 
         // Upload uses a single shared, read-only payload across all connections; download
@@ -71,6 +70,9 @@ public sealed class MultiNicBenchmark
         if (payload.Length > 0) Random.Shared.NextBytes(payload);
 
         var resources = ProcessResourceObserver.Start(_resourceProbe);
+        // Arm the deadline only after the setup above: a slow observation must not use up the
+        // measurement window before any connection task starts.
+        runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
         var sw = Stopwatch.StartNew();
         var tasks = plan.Select(binding => Task.Run(async () =>
         {

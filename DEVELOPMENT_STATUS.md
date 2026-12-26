@@ -3273,7 +3273,7 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   `docs/VALIDATION_PLAN.md` の CLI 測定の節。
 - **互換性**: 既存の JSON フィールド・CSV 列順・速度計算は変更なし。プロセス全体の値なので CSV は `TOTAL` 行だけに入る。
 - **未取得時**: JSON は null、CSV は空欄、表は `n/a`。観測に失敗しても転送結果は残る。
-- **検証（macOS）**: `dotnet build` / `dotnet test MultiLAN.sln -c Release` 855 件合格。同一マシン内で実 CLI を
+- **検証（macOS）**: `dotnet build` / `dotnet test MultiLAN.sln -c Release` 857 件合格。同一マシン内で実 CLI を
   upload / download × JSON / CSV / 表で実行し、CPU 時間が `time` の user + sys とおおむね一致した。
 - **未検証**: Windows 実機での値と、物理 NIC 経由の測定時の値。ピークメモリ・対向側・マシン全体の負荷は記録しない。
   **実機ゲートの状態は変更なし。**
