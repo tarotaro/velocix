@@ -72,8 +72,14 @@ public static class OutputFormatter
     private static string Counter(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
 
     public static string BenchmarkToJson(BenchmarkResult result)
+        => JsonSerializer.Serialize(BenchmarkDto(result), JsonOpts);
+
+    public static string BenchmarkToJson(IReadOnlyList<BenchmarkResult> directions)
+        => JsonSerializer.Serialize(directions.Select(BenchmarkDto), JsonOpts);
+
+    private static object BenchmarkDto(BenchmarkResult result)
     {
-        var dto = new
+        return new
         {
             result.StartedAtUtc,
             result.DurationSeconds,
@@ -118,17 +124,16 @@ public static class OutputFormatter
                 u.Errors,
             } : null,
         };
-        return JsonSerializer.Serialize(dto, JsonOpts);
     }
 
-    public static string BenchmarkToCsv(BenchmarkResult result)
+    public static string BenchmarkToCsv(BenchmarkResult result, bool includeHeader = true)
     {
         var sb = new StringBuilder();
         // BytesReceived and Direction are appended after the historical columns so existing
         // consumers that read the leading columns by position are unaffected. The process
         // columns follow for the same reason; they are process-wide, so only TOTAL carries
         // them and NIC rows leave them empty (summing the column must not multiply them).
-        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
+        if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
                       "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes");
         foreach (var n in result.PerNic)

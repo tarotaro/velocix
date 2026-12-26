@@ -14,6 +14,70 @@ namespace MultiLAN.Core.Tests;
 public class LoopbackBenchmarkTests
 {
     [Fact]
+    public async Task Bidirectional_TransfersBothWaysDuringOneWindow()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(false));
+        var nics = new[] { new NicBinding("loopback", IPAddress.Loopback, 0) };
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, DurationSeconds = 3, ConnectionCount = 1 };
+        var run = benchmark.RunBidirectionalAsync(nics, options, source.Port);
+        while (!run.IsCompleted && (sink.BytesReceived == 0 || source.BytesSent == 0))
+            await Task.Delay(10);
+        long sent = source.BytesSent;
+        long received = sink.BytesReceived;
+        var results = await run;
+        Assert.True(sent > 0 && received > 0);
+        Assert.True(source.BytesSent > sent && sink.BytesReceived > received);
+        var up = results.Single(r => r.Direction == BenchmarkDirection.Upload);
+        var down = results.Single(r => r.Direction == BenchmarkDirection.Download);
+        Assert.Equal(up.StartedAtUtc, down.StartedAtUtc);
+        Assert.Equal(up.DurationSeconds, down.DurationSeconds);
+        Assert.True(up.TotalBytesSent > 0 && down.TotalBytesReceived > 0);
+        Assert.Equal(0, up.TotalBytesReceived);
+        Assert.Equal(0, down.TotalBytesSent);
+        Assert.All(results, r => Assert.Empty(Assert.Single(r.PerNic).Errors));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bidirectional_ClosesBothSocketsOnSourceEofOrCancellation(bool cancel)
+    {
+        using var sink = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        using var source = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = ((IPEndPoint)sink.LocalEndpoint).Port,
+            DurationSeconds = 60, ConnectionCount = 1 };
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(false));
+        var run = benchmark.RunBidirectionalAsync(new[] { new NicBinding("loopback", IPAddress.Loopback, 0) },
+            options, ((IPEndPoint)source.LocalEndpoint).Port, stop.Token);
+        using var upload = await sink.AcceptTcpClientAsync(timeout.Token);
+        using var download = await source.AcceptTcpClientAsync(timeout.Token);
+        var downloadStream = download.GetStream();
+        var drain = upload.GetStream().CopyToAsync(Stream.Null, timeout.Token);
+        if (cancel)
+        {
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        }
+        else
+        {
+            download.Client.Shutdown(System.Net.Sockets.SocketShutdown.Send);
+            var results = await run.WaitAsync(timeout.Token);
+            var failed = results.Single(r => r.Direction == BenchmarkDirection.Download);
+            Assert.Contains(Assert.Single(failed.PerNic).Errors, e => e.Contains("closed before the deadline"));
+        }
+        await drain;
+        Assert.Equal(0, await downloadStream.ReadAsync(new byte[1], timeout.Token));
+    }
+
+    [Fact]
     public async Task TcpSink_ReceivesBytes_FromNicBoundConnector()
     {
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
