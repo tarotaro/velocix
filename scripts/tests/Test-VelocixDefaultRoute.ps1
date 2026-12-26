@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — H4 の IPv4 既定経路スナップショット・前後比較の検証（VELO-119）
 
@@ -19,7 +19,7 @@
 .NOTES
     作成: Claude-mac / 2026-12-27 (VELO-119)
     終了コード: 0 = 全パス / 1 = 失敗あり。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-119)。
 #>
 
 [CmdletBinding()]
@@ -221,6 +221,18 @@ $ast = [System.Management.Automation.Language.Parser]::ParseInput(
     (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../accept-physical-nics.ps1') -Raw -Encoding UTF8),
     [ref]$null, [ref]$parseErrors)
 Assert-Equal 0 @($parseErrors).Count 'accept-physical-nics.ps1: 構文エラーなし'
+
+# BOM がないと、日本語 Windows の PowerShell 5.1 は CP932 として読み、構文エラーになる。
+# 受入スクリプトと、それが読み込む lib をすべて対象にする
+$acceptFile = Join-Path $PSScriptRoot '../accept-physical-nics.ps1'
+$h4Files = @($acceptFile, $PSCommandPath)
+$h4Files += @([regex]::Matches((Get-Content -LiteralPath $acceptFile -Raw -Encoding UTF8), '(?m)^\. \(Join-Path \$PSScriptRoot ''([^'']+)''\)') |
+        ForEach-Object { Join-Path $PSScriptRoot "../$($_.Groups[1].Value)" })
+Assert-Equal 4 $h4Files.Count '文字コード: 対象は受入スクリプト・本テスト・lib 2 本'
+foreach ($f in $h4Files) {
+    $head = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $f).ProviderPath)[0..2]
+    Assert-Equal '239,187,191' ($head -join ',') "文字コード: $(Split-Path -Leaf $f) は UTF-8 BOM 付き"
+}
 
 $statements = @($ast.EndBlock.Statements)
 function Find-Statement {

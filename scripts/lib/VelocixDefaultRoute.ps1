@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — H4（停止後復元）用の IPv4 既定経路スナップショットと前後比較（VELO-119）
 
@@ -14,7 +14,7 @@
 .NOTES
     作成: Claude-mac / 2026-12-27 (VELO-119)
     テスト: scripts/tests/Test-VelocixDefaultRoute.ps1
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-119)。
 #>
 
 # 欠測（$null・空文字・数値でない値）を 0 と混同しないための変換

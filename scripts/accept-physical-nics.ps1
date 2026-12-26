@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Windows 物理 NIC 実機受入ゲート: MultiLAN.Cli (list/transfer) 測定 + NIC カウンタ検証（VELO-8）
 
@@ -173,7 +173,7 @@
         （合成データ）で検証。本スクリプトの受入測定一連の実機再実行は
         受信側（multilan sink）の起動待ち — 未実行を成功扱いしない。
     実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 9。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-119)。
 #>
 
 [CmdletBinding()]

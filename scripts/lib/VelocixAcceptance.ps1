@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — 受入ゲート ツール共有ヘルパー（純粋関数のみ・VELO-8）
 
@@ -70,7 +70,7 @@
       -MinSentRatio の緩和で PASS 化しない）を追加。Get-T7EvidenceOutcome
       は NicsBefore の空配列を INVALID / 2 本未満を PARTIAL にする
       （T7 手順は 2 NIC × 4 接続 — runbook §4.2）。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-119)。
     除外パターンは verify-bandwidth.ps1 のリストを踏襲（PR #1 でレビュー済み）。
     プロジェクト側の AdapterFilter（C#）はこれより広いパターンリストを持つため、
     両者の判定差は「情報の相違」として報告され得る（accept-physical-nics.ps1 参照）。
