@@ -167,7 +167,15 @@ $partialIf7 = @{ Routes = @($r1, $r2); Interfaces = @((New-Interface 5 25)) }
 $scOne = @{ Routes = @($r1); Interfaces = $ifs }
 $scNoHop = @{ Routes = @((New-Route $null 5 0)); Interfaces = $ifs }
 $scNoPrefix = @{ Routes = @($noPrefix); Interfaces = $ifs }
+$noHop5 = New-Route $null 5 0
+$hop7 = New-Route '192.0.2.1' 7 0
+$scPairBefore = @{ Routes = @($noHop5, $hop7); Interfaces = @((New-Interface 5 10), (New-Interface 7 20)) }
 $cases = @(
+    @{ Name = '欠測行あり + メトリックの入れ替わり'; B = $scPairBefore; A = @{ Routes = @($noHop5, $hop7); Interfaces = @((New-Interface 5 20), (New-Interface 7 10)) }; Status = 'Changed' }
+    @{ Name = '欠測行の IF メトリックも欠測 + 識別済み経路のメトリック変更'; B = @{ Routes = @($noHop5, $hop7); Interfaces = @((New-Interface 7 20)) }; A = @{ Routes = @($noHop5, $hop7); Interfaces = @((New-Interface 7 10)) }; Status = 'Changed' }
+    @{ Name = '欠測行あり + 他は同一・順序違い'; B = $scPairBefore; A = @{ Routes = @($hop7, $noHop5); Interfaces = @((New-Interface 7 20), (New-Interface 5 10)) }; Status = 'Indeterminate' }
+    @{ Name = '欠測が前後で別の行'; B = @{ Routes = @((New-Route $null 5 0), $r2); Interfaces = $ifs }; A = @{ Routes = @($r1, (New-Route $null 7 10)); Interfaces = $ifs }; Status = 'Indeterminate' }
+    @{ Name = '対応付けのやり直しが必要な欠測'; B = @{ Routes = @((New-Route '192.0.2.1' $null 0), (New-Route '192.0.2.1' 5 0)); Interfaces = $ifs }; A = @{ Routes = @((New-Route '192.0.2.1' 5 0), (New-Route '192.0.2.1' 7 0)); Interfaces = $ifs }; Status = 'Indeterminate' }
     @{ Name = '0 → 1 件 (NextHop 欠測)'; B = $scEmpty; A = $scNoHop; Status = 'Changed' }
     @{ Name = '1 → 0 件 (NextHop 欠測)'; B = $scNoHop; A = $scEmpty; Status = 'Changed' }
     @{ Name = '取得失敗と NextHop 欠測の 1 件'; B = $scDenied; A = $scNoHop; Status = 'Indeterminate' }

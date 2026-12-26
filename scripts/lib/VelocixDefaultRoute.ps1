@@ -138,6 +138,52 @@ function ConvertTo-DefaultRouteStrings {
 
 <#
 .SYNOPSIS
+    欠測を「任意の値」とみなしたとき、前後の経路が同一であり得るかを返す。
+.DESCRIPTION
+    前後の行を、取得できた項目がすべて一致する相手と 1 対 1 で対応付けられれば $true
+    （二部グラフの完全マッチング）。$false なら、欠測値が何であっても変化は確定している。
+    項目を行単位で照合するため、経路とメトリックの対応や重複行の数も保たれる。
+#>
+function Test-DefaultRoutesCanMatch {
+    param([object[]]$Before = @(), [object[]]$After = @())
+
+    if ($Before.Count -ne $After.Count) { return $false }
+
+    $fields = @('DestinationPrefix', 'NextHop', 'InterfaceIndex', 'RouteMetric', 'InterfaceMetric')
+    $candidates = @{}
+    for ($i = 0; $i -lt $Before.Count; $i++) {
+        $candidates[$i] = @(for ($j = 0; $j -lt $After.Count; $j++) {
+                $conflicts = @($fields | Where-Object {
+                        $old = [string]$Before[$i].$_
+                        $new = [string]$After[$j].$_
+                        -not [string]::IsNullOrWhiteSpace($old) -and -not [string]::IsNullOrWhiteSpace($new) -and $old -ne $new
+                    })
+                if ($conflicts.Count -eq 0) { $j }
+            })
+    }
+
+    # 空いている相手がなければ、既に対応付けた行を別の相手へ移せるか順に試す
+    $matchedBefore = @{}
+    function Find-RoutePartner {
+        param([int]$Index, [hashtable]$Visited)
+        foreach ($j in $candidates[$Index]) {
+            if ($Visited.ContainsKey($j)) { continue }
+            $Visited[$j] = $true
+            if (-not $matchedBefore.ContainsKey($j) -or (Find-RoutePartner -Index $matchedBefore[$j] -Visited $Visited)) {
+                $matchedBefore[$j] = $Index
+                return $true
+            }
+        }
+        return $false
+    }
+    for ($i = 0; $i -lt $Before.Count; $i++) {
+        if (-not (Find-RoutePartner -Index $i -Visited @{})) { return $false }
+    }
+    return $true
+}
+
+<#
+.SYNOPSIS
     測定前後の既定経路を比較する。
 .DESCRIPTION
     戻り値:
@@ -162,35 +208,13 @@ function Compare-DefaultRouteSnapshot {
     $changes = @()
     $b = @($Before.Routes)
     $a = @($After.Routes)
-    $unidentified = @($b + $a | Where-Object {
-            $null -eq $_.InterfaceIndex -or [string]::IsNullOrWhiteSpace($_.NextHop) -or
-            [string]::IsNullOrWhiteSpace($_.DestinationPrefix)
-        })
-    if ($Before.Status -eq 'Failed' -or $After.Status -eq 'Failed') {
-        # 片側でも取得に失敗していれば、件数も含めて比較できない
-    }
-    elseif ($unidentified.Count -gt 0 -and $b.Count -ne $a.Count) {
-        # 識別項目が欠測した行があっても、件数差は確定した変化
-        $changes += "既定経路の件数 $($b.Count) → $($a.Count)"
-    }
-    elseif ($unidentified.Count -gt 0) {
-        # 行同士を対応付けられないため、前後とも全行で取得できた項目だけを値の集合として比較する
-        foreach ($field in @('DestinationPrefix', 'NextHop', 'InterfaceIndex', 'RouteMetric', 'InterfaceMetric')) {
-            $old = @($b | ForEach-Object { [string]$_.$field } | Sort-Object)
-            $new = @($a | ForEach-Object { [string]$_.$field } | Sort-Object)
-            if (@($old + $new | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) { continue }
-            if (($old -join ',') -ne ($new -join ',')) {
-                $changes += "$field [$($old -join ', ')] → [$($new -join ', ')]"
-            }
-        }
-    }
-    else {
+    # 片側でも取得に失敗していれば、件数も含めて比較できない
+    if ($Before.Status -ne 'Failed' -and $After.Status -ne 'Failed' -and
+        -not (Test-DefaultRoutesCanMatch -Before $b -After $a)) {
+        # 変化は確定。以下は理由の表示だけを組み立てる
         $bKeys = @($b | ForEach-Object { "$($_.DestinationPrefix) via $($_.NextHop) ifIndex $($_.InterfaceIndex)" })
         $aKeys = @($a | ForEach-Object { "$($_.DestinationPrefix) via $($_.NextHop) ifIndex $($_.InterfaceIndex)" })
-        if (($bKeys -join "`n") -ne ($aKeys -join "`n")) {
-            $changes += "経路 [$($bKeys -join ', ')] → [$($aKeys -join ', ')]"
-        }
-        else {
+        if (($bKeys -join "`n") -eq ($aKeys -join "`n")) {
             for ($i = 0; $i -lt $b.Count; $i++) {
                 foreach ($metric in @('RouteMetric', 'InterfaceMetric')) {
                     $old = $b[$i].$metric
@@ -200,6 +224,10 @@ function Compare-DefaultRouteSnapshot {
                     }
                 }
             }
+        }
+        if ($changes.Count -eq 0) {
+            $describe = { "$($_.DestinationPrefix) via $($_.NextHop) ifIndex $($_.InterfaceIndex) metric $($_.RouteMetric)+$($_.InterfaceMetric)" }
+            $changes += "経路 [$(($b | ForEach-Object $describe) -join ', ')] → [$(($a | ForEach-Object $describe) -join ', ')]"
         }
     }
 
