@@ -173,12 +173,15 @@ public sealed class MultiNicBenchmark
             var perNic = nics.Select(n =>
             {
                 var errs = run.ErrorsByNic.TryGetValue(n.NicName, out var q) ? q.ToArray() : Array.Empty<string>();
+                int planned = plan.Count(p => p.NicName == n.NicName);
+                if (sourcePort.HasValue && run.EstablishedByNic.IsEmpty && planned > 0 && errs.Length == 0)
+                    errs = new[] { "No connection established before the measurement ended." };
                 return new NicBenchmarkResult
                 {
                     NicName = n.NicName,
                     LocalAddress = n.LocalAddress.ToString(),
                     InterfaceIndex = n.InterfaceIndex,
-                    ConnectionsPlanned = plan.Count(p => p.NicName == n.NicName),
+                    ConnectionsPlanned = planned,
                     ConnectionsEstablished = run.EstablishedByNic.TryGetValue(n.NicName, out int c) ? c : 0,
                     UnicastInterfaceApplied = run.UnicastByNic.TryGetValue(n.NicName, out bool u) && u,
                     BytesSent = run.SentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
