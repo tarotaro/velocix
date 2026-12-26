@@ -99,10 +99,14 @@ internal static class Program
         // Validate --direction up front too — before NIC discovery — so an invalid value is a
         // clear error with exit 2 even on a host with no candidate NICs (headless Windows CI),
         // rather than being masked by the later "No candidate NICs" failure.
+        bool both = string.Equals(o.Value("direction"), "both", StringComparison.OrdinalIgnoreCase);
+        int sourcePort = o.Int("source-port", 0);
+        if (both && (sourcePort is < 1 or > 65535 || sourcePort == port || port is < 1 or > 65535))
+            return Fail("--direction both requires distinct --port and --source-port values from 1 to 65535.");
         BenchmarkDirection direction;
         try
         {
-            direction = ParseDirection(o.Value("direction"));
+            direction = both ? BenchmarkDirection.Upload : ParseDirection(o.Value("direction"));
         }
         catch (ArgumentException ex)
         {
@@ -136,6 +140,39 @@ internal static class Program
             BufferSizeBytes = o.Int("buffer", 64 * 1024),
             Direction = direction,
         };
+
+        if (both)
+        {
+            using var stop = new CancellationTokenSource();
+            ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; stop.Cancel(); };
+            Console.CancelKeyPress += cancel;
+            try
+            {
+                var results = await new MultiNicBenchmark().RunBidirectionalAsync(bindings, options, sourcePort, stop.Token);
+                if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(results));
+                else if (o.Has("csv"))
+                {
+                    for (int i = 0; i < results.Count; i++)
+                        Console.Write(OutputFormatter.BenchmarkToCsv(results[i], includeHeader: i == 0));
+                }
+                else foreach (var leg in results) PrintBenchmarkTable(leg);
+
+                foreach (var leg in results)
+                {
+                    if (leg.TotalTransferredBytes == 0) Console.Error.WriteLine($"{leg.Direction}: zero bytes transferred.");
+                    foreach (var nic in leg.PerNic)
+                        foreach (var error in nic.Errors)
+                            Console.Error.WriteLine($"{leg.Direction} {nic.NicName}: {error}");
+                }
+                return results.Any(leg => leg.TotalTransferredBytes == 0 || leg.PerNic.Any(n => n.Errors.Count > 0)) ? 1 : 0;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                Console.Error.WriteLine("Bidirectional benchmark cancelled.");
+                return 130;
+            }
+            finally { Console.CancelKeyPress -= cancel; }
+        }
 
         string peer = direction == BenchmarkDirection.Download ? "source" : "sink";
         Console.Error.WriteLine($"Benchmarking {bindings.Count} NIC(s) {(direction == BenchmarkDirection.Download ? "<-" : "->")} {host}:{port} ({peer}), " +
@@ -850,21 +887,30 @@ internal static class Program
         }
     }
 
-    private static void PrintBenchmarkTable(BenchmarkResult r)
+    internal static void PrintBenchmarkTable(BenchmarkResult r, TextWriter? output = null)
     {
-        Console.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
-        Console.WriteLine($"Basis: {r.MeasurementBasis}");
+        output ??= Console.Out;
+        output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
+        output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        Console.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
         foreach (var n in r.PerNic)
         {
-            Console.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
+            output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
                               $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}");
-            foreach (var e in n.Errors.Take(2)) Console.WriteLine($"    ! {e}");
+            foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
-        Console.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
+        output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
                           $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
+        if (r.ProcessUsage is not { } u) return;
+        // Whole-process values, hence below TOTAL and not in the NIC rows.
+        output.WriteLine($"Process CPU: {OrNotMeasured(u.CpuTime?.TotalMilliseconds, "F0")} ms = " +
+                         $"{OrNotMeasured(u.CpuPercentOfOneLogicalProcessor, "F1")}% of one logical processor, " +
+                         $"{OrNotMeasured(u.CpuPercentOfAllLogicalProcessors, "F1")}% of all {OrNotMeasured(u.LogicalProcessorCount, "D")}");
+        output.WriteLine($"Process working set: before={OrNotMeasured(u.WorkingSetStartBytes / 1_000_000.0, "F1")} MB " +
+                         $"after={OrNotMeasured(u.WorkingSetEndBytes / 1_000_000.0, "F1")} MB");
+        foreach (string e in u.Errors) output.WriteLine($"    ! process: {e}");
     }
 
     internal static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors, TextWriter? output = null)
@@ -898,7 +944,10 @@ internal static class Program
 
     /// <summary>"n/a" for a missing value: a printed 0 would read as a measurement.</summary>
     private static string MsOrNotMeasured(TimeSpan? value, string format) =>
-        value?.TotalMilliseconds.ToString(format) ?? "n/a";
+        OrNotMeasured(value?.TotalMilliseconds, format);
+
+    private static string OrNotMeasured<T>(T? value, string format) where T : struct, IFormattable =>
+        value?.ToString(format, null) ?? "n/a";
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
@@ -919,7 +968,7 @@ Usage:
       List detected adapters. Default shows only physical candidates.
 
   multilan benchmark --host <ip|name> [--port N] [--connections N] [--duration S]
-                     [--direction up|down]
+                     [--direction up|down|both] [--source-port N]
                      [--strategy rr|weighted|leastconn] [--nic <substr>]
                      [--nic-exact <name|id|ifIndex>]
                      [--buffer BYTES] [--include-wireless] [--json|--csv]
@@ -930,6 +979,14 @@ Usage:
       remote and counts bytes received (requires a 'source' peer below, or an
       iperf3 reverse-mode server, iperf3 -R). Use --duration or a large enough
       transfer so connect/ramp overhead does not dominate the reported rate.
+      For simultaneous upload and download, start sink and source on distinct
+      ports of the same host. Use --direction both --port <sink> --source-port
+      <source>. Connections are per direction. Both reports share one interval
+      and process sample. JSON contains two reports, CSV one TOTAL per direction.
+      Also reports this process's CPU time over the run (as a percentage of one
+      logical processor and of all of them) and its working set before/after.
+      These are process-wide: CSV carries them on the TOTAL row only, and a value
+      that could not be read is null (JSON) / empty (CSV) / n/a, never 0.
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]

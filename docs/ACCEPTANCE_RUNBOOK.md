@@ -129,7 +129,7 @@ VELO-20 で解消済みの歴史的項目。本 runbook の **B1〜B8 は `docs/
 | 項目 | 要件 |
 |---|---|
 | 測定側マシン | Windows 11 x64 実機、物理 NIC 2 本以上（Up・IPv4 あり）。参考構成（MURAKUMO）: Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale |
-| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3） |
+| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3）。日本語環境（CP932）の 5.1 でも同様に失敗する。`accept-physical-nics.ps1` とその lib は BOM 付きにした（VELO-119・5.1 での再検証待ち） |
 | .NET | .NET 10 SDK（`multilan` / サービスのビルドに使用）。既ビルド成果物を使う場合は `-CliPath` / `-SkipBuild` 等で指定 |
 | 受信側（§3/§4/§5 で使用） | LAN 内で到達可能なマシン。**M1 は LAN 内 10GbE サーバー必須**（`docs/VALIDATION_PLAN.md` §0）。upload 測定では生 TCP シンク（`multilan sink`）、download 測定では生 TCP ソース（`multilan source`） |
 | Tailscale | Up 状態で実行（H3 併存検証・`-CheckTailscale` 使用時）。TAP-Windows / Wi-Fi は既定除外のままでよい |
@@ -548,6 +548,9 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
   実行パラメータ・候補 NIC（N2）。JSON には VELO-93 以降 `Acceptance` ブロック
   （`Gate` とは別の M1 受入判定 — T2b / T7 / 反復充足・§4.4）が含まれる
 - `velocix-verify_pernic_<stamp>.csv` — NIC ごとのカウンタ増分・比・Verified（三値）
+- 上記 JSON / CSV の `Retransmits`・`LostPercent`（VELO-116）は iperf3 の報告値。`0` は実測 0、
+  JSON の `null` / CSV の空欄は欠測（TCP の損失率など、iperf3 が報告しない値）。Aggregate の合計行は
+  集計せず常に欠測とする。VELO-116 より前の成果物の `Retransmits=0` は欠測の可能性がある。判定には使わない
 - `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 

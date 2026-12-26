@@ -26,12 +26,33 @@ namespace MultiLAN.Core.Benchmark;
 public sealed class MultiNicBenchmark
 {
     private readonly INicBoundConnector _connector;
+    private readonly IProcessResourceProbe _resourceProbe;
 
     public MultiNicBenchmark(INicBoundConnector? connector = null)
-        => _connector = connector ?? new NicBoundConnector();
+        : this(connector, new CurrentProcessResourceProbe())
+    {
+    }
+
+    internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe)
+    {
+        _connector = connector ?? new NicBoundConnector();
+        _resourceProbe = resourceProbe;
+    }
 
     public async Task<BenchmarkResult> RunAsync(
         IReadOnlyList<NicBinding> nics, BenchmarkOptions options, CancellationToken cancellationToken = default)
+    {
+        var results = await RunDirectionsAsync(nics, options, null, cancellationToken).ConfigureAwait(false);
+        return results[0];
+    }
+
+    /// <summary>Upload to Port and download from sourcePort using one deadline and clock.</summary>
+    public Task<IReadOnlyList<BenchmarkResult>> RunBidirectionalAsync(
+        IReadOnlyList<NicBinding> nics, BenchmarkOptions options, int sourcePort, CancellationToken cancellationToken = default)
+        => RunDirectionsAsync(nics, options, sourcePort, cancellationToken);
+
+    private async Task<IReadOnlyList<BenchmarkResult>> RunDirectionsAsync(
+        IReadOnlyList<NicBinding> nics, BenchmarkOptions options, int? sourcePort, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(nics);
         ArgumentNullException.ThrowIfNull(options);
@@ -42,41 +63,41 @@ public sealed class MultiNicBenchmark
         IReadOnlyList<NicBinding> plan = planner.Plan(options.ConnectionCount, options.Strategy);
 
         IPAddress remoteAddr = await ResolveAsync(options.Host, cancellationToken).ConfigureAwait(false);
-        var remote = new IPEndPoint(remoteAddr, options.Port);
-
-        var sentByNic = new ConcurrentDictionary<string, long>();
-        var receivedByNic = new ConcurrentDictionary<string, long>();
-        var establishedByNic = new ConcurrentDictionary<string, int>();
-        var unicastByNic = new ConcurrentDictionary<string, bool>();
-        var errorsByNic = new ConcurrentDictionary<string, ConcurrentQueue<string>>();
+        var directions = sourcePort is int port
+            ? new[] { new DirectionRun(BenchmarkDirection.Upload, remoteAddr, options.Port),
+                      new DirectionRun(BenchmarkDirection.Download, remoteAddr, port) }
+            : new[] { new DirectionRun(options.Direction, remoteAddr, options.Port) };
 
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
         var deadlineToken = runCts.Token;
 
         // Upload uses a single shared, read-only payload across all connections; download
         // allocates a per-connection read buffer inside each task instead.
-        var payload = options.Direction == BenchmarkDirection.Upload
+        var payload = directions.Any(run => run.Direction == BenchmarkDirection.Upload)
             ? new byte[options.BufferSizeBytes]
             : Array.Empty<byte>();
         if (payload.Length > 0) Random.Shared.NextBytes(payload);
 
+        var resources = ProcessResourceObserver.Start(_resourceProbe);
+        // Arm the deadline only after the setup above: a slow observation must not use up the
+        // measurement window before any connection task starts.
+        runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
         var sw = Stopwatch.StartNew();
-        var tasks = plan.Select(binding => Task.Run(async () =>
+        var tasks = directions.SelectMany(run => plan.Select(binding => Task.Run(async () =>
         {
-            var errQueue = errorsByNic.GetOrAdd(binding.NicName, _ => new ConcurrentQueue<string>());
+            var errQueue = run.ErrorsByNic.GetOrAdd(binding.NicName, _ => new ConcurrentQueue<string>());
             try
             {
                 // The deadline token caps connect establishment as well, so a peer that
                 // never accepts cannot keep the run alive past the measurement window.
                 using NicBoundConnection conn = await _connector
-                    .ConnectAsync(binding, remote, options.ConnectTimeout, deadlineToken)
+                    .ConnectAsync(binding, run.Remote, options.ConnectTimeout, deadlineToken)
                     .ConfigureAwait(false);
 
-                establishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
-                unicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
+                run.EstablishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
+                run.UnicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
 
-                if (options.Direction == BenchmarkDirection.Download)
+                if (run.Direction == BenchmarkDirection.Download)
                 {
                     // Download: read bytes streamed by the remote 'source' and count them.
                     // Each connection needs its own read buffer (unlike the shared, read-only
@@ -88,7 +109,12 @@ public sealed class MultiNicBenchmark
                         while (!deadlineToken.IsCancellationRequested)
                         {
                             int n = await conn.Socket.ReceiveAsync(recvBuffer, SocketFlags.None, deadlineToken).ConfigureAwait(false);
-                            if (n <= 0) break; // peer closed the stream
+                            if (n == 0)
+                            {
+                                if (sourcePort.HasValue && !deadlineToken.IsCancellationRequested)
+                                    throw new IOException("Source closed before the deadline.");
+                                break;
+                            }
                             received += n;
                         }
                     }
@@ -96,7 +122,7 @@ public sealed class MultiNicBenchmark
                     {
                         // The duration deadline usually cancels an in-flight receive; record the
                         // bytes transferred so far instead of losing the whole accounting.
-                        receivedByNic.AddOrUpdate(binding.NicName, received, (_, v) => v + received);
+                        run.ReceivedByNic.AddOrUpdate(binding.NicName, received, (_, v) => v + received);
                     }
                 }
                 else
@@ -116,7 +142,7 @@ public sealed class MultiNicBenchmark
                         // The duration deadline usually cancels an in-flight send; record the
                         // bytes transferred so far instead of losing the whole accounting
                         // (fix: otherwise a deadline-hit send discarded the connection's stats).
-                        sentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                        run.SentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
                     }
                 }
             }
@@ -124,50 +150,71 @@ public sealed class MultiNicBenchmark
             {
                 throw; // Caller cancellation is not a completed measurement: propagate it.
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested || !sourcePort.HasValue)
             {
                 /* Duration deadline reached: normal partial result, already accounted. */
             }
             catch (Exception ex)
             {
                 errQueue.Enqueue(ex.GetType().Name + ": " + ex.Message);
+                if (sourcePort.HasValue) runCts.Cancel();
             }
-        }, cancellationToken)).ToList();
+        }, cancellationToken))).ToList();
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         sw.Stop();
+        DateTimeOffset endedAtUtc = DateTimeOffset.UtcNow;
         double elapsed = sw.Elapsed.TotalSeconds;
+        ProcessResourceUsage processUsage = resources.Stop(elapsed);
 
-        var perNic = nics.Select(n =>
+        return directions.Select(run =>
         {
-            var errs = errorsByNic.TryGetValue(n.NicName, out var q) ? q.ToArray() : Array.Empty<string>();
-            return new NicBenchmarkResult
+            var perNic = nics.Select(n =>
             {
-                NicName = n.NicName,
-                LocalAddress = n.LocalAddress.ToString(),
-                InterfaceIndex = n.InterfaceIndex,
-                ConnectionsPlanned = plan.Count(p => p.NicName == n.NicName),
-                ConnectionsEstablished = establishedByNic.TryGetValue(n.NicName, out int c) ? c : 0,
-                UnicastInterfaceApplied = unicastByNic.TryGetValue(n.NicName, out bool u) && u,
-                BytesSent = sentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
-                BytesReceived = receivedByNic.TryGetValue(n.NicName, out long r) ? r : 0,
-                Direction = options.Direction,
-                Seconds = elapsed,
-                Errors = errs,
-            };
-        }).ToList();
+                var errs = run.ErrorsByNic.TryGetValue(n.NicName, out var q) ? q.ToArray() : Array.Empty<string>();
+                int planned = plan.Count(p => p.NicName == n.NicName);
+                if (sourcePort.HasValue && run.EstablishedByNic.IsEmpty && planned > 0 && errs.Length == 0)
+                    errs = new[] { "No connection established before the measurement ended." };
+                return new NicBenchmarkResult
+                {
+                    NicName = n.NicName,
+                    LocalAddress = n.LocalAddress.ToString(),
+                    InterfaceIndex = n.InterfaceIndex,
+                    ConnectionsPlanned = planned,
+                    ConnectionsEstablished = run.EstablishedByNic.TryGetValue(n.NicName, out int c) ? c : 0,
+                    UnicastInterfaceApplied = run.UnicastByNic.TryGetValue(n.NicName, out bool u) && u,
+                    BytesSent = run.SentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
+                    BytesReceived = run.ReceivedByNic.TryGetValue(n.NicName, out long r) ? r : 0,
+                    Direction = run.Direction,
+                    Seconds = elapsed,
+                    Errors = errs,
+                };
+            }).ToList();
 
-        return new BenchmarkResult
-        {
-            StartedAtUtc = DateTimeOffset.UtcNow.AddSeconds(-elapsed),
-            DurationSeconds = elapsed,
-            Host = options.Host,
-            Port = options.Port,
-            Strategy = options.Strategy.ToString(),
-            Direction = options.Direction,
-            PerNic = perNic,
-        };
+            return new BenchmarkResult
+            {
+                StartedAtUtc = endedAtUtc.AddSeconds(-elapsed),
+                DurationSeconds = elapsed,
+                Host = options.Host,
+                Port = run.Remote.Port,
+                Strategy = options.Strategy.ToString(),
+                Direction = run.Direction,
+                PerNic = perNic,
+                ProcessUsage = processUsage,
+            };
+        }).ToArray();
+    }
+
+    private sealed class DirectionRun(BenchmarkDirection direction, IPAddress address, int port)
+    {
+        public BenchmarkDirection Direction { get; } = direction;
+        public IPEndPoint Remote { get; } = new(address, port);
+        public ConcurrentDictionary<string, long> SentByNic { get; } = new();
+        public ConcurrentDictionary<string, long> ReceivedByNic { get; } = new();
+        public ConcurrentDictionary<string, int> EstablishedByNic { get; } = new();
+        public ConcurrentDictionary<string, bool> UnicastByNic { get; } = new();
+        public ConcurrentDictionary<string, ConcurrentQueue<string>> ErrorsByNic { get; } = new();
     }
 
     private static async Task<IPAddress> ResolveAsync(string host, CancellationToken ct)

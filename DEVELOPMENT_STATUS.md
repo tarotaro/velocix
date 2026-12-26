@@ -1,6 +1,10 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-25 / Claude-mac（VELO-103: DPI の異なるモニターでミニモニターが欠ける不具合を修正 —
+最終更新: 2026-12-27 / Claude-mac（VELO-116: 帯域検証の再送回数・損失率の欠測を 0 と区別し CSV に出力 —
+スクリプト + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-116 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-121: CLI ベンチマークの出力にプロセス CPU・メモリを追加 —
+コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-121 節参照。）
+前回更新: 2026-12-25 / Claude-mac（VELO-103: DPI の異なるモニターでミニモニターが欠ける不具合を修正 —
 コード + テスト + 文書。Windows 実機での再確認は合格（`ed287ec`）。下記 VELO-103 節参照。）
 前回更新: 2026-12-24 / Claude-mac（VELO-103: 24 時間グラフ・更新間隔・サービスの CPU/メモリ・
 アプリ別設定・ミニモニター — コード + テスト + 文書。**アプリ別設定は保存のみで通信には未適用。
@@ -2672,6 +2676,23 @@ PR #70（文書のみ・head `193e20c`）の Windows CI run 51253845312 で `Bad
 - **残存リスク**: 2 秒を超える遅延が起きれば再発し得る（確率の低減であり根絶ではない）。
 - **境界**: 合成データによるロジック検証であり、Windows 実機ゲートの状態は変えない。
 
+## VELO-119: H4 の既定経路比較で取得失敗とインターフェースメトリック変更を識別
+
+- **不具合**: `accept-physical-nics.ps1` の H4 は `Get-NetRoute` のエラーを抑制しており、前後とも取得に
+  失敗しても `RoutesUnchanged=true` と記録した。`InterfaceMetric` だけの変化も検出できなかった。
+- **修正**: `scripts/lib/VelocixDefaultRoute.ps1` を追加し、不変 / 変化 / 判定不能の 3 値で比較する。
+  コンソール・JSON・チェック一覧は同じ比較結果を使う。JSON の仕様は `docs/BUILD_GUIDE.md` §9.2。
+- **不変**: H4 の Pass・総合判定・終了コードは、従来どおり TCP 再接続と DNS だけで決まる。
+- **過去の成果物**: 付録F などの `RoutesUnchanged=true` は旧方式の記録で、再判定していない。
+- **テスト**: `scripts/tests/Test-VelocixDefaultRoute.ps1`（合成データ・CI に追加）。Windows では実際の
+  `Get-NetRoute` の「該当なし」エラーの識別も確認する。
+- **Windows での確認（VELO-120・Codex-win・`5548510`）**: PowerShell 7.6.11 で専用テスト 165 件が合格し、実 API の
+  既定経路 3 件は個別照会の結果と一致した。日本語環境の 5.1 は BOM なしのファイルを CP932 と解釈し、構文エラーになった。
+- **5.1 対応**: 受入スクリプト・その lib 2 本・専用テストを UTF-8 BOM 付きにした。他のスクリプトは BOM なしのままで、
+  同じ制限が残る。
+- **未検証**: BOM 付きにした後の 5.1 / 7 での再実行と、物理 NIC を使った受入スクリプトの再実行。
+  **実機ゲートの状態は変更なし。**
+
 ## VELO-85: H4 `DnsDetail` 空文字化の修正（診断情報のみ）
 
 `scripts/accept-physical-nics.ps1` の H4 DNS プローブが、解決したアドレスを `DnsDetail` に
@@ -3307,3 +3328,38 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
   ループバックで照合するテストは、Windows で実行したときだけ有効になる。
 - **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**
+
+## VELO-117: CLI の NIC 一覧にエラー・破棄カウンターを追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceiveErrors` / `ReceiveDiscards` /
+  `TransmitErrors` / `TransmitDiscards`。CSV は末尾に 4 列追加。既存のフィールド・列順・表形式の出力は変更なし。
+- **未取得時**: JSON は `null`、CSV は空欄で、実測の `0` と区別する。失敗した NIC・項目だけが未取得になり、
+  列挙・候補判定・NIC 選択には影響しない。仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **検証（macOS）**: Release ビルド警告 0、全テスト 862 件合格（+5・main 取り込み後）。値あり・実測ゼロ・欠測・複数 NIC の分離は
+  合成データで確認した。実際の `list --all --json` / `--csv` も実行し、macOS が公開しない送信破棄だけが未取得になった。
+- **検証（Windows・Codex-win、main 取り込み前の `863d997`）**: 全テスト 841 件合格・スキップ 1。非管理者の
+  `list --all --json` と `Get-NetAdapterStatistics` を、Killer E3100G・Wi-Fi・Tailscale の 3 件で照合し、全値が一致した（すべて 0）。
+- **未検証**: Windows 実機での非ゼロ値と欠測。**実機ゲートの状態は変更なし。**
+
+## VELO-121: CLI ベンチマークにプロセス CPU・メモリを記録（コード + テスト + 文書）
+
+- **追加**: `multilan benchmark` の表・JSON（`ProcessUsage`）・CSV（末尾 6 列）に、ベンチプロセス自身の CPU 時間・
+  使用率と、測定区間の直前・直後のワーキングセットを upload / download 両方で出す。定義と単位の正本は
+  `docs/VALIDATION_PLAN.md` の CLI 測定の節。
+- **互換性**: 既存の JSON フィールド・CSV 列順・速度計算は変更なし。プロセス全体の値なので CSV は `TOTAL` 行だけに入る。
+- **未取得時**: JSON は null、CSV は空欄、表は `n/a`。観測に失敗しても転送結果は残る。
+- **検証（macOS）**: `dotnet build` / `dotnet test MultiLAN.sln -c Release` 857 件合格。同一マシン内で実 CLI を
+  upload / download × JSON / CSV / 表で実行し、CPU 時間が `time` の user + sys とおおむね一致した。
+- **未検証**: Windows 実機での値と、物理 NIC 経由の測定時の値。ピークメモリ・対向側・マシン全体の負荷は記録しない。
+  **実機ゲートの状態は変更なし。**
+
+## VELO-116: 帯域検証の再送回数・損失率の欠測を保持し CSV に出力（スクリプト + テスト + 文書）
+
+- **不具合**: `verify-bandwidth.ps1` は iperf3 の `retransmits` を直接 `[long]` に変換し、キーがない場合や null を
+  0 と記録していた。結果 CSV と NIC 別 CSV には再送回数・損失率の列がなかった。
+- **変更**: `Get-Iperf3TransportMetrics`（`scripts/lib/VelocixAcceptance.ps1`）で実測 0 と欠測を区別する。
+  欠測は JSON の null・CSV の空欄・画面の `n/a`。両 CSV の末尾に `Retransmits`・`LostPercent` を追加した。
+  Aggregate の合計行は推計せず欠測のまま。既存列・スループット・ゲート判定は変更なし。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBandwidthTransport.ps1`（新規・CI に追加）256 合格 / 0 失敗。NIC と iperf3 を
+  置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
+- **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**

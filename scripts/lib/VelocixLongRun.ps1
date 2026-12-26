@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Phase 7 長時間観測 解析ヘルパー（純粋関数のみ・VELO-16）
 
@@ -54,7 +54,7 @@
         下限追加（要求時間 120 秒以下でも下限が効く — 同期側は
         VelocixArtifactCheck.ps1 / observe-longrun.ps1）
       正本: docs/BUILD_GUIDE.md セクション 11.5 / docs/ACCEPTANCE_RUNBOOK.md §6。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — VELO-123: 日本語 Windows PowerShell 5.1 は BOM なしファイルを ANSI (CP932) として解析し構文エラーになるため BOM 必須（scripts/tests/Test-LongRunPs51Compat.ps1 で検査）。
     このファイルは「ドットソースして関数定義のみを使う」ことを前提としており、
     単独実行しても何も実行しない。
 #>
