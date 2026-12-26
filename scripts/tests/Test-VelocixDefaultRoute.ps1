@@ -150,6 +150,11 @@ Assert-Equal 'Partial' $metricMissing.Status 'RouteMetric 欠測 → Partial'
 $hopMissing = Get-Scenario @{ Routes = @((New-Route $null 5 0), $r2); Interfaces = $ifs }
 Assert-Equal 'Partial' $hopMissing.Status 'NextHop 欠測 → Partial'
 
+$noPrefix = [PSCustomObject]@{ DestinationPrefix = $null; NextHop = '192.0.2.1'; InterfaceIndex = 5; RouteMetric = 0 }
+$prefixMissing = Get-Scenario @{ Routes = @($noPrefix); Interfaces = $ifs }
+Assert-Equal 'Partial' $prefixMissing.Status 'DestinationPrefix 欠測 → Partial'
+Assert-True ($prefixMissing.Detail -like '*DestinationPrefix*') 'DestinationPrefix 欠測 → 理由を記録'
+
 # コマンドが存在しない場合もカテゴリは ObjectNotFound になる。空集合と誤認しないこと
 try { Get-VelocixNoSuchCommand } catch { $commandMissing = $_ }
 Assert-Equal 'ObjectNotFound' ([string]$commandMissing.CategoryInfo.Category) '前提: コマンド不在も ObjectNotFound'
@@ -159,7 +164,18 @@ Assert-Equal $false (Test-IsRouteNotFoundError $commandMissing) 'コマンド不
 # 比較（前・後のシナリオ → 期待する Status / Unchanged）
 # ---------------------------------------------------------------------------
 $partialIf7 = @{ Routes = @($r1, $r2); Interfaces = @((New-Interface 5 25)) }
+$scOne = @{ Routes = @($r1); Interfaces = $ifs }
+$scNoHop = @{ Routes = @((New-Route $null 5 0)); Interfaces = $ifs }
+$scNoPrefix = @{ Routes = @($noPrefix); Interfaces = $ifs }
 $cases = @(
+    @{ Name = '0 → 1 件 (NextHop 欠測)'; B = $scEmpty; A = $scNoHop; Status = 'Changed' }
+    @{ Name = '1 → 0 件 (NextHop 欠測)'; B = $scNoHop; A = $scEmpty; Status = 'Changed' }
+    @{ Name = '取得失敗と NextHop 欠測の 1 件'; B = $scDenied; A = $scNoHop; Status = 'Indeterminate' }
+    @{ Name = '宛先が前後とも欠測'; B = $scNoPrefix; A = $scNoPrefix; Status = 'Indeterminate' }
+    @{ Name = '宛先が測定前だけ欠測'; B = $scNoPrefix; A = $scOne; Status = 'Indeterminate' }
+    @{ Name = '宛先が測定後だけ欠測'; B = $scOne; A = $scNoPrefix; Status = 'Indeterminate' }
+    @{ Name = 'NextHop 欠測 + ifIndex の変化'; B = $scOne; A = @{ Routes = @((New-Route $null 7 0)); Interfaces = $ifs }; Status = 'Changed' }
+    @{ Name = 'NextHop 欠測 + 順序違い'; B = @{ Routes = @((New-Route $null 5 0), $r2); Interfaces = $ifs }; A = @{ Routes = @($r2, (New-Route $null 5 0)); Interfaces = $ifs }; Status = 'Indeterminate' }
     @{ Name = '同一'; B = $scBase; A = $scBase; Status = 'Unchanged' }
     @{ Name = '順序違い'; B = $scBase; A = @{ Routes = @($r2, $r1); Interfaces = @($ifs[2], $ifs[1], $ifs[0]) }; Status = 'Unchanged' }
     @{ Name = '経路の追加'; B = @{ Routes = @($r1); Interfaces = $ifs }; A = $scBase; Status = 'Changed' }
@@ -179,6 +195,8 @@ $cases = @(
     @{ Name = '一部欠測 + 経路の削除'; B = $scIfDenied; A = @{ Routes = @($r1); Interfaces = $ifs }; Status = 'Changed' }
     @{ Name = '一部欠測 + 取得済み IF メトリックの変更'; B = $scBase; A = @{ Routes = @($r1, $r2); Interfaces = @((New-Interface 5 50)) }; Status = 'Changed' }
 )
+$added = Compare-DefaultRouteSnapshot -Before (Get-Scenario $scOne) -After (Get-Scenario $scBase)
+Assert-True ($added.Detail -like '*198.51.100.1*') '比較: 識別項目が揃った増減 → 理由に経路を記録'
 $expectedUnchanged = @{ Unchanged = $true; Changed = $false; Indeterminate = $null }
 foreach ($c in $cases) {
     $cmp = Compare-DefaultRouteSnapshot -Before (Get-Scenario $c.B) -After (Get-Scenario $c.A)

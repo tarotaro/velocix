@@ -97,6 +97,7 @@ function Get-DefaultRouteSnapshot {
         }
 
         $missing = @()
+        if ([string]::IsNullOrWhiteSpace([string]$r.DestinationPrefix)) { $missing += 'DestinationPrefix' }
         if ([string]::IsNullOrWhiteSpace([string]$r.NextHop)) { $missing += 'NextHop' }
         if ($null -eq $ifIndex) { $missing += 'InterfaceIndex' }
         if ($null -eq $routeMetric) { $missing += 'RouteMetric' }
@@ -161,11 +162,29 @@ function Compare-DefaultRouteSnapshot {
     $changes = @()
     $b = @($Before.Routes)
     $a = @($After.Routes)
-    # 経路の集合を比較できるのは、前後とも取得に成功し、識別項目が揃っている場合だけ
     $unidentified = @($b + $a | Where-Object {
-            $null -eq $_.InterfaceIndex -or [string]::IsNullOrWhiteSpace($_.NextHop)
+            $null -eq $_.InterfaceIndex -or [string]::IsNullOrWhiteSpace($_.NextHop) -or
+            [string]::IsNullOrWhiteSpace($_.DestinationPrefix)
         })
-    if ($Before.Status -ne 'Failed' -and $After.Status -ne 'Failed' -and $unidentified.Count -eq 0) {
+    if ($Before.Status -eq 'Failed' -or $After.Status -eq 'Failed') {
+        # 片側でも取得に失敗していれば、件数も含めて比較できない
+    }
+    elseif ($unidentified.Count -gt 0 -and $b.Count -ne $a.Count) {
+        # 識別項目が欠測した行があっても、件数差は確定した変化
+        $changes += "既定経路の件数 $($b.Count) → $($a.Count)"
+    }
+    elseif ($unidentified.Count -gt 0) {
+        # 行同士を対応付けられないため、前後とも全行で取得できた項目だけを値の集合として比較する
+        foreach ($field in @('DestinationPrefix', 'NextHop', 'InterfaceIndex', 'RouteMetric', 'InterfaceMetric')) {
+            $old = @($b | ForEach-Object { [string]$_.$field } | Sort-Object)
+            $new = @($a | ForEach-Object { [string]$_.$field } | Sort-Object)
+            if (@($old + $new | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) { continue }
+            if (($old -join ',') -ne ($new -join ',')) {
+                $changes += "$field [$($old -join ', ')] → [$($new -join ', ')]"
+            }
+        }
+    }
+    else {
         $bKeys = @($b | ForEach-Object { "$($_.DestinationPrefix) via $($_.NextHop) ifIndex $($_.InterfaceIndex)" })
         $aKeys = @($a | ForEach-Object { "$($_.DestinationPrefix) via $($_.NextHop) ifIndex $($_.InterfaceIndex)" })
         if (($bKeys -join "`n") -ne ($aKeys -join "`n")) {
