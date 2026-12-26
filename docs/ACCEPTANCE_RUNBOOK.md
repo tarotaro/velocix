@@ -128,7 +128,7 @@ VELO-20 で解消済みの歴史的項目。本 runbook の **B1〜B8 は `docs/
 | 項目 | 要件 |
 |---|---|
 | 測定側マシン | Windows 11 x64 実機、物理 NIC 2 本以上（Up・IPv4 あり）。参考構成（MURAKUMO）: Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale |
-| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3） |
+| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3）。日本語環境（CP932）の 5.1 でも同様に失敗する。`accept-physical-nics.ps1` とその lib は BOM 付きにした（VELO-119・5.1 での再検証待ち） |
 | .NET | .NET 10 SDK（`multilan` / サービスのビルドに使用）。既ビルド成果物を使う場合は `-CliPath` / `-SkipBuild` 等で指定 |
 | 受信側（§3/§4/§5 で使用） | LAN 内で到達可能なマシン。**M1 は LAN 内 10GbE サーバー必須**（`docs/VALIDATION_PLAN.md` §0）。upload 測定では生 TCP シンク（`multilan sink`）、download 測定では生 TCP ソース（`multilan source`） |
 | Tailscale | Up 状態で実行（H3 併存検証・`-CheckTailscale` 使用時）。TAP-Windows / Wi-Fi は既定除外のままでよい |

@@ -105,6 +105,18 @@ public static class OutputFormatter
                 n.MbitsPerSecond,
                 n.Errors,
             }),
+            // Process-wide, so it sits beside PerNic rather than inside it. null = not observed.
+            ProcessUsage = result.ProcessUsage is { } u ? new
+            {
+                ProcessResourceUsage.MeasurementBasis,
+                CpuTimeMs = u.CpuTime?.TotalMilliseconds,
+                u.CpuPercentOfOneLogicalProcessor,
+                u.CpuPercentOfAllLogicalProcessors,
+                u.LogicalProcessorCount,
+                u.WorkingSetStartBytes,
+                u.WorkingSetEndBytes,
+                u.Errors,
+            } : null,
         };
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -113,8 +125,12 @@ public static class OutputFormatter
     {
         var sb = new StringBuilder();
         // BytesReceived and Direction are appended after the historical columns so existing
-        // consumers that read the leading columns by position are unaffected.
-        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction");
+        // consumers that read the leading columns by position are unaffected. The process
+        // columns follow for the same reason; they are process-wide, so only TOTAL carries
+        // them and NIC rows leave them empty (summing the column must not multiply them).
+        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
+                      "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
+                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -127,8 +143,10 @@ public static class OutputFormatter
                 n.MbitsPerSecond.ToString("F3", CultureInfo.InvariantCulture),
                 n.Seconds.ToString("F3", CultureInfo.InvariantCulture),
                 n.BytesReceived.ToString(CultureInfo.InvariantCulture),
-                Csv(n.Direction.ToString())));
+                Csv(n.Direction.ToString()),
+                "", "", "", "", "", ""));
         }
+        ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
             Csv("TOTAL"), Csv(""), "", "",
             result.TotalConnectionsEstablished.ToString(CultureInfo.InvariantCulture),
@@ -136,7 +154,13 @@ public static class OutputFormatter
             result.TotalMbitsPerSecond.ToString("F3", CultureInfo.InvariantCulture),
             result.DurationSeconds.ToString("F3", CultureInfo.InvariantCulture),
             result.TotalBytesReceived.ToString(CultureInfo.InvariantCulture),
-            Csv(result.Direction.ToString())));
+            Csv(result.Direction.ToString()),
+            Optional(usage?.CpuTime?.TotalMilliseconds, "F3"),
+            Optional(usage?.CpuPercentOfOneLogicalProcessor, "F3"),
+            Optional(usage?.CpuPercentOfAllLogicalProcessors, "F3"),
+            Optional(usage?.LogicalProcessorCount),
+            Optional(usage?.WorkingSetStartBytes),
+            Optional(usage?.WorkingSetEndBytes)));
         return sb.ToString();
     }
 
@@ -216,6 +240,10 @@ public static class OutputFormatter
             LatencyMs(s.AverageTcpRtt), s.TcpRttSamples.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
+
+    /// <summary>Empty field for a missing value: a written 0 would read as a measurement.</summary>
+    private static string Optional<T>(T? value, string? format = null) where T : struct, IFormattable =>
+        value?.ToString(format, CultureInfo.InvariantCulture) ?? string.Empty;
 
     private static string LatencyMs(TimeSpan? value) =>
         value?.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) ?? string.Empty;

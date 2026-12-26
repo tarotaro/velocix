@@ -45,7 +45,9 @@ VELOCIX Network Accelerator の変更履歴。
 - **接続統計の TCP RTT**: OS の実測値（`SIO_TCP_INFO`）を接続レイテンシとは別に、統計・IPC・CLI・GUI へ追加。
   取得できない場合は「未実測」/ `n/a`（VELO-102・Windows 実機の物理 NIC では未検証）。
 - **NIC 別のエラー・破棄カウンター**: CLI `list` の JSON / CSV に、受信・送信それぞれの累積エラー数と破棄数を追加。
-  取得できない値は `null` / 空欄（VELO-117・Windows 実機の物理 NIC では未検証）。
+  取得できない値は `null` / 空欄（VELO-117・Windows 実機では実測ゼロの一致のみ確認、非ゼロ値は未検証）。
+- **ベンチマークの CPU・メモリ**: `multilan benchmark` の表・JSON・CSV に、ベンチプロセス自身の CPU 時間・使用率と
+  測定前後のワーキングセットを追加（VELO-121・Windows 実機では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
   名前パイプ IPC 読み取りメソッド（`status` / `nics` / `statistics`・`docs/adr/0004`）、
   同意必須の `proxy.start` / `proxy.stop` とサービス常駐ローカルプロキシ（`docs/adr/0011`）、
@@ -100,6 +102,9 @@ VELOCIX Network Accelerator の変更履歴。
   **実機での SCM 自動復旧は未検証です（G2）。**
 - **転送統計の一時的な二重計上（VELO-100）**: NIC の追加・削除・再接続と統計の取得が重なると、累積バイト数が
   一時的に過大になることがある不具合を修正しました。**実機での NIC 抜き差しは未検証です。**
+- **受入スクリプトの既定経路比較（VELO-119）**: H4 で既定経路の取得に失敗しても「不変」と記録していた不具合を
+  修正しました。取得できない場合は「判定不能」とし、IPv4 インターフェースメトリックだけの変化も検出します。
+  H4 の合否条件（TCP 再接続と DNS）は変わりません。**物理 NIC での再実行は未実施です。**
 
 ### 検証済み（Windows 11 実機 — 範囲を限定して記録）
 
