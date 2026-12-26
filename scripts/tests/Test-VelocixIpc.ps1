@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — lib/VelocixIpc.ps1 の IPC クライアント ロジック検証（クロスプラットフォーム・VELO-74）
 
@@ -79,7 +79,7 @@
     作成: Qwen4-mac (Multica) / 2026-12-21 (VELO-74)
     実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — VELO-123: 日本語 Windows PowerShell 5.1 は BOM なしファイルを ANSI (CP932) として解析し構文エラーになるため BOM 必須（scripts/tests/Test-LongRunPs51Compat.ps1 で検査）。
 #>
 
 [CmdletBinding()]
@@ -154,8 +154,16 @@ function New-ConnectedPipePair {
     <# 同一プロセス内の server⇄client ペア（WaitForConnection / ConnectAsync で
        接続を確立してから返す）。 #>
     param([Parameter(Mandatory)][string]$PipeName)
+    # VELO-123: サーバー側は PipeOptions.Asynchronous で開く。.NET Framework
+    # （Windows PowerShell 5.1）では非同期オプションなしの PipeStream の
+    # WriteAsync が BeginWrite 経由で直列化セマフォを同期 Wait するため、
+    # 先行書き込みがクライアントの read 待ちの間に 2 件目の WriteAsync が
+    # 呼び出しスレッドをブロックし、ハーネスがデッドロックする（5.1 実機で
+    # 分割チャンク検証の 2 件目で再現）。overlapped I/O ならセマフォを経由せず
+    # 即時に戻る。クライアント側は lib（PipeOptions.None）と同じ既定のまま。
     $server = New-Object System.IO.Pipes.NamedPipeServerStream(
-        $PipeName, [System.IO.Pipes.PipeDirection]::InOut, 4)
+        $PipeName, [System.IO.Pipes.PipeDirection]::InOut, 4,
+        [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
     $client = New-Object System.IO.Pipes.NamedPipeClientStream(
         '.', $PipeName, [System.IO.Pipes.PipeDirection]::InOut)
     $connectTask = $client.ConnectAsync(10000)
