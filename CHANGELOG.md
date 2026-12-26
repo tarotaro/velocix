@@ -44,7 +44,7 @@ VELOCIX Network Accelerator の変更履歴。
   （VELO-99・グラフの描画は実機未検証）。
 - **本体画面の DPI 変更**: DPI の異なるモニターへ移しても論理サイズを保ち、最小サイズ（820×520）を下回らないようにした
   （VELO-114）。2 台の境界で離したときは片方のモニターへ収める（VELO-115 の実機確認で検出した不具合の修正。
-  この修正は単体テストのみで、Windows 実機では未検証）。
+  Windows 実機で runbook §12 の手順 1〜9 を確認済み。手順 10・11 は未実施）。
 - **接続統計の TCP RTT**: OS の実測値（`SIO_TCP_INFO`）を接続レイテンシとは別に、統計・IPC・CLI・GUI へ追加。
   取得できない場合は「未実測」/ `n/a`（VELO-102・Windows 実機の物理 NIC では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
