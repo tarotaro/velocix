@@ -3363,3 +3363,24 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証（macOS・pwsh 7）**: `Test-VerifyBandwidthTransport.ps1`（新規・CI に追加）256 合格 / 0 失敗。NIC と iperf3 を
   置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
 - **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**
+
+## VELO-127: CLI の NIC 一覧に送受信パケット数を追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceivePackets` / `TransmitPackets`
+  （unicast + non-unicast の合計）。CSV は末尾に 2 列追加。既存のフィールド・列順・表形式の出力は変更なし。
+  取得元は VELO-117 のエラー・破棄カウンターと同じ `GetIPStatistics()`。仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **未取得時**: unicast / non-unicast のどちらかでも取得不能・負値・Int64 を超える合計の場合は、その方向だけ
+  JSON は `null`、CSV は空欄で、実測の `0` と区別する。読み取り失敗は列挙・候補判定・NIC 選択に影響しない。
+- **実装・レビュー**: 実装と Windows 実機照合は Codex-win（patch を Issue に添付・main `c4158c3` に対して検証）。
+  独立レビュー・macOS 検証・PR 化は Qwen4-mac。ワークスペースの Managed Git identity は所有者の個人名義に
+  設定されている（これまでの VELO PR #92〜#103 も同様）ため、指示どおり設定を変更せずそのままコミットした。
+- **検証（macOS・Qwen4-mac）**: Release ビルド警告 0・エラー 0、全テスト 990 件合格（+5・スキップ 0）。
+  実際の `list --all --json` / `--csv` で非ゼロ（lo0・en29・utun4 等）・実測ゼロ（Down のインターフェース）・
+  欠測（bridge100 の受信方向が `null`・送信方向は数値 — 方向ごとの独立性を実機で確認）を確認。
+  lo0 / en29 の値は `netstat -ib` の Ipkts / Opkts と測定範囲内で一致。
+- **検証（Windows・Codex-win、main 取り込み前）**: Release ビルド警告・エラーとも 0、全テスト 989 件合格・
+  スキップ 1。`list --all --json` の前後に `Get-NetAdapterStatistics` を読み取り、3 NIC（イーサネット 2・
+  Tailscale・Wi-Fi 2）の送受信が前後の測定範囲内であることを確認（2 件は非ゼロ、1 件はゼロ）。
+  欠測は模擬 NIC を使った CLI フォーマッターのテストで確認。
+- **未検証**: Windows 実機での独立（実装者以外による）読み取り専用照合は本 Run で未実施。Windows CI の結果は
+  PR のチェックとして別記録（Issue コメント）。GUI への表示はスコープ外。**実機ゲートの状態は変更なし。**
