@@ -74,11 +74,30 @@ public class AdapterErrorCountersTests
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
 
         Assert.Equal("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,"
-            + string.Join(",", Fields), lines[0]);
-        Assert.EndsWith(",1,0,3,", lines[1]);
-        Assert.EndsWith(",,,,", lines[2]);
+            + string.Join(",", Fields) + ",ReceivePackets,TransmitPackets", lines[0]);
+        Assert.EndsWith(",1,0,3,,211,213", lines[1]);
+        Assert.EndsWith(",,,,,,", lines[2]);
         int columns = lines[0].Split(',').Length;
         Assert.All(lines, l => Assert.Equal(columns, l.Split(',').Length)); // no quoted commas in this data
+    }
+
+    [Theory]
+    [InlineData(0L, 0L, "0")]
+    [InlineData(5L, 3L, "8")]
+    [InlineData(null, 3L, "null")]
+    [InlineData(-1L, 3L, "null")]
+    [InlineData(long.MaxValue, 1L, "null")]
+    public void Json_PacketTotalsAreIndependent(long? unicast, long nonUnicast, string expected)
+    {
+        using var doc = JsonDocument.Parse(OutputFormatter.AdaptersToJson(Discover(
+            new FakeNic("A", () => new FakeStats(1, 2, 3, 4, unicast, nonUnicast)),
+            new FakeNic("B", () => throw new NetworkInformationException()))));
+
+        Assert.Equal("211", doc.RootElement[0].GetProperty("ReceivePackets").GetRawText());
+        Assert.Equal(expected, doc.RootElement[0].GetProperty("TransmitPackets").GetRawText());
+        Assert.Equal("3", doc.RootElement[0].GetProperty("TransmitErrors").GetRawText());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement[1].GetProperty("ReceivePackets").ValueKind);
+        Assert.Equal(JsonValueKind.Null, doc.RootElement[1].GetProperty("TransmitPackets").ValueKind);
     }
 
     private sealed class FakeNic(string name, Func<IPInterfaceStatistics> stats) : NetworkInterface
@@ -95,7 +114,7 @@ public class AdapterErrorCountersTests
     }
 
     /// <summary>A null transmit-discard value models a counter the OS does not publish.</summary>
-    private sealed class FakeStats(long rxErrors, long rxDiscards, long txErrors, long? txDiscards) : IPInterfaceStatistics
+    private sealed class FakeStats(long rxErrors, long rxDiscards, long txErrors, long? txDiscards, long? txUnicast = 108, long txNonUnicast = 105) : IPInterfaceStatistics
     {
         public override long IncomingPacketsWithErrors => rxErrors;
         public override long IncomingPacketsDiscarded => rxDiscards;
@@ -105,9 +124,9 @@ public class AdapterErrorCountersTests
         public override long BytesSent => 102;
         public override long IncomingUnknownProtocolPackets => 103;
         public override long NonUnicastPacketsReceived => 104;
-        public override long NonUnicastPacketsSent => 105;
+        public override long NonUnicastPacketsSent => txNonUnicast;
         public override long OutputQueueLength => 106;
         public override long UnicastPacketsReceived => 107;
-        public override long UnicastPacketsSent => 108;
+        public override long UnicastPacketsSent => txUnicast ?? throw new PlatformNotSupportedException();
     }
 }

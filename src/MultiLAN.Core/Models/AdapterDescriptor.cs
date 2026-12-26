@@ -35,6 +35,12 @@ public sealed class AdapterDescriptor
     /// <summary>Cumulative OS error/discard counters (diagnostic only; never used for NIC selection).</summary>
     public AdapterErrorCounters ErrorCounters { get; init; } = AdapterErrorCounters.Unknown;
 
+    /// <summary>Cumulative received packets (unicast + non-unicast). Null when unavailable.</summary>
+    public long? ReceivePackets { get; init; }
+
+    /// <summary>Cumulative sent packets (unicast + non-unicast). Null when unavailable.</summary>
+    public long? TransmitPackets { get; init; }
+
     public IReadOnlyList<IpAddressInfo> UnicastAddresses { get; init; } = Array.Empty<IpAddressInfo>();
     public IReadOnlyList<IPAddress> GatewayAddresses { get; init; } = Array.Empty<IPAddress>();
     public IReadOnlyList<IPAddress> DnsAddresses { get; init; } = Array.Empty<IPAddress>();
