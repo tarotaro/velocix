@@ -55,6 +55,19 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
   `BytesReceived` / `Direction` と総計 `TotalBytesReceived` / `TotalTransferredBytes` を追加する
   （既存の `BytesSent` / `TotalBytesSent` フィールドと CSV の先頭列順は不変）。`MbitsPerSecond` は
   測定方向のバイト（upload=送信、download=受信）から算出される。
+- **ベンチプロセス自身の CPU・メモリ（VELO-121）**: 両方向の JSON 末尾に `ProcessUsage`、CSV 末尾に 6 列を出力する。
+  対象は `multilan benchmark` のプロセスだけで、対向（`sink` / `source`）やマシン全体の負荷ではない。
+
+  | JSON（`ProcessUsage`） | CSV | 定義・単位 |
+  |---|---|---|
+  | `CpuTimeMs` | `ProcessCpuTimeMs` | 測定区間の user + kernel CPU 時間の差（ミリ秒） |
+  | `CpuPercentOfOneLogicalProcessor` | `ProcessCpuPercentOfOneLogicalProcessor` | CPU 時間 ÷ `DurationSeconds` × 100。論理プロセッサ 1 個の全使用 = 100（100 を超えうる） |
+  | `CpuPercentOfAllLogicalProcessors` | `ProcessCpuPercentOfAllLogicalProcessors` | 上の値 ÷ `LogicalProcessorCount` |
+  | `LogicalProcessorCount` | `LogicalProcessorCount` | プロセスが使える論理プロセッサ数 |
+  | `WorkingSetStartBytes` / `WorkingSetEndBytes` | `ProcessWorkingSetStartBytes` / `ProcessWorkingSetEndBytes` | 測定区間の直前 / 直後のワーキングセット（バイト）。ピーク値ではない |
+
+  プロセス全体の値なので NIC には割り当てず、CSV では `TOTAL` 行だけに入れて NIC 行は空欄にする。取得できない値は
+  JSON が null、CSV が空欄、表が `n/a`（0 は実測の 0）。理由は `ProcessUsage.Errors` に入り、転送結果には影響しない。
 
 **再現可能な測定手順（起動オーバーヘッドを帯域判定に含めない）**: 短時間測定では接続確立とランプ
 アップが実効レートを押し下げるため、`--duration` を十分長く（実機では 30 秒、ループバック回帰では

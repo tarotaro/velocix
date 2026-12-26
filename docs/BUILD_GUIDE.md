@@ -423,7 +423,15 @@ cd <リポジトリ ルート>
 6. 統計: 平均・中央値・CoV（変動係数）+ 合算比（Aggregate 平均 / 最速単独 NIC 平均）
    と合算効率（Aggregate 平均 / 単独平均の合計）。
 7. H3（`-CheckTailscale` 時）: Tailscale アダプター/ルート/`tailscale status` の前後比較。
-8. H4: 停止後復元 — 既定ルート (0.0.0.0/0) の前後比較 + 受信側 TCP 再接続 +（任意）DNS。
+8. H4: 停止後復元 — 受信側 TCP 再接続 +（任意）DNS で PASS / FAIL を決める。
+   既定ルート (0.0.0.0/0) と、その経路が使う IPv4 インターフェースメトリックの前後比較は
+   **記録のみで、判定には影響しない**（VELO-119）。JSON の `Restore`:
+   - `RouteStatus`: `Unchanged` / `Changed` / `Indeterminate`（取得失敗・欠測で判定不能）。理由は `RouteDetail`。
+   - `RoutesUnchanged`: true / false / **null = 判定不能**。
+   - `RoutesBefore` / `RoutesAfter`: 従来の文字列形式。既定経路 0 件は空配列、**取得失敗は null**。
+   - `RouteSnapshotBefore` / `RouteSnapshotAfter`: 取得状態と `InterfaceMetric` を含む詳細。
+   - `RouteStatus` がない VELO-119 より前の成果物では、`RoutesUnchanged=true` かつ前後が空の場合、
+     取得失敗と区別できない。インターフェースメトリックの変化も検出していない。
 9. 永続化: `artifacts\acceptance\` に
    - `acceptance_<stamp>.json` — 実行パラメータ・候補・統計・チェック一覧・総合判定・run 一覧・注記
    - `acceptance_runs_<stamp>.csv` / `acceptance_pernic_<stamp>.csv` — run ごと / NIC ごとの

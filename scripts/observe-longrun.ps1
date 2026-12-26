@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Phase 7 長時間観測ハーネス: サービスの IPC サンプリング + 異常検出 + 永続化（VELO-16）
 
@@ -159,7 +159,7 @@
     VELO-74 の読み取りタイムアウト・クロスプラットフォーム）、
     構文チェックは scripts/build.ps1（CI 含む）で実施。
     実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 11。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — VELO-123: 日本語 Windows PowerShell 5.1 は BOM なしファイルを ANSI (CP932) として解析し構文エラーになるため BOM 必須（scripts/tests/Test-LongRunPs51Compat.ps1 で検査）。
 #>
 
 [CmdletBinding()]

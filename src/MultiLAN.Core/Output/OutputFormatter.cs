@@ -33,6 +33,11 @@ public static class OutputFormatter
                 .Select(u => new { Address = u.Address.ToString(), u.PrefixLength }).ToList(),
             Gateways = a.Descriptor.GatewayAddresses.Select(g => g.ToString()).ToList(),
             Dns = a.Descriptor.DnsAddresses.Select(d => d.ToString()).ToList(),
+            // Cumulative OS counters; null = could not be read, 0 = measured zero.
+            a.Descriptor.ErrorCounters.ReceiveErrors,
+            a.Descriptor.ErrorCounters.ReceiveDiscards,
+            a.Descriptor.ErrorCounters.TransmitErrors,
+            a.Descriptor.ErrorCounters.TransmitDiscards,
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -40,7 +45,9 @@ public static class OutputFormatter
     public static string AdaptersToCsv(IReadOnlyList<AdapterInfo> adapters)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason");
+        // The counters are appended after the historical columns so consumers that read by position
+        // are unaffected. An empty field means the counter could not be read.
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards");
         foreach (var a in adapters)
         {
             string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
@@ -53,10 +60,16 @@ public static class OutputFormatter
                 a.Descriptor.Mtu.ToString(CultureInfo.InvariantCulture),
                 Csv(a.Descriptor.MacAddress),
                 a.IsCandidate ? "true" : "false", a.IsVirtual ? "true" : "false",
-                Csv(ipv4), Csv(a.ExclusionReason)));
+                Csv(ipv4), Csv(a.ExclusionReason),
+                Counter(a.Descriptor.ErrorCounters.ReceiveErrors),
+                Counter(a.Descriptor.ErrorCounters.ReceiveDiscards),
+                Counter(a.Descriptor.ErrorCounters.TransmitErrors),
+                Counter(a.Descriptor.ErrorCounters.TransmitDiscards)));
         }
         return sb.ToString();
     }
+
+    private static string Counter(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
 
     public static string BenchmarkToJson(BenchmarkResult result)
     {
@@ -92,6 +105,18 @@ public static class OutputFormatter
                 n.MbitsPerSecond,
                 n.Errors,
             }),
+            // Process-wide, so it sits beside PerNic rather than inside it. null = not observed.
+            ProcessUsage = result.ProcessUsage is { } u ? new
+            {
+                ProcessResourceUsage.MeasurementBasis,
+                CpuTimeMs = u.CpuTime?.TotalMilliseconds,
+                u.CpuPercentOfOneLogicalProcessor,
+                u.CpuPercentOfAllLogicalProcessors,
+                u.LogicalProcessorCount,
+                u.WorkingSetStartBytes,
+                u.WorkingSetEndBytes,
+                u.Errors,
+            } : null,
         };
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -100,8 +125,12 @@ public static class OutputFormatter
     {
         var sb = new StringBuilder();
         // BytesReceived and Direction are appended after the historical columns so existing
-        // consumers that read the leading columns by position are unaffected.
-        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction");
+        // consumers that read the leading columns by position are unaffected. The process
+        // columns follow for the same reason; they are process-wide, so only TOTAL carries
+        // them and NIC rows leave them empty (summing the column must not multiply them).
+        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
+                      "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
+                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -114,8 +143,10 @@ public static class OutputFormatter
                 n.MbitsPerSecond.ToString("F3", CultureInfo.InvariantCulture),
                 n.Seconds.ToString("F3", CultureInfo.InvariantCulture),
                 n.BytesReceived.ToString(CultureInfo.InvariantCulture),
-                Csv(n.Direction.ToString())));
+                Csv(n.Direction.ToString()),
+                "", "", "", "", "", ""));
         }
+        ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
             Csv("TOTAL"), Csv(""), "", "",
             result.TotalConnectionsEstablished.ToString(CultureInfo.InvariantCulture),
@@ -123,7 +154,13 @@ public static class OutputFormatter
             result.TotalMbitsPerSecond.ToString("F3", CultureInfo.InvariantCulture),
             result.DurationSeconds.ToString("F3", CultureInfo.InvariantCulture),
             result.TotalBytesReceived.ToString(CultureInfo.InvariantCulture),
-            Csv(result.Direction.ToString())));
+            Csv(result.Direction.ToString()),
+            Optional(usage?.CpuTime?.TotalMilliseconds, "F3"),
+            Optional(usage?.CpuPercentOfOneLogicalProcessor, "F3"),
+            Optional(usage?.CpuPercentOfAllLogicalProcessors, "F3"),
+            Optional(usage?.LogicalProcessorCount),
+            Optional(usage?.WorkingSetStartBytes),
+            Optional(usage?.WorkingSetEndBytes)));
         return sb.ToString();
     }
 
@@ -203,6 +240,10 @@ public static class OutputFormatter
             LatencyMs(s.AverageTcpRtt), s.TcpRttSamples.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
+
+    /// <summary>Empty field for a missing value: a written 0 would read as a measurement.</summary>
+    private static string Optional<T>(T? value, string? format = null) where T : struct, IFormattable =>
+        value?.ToString(format, CultureInfo.InvariantCulture) ?? string.Empty;
 
     private static string LatencyMs(TimeSpan? value) =>
         value?.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) ?? string.Empty;
