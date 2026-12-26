@@ -11,8 +11,8 @@ namespace MultiLAN.Desktop;
 
 /// <summary>
 /// The main window. The size rules for monitors of different DPI live in
-/// <see cref="MainWindowSizer"/>; this only reports to it and applies its answer. The behaviour on a
-/// Windows machine has not been verified yet (docs/ACCEPTANCE_RUNBOOK.md §12).
+/// <see cref="MainWindowSizer"/>; this only reports to it and applies its answer. What has been checked
+/// on a Windows machine, and what has not, is in docs/ACCEPTANCE_RUNBOOK.md §12.
 /// </summary>
 public partial class MainWindow : Window
 {
@@ -61,10 +61,12 @@ public partial class MainWindow : Window
         nint handle = new WindowInteropHelper(this).Handle;
         if (handle == 0 || !Native.GetWindowRect(handle, out Native.Rect rect)) return;
         var monitor = new Native.MonitorInfo { Size = Marshal.SizeOf<Native.MonitorInfo>() };
-        if (!Native.GetMonitorInfo(Native.MonitorFromWindow(handle, Native.DefaultToNearest), ref monitor)) return;
+        nint monitorHandle = Native.MonitorFromWindow(handle, Native.DefaultToNearest);
+        if (!Native.GetMonitorInfo(monitorHandle, ref monitor)) return;
+        if (Native.GetDpiForMonitor(monitorHandle, Native.EffectiveDpi, out uint monitorDpi, out _) != 0) monitorDpi = 0;
 
         bool isFreelySized = !Native.IsIconic(handle) && !Native.IsZoomed(handle) && !Native.IsWindowArranged(handle);
-        if (_sizer.Settle(ToPixelRect(rect), Native.GetDpiForWindow(handle), ToPixelRect(monitor.WorkArea), isFreelySized) is { } target)
+        if (_sizer.Settle(ToPixelRect(rect), Native.GetDpiForWindow(handle), ToPixelRect(monitor.WorkArea), monitorDpi, isFreelySized) is { } target)
         {
             Native.SetWindowPos(handle, 0, target.X, target.Y, target.Width, target.Height,
                 Native.NoZOrder | Native.NoActivate);
@@ -87,6 +89,7 @@ public partial class MainWindow : Window
     {
         public const uint NoZOrder = 0x4, NoActivate = 0x10;
         public const uint DefaultToNearest = 2; // MONITOR_DEFAULTTONEAREST
+        public const int EffectiveDpi = 0; // MDT_EFFECTIVE_DPI
 
         [StructLayout(LayoutKind.Sequential)]
         public struct Rect { public int Left, Top, Right, Bottom; }
@@ -113,6 +116,9 @@ public partial class MainWindow : Window
         [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+
+        [DllImport("shcore.dll")]
+        public static extern int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

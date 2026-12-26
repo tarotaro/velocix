@@ -37,17 +37,41 @@ public class MainWindowSizerTests
         public bool FreelySized { get; set; } = true;
         public int Changes { get; private set; }
 
+        /// <summary>DPI of the monitor below the window, when Windows has not given it to the window yet.</summary>
+        public uint? PendingDpi { get; set; }
+
+        /// <summary>Whether the window is rescaled along with a pending DPI change.</summary>
+        public bool RescaledWithDpi { get; set; }
+
         public void Settle()
         {
             // Applying a size sends WM_SIZE, which asks again. That has to end.
             for (int i = 0; i < 5; i++)
             {
-                if (_sizer.Settle(Rect, Dpi, WorkArea, FreelySized) is not { } target) return;
+                if (_sizer.Settle(Rect, Dpi, WorkArea, PendingDpi ?? Dpi, FreelySized) is not { } target) return;
                 Rect = target;
                 Changes++;
+                ChangeDpiIfMostlyOnMonitor();
                 Assert.True(Send(MainWindowSizer.WmSize));
             }
             Assert.Fail("The size does not settle.");
+        }
+
+        // The Windows rule: the DPI changes only if the rescaled window is still mostly on the monitor.
+        private void ChangeDpiIfMostlyOnMonitor()
+        {
+            if (PendingDpi is not { } next) return;
+            PixelRect scaled = Rect with { Width = (int)(Rect.Width * next / Dpi), Height = (int)(Rect.Height * next / Dpi) };
+            if (!MostlyInside(Rect) || !MostlyInside(scaled)) return;
+            (Dpi, PendingDpi) = (next, null);
+            if (RescaledWithDpi) Rect = scaled;
+        }
+
+        private bool MostlyInside(PixelRect r)
+        {
+            long width = Math.Min(r.X + r.Width, WorkArea.X + WorkArea.Width) - Math.Max(r.X, WorkArea.X);
+            long height = Math.Min(r.Y + r.Height, WorkArea.Y + WorkArea.Height) - Math.Max(r.Y, WorkArea.Y);
+            return width > 0 && height > 0 && 2 * width * height > (long)r.Width * r.Height;
         }
 
         public bool Send(int message) => _sizer.OnMessage(message);
@@ -55,6 +79,17 @@ public class MainWindowSizerTests
         public void MoveTo(int x, int y, uint dpi, PixelRect workArea)
         {
             (Rect, Dpi, WorkArea) = (Rect with { X = x, Y = y }, dpi, workArea);
+            Settle();
+        }
+
+        /// <summary>Drops the window where Windows holds the DPI change back.</summary>
+        public void DropAcrossBorder(int x, int y, uint monitorDpi, PixelRect workArea)
+        {
+            Send(MainWindowSizer.WmEnterSizeMove);
+            (Rect, PendingDpi, WorkArea) = (Rect with { X = x, Y = y }, monitorDpi, workArea);
+            Settle();
+            Assert.Equal((x, y), (Rect.X, Rect.Y)); // not while dragging
+            Assert.True(Send(MainWindowSizer.WmExitSizeMove));
             Settle();
         }
 
@@ -215,6 +250,71 @@ public class MainWindowSizerTests
         Assert.Equal(new PixelRect(6400, 50, 1080, 720), window.Rect);
     }
 
+    // Monitors and positions of VELO-115 step 6: a 200% monitor above a 100% one.
+    private static readonly PixelRect Above4K = new(-2483, -2160, 3840, 2160);
+    private static readonly PixelRect Below = new(0, 0, 7680, 2112);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DpiChangeHeldBackAtTheBorder_From192To96_EndsInsideTheMonitor(bool rescaled)
+    {
+        var window = new FakeWindow(new PixelRect(-2400, -1815, 2160, 1440), 192, Above4K) { RescaledWithDpi = rescaled };
+        window.ResizeByUser(2040, 1240);
+
+        window.DropAcrossBorder(100, -560, 96, Below);
+
+        Assert.Equal(96u, window.Dpi);
+        Assert.Equal(new PixelRect(100, 0, 1020, 620), window.Rect);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DpiChangeHeldBackAtTheBorder_From96To192_EndsInsideTheMonitor(bool rescaled)
+    {
+        var window = new FakeWindow(new PixelRect(800, 315, 1080, 720), 96, Below) { RescaledWithDpi = rescaled };
+        window.ResizeByUser(1020, 620);
+
+        window.DropAcrossBorder(100, -450, 192, Above4K);
+
+        Assert.Equal(192u, window.Dpi);
+        Assert.Equal(new PixelRect(-683, -1240, 2040, 1240), window.Rect);
+
+        // The size the user chose is still the one that is carried on.
+        window.MoveTo(800, 315, 96, Below);
+        Assert.Equal(new PixelRect(800, 315, 1020, 620), window.Rect);
+    }
+
+    [Fact]
+    public void DpiChangeHeldBackAtTheBorder_OfASmallerMonitor_KeepsThePreferredSize()
+    {
+        var window = new FakeWindow(new PixelRect(-2400, -2100, 2160, 1440), 192, Above4K);
+        window.ResizeByUser(3000, 1800);
+
+        window.DropAcrossBorder(100, -500, 96, new PixelRect(0, 0, 1920, 1032));
+
+        Assert.Equal(new PixelRect(0, 0, 1500, 900), window.Rect);
+        Assert.Equal(96u, window.Dpi);
+    }
+
+    [Fact]
+    public void DpiChangeThatNeverComes_DoesNotKeepMovingTheWindow()
+    {
+        var sizer = new MainWindowSizer(Initial, Minimum);
+        PixelRect rect = new(100, -560, 2160, 1440);
+        PixelRect moved = Assert.NotNull(sizer.Settle(rect, 192, Below, 96, true));
+        Assert.Equal(new PixelRect(100, 0, 2160, 1440), moved);
+        Assert.Null(sizer.Settle(moved, 192, Below, 96, true));
+    }
+
+    [Fact]
+    public void UnknownMonitorDpi_LeavesTheWindowWhereItIs()
+    {
+        var sizer = new MainWindowSizer(Initial, Minimum);
+        Assert.Null(sizer.Settle(new PixelRect(100, -560, 2160, 1440), 192, Below, 0, true));
+    }
+
     [Fact]
     public void MaximizedMinimizedOrSnapped_IsLeftAlone_AndFittedWhenBackToNormal()
     {
@@ -274,7 +374,7 @@ public class MainWindowSizerTests
 
     [Fact]
     public void UnknownDpi_ChangesNothing()
-        => Assert.Null(new MainWindowSizer(Initial, Minimum).Settle(new PixelRect(0, 0, 100, 100), 0, Left, true));
+        => Assert.Null(new MainWindowSizer(Initial, Minimum).Settle(new PixelRect(0, 0, 100, 100), 0, Left, 96, true));
 
     [Fact]
     public void TheseTests_UseTheSizesDeclaredInXaml()
