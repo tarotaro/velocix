@@ -547,6 +547,9 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
   実行パラメータ・候補 NIC（N2）。JSON には VELO-93 以降 `Acceptance` ブロック
   （`Gate` とは別の M1 受入判定 — T2b / T7 / 反復充足・§4.4）が含まれる
 - `velocix-verify_pernic_<stamp>.csv` — NIC ごとのカウンタ増分・比・Verified（三値）
+- 上記 JSON / CSV の `Retransmits`・`LostPercent`（VELO-116）は iperf3 の報告値。`0` は実測 0、
+  JSON の `null` / CSV の空欄は欠測（TCP の損失率など、iperf3 が報告しない値）。Aggregate の合計行は
+  集計せず常に欠測とする。VELO-116 より前の成果物の `Retransmits=0` は欠測の可能性がある。判定には使わない
 - `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 

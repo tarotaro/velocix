@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-27 / Claude-mac（VELO-121: CLI ベンチマークの出力にプロセス CPU・メモリを追加 —
+最終更新: 2026-12-27 / Claude-mac（VELO-116: 帯域検証の再送回数・損失率の欠測を 0 と区別し CSV に出力 —
+スクリプト + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-116 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-121: CLI ベンチマークの出力にプロセス CPU・メモリを追加 —
 コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-121 節参照。）
 前回更新: 2026-12-24 / Claude-mac（VELO-101: B3 の再起動中サンプルの扱いと可用性下限を実施前に固定 —
 文書 + テスト。**B3 は未実施のまま・実機ゲートの状態は不変**。下記 VELO-101 節参照。）
@@ -3306,3 +3308,14 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   upload / download × JSON / CSV / 表で実行し、CPU 時間が `time` の user + sys とおおむね一致した。
 - **未検証**: Windows 実機での値と、物理 NIC 経由の測定時の値。ピークメモリ・対向側・マシン全体の負荷は記録しない。
   **実機ゲートの状態は変更なし。**
+
+## VELO-116: 帯域検証の再送回数・損失率の欠測を保持し CSV に出力（スクリプト + テスト + 文書）
+
+- **不具合**: `verify-bandwidth.ps1` は iperf3 の `retransmits` を直接 `[long]` に変換し、キーがない場合や null を
+  0 と記録していた。結果 CSV と NIC 別 CSV には再送回数・損失率の列がなかった。
+- **変更**: `Get-Iperf3TransportMetrics`（`scripts/lib/VelocixAcceptance.ps1`）で実測 0 と欠測を区別する。
+  欠測は JSON の null・CSV の空欄・画面の `n/a`。両 CSV の末尾に `Retransmits`・`LostPercent` を追加した。
+  Aggregate の合計行は推計せず欠測のまま。既存列・スループット・ゲート判定は変更なし。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBandwidthTransport.ps1`（新規・CI に追加）256 合格 / 0 失敗。NIC と iperf3 を
+  置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
+- **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**

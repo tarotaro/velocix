@@ -95,6 +95,9 @@ VELOCIX Network Accelerator の変更履歴。
 
 ### 修正 — 実装済み（コードレベル）
 
+- **帯域検証の再送回数・損失率（VELO-116）**: `verify-bandwidth.ps1` が、iperf3 の報告しない再送回数を 0 と
+  記録していた不具合を修正（欠測は JSON の `null` / CSV の空欄）。結果 CSV と NIC 別 CSV に
+  `Retransmits`・`LostPercent` 列を追加。実機の iperf3 では未検証
 - **サービスのファイルログ（VELO-98）**: 受入証跡を `%ProgramData%\VELOCIX\logs` に JSON Lines で残す（5 MiB × 10 世代）。
   書き込みに失敗してもサービスは止まらない。SCM 配下での動作と ACL は実機未検証（G2）
 - **サービスの異常終了（VELO-87）**: IPC の再試行上限超過と起動失敗で、サービスが終了コード 1 で終了する

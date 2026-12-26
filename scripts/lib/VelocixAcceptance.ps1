@@ -1217,6 +1217,34 @@ function Get-VelocixNumericOrNull {
 
 <#
 .SYNOPSIS
+    iperf3 -J の end 集計から再送回数・損失率を欠測を保って取り出す（VELO-116）。
+.DESCRIPTION
+    iperf3 は観測できない指標のキーを出力しない（TCP の損失率、TCP_INFO を
+    取得できない送信側の再送回数）。[long]$null は 0 になるため直接変換せず、
+    実測 0 は 0、欠測（キー欠落 / null）は $null として返す。
+    数値以外・範囲外（負値、100% 超）の値も観測値として扱わない。
+    損失率は iperf3 の報告値のみを使い、他の値から推計しない。純粋関数。
+#>
+function Get-Iperf3TransportMetrics {
+    param([AllowNull()]$End)
+
+    $toNumber = {
+        param($Value)
+        if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
+            if ($Value -ge 0) { return $Value }
+        }
+        return $null
+    }
+    $retransmits = & $toNumber $End.sum_sent.retransmits
+    $lostPercent = & $toNumber $End.sum_received.lost_percent
+    return [PSCustomObject]@{
+        Retransmits = $(if ($null -ne $retransmits) { [long]$retransmits } else { $null })
+        LostPercent = $(if ($null -ne $lostPercent -and $lostPercent -le 100) { [double]$lostPercent } else { $null })
+    }
+}
+
+<#
+.SYNOPSIS
     T7（スリープ復帰後）証跡 JSON の構造 + 意味検証（VELO-93）。
 .DESCRIPTION
     T7（VALIDATION_PLAN §3.2: 8 接続 / 60 秒 / 1 回）は物理的なスリープ→復帰

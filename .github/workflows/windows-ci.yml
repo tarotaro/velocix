@@ -113,6 +113,13 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixAcceptance.ps1
 
+      # VELO-116: verify-bandwidth.ps1 の再送回数・損失率の回帰テスト。
+      #   NIC 検出と iperf3 起動を置き換え、合成 iperf3 JSON の解析から JSON/CSV 出力までを
+      #   実行する（ネットワーク通信なし）。実機での帯域計測の検証ではない。
+      - name: Bandwidth transport metrics tests (scripts/tests/Test-VerifyBandwidthTransport.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VerifyBandwidthTransport.ps1
+
       # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
       #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
       #   読み取り専用・ネットワーク/プロセス起動なし）。
