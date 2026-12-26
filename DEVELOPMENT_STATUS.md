@@ -2628,6 +2628,18 @@ PR #70（文書のみ・head `193e20c`）の Windows CI run 51253845312 で `Bad
 - **残存リスク**: 2 秒を超える遅延が起きれば再発し得る（確率の低減であり根絶ではない）。
 - **境界**: 合成データによるロジック検証であり、Windows 実機ゲートの状態は変えない。
 
+## VELO-119: H4 の既定経路比較で取得失敗とインターフェースメトリック変更を識別
+
+- **不具合**: `accept-physical-nics.ps1` の H4 は `Get-NetRoute` のエラーを抑制しており、前後とも取得に
+  失敗しても `RoutesUnchanged=true` と記録した。`InterfaceMetric` だけの変化も検出できなかった。
+- **修正**: `scripts/lib/VelocixDefaultRoute.ps1` を追加し、不変 / 変化 / 判定不能の 3 値で比較する。
+  コンソール・JSON・チェック一覧は同じ比較結果を使う。JSON の仕様は `docs/BUILD_GUIDE.md` §9.2。
+- **不変**: H4 の Pass・総合判定・終了コードは、従来どおり TCP 再接続と DNS だけで決まる。
+- **過去の成果物**: 付録F などの `RoutesUnchanged=true` は旧方式の記録で、再判定していない。
+- **テスト**: `scripts/tests/Test-VelocixDefaultRoute.ps1`（合成データ・CI に追加）。Windows では実際の
+  `Get-NetRoute` の「該当なし」エラーの識別も確認する。
+- **未検証**: 物理 NIC を使った受入スクリプトの再実行。**実機ゲートの状態は変更なし。**
+
 ## VELO-85: H4 `DnsDetail` 空文字化の修正（診断情報のみ）
 
 `scripts/accept-physical-nics.ps1` の H4 DNS プローブが、解決したアドレスを `DnsDetail` に

@@ -157,6 +157,13 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixPreflight.ps1
 
+      # VELO-119: H4（停止後復元）の IPv4 既定経路比較の検証。合成データに加え、
+      #   runner 上の実際の Get-NetRoute で「該当なし」エラーの識別を確認する
+      #   （読み取りのみ・トラフィックなし）。物理 NIC での受入測定の検証ではない。
+      - name: Default route comparison tests (scripts/tests/Test-VelocixDefaultRoute.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixDefaultRoute.ps1
+
       # VELO-78: 受入ゲート成果物の静的バリデーション ロジック検証
       #   （docs/ACCEPTANCE_RUNBOOK.md §11.2）。
       #   scripts/lib/VelocixArtifactCheck.ps1 の純粋関数を合成フィクスチャで検証する

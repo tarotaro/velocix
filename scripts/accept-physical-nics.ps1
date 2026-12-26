@@ -28,8 +28,10 @@
                                    （Aggregate 平均 / 最速単独 NIC 平均）と合算効率
       6. Tailscale 併存（H3）    — -CheckTailscale 時: アダプター/ルート状態と
                                    tailscale status（読み取り）を前後で記録
-      7. 停止後復元（H4）        — 既定ルート (0.0.0.0/0) の前後比較 + 受信側への
-                                   TCP 再接続 + （任意）DNS プローブ
+      7. 停止後復元（H4）        — 受信側への TCP 再接続 + （任意）DNS プローブで判定。
+                                   既定ルート (0.0.0.0/0) と IPv4 インターフェース
+                                   メトリックの前後比較は記録のみ（不変 / 変化 /
+                                   判定不能 — VELO-119）
       8. 永続化                  — 実行パラメータ・チェック一覧・総合判定・run ごと
                                    ・NIC ごとカウンタ増分を JSON/CSV に保存
 
@@ -241,6 +243,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 . (Join-Path $PSScriptRoot 'lib/VelocixAcceptance.ps1')
+. (Join-Path $PSScriptRoot 'lib/VelocixDefaultRoute.ps1')
 
 if (-not (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue)) {
     throw 'Get-NetAdapter が見つかりません。NetAdapter モジュール（Windows 10/11 標準）が必要です。本スクリプトは Windows 専用です。'
@@ -506,13 +509,6 @@ function Invoke-TailscaleStatus {
     }
 }
 
-# 既定ルート (0.0.0.0/0) の正規化スナップショット（比較用）
-function Get-DefaultRouteSnapshot {
-    return @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-        ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.DestinationPrefix, $_.NextHop, $_.InterfaceIndex, $_.RouteMetric } |
-        Sort-Object)
-}
-
 # ===========================================================================
 # 事前準備
 # ===========================================================================
@@ -654,7 +650,7 @@ if ($CheckTailscale) {
 }
 
 # --- 既定ルート事前スナップショット（H4）---
-$routesBefore = @(Get-DefaultRouteSnapshot)
+$routeSnapshotBefore = Get-DefaultRouteSnapshot
 
 # --- 実行計画の表示（安全: 送信先と予定転送量）---
 $unblockedNics = @($candidates | Where-Object { -not $_.FilterAmbiguous })
@@ -1140,8 +1136,10 @@ if ($CheckTailscale) {
 }
 
 # 停止後復元: 既定ルート比較 + 受信側 TCP 再接続 + 任意 DNS
-$routesAfter = @(Get-DefaultRouteSnapshot)
-$routesChanged = (($routesBefore -join ',') -ne ($routesAfter -join ','))
+# （VELO-119: 既定経路は 不変 / 変化 / 判定不能 の 3 値。H4 の Pass は従来どおり TCP と DNS だけで決まる）
+$routeSnapshotAfter = Get-DefaultRouteSnapshot
+$routeComparison = Compare-DefaultRouteSnapshot -Before $routeSnapshotBefore -After $routeSnapshotAfter
+$routeText = $routeComparison.Label + $(if ($routeComparison.Detail) { " [$($routeComparison.Detail)]" })
 $restoreTcp = Test-RawTcpReceiver -Ip $ServerIp -Port $ServerPort
 $dnsOk = $null
 $dnsDetail = ''
@@ -1157,23 +1155,32 @@ if ($RestoreProbeDomain) {
     }
 }
 $restorePass = $restoreTcp.Ok -and ($null -eq $dnsOk -or $dnsOk)
-if ($routesChanged) {
-    Write-Warning '既定ルート (0.0.0.0/0) が測定前後で異なっています。本スクリプトは設定変更しませんが、外部要因（Tailscale 再接続等）の可能性があります。内容を確認してください。'
+if ($routeComparison.Status -eq 'Changed') {
+    Write-Warning '既定ルート (0.0.0.0/0) または IPv4 インターフェースメトリックが測定前後で異なっています。本スクリプトは設定変更しませんが、外部要因（Tailscale 再接続等）の可能性があります。内容を確認してください。'
+}
+elseif ($routeComparison.Status -eq 'Indeterminate') {
+    Write-Warning '既定ルート (0.0.0.0/0) の前後比較に必要な値を取得できず、不変かどうかを判定できません。'
 }
 Write-Host ''
-Write-Host ("=== 停止後復元チェック (H4): [{0}] TCP 再接続 {1} / ルート変化 {2} / DNS {3} ===" -f `
+Write-Host ("=== 停止後復元チェック (H4): [{0}] TCP 再接続 {1} / 既定経路 {2} / DNS {3} ===" -f `
     $(if ($restorePass) { 'PASS' } else { 'FAIL' }),
     $(if ($restoreTcp.Ok) { 'OK' } else { "NG ($($restoreTcp.Detail))" }),
-    $(if ($routesChanged) { 'あり（要確認）' } else { 'なし' }),
+    $routeText,
     $(if ($null -eq $dnsOk) { 'スキップ' } elseif ($dnsOk) { 'OK' } else { "NG ($dnsDetail)" }))
 
 $restoreCheck = [PSCustomObject]@{
     Pass           = $restorePass
     TcpReconnectOk = $restoreTcp.Ok
     TcpDetail      = $restoreTcp.Detail
-    RoutesUnchanged = (-not $routesChanged)
-    RoutesBefore   = $routesBefore
-    RoutesAfter    = $routesAfter
+    # VELO-119: 判定不能は null（true / false は比較できた場合だけ）。
+    # RoutesBefore / RoutesAfter は従来の文字列形式で、取得失敗は null、0 件は空配列。
+    RoutesUnchanged = $routeComparison.Unchanged
+    RoutesBefore   = (ConvertTo-DefaultRouteStrings -Snapshot $routeSnapshotBefore)
+    RoutesAfter    = (ConvertTo-DefaultRouteStrings -Snapshot $routeSnapshotAfter)
+    RouteStatus    = $routeComparison.Status
+    RouteDetail    = $routeComparison.Detail
+    RouteSnapshotBefore = $routeSnapshotBefore
+    RouteSnapshotAfter  = $routeSnapshotAfter
     DnsProbed      = ($null -ne $dnsOk)
     DnsOk          = $dnsOk
     DnsDetail      = $dnsDetail
@@ -1247,9 +1254,9 @@ if ($CheckTailscale) {
     }
 }
 $checks += [PSCustomObject]@{
-    Item   = '停止後の正常復元（H4: TCP 再接続 + ルート不変 + DNS）'
+    Item   = '停止後の正常復元（H4: TCP 再接続 + DNS。既定経路は記録のみ）'
     Pass   = $restorePass
-    Detail = "TCP $($restoreTcp.Ok) / ルート不変 $(-not $routesChanged) / DNS $(if ($null -eq $dnsOk) { 'n/a' } else { $dnsOk })"
+    Detail = "TCP $($restoreTcp.Ok) / 既定経路 $routeText / DNS $(if ($null -eq $dnsOk) { 'n/a' } else { $dnsOk })"
 }
 
 Write-Host ''
