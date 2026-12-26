@@ -438,14 +438,24 @@ function Read-Iperf3Json {
         Write-Warning "iperf3 JSON に end.sum_sent / end.sum_received がありません: $OutFile"
         return $null
     }
+    # VELO-116: 再送回数・損失率は実測 0 と欠測（$null）を区別する
+    $transport = Get-Iperf3TransportMetrics -End $end
     return [PSCustomObject]@{
         SentBytes   = [long]$end.sum_sent.bytes
         RecvBytes   = [long]$end.sum_received.bytes
         SentGbps    = [math]::Round($end.sum_sent.bits_per_second / 1e9, 3)
         RecvGbps    = [math]::Round($end.sum_received.bits_per_second / 1e9, 3)
-        Retransmits = [long]$end.sum_sent.retransmits
-        LostPercent = $end.sum_received.lost_percent
+        Retransmits = $transport.Retransmits
+        LostPercent = $transport.LostPercent
     }
+}
+
+# VELO-116: コンソール表示用。欠測を空白や 0 に見せない
+function Format-TransportMetrics {
+    param($Metrics)
+    return '再送 {0}, ロス {1}' -f `
+        $(if ($null -ne $Metrics.Retransmits) { $Metrics.Retransmits } else { 'n/a' }),
+        $(if ($null -ne $Metrics.LostPercent) { "$($Metrics.LostPercent)%" } else { 'n/a' })
 }
 
 function Get-StatsDelta {
@@ -807,10 +817,10 @@ if ($runModes -contains 'Single') {
             $verified = ($co.Outcome -eq 'PASS') -and ($quietCheck -eq 'PASS')
 
             if ($Reverse) {
-                Write-Host ("  受信 {0} Gbps / 送信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.RecvGbps, $m.SentGbps, $m.Retransmits, $m.LostPercent)
+                Write-Host ("  受信 {0} Gbps / 送信 {1} Gbps, {2}" -f $m.RecvGbps, $m.SentGbps, (Format-TransportMetrics $m))
             }
             else {
-                Write-Host ("  送信 {0} Gbps / 受信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.SentGbps, $m.RecvGbps, $m.Retransmits, $m.LostPercent)
+                Write-Host ("  送信 {0} Gbps / 受信 {1} Gbps, {2}" -f $m.SentGbps, $m.RecvGbps, (Format-TransportMetrics $m))
             }
             Write-Host ("  {0}検証 [{1}] アプリ転送 {2:N1} MB, ソース {3} {4} / 対象外 NIC 静寂 [{5}] 最大増分 {6:N2} MB (有効閾値 {7:N1} MB){8}" -f `
                 $(if ($Reverse) { '受信' } else { '送出' }), $co.Outcome, ($appBytes / 1MB), $co.CounterSource,
@@ -950,7 +960,7 @@ if ($runModes -contains 'Aggregate') {
         Write-Host ("  合計 {0:N3} Gbps (アプリ転送 {1:N1} MB){2}" -f $totalGbps, ($totalAppBytes / 1MB),
             $(if (-not $complete) { " ※ 未完了 NIC: $($failedNics -join ', ') — この run は不完全" } else { '' }))
         foreach ($pn in $perNic) {
-            Write-Host ("  - {0} ({1} → :{2}): 送信 {3} Gbps, 受信 {4} Gbps, 再送 {5}, ロス {6}%" -f $pn.Nic, $pn.IPv4, $pn.ServerPort, $pn.SentGbps, $pn.RecvGbps, $pn.Retransmits, $pn.LostPercent)
+            Write-Host ("  - {0} ({1} → :{2}): 送信 {3} Gbps, 受信 {4} Gbps, {5}" -f $pn.Nic, $pn.IPv4, $pn.ServerPort, $pn.SentGbps, $pn.RecvGbps, (Format-TransportMetrics $pn))
         }
         foreach ($v in $verification) {
             Write-Host ("  {0}検証 [{1}] {2}: アプリ転送 {3} MB, ソース {4} {5}" -f $(if ($Reverse) { '受信' } else { '送出' }), $v.SendCheck, $v.Nic, $v.AppMB, $v.CounterSource,
@@ -1550,20 +1560,21 @@ $report = [PSCustomObject]@{
 }
 $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
 $results |
-    Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, RecvGbps, TotalGbps, AppMB, SentRatio, CounterSource, SendCheck, QuietCheck, Complete, Verified |
+    Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, RecvGbps, TotalGbps, AppMB, SentRatio, CounterSource, SendCheck, QuietCheck, Complete, Verified, Retransmits, LostPercent |
     Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
 
 # VELO-27: NIC ごとの送受信カウンタ増分・取得元・三値判定（Single は対象 NIC、Aggregate は全 NIC）
+# VELO-116: 再送回数・損失率も NIC ごとに出力する（欠測は空欄。Aggregate の合計行では集計しない）
 $perNicCsvPath = Join-Path $OutputDir "velocix-verify_pernic_$stamp.csv"
 $perNicRowsOut = @()
 foreach ($row in $results) {
     if ($row.Mode -eq 'Single') {
-        $perNicRowsOut += [PSCustomObject]@{ Mode = 'Single'; Direction = $row.Direction; Run = $row.Run; Nic = $row.Nic; ifIndex = $row.ifIndex; ServerPort = $row.ServerPort; AppMB = $row.AppMB; Gbps = $(if ($row.Direction -like 'Download*') { $row.RecvGbps } else { $row.SentGbps }); CounterSource = $row.CounterSource; BytesSentDelta = $row.NicSentDeltaBytes; BytesReceivedDelta = $row.NicReceivedDeltaBytes; Ratio = $row.SentRatio; SendCheck = $row.SendCheck; Reason = $row.SendCheckReason }
+        $perNicRowsOut += [PSCustomObject]@{ Mode = 'Single'; Direction = $row.Direction; Run = $row.Run; Nic = $row.Nic; ifIndex = $row.ifIndex; ServerPort = $row.ServerPort; AppMB = $row.AppMB; Gbps = $(if ($row.Direction -like 'Download*') { $row.RecvGbps } else { $row.SentGbps }); CounterSource = $row.CounterSource; BytesSentDelta = $row.NicSentDeltaBytes; BytesReceivedDelta = $row.NicReceivedDeltaBytes; Ratio = $row.SentRatio; SendCheck = $row.SendCheck; Reason = $row.SendCheckReason; Retransmits = $row.Retransmits; LostPercent = $row.LostPercent }
     }
     elseif ($row.Mode -eq 'Aggregate') {
         foreach ($v in @($row.CounterCheck)) {
             $pn = @($row.PerNic | Where-Object { $_.Nic -eq $v.Nic }) | Select-Object -First 1
-            $perNicRowsOut += [PSCustomObject]@{ Mode = 'Aggregate'; Direction = $row.Direction; Run = $row.Run; Nic = $v.Nic; ifIndex = $v.ifIndex; ServerPort = $(if ($pn) { $pn.ServerPort } else { $null }); AppMB = $v.AppMB; Gbps = $(if ($pn) { $pn.AppGbps } else { $null }); CounterSource = $v.CounterSource; BytesSentDelta = $v.SentDeltaBytes; BytesReceivedDelta = $v.ReceivedDeltaBytes; Ratio = $v.SentRatio; SendCheck = $v.SendCheck; Reason = $v.Reason }
+            $perNicRowsOut += [PSCustomObject]@{ Mode = 'Aggregate'; Direction = $row.Direction; Run = $row.Run; Nic = $v.Nic; ifIndex = $v.ifIndex; ServerPort = $(if ($pn) { $pn.ServerPort } else { $null }); AppMB = $v.AppMB; Gbps = $(if ($pn) { $pn.AppGbps } else { $null }); CounterSource = $v.CounterSource; BytesSentDelta = $v.SentDeltaBytes; BytesReceivedDelta = $v.ReceivedDeltaBytes; Ratio = $v.SentRatio; SendCheck = $v.SendCheck; Reason = $v.Reason; Retransmits = $(if ($pn) { $pn.Retransmits } else { $null }); LostPercent = $(if ($pn) { $pn.LostPercent } else { $null }) }
         }
     }
 }
