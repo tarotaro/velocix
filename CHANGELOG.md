@@ -44,6 +44,8 @@ VELOCIX Network Accelerator の変更履歴。
   （VELO-99・グラフの描画は実機未検証）。
 - **接続統計の TCP RTT**: OS の実測値（`SIO_TCP_INFO`）を接続レイテンシとは別に、統計・IPC・CLI・GUI へ追加。
   取得できない場合は「未実測」/ `n/a`（VELO-102・Windows 実機の物理 NIC では未検証）。
+- **ベンチマークの CPU・メモリ**: `multilan benchmark` の表・JSON・CSV に、ベンチプロセス自身の CPU 時間・使用率と
+  測定前後のワーキングセットを追加（VELO-121・Windows 実機では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
   名前パイプ IPC 読み取りメソッド（`status` / `nics` / `statistics`・`docs/adr/0004`）、
   同意必須の `proxy.start` / `proxy.stop` とサービス常駐ローカルプロキシ（`docs/adr/0011`）、

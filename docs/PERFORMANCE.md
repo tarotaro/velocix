@@ -58,7 +58,7 @@
 | `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**2026-12-22 に実施・upload/download 両方向 定量中核 PASS（9 条件は PARTIAL — T2b/T7/30秒×5回未実施）** — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6 |
 | `scripts/accept-physical-nics.ps1` | 物理 NIC 受入（CLI `list`/`transfer` + NIC カウンタ検証・単独/複数 NIC 比較・JSON/CSV 永続化） | 2026-12-18 に **PASS（upload・CLI 受入経路のみ）** |
 | `scripts/nic-inventory.ps1` | 事前診断（読み取り専用・カウンタ差分・Tailscale 状態・既定ルート） | 実機完走済み（VELO-18） |
-| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・JSON/CSV） | download は 2026-12-22 に実測（CLI 経路 9-run マトリクス合算 2.000x — runbook 付録F） |
+| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・`benchmark` はプロセス自身の CPU/メモリも記録・JSON/CSV） | download は 2026-12-22 に実測（CLI 経路 9-run マトリクス合算 2.000x — runbook 付録F） |
 | `multilan sink` / `source` | 生 TCP 受信側 / 送出側（iperf3 とは非互換 — `docs/ACCEPTANCE_RUNBOOK.md` §0.3） | |
 | `scripts/verify-browser-proxy.ps1` | ブラウザプロキシの direct / 1NIC / 2NIC 比較 + NIC カウンター | 結果は宛先依存（§5） |
 | `scripts/observe-longrun.ps1` | 長時間観測ハーネス（B1〜B8・読み取り専用 IPC サンプリング） | 解析ロジックは macOS で検証済み・実機未実施 |
