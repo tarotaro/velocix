@@ -1508,3 +1508,167 @@ function Get-M1AcceptanceVerdict {
     }
     return [PSCustomObject]@{ Verdict = 'PASS'; Reasons = @($reasons) }
 }
+
+<#
+.SYNOPSIS
+    既定経路を Windows の有効メトリック（RouteMetric + InterfaceMetric）で順位付けし、
+    最有力の既定経路インターフェースを断定できるかを判定する（VELO-118）。
+.DESCRIPTION
+    Windows は経路選択に「経路のメトリック（RouteMetric）+ インターフェースの
+    メトリック（同じアドレスファミリーの InterfaceMetric）」の合計を使う。RouteMetric
+    だけで並べると、インターフェースのメトリックが異なる場合に順位が逆転する
+    （例: Route 0 + Interface 50 = 50 は Route 10 + Interface 5 = 15 より劣後する）。
+
+    入力:
+      Routes     : DestinationPrefix / NextHop / InterfaceIndex / InterfaceAlias /
+                   AddressFamily / RouteMetric を持つオブジェクト（Get-NetRoute 相当）。
+                   AddressFamily を省略した経路は DestinationPrefix から推定する
+                   （'0.0.0.0/0' → IPv4、'::/0' → IPv6）。
+      Interfaces : InterfaceIndex / AddressFamily / InterfaceMetric を持つオブジェクト
+                   （Get-NetIPInterface 相当）。経路と「同じ InterfaceIndex かつ同じ
+                   AddressFamily」の行だけを照合する。該当なし・該当が複数でメトリックが
+                   食い違う場合は InterfaceMetric を欠測（null）とする。
+      AddressFamily : 'IPv4'（既定）/ 'IPv6'。これ以外のアドレスファミリーの経路は無視する。
+
+    戻り値:
+      Routes : 合計メトリック昇順（欠測は末尾、同値は InterfaceIndex 昇順）の経路一覧。
+               各行に InterfaceMetric / TotalMetric / MetricStatus
+               （'Ok' / 'RouteMetricMissing' / 'InterfaceMetricMissing' /
+               'InterfaceMetricAmbiguous'）を付与する。
+      Best   : 判定結果。Status は次のいずれか:
+                 'Unique'         — 合計メトリック最小のインターフェースが 1 つに決まる
+                 'Tie'            — 最小値を複数のインターフェースが共有（断定しない）
+                 'Indeterminate'  — いずれかの経路のメトリックが欠測（断定しない）
+                 'NoDefaultRoute' — 対象アドレスファミリーの既定経路なし
+               InterfaceIndexes（最小値を持つ IF。Indeterminate では既知の最小値の IF、
+               参考扱い）/ TotalMetric / Reason（日本語）。
+
+    純粋関数（Windows 呼び出しなし・合成データで検証可能）。
+#>
+function Get-DefaultRouteRanking {
+    param(
+        [AllowNull()][object[]]$Routes,
+        [AllowNull()][object[]]$Interfaces,
+        [ValidateSet('IPv4', 'IPv6')][string]$AddressFamily = 'IPv4'
+    )
+
+    function ConvertTo-MetricOrNull {
+        param($Value)
+        if ($null -eq $Value) { return $null }
+        $s = [string]$Value
+        if ([string]::IsNullOrWhiteSpace($s)) { return $null }
+        $n = 0L
+        if ([long]::TryParse($s.Trim(), [ref]$n) -and $n -ge 0) { return $n }
+        return $null
+    }
+
+    function Get-RouteFamily {
+        param($Route)
+        if ($Route.PSObject.Properties['AddressFamily'] -and $null -ne $Route.AddressFamily -and
+            -not [string]::IsNullOrWhiteSpace([string]$Route.AddressFamily)) {
+            return [string]$Route.AddressFamily
+        }
+        $prefix = [string]$Route.DestinationPrefix
+        if ($prefix -eq '0.0.0.0/0') { return 'IPv4' }
+        if ($prefix -eq '::/0') { return 'IPv6' }
+        return ''
+    }
+
+    $ranked = @()
+    foreach ($r in @($Routes)) {
+        if ($null -eq $r) { continue }
+        if ((Get-RouteFamily $r) -ne $AddressFamily) { continue }
+
+        $ifIndex = [int]$r.InterfaceIndex
+        $routeMetric = ConvertTo-MetricOrNull $r.RouteMetric
+
+        $ifMatches = @(@($Interfaces) | Where-Object {
+                $null -ne $_ -and [int]$_.InterfaceIndex -eq $ifIndex -and
+                [string]$_.AddressFamily -eq $AddressFamily
+            })
+        $ifMetrics = @($ifMatches | ForEach-Object { ConvertTo-MetricOrNull $_.InterfaceMetric } |
+            Where-Object { $null -ne $_ } | Sort-Object -Unique)
+
+        $interfaceMetric = $null
+        $status = 'Ok'
+        if ($null -eq $routeMetric) {
+            $status = 'RouteMetricMissing'
+        }
+        if ($ifMetrics.Count -eq 1 -and $ifMatches.Count -ge 1 -and
+            @($ifMatches | Where-Object { $null -eq (ConvertTo-MetricOrNull $_.InterfaceMetric) }).Count -eq 0) {
+            $interfaceMetric = [long]$ifMetrics[0]
+        }
+        elseif ($ifMetrics.Count -gt 1) {
+            if ($status -eq 'Ok') { $status = 'InterfaceMetricAmbiguous' }
+        }
+        else {
+            if ($status -eq 'Ok') { $status = 'InterfaceMetricMissing' }
+        }
+
+        $total = $null
+        if ($null -ne $routeMetric -and $null -ne $interfaceMetric) { $total = $routeMetric + $interfaceMetric }
+
+        $ranked += [PSCustomObject]@{
+            DestinationPrefix = [string]$r.DestinationPrefix
+            NextHop           = [string]$r.NextHop
+            InterfaceIndex    = $ifIndex
+            InterfaceAlias    = [string]$r.InterfaceAlias
+            AddressFamily     = $AddressFamily
+            RouteMetric       = $routeMetric
+            InterfaceMetric   = $interfaceMetric
+            TotalMetric       = $total
+            MetricStatus      = $status
+        }
+    }
+
+    $ranked = @($ranked | Sort-Object -Property `
+            @{ Expression = { if ($null -eq $_.TotalMetric) { 1 } else { 0 } } },
+            @{ Expression = { if ($null -eq $_.TotalMetric) { [long]::MaxValue } else { $_.TotalMetric } } },
+            @{ Expression = { $_.InterfaceIndex } })
+
+    if ($ranked.Count -eq 0) {
+        return [PSCustomObject]@{
+            Routes = @()
+            Best   = [PSCustomObject]@{
+                Status           = 'NoDefaultRoute'
+                InterfaceIndexes = @()
+                TotalMetric      = $null
+                Reason           = "$AddressFamily の既定経路がありません。"
+            }
+        }
+    }
+
+    $known = @($ranked | Where-Object { $null -ne $_.TotalMetric })
+    $missing = @($ranked | Where-Object { $null -eq $_.TotalMetric })
+    $minTotal = $null
+    $minIfs = @()
+    if ($known.Count -gt 0) {
+        $minTotal = $known[0].TotalMetric
+        $minIfs = @($known | Where-Object { $_.TotalMetric -eq $minTotal } |
+            ForEach-Object { $_.InterfaceIndex } | Sort-Object -Unique)
+    }
+
+    if ($missing.Count -gt 0) {
+        $missingDesc = ($missing | ForEach-Object { "ifIndex $($_.InterfaceIndex): $($_.MetricStatus)" }) -join ', '
+        $status = 'Indeterminate'
+        $reason = "メトリックを取得できない既定経路があるため最有力を断定できません（$missingDesc）。"
+    }
+    elseif ($minIfs.Count -gt 1) {
+        $status = 'Tie'
+        $reason = "合計メトリック $minTotal を複数のインターフェース（ifIndex $($minIfs -join ', ')）が共有しており、一意の最有力ではありません。"
+    }
+    else {
+        $status = 'Unique'
+        $reason = "合計メトリック（RouteMetric + InterfaceMetric）最小 = $minTotal。"
+    }
+
+    return [PSCustomObject]@{
+        Routes = $ranked
+        Best   = [PSCustomObject]@{
+            Status           = $status
+            InterfaceIndexes = @($minIfs)
+            TotalMetric      = $minTotal
+            Reason           = $reason
+        }
+    }
+}
