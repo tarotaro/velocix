@@ -43,9 +43,9 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
   ランタイム検出認可の静的検査ロジック。
 - `Test-VelocixLongRun.ps1` — 長時間観測の解析ロジック。
 - `Test-VelocixAcceptance.ps1` — 物理 NIC 受入ツールの判定ロジック。
-- `Test-VelocixDefaultRoute.ps1` — H4 の IPv4 既定経路・インターフェースメトリックの前後比較（不変 / 変化 / 判定不能）。
 - `Test-VelocixIpc.ps1` — IPC クライアント ロジック + 読み取り/書き込みタイムアウト（VELO-74）。
 - `Test-NicInventoryStatistics.ps1` — `nic-inventory` の統計互換ロジック（VELO-18/20）。
+- `Test-VelocixDefaultRoute.ps1` — H4 の IPv4 既定経路・インターフェースメトリックの前後比較（不変 / 変化 / 判定不能）。
 
 ### 1.3 静的検証（読み取り専用・任意 OS / Windows）
 
