@@ -76,6 +76,12 @@ public sealed class BenchmarkResult
 
     public required IReadOnlyList<NicBenchmarkResult> PerNic { get; init; }
 
+    /// <summary>
+    /// CPU/memory of the benchmark process for the whole run (not per NIC); null when the
+    /// run was not observed at all.
+    /// </summary>
+    public ProcessResourceUsage? ProcessUsage { get; init; }
+
     public long TotalBytesSent => PerNic.Sum(n => n.BytesSent);
     public long TotalBytesReceived => PerNic.Sum(n => n.BytesReceived);
 

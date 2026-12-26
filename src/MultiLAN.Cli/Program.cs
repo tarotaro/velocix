@@ -850,21 +850,30 @@ internal static class Program
         }
     }
 
-    private static void PrintBenchmarkTable(BenchmarkResult r)
+    internal static void PrintBenchmarkTable(BenchmarkResult r, TextWriter? output = null)
     {
-        Console.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
-        Console.WriteLine($"Basis: {r.MeasurementBasis}");
+        output ??= Console.Out;
+        output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
+        output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        Console.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
         foreach (var n in r.PerNic)
         {
-            Console.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
+            output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
                               $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}");
-            foreach (var e in n.Errors.Take(2)) Console.WriteLine($"    ! {e}");
+            foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
-        Console.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
+        output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
                           $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
+        if (r.ProcessUsage is not { } u) return;
+        // Whole-process values, hence below TOTAL and not in the NIC rows.
+        output.WriteLine($"Process CPU: {OrNotMeasured(u.CpuTime?.TotalMilliseconds, "F0")} ms = " +
+                         $"{OrNotMeasured(u.CpuPercentOfOneLogicalProcessor, "F1")}% of one logical processor, " +
+                         $"{OrNotMeasured(u.CpuPercentOfAllLogicalProcessors, "F1")}% of all {OrNotMeasured(u.LogicalProcessorCount, "D")}");
+        output.WriteLine($"Process working set: before={OrNotMeasured(u.WorkingSetStartBytes / 1_000_000.0, "F1")} MB " +
+                         $"after={OrNotMeasured(u.WorkingSetEndBytes / 1_000_000.0, "F1")} MB");
+        foreach (string e in u.Errors) output.WriteLine($"    ! process: {e}");
     }
 
     internal static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors, TextWriter? output = null)
@@ -898,7 +907,10 @@ internal static class Program
 
     /// <summary>"n/a" for a missing value: a printed 0 would read as a measurement.</summary>
     private static string MsOrNotMeasured(TimeSpan? value, string format) =>
-        value?.TotalMilliseconds.ToString(format) ?? "n/a";
+        OrNotMeasured(value?.TotalMilliseconds, format);
+
+    private static string OrNotMeasured<T>(T? value, string format) where T : struct, IFormattable =>
+        value?.ToString(format, null) ?? "n/a";
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
@@ -930,6 +942,10 @@ Usage:
       remote and counts bytes received (requires a 'source' peer below, or an
       iperf3 reverse-mode server, iperf3 -R). Use --duration or a large enough
       transfer so connect/ramp overhead does not dominate the reported rate.
+      Also reports this process's CPU time over the run (as a percentage of one
+      logical processor and of all of them) and its working set before/after.
+      These are process-wide: CSV carries them on the TOTAL row only, and a value
+      that could not be read is null (JSON) / empty (CSV) / n/a, never 0.
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]

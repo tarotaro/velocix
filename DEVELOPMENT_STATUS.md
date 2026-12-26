@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-24 / Claude-mac（VELO-101: B3 の再起動中サンプルの扱いと可用性下限を実施前に固定 —
+最終更新: 2026-12-27 / Claude-mac（VELO-121: CLI ベンチマークの出力にプロセス CPU・メモリを追加 —
+コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-121 節参照。）
+前回更新: 2026-12-24 / Claude-mac（VELO-101: B3 の再起動中サンプルの扱いと可用性下限を実施前に固定 —
 文書 + テスト。**B3 は未実施のまま・実機ゲートの状態は不変**。下記 VELO-101 節参照。）
 前回更新: 2026-12-24 / Qwen4-mac（VELO-97: 長時間観測の偽 PASS 防止 —
 `-ExpectRestart` 時に再起動観測 0 件を FAIL 化 / IPC 成功 0 件時に証拠依存チェックを
@@ -3263,3 +3265,15 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
   ループバックで照合するテストは、Windows で実行したときだけ有効になる。
 - **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**
+
+## VELO-121: CLI ベンチマークにプロセス CPU・メモリを記録（コード + テスト + 文書）
+
+- **追加**: `multilan benchmark` の表・JSON（`ProcessUsage`）・CSV（末尾 6 列）に、ベンチプロセス自身の CPU 時間・
+  使用率と、測定区間の直前・直後のワーキングセットを upload / download 両方で出す。定義と単位の正本は
+  `docs/VALIDATION_PLAN.md` の CLI 測定の節。
+- **互換性**: 既存の JSON フィールド・CSV 列順・速度計算は変更なし。プロセス全体の値なので CSV は `TOTAL` 行だけに入る。
+- **未取得時**: JSON は null、CSV は空欄、表は `n/a`。観測に失敗しても転送結果は残る。
+- **検証（macOS）**: `dotnet build` / `dotnet test MultiLAN.sln -c Release` 857 件合格。同一マシン内で実 CLI を
+  upload / download × JSON / CSV / 表で実行し、CPU 時間が `time` の user + sys とおおむね一致した。
+- **未検証**: Windows 実機での値と、物理 NIC 経由の測定時の値。ピークメモリ・対向側・マシン全体の負荷は記録しない。
+  **実機ゲートの状態は変更なし。**
