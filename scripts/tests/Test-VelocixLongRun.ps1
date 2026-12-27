@@ -700,6 +700,11 @@ foreach ($case in @(
         @{ Label = "桁区切り '0,,1'"; Uptime = '0,,1' }
         @{ Label = "桁区切り '0,1'"; Uptime = '0,1' }
         @{ Label = "16 進数 '0x1'"; Uptime = '0x1' }
+        @{ Label = '末尾に NUL'; Uptime = "0$([char]0)" }
+        @{ Label = '末尾に NUL 2 個'; Uptime = "0$([char]0)$([char]0)" }
+        @{ Label = '先頭に NUL'; Uptime = "$([char]0)0" }
+        @{ Label = 'NUL のみ'; Uptime = "$([char]0)" }
+        @{ Label = '全角数字'; Uptime = "$([char]0xFF10)" }
         @{ Label = '要素 1 個の配列'; Uptime = @(1) }
         @{ Label = '真偽値 false'; Uptime = $false }
         @{ Label = '真偽値 true'; Uptime = $true }
@@ -722,6 +727,9 @@ foreach ($case in @(
         @{ Label = "文字列 '2.5'（経過秒と同じ）"; Uptime = '2.5'; Expected = $true }
         @{ Label = "文字列 ' 2 '（前後の空白）"; Uptime = ' 2 '; Expected = $true }
         @{ Label = "文字列 '1e0'（指数表記）"; Uptime = '1e0'; Expected = $true }
+        @{ Label = "文字列 '+2'"; Uptime = '+2'; Expected = $true }
+        @{ Label = "文字列 '.5'"; Uptime = '.5'; Expected = $true }
+        @{ Label = "文字列 '2.'"; Uptime = '2.'; Expected = $true }
         @{ Label = '2.501（経過秒を超過）'; Uptime = 2.501; Expected = $false }
         @{ Label = '3（経過秒を超過）'; Uptime = 3; Expected = $false }
         @{ Label = "文字列 '3'（経過秒を超過）"; Uptime = '3'; Expected = $false }
@@ -750,12 +758,13 @@ foreach ($json in @(
 }
 Assert-Equal 6 $observedAt '復帰: 不正な応答を飛ばし、最初の正しい応答（6 件目）で観測する'
 
-# PR #106 レビュー: 不正な桁区切りの応答を飛ばし、続く正しい 0 で初めて観測する
+# PR #106 レビュー: 不正な桁区切りと NUL を含む応答を飛ばし、続く正しい 0 で初めて観測する
 $observedAt = $null
 $elapsedSec = 1
 foreach ($json in @(
         '{"state":"Running","uptimeSeconds":"0,,,"}'
         '{"state":"Running","uptimeSeconds":"0,,1"}'
+        '{"state":"Running","uptimeSeconds":"0\u0000"}'
         '{"state":"Running","uptimeSeconds":0}'
     )) {
     $elapsedSec++
@@ -765,7 +774,7 @@ foreach ($json in @(
         break
     }
 }
-Assert-Equal 4 $observedAt '復帰: 不正な桁区切りの応答を飛ばし、続く正しい 0（経過 4 秒）で観測する'
+Assert-Equal 5 $observedAt '復帰: 不正な桁区切りと NUL を含む応答を飛ばし、続く正しい 0（経過 5 秒）で観測する'
 
 # VELO-97: IPC 成功 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
 # 時刻単調）は「未観測」を充足と扱わない（空集合での自明に真を塞ぐ）

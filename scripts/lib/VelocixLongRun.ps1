@@ -897,9 +897,11 @@ function Test-RestartedInstanceRunning {
     if ($State -ne 'Running') { return $false }
     $uptime = $null
     if ($UptimeSeconds -is [string]) {
-        # [double] への変換は空文字を 0 にし、"0,,," のような桁区切りも無視して受け入れるため使わない。
+        # [double] への変換は空文字や桁区切り（"0,,,"）を、TryParse は末尾の NUL を受け入れるため、
+        # 通常の 10 進表記（前後の空白・符号・小数・指数）だけを変換する。
         $parsed = 0.0
-        if ([double]::TryParse($UptimeSeconds, [System.Globalization.NumberStyles]::Float,
+        if ($UptimeSeconds -cmatch '\A[ \t\r\n]*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?[ \t\r\n]*\z' -and
+            [double]::TryParse($UptimeSeconds, [System.Globalization.NumberStyles]::Float,
                 [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) { $uptime = $parsed }
     }
     elseif ($null -ne $UptimeSeconds -and $UptimeSeconds -isnot [bool]) {   # $null と $false も 0 に変換される
