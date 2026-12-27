@@ -885,6 +885,8 @@ function Get-LongRunVerdict {
 .DESCRIPTION
     再起動前のインスタンスの uptime は操作後の経過時間より必ず長いため、
     uptime が経過時間以下のものだけを再起動後と扱う。
+    0 以上の有限値でない uptime（負値・NaN・空文字など）は復帰の根拠にせず $false を返す
+    （例外にはしない — 呼び出し側は次の応答で判定を続ける。VELO-154）。
 #>
 function Test-RestartedInstanceRunning {
     param(
@@ -892,8 +894,12 @@ function Test-RestartedInstanceRunning {
         [AllowNull()]$UptimeSeconds,
         [Parameter(Mandatory = $true)][double]$SecondsSinceOperation
     )
-    return ($State -eq 'Running' -and $null -ne $UptimeSeconds -and
-        [double]$UptimeSeconds -le $SecondsSinceOperation)
+    if ($State -ne 'Running') { return $false }
+    # [double] は空文字・空白・$false を 0 に変換するため、先に除外する。
+    if ($UptimeSeconds -is [bool] -or [string]::IsNullOrWhiteSpace([string]$UptimeSeconds)) { return $false }
+    $uptime = $UptimeSeconds -as [double]   # 数値に変換できなければ $null
+    # NaN と -Infinity は 0 以上の比較で、+Infinity は経過時間との比較で除外される。
+    return ($null -ne $uptime -and $uptime -ge 0 -and $uptime -le $SecondsSinceOperation)
 }
 
 <#

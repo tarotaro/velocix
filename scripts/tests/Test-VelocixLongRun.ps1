@@ -682,6 +682,66 @@ Assert-True (-not (Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds
 Assert-True (-not (Test-RestartedInstanceRunning -State 'Starting' -UptimeSeconds 1 -SecondsSinceOperation 5)) '復帰: Starting は数えない'
 Assert-True (-not (Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds $null -SecondsSinceOperation 5)) '復帰: uptime 不明は数えない'
 
+# VELO-154: 有効な稼働秒数（0 以上の有限値）でない uptime は復帰の根拠にしない（例外にもしない）
+foreach ($case in @(
+        @{ Label = '-1'; Uptime = -1 }
+        @{ Label = '-0.5'; Uptime = -0.5 }
+        @{ Label = "文字列 '-1'"; Uptime = '-1' }
+        @{ Label = 'long の最小値'; Uptime = [long]::MinValue }
+        @{ Label = 'NaN'; Uptime = [double]::NaN }
+        @{ Label = '+Infinity'; Uptime = [double]::PositiveInfinity }
+        @{ Label = '-Infinity'; Uptime = [double]::NegativeInfinity }
+        @{ Label = "文字列 'NaN'"; Uptime = 'NaN' }
+        @{ Label = "文字列 '-Infinity'"; Uptime = '-Infinity' }
+        @{ Label = '空文字'; Uptime = '' }
+        @{ Label = '空白のみ'; Uptime = '  ' }
+        @{ Label = '数値でない文字列'; Uptime = 'abc' }
+        @{ Label = '真偽値 false'; Uptime = $false }
+        @{ Label = '真偽値 true'; Uptime = $true }
+        @{ Label = '空配列'; Uptime = @() }
+        @{ Label = '配列'; Uptime = @(1, 2) }
+        @{ Label = 'オブジェクト'; Uptime = [PSCustomObject]@{ value = 1 } }
+    )) {
+    $actual = try { Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds $case.Uptime -SecondsSinceOperation 2 }
+    catch { "例外: $($_.Exception.Message)" }
+    Assert-Equal $false $actual "復帰: 不正な uptime（$($case.Label)）は数えない"
+}
+
+# 有効な値と境界（経過秒と等しければ復帰、超えれば起動前のインスタンス）。従来の入力形式も維持する
+foreach ($case in @(
+        @{ Label = '0'; Uptime = 0; Expected = $true }
+        @{ Label = 'long 2'; Uptime = [long]2; Expected = $true }
+        @{ Label = 'double 2.5（経過秒と同じ）'; Uptime = 2.5; Expected = $true }
+        @{ Label = 'decimal 2.5（経過秒と同じ）'; Uptime = [decimal]2.5; Expected = $true }
+        @{ Label = "文字列 '2'"; Uptime = '2'; Expected = $true }
+        @{ Label = '2.501（経過秒を超過）'; Uptime = 2.501; Expected = $false }
+        @{ Label = '3（経過秒を超過）'; Uptime = 3; Expected = $false }
+        @{ Label = "文字列 '3'（経過秒を超過）"; Uptime = '3'; Expected = $false }
+    )) {
+    Assert-Equal $case.Expected (Test-RestartedInstanceRunning -State 'Running' -UptimeSeconds $case.Uptime -SecondsSinceOperation 2.5) "復帰: uptime $($case.Label) → $($case.Expected)"
+}
+
+# 不正な応答が続いた後でも、最初の正しい応答で復帰を観測する（IPC 応答と同じ JSON 経由）
+$observedAt = $null
+$elapsedSec = 0
+foreach ($json in @(
+        '{"state":"Running","uptimeSeconds":180}'
+        '{"state":"Running","uptimeSeconds":-1}'
+        '{"state":"Running","uptimeSeconds":""}'
+        '{"state":"Running","uptimeSeconds":null}'
+        '{"state":"Running"}'
+        '{"state":"Running","uptimeSeconds":1}'
+        '{"state":"Running","uptimeSeconds":2}'
+    )) {
+    $elapsedSec++
+    $status = $json | ConvertFrom-Json
+    if (Test-RestartedInstanceRunning -State $status.state -UptimeSeconds $status.uptimeSeconds -SecondsSinceOperation $elapsedSec) {
+        $observedAt = $elapsedSec
+        break
+    }
+}
+Assert-Equal 6 $observedAt '復帰: 不正な応答を飛ばし、最初の正しい応答（6 件目）で観測する'
+
 # VELO-97: IPC 成功 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
 # 時刻単調）は「未観測」を充足と扱わない（空集合での自明に真を塞ぐ）
 $sum = Get-LongRunSummary -Samples @() -Events @()
