@@ -885,6 +885,8 @@ function Get-LongRunVerdict {
 .DESCRIPTION
     再起動前のインスタンスの uptime は操作後の経過時間より必ず長いため、
     uptime が経過時間以下のものだけを再起動後と扱う。
+    0 以上の有限値でない uptime（負値・NaN・空文字など）は復帰の根拠にせず $false を返す
+    （例外にはしない — 呼び出し側は次の応答で判定を続ける。VELO-154）。
 #>
 function Test-RestartedInstanceRunning {
     param(
@@ -892,8 +894,26 @@ function Test-RestartedInstanceRunning {
         [AllowNull()]$UptimeSeconds,
         [Parameter(Mandatory = $true)][double]$SecondsSinceOperation
     )
-    return ($State -eq 'Running' -and $null -ne $UptimeSeconds -and
-        [double]$UptimeSeconds -le $SecondsSinceOperation)
+    if ($State -ne 'Running') { return $false }
+    $uptime = $null
+    if ($UptimeSeconds -is [string]) {
+        # [double] への変換は空文字や桁区切り（"0,,,"）を、TryParse は末尾の NUL を受け入れるため、
+        # 通常の 10 進表記（前後の空白・符号・小数・指数）だけを変換する。
+        # "-1e-400" は変換すると負のゼロに丸められるため、仮数が 0 でない負値は変換前に除外する。
+        $parsed = 0.0
+        if ($UptimeSeconds -cmatch '\A[ \t\r\n]*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?[ \t\r\n]*\z' -and
+            $UptimeSeconds -cnotmatch '\A[ \t\r\n]*-[0-9.]*[1-9]' -and
+            [double]::TryParse($UptimeSeconds, [System.Globalization.NumberStyles]::Float,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) { $uptime = $parsed }
+    }
+    elseif ($null -ne $UptimeSeconds -and $UptimeSeconds -isnot [bool]) {   # $null と $false も 0 に変換される
+        $uptime = $UptimeSeconds -as [double]   # 数値に変換できなければ $null
+        # double の負のゼロは、JSON の -1e-400 などが丸められた値と区別できないため根拠にしない。
+        if ($UptimeSeconds -is [double] -and $uptime -eq 0 -and
+            [BitConverter]::DoubleToInt64Bits($uptime) -lt 0) { return $false }
+    }
+    # NaN と -Infinity は 0 以上の比較で、+Infinity は経過時間との比較で除外される。
+    return ($null -ne $uptime -and $uptime -ge 0 -and $uptime -le $SecondsSinceOperation)
 }
 
 <#
