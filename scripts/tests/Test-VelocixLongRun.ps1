@@ -696,6 +696,11 @@ foreach ($case in @(
         @{ Label = '空文字'; Uptime = '' }
         @{ Label = '空白のみ'; Uptime = '  ' }
         @{ Label = '数値でない文字列'; Uptime = 'abc' }
+        @{ Label = "桁区切り '0,,,'"; Uptime = '0,,,' }
+        @{ Label = "桁区切り '0,,1'"; Uptime = '0,,1' }
+        @{ Label = "桁区切り '0,1'"; Uptime = '0,1' }
+        @{ Label = "16 進数 '0x1'"; Uptime = '0x1' }
+        @{ Label = '要素 1 個の配列'; Uptime = @(1) }
         @{ Label = '真偽値 false'; Uptime = $false }
         @{ Label = '真偽値 true'; Uptime = $true }
         @{ Label = '空配列'; Uptime = @() }
@@ -714,6 +719,9 @@ foreach ($case in @(
         @{ Label = 'double 2.5（経過秒と同じ）'; Uptime = 2.5; Expected = $true }
         @{ Label = 'decimal 2.5（経過秒と同じ）'; Uptime = [decimal]2.5; Expected = $true }
         @{ Label = "文字列 '2'"; Uptime = '2'; Expected = $true }
+        @{ Label = "文字列 '2.5'（経過秒と同じ）"; Uptime = '2.5'; Expected = $true }
+        @{ Label = "文字列 ' 2 '（前後の空白）"; Uptime = ' 2 '; Expected = $true }
+        @{ Label = "文字列 '1e0'（指数表記）"; Uptime = '1e0'; Expected = $true }
         @{ Label = '2.501（経過秒を超過）'; Uptime = 2.501; Expected = $false }
         @{ Label = '3（経過秒を超過）'; Uptime = 3; Expected = $false }
         @{ Label = "文字列 '3'（経過秒を超過）"; Uptime = '3'; Expected = $false }
@@ -741,6 +749,23 @@ foreach ($json in @(
     }
 }
 Assert-Equal 6 $observedAt '復帰: 不正な応答を飛ばし、最初の正しい応答（6 件目）で観測する'
+
+# PR #106 レビュー: 不正な桁区切りの応答を飛ばし、続く正しい 0 で初めて観測する
+$observedAt = $null
+$elapsedSec = 1
+foreach ($json in @(
+        '{"state":"Running","uptimeSeconds":"0,,,"}'
+        '{"state":"Running","uptimeSeconds":"0,,1"}'
+        '{"state":"Running","uptimeSeconds":0}'
+    )) {
+    $elapsedSec++
+    $status = $json | ConvertFrom-Json
+    if (Test-RestartedInstanceRunning -State $status.state -UptimeSeconds $status.uptimeSeconds -SecondsSinceOperation $elapsedSec) {
+        $observedAt = $elapsedSec
+        break
+    }
+}
+Assert-Equal 4 $observedAt '復帰: 不正な桁区切りの応答を飛ばし、続く正しい 0（経過 4 秒）で観測する'
 
 # VELO-97: IPC 成功 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
 # 時刻単調）は「未観測」を充足と扱わない（空集合での自明に真を塞ぐ）

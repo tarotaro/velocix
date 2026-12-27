@@ -895,9 +895,16 @@ function Test-RestartedInstanceRunning {
         [Parameter(Mandatory = $true)][double]$SecondsSinceOperation
     )
     if ($State -ne 'Running') { return $false }
-    # [double] は空文字・空白・$false を 0 に変換するため、先に除外する。
-    if ($UptimeSeconds -is [bool] -or [string]::IsNullOrWhiteSpace([string]$UptimeSeconds)) { return $false }
-    $uptime = $UptimeSeconds -as [double]   # 数値に変換できなければ $null
+    $uptime = $null
+    if ($UptimeSeconds -is [string]) {
+        # [double] への変換は空文字を 0 にし、"0,,," のような桁区切りも無視して受け入れるため使わない。
+        $parsed = 0.0
+        if ([double]::TryParse($UptimeSeconds, [System.Globalization.NumberStyles]::Float,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) { $uptime = $parsed }
+    }
+    elseif ($null -ne $UptimeSeconds -and $UptimeSeconds -isnot [bool]) {   # $null と $false も 0 に変換される
+        $uptime = $UptimeSeconds -as [double]   # 数値に変換できなければ $null
+    }
     # NaN と -Infinity は 0 以上の比較で、+Infinity は経過時間との比較で除外される。
     return ($null -ne $uptime -and $uptime -ge 0 -and $uptime -le $SecondsSinceOperation)
 }
