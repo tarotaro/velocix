@@ -120,6 +120,17 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VerifyBandwidthTransport.ps1
 
+      # VELO-147: verify-browser-proxy.ps1 の接続失敗の判定と速度統計の回帰テスト。
+      #   curl を模擬の子プロセスに置き換える（ネットワーク通信なし）。終了コードの取得方法が
+      #   異なるため Windows PowerShell 5.1 でも実行する。実機の性能値の検証ではない。
+      - name: Browser proxy comparison tests (scripts/tests/Test-VerifyBrowserProxy.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VerifyBrowserProxy.ps1
+
+      - name: Browser proxy comparison tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VerifyBrowserProxy.ps1
+
       # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
       #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
       #   読み取り専用・ネットワーク/プロセス起動なし）。

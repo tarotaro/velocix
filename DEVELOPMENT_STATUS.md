@@ -3364,6 +3364,17 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
 - **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**
 
+## VELO-147: ブラウザプロキシ比較で curl の失敗を速度統計から除外（スクリプト + テスト + 文書）
+
+- **不具合**: `verify-browser-proxy.ps1` は curl の終了コードと HTTP ステータスを見ず、途中で切れた転送や
+  HTTP エラー本文も受信サイズだけで速度に含めていた。
+- **変更**: 終了コード 0・HTTP 2xx・受信 1 バイト以上を満たさない接続が 1 本でもあれば、その反復を無効とし、
+  理由を記録して速度統計から除外する。全反復失敗の統計は null。仕様の正本は `docs/BROWSER_PROXY.md` §4。
+- **互換性**: 既存の JSON フィールドは維持し、`Valid`・`Failures`・`FailedRuns` を追加した。既存の成果物検査は変更なしで通る。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBrowserProxy.ps1`（新規・CI に追加）440 合格 / 0 失敗。実際の curl と
+  ローカルサーバーでも、正常・途中切断（終了コード 18）・HTTP 429・接続拒否を確認した。
+- **未検証**: Windows 実機での実行と性能値。**実機ゲートの状態は変更なし。**
+
 ## VELO-127: CLI の NIC 一覧に送受信パケット数を追加（コード + テスト + 文書）
 
 - **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceivePackets` / `TransmitPackets`
