@@ -113,6 +113,9 @@ function Invoke-Run([string] $Mode) {
     foreach ($d in $downloads) { $bytes += [int64]$d.Bytes }
     $failures = @($downloads | Where-Object Reason)
     $valid = $failures.Count -eq 0
+    # Assign $null explicitly: Windows PowerShell 5.1 writes an empty $(if ...) to JSON as {}.
+    $mbps = $null
+    if ($valid) { $mbps = [math]::Round($bytes * 8 / $sw.Elapsed.TotalSeconds / 1e6, 1) }
     $perNic = foreach ($k in $after.Keys) {
         [pscustomobject]@{ Nic = $k; RxBytes = $after[$k].Rx - $before[$k].Rx; TxBytes = $after[$k].Tx - $before[$k].Tx }
     }
@@ -121,7 +124,7 @@ function Invoke-Run([string] $Mode) {
         Connections = $Connections
         Seconds     = [math]::Round($sw.Elapsed.TotalSeconds, 2)
         AppBytes    = $bytes
-        Mbps        = $(if ($valid) { [math]::Round($bytes * 8 / $sw.Elapsed.TotalSeconds / 1e6, 1) })
+        Mbps        = $mbps
         PerNic      = $perNic
         Valid       = $valid
         Failures    = $failures

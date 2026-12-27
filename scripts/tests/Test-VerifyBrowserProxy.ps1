@@ -80,7 +80,7 @@ function Start-Process {
     [System.IO.File]::WriteAllText($textFile, $text)
     if ($fakeOnWindows) { $childHost = 'cmd.exe'; $childArgs = "/d /s /c `"`"$fakeChild`" $($fake.Exit) `"$textFile`"`"" }
     else { $childHost = '/bin/sh'; $childArgs = "`"$fakeChild`" $($fake.Exit) `"$textFile`"" }
-    Microsoft.PowerShell.Management\Start-Process -FilePath $childHost -ArgumentList $childArgs -RedirectStandardOutput $RedirectStandardOutput -PassThru
+    Microsoft.PowerShell.Management\Start-Process -FilePath $childHost -ArgumentList $childArgs -RedirectStandardOutput $RedirectStandardOutput -PassThru -NoNewWindow
 }
 
 $ok = @{ Http = '200'; Size = 1000000; Exit = 0 }
