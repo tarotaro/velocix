@@ -14,6 +14,11 @@
   guarantee of browser acceleration. Use a server you are allowed to download from and keep
   volumes modest.
 
+  Every connection must end with curl exit code 0, an HTTP 2xx status and a non-zero size.
+  Otherwise the whole repeat is kept with Valid=false, Mbps=null and the reasons in Failures,
+  and is left out of the speed statistics. Summary.Runs counts valid repeats only; when there
+  are none, the averages are null (not 0).
+
 .EXAMPLE
   .\scripts\verify-browser-proxy.ps1 -Url "https://speed.cloudflare.com/__down?bytes=50000000" -Connections 8 -Repeat 3
 #>
@@ -58,25 +63,56 @@ function Get-SettingsSnapshot {
     } | ConvertTo-Json -Depth 5
 }
 
+# Checks one finished curl. Reason is $null only for a complete, successful download.
+function Get-CurlResult([int] $Connection, $ExitCode, [string] $Output) {
+    $reasons = @()
+    $status = $null
+    $size = $null
+    if ($null -eq $ExitCode) { $reasons += 'curl exit code unavailable' }
+    elseif ($ExitCode -ne 0) { $reasons += "curl exit code $ExitCode" }
+
+    if ($Output -match '^\s*([0-9]{3}),([0-9]{1,18})\s*$') {
+        $status = $Matches[1]
+        $size = [int64]$Matches[2]
+        if ($status -notlike '2*') { $reasons += "HTTP status $status" }
+        if ($size -eq 0) { $reasons += 'no bytes downloaded' }
+    }
+    else { $reasons += "unreadable curl output '$Output'" }
+
+    [pscustomobject]@{
+        Connection = $Connection
+        ExitCode   = $ExitCode
+        HttpStatus = $status
+        Bytes      = $size
+        Reason     = $(if ($reasons) { $reasons -join '; ' })
+    }
+}
+
 function Invoke-Run([string] $Mode) {
     $before = Get-PhysicalRx
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $procs = 1..$Connections | ForEach-Object {
-        $curlArgs = @('-s', '-o', 'NUL', '-w', '%{size_download}', $Url)
+    $procs = @(1..$Connections | ForEach-Object {
+        $curlArgs = @('-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
         if ($Mode -eq 'proxy') { $curlArgs = @('-x', "socks5h://127.0.0.1:$ProxyPort") + $curlArgs }
         if ($Mode -eq 'proxy-1nic') { $curlArgs = @('-x', "socks5h://127.0.0.1:$SingleNicProxyPort") + $curlArgs }
         $out = Join-Path $OutDir "curl-$Mode-$_.txt"
-        Start-Process -FilePath curl.exe -ArgumentList $curlArgs -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
-    }
+        $proc = Start-Process -FilePath curl.exe -ArgumentList $curlArgs -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
+        # Windows PowerShell 5.1 loses ExitCode unless the handle is opened while curl runs.
+        # If that fails, the missing exit code is reported as a failure below.
+        try { $null = $proc.Handle } catch { }
+        $proc
+    })
     $procs | Wait-Process
     $sw.Stop()
     $after = Get-PhysicalRx
 
+    $downloads = @(foreach ($i in 1..$Connections) {
+        Get-CurlResult $i $procs[$i - 1].ExitCode (Get-Content (Join-Path $OutDir "curl-$Mode-$i.txt") -Raw)
+    })
     $bytes = 0L
-    foreach ($i in 1..$Connections) {
-        $t = Get-Content (Join-Path $OutDir "curl-$Mode-$i.txt") -Raw
-        if ($t) { $bytes += [int64][double]$t }
-    }
+    foreach ($d in $downloads) { $bytes += [int64]$d.Bytes }
+    $failures = @($downloads | Where-Object Reason)
+    $valid = $failures.Count -eq 0
     $perNic = foreach ($k in $after.Keys) {
         [pscustomobject]@{ Nic = $k; RxBytes = $after[$k].Rx - $before[$k].Rx; TxBytes = $after[$k].Tx - $before[$k].Tx }
     }
@@ -85,8 +121,10 @@ function Invoke-Run([string] $Mode) {
         Connections = $Connections
         Seconds     = [math]::Round($sw.Elapsed.TotalSeconds, 2)
         AppBytes    = $bytes
-        Mbps        = [math]::Round($bytes * 8 / $sw.Elapsed.TotalSeconds / 1e6, 1)
+        Mbps        = $(if ($valid) { [math]::Round($bytes * 8 / $sw.Elapsed.TotalSeconds / 1e6, 1) })
         PerNic      = $perNic
+        Valid       = $valid
+        Failures    = $failures
     }
 }
 
@@ -99,18 +137,25 @@ for ($r = 1; $r -le $Repeat; $r++) {
         $res | Add-Member Repeat $r
         $results += $res
         $nics = ($res.PerNic | ForEach-Object { "{0}: rx={1:N0}" -f $_.Nic, $_.RxBytes }) -join '  '
-        Write-Host ("[{0}] {1,-6} {2,7} Mbps  {3,6}s  app={4:N0} B  {5}" -f $r, $mode, $res.Mbps, $res.Seconds, $res.AppBytes, $nics)
+        Write-Host ("[{0}] {1,-6} {2,7} Mbps  {3,6}s  app={4:N0} B  {5}" -f $r, $mode, $(if ($res.Valid) { $res.Mbps } else { 'INVALID' }), $res.Seconds, $res.AppBytes, $nics)
+        foreach ($f in $res.Failures) { Write-Warning "[$r] $mode connection $($f.Connection): $($f.Reason)" }
     }
 }
 $settingsAfter = Get-SettingsSnapshot
 
 $summary = $modes | ForEach-Object {
     $m = $_
-    $v = @($results | Where-Object Mode -eq $m | ForEach-Object Mbps | Sort-Object)
+    $runs = @($results | Where-Object Mode -eq $m)
+    $v = @($runs | Where-Object Valid | ForEach-Object Mbps | Sort-Object)
+    $failed = $runs.Count - $v.Count
+    if ($v.Count -eq 0) {
+        Write-Warning "${m}: all $failed repeats failed; there is no speed result."
+        return [pscustomobject]@{ Mode = $m; Runs = 0; AvgMbps = $null; MedianMbps = $null; StdDevMbps = $null; FailedRuns = $failed }
+    }
     $avg = ($v | Measure-Object -Average).Average
     $median = if ($v.Count % 2) { $v[[int][math]::Floor($v.Count / 2)] } else { ($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2 }
     $sd = [math]::Sqrt((($v | ForEach-Object { ($_ - $avg) * ($_ - $avg) }) | Measure-Object -Sum).Sum / [math]::Max(1, $v.Count))
-    [pscustomobject]@{ Mode = $m; Runs = $v.Count; AvgMbps = [math]::Round($avg, 1); MedianMbps = $median; StdDevMbps = [math]::Round($sd, 1) }
+    [pscustomobject]@{ Mode = $m; Runs = $v.Count; AvgMbps = [math]::Round($avg, 1); MedianMbps = $median; StdDevMbps = [math]::Round($sd, 1); FailedRuns = $failed }
 }
 $summary | Format-Table -AutoSize
 
