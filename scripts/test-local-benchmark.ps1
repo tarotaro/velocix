@@ -10,6 +10,9 @@
     Substitute a candidate NIC name and its first usable IPv4 from list --json.
     Run from the repo root in ordinary PowerShell 7. Results count same-host
     application bytes. Physical bandwidth requires a separate measurement.
+    Each direction also reports whether the OS accepted the NIC interface option
+    on the socket. "not applied" is not a failure: the bytes were transferred with
+    the local address binding only.
 #>
 param(
     [Parameter(Mandatory)][string]$NicName,
@@ -85,7 +88,15 @@ function Test-Direction($Direction, $PeerCommand, $ByteField) {
         foreach ($field in 'BytesSent', 'BytesReceived', 'TransferredBytes', 'MbitsPerSecond') {
             if ($row.$field -ne $r.Totals."Total$field") { throw "$Direction $field total mismatch." }
         }
+        $applied = $row.PSObject.Properties['UnicastInterfaceApplied']
+        if (!$applied) { throw "Invalid $Direction report format: UnicastInterfaceApplied is missing." }
+        if ($applied.Value -isnot [bool]) {
+            $actual = if ($null -eq $applied.Value) { 'null' } else { $applied.Value.GetType().Name }
+            throw "Invalid $Direction report format: UnicastInterfaceApplied must be a JSON boolean, got $actual."
+        }
+        $pinning = if ($applied.Value) { 'applied' } else { 'not applied (transfer used address binding only)' }
         Write-Output "$Direction ($($nic.Name), ${LocalIPv4}:$port): 1 connection, $($row.TransferredBytes) application bytes."
+        Write-Output "$Direction NIC interface option (UnicastInterfaceApplied): $pinning."
     } finally { Close-Cli $peer }
 }
 
