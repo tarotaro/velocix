@@ -7,7 +7,7 @@
     含む反復が理由付きで記録され、速度統計から除外されることを direct / proxy-1nic /
     proxy の全モードで確認する。
 
-    curl.exe は、指定した出力と終了コードを返す子プロセス（実行中の PowerShell）に
+    curl.exe は、指定した出力と終了コードを返す子プロセス（cmd.exe または /bin/sh）に
     置き換える。終了コードの取得は実プロセスで確認するが、ネットワーク通信はしない。
     NIC と Windows 設定の取得も合成値に置き換えるため、実機の性能値の検証ではない。
 
@@ -41,11 +41,13 @@ function Assert-Equal {
     }
 }
 
-. (Join-Path $PSScriptRoot '../lib/VelocixArtifactCheck.ps1')
+# 成果物検査のライブラリは BOM なし UTF-8 で 5.1 では読み込めないため、その互換確認は pwsh だけで行う
+$canCheckArtifact = $PSVersionTable.PSVersion.Major -ge 6
+if ($canCheckArtifact) { . (Join-Path $PSScriptRoot '../lib/VelocixArtifactCheck.ps1') }
 
 $fakeRoot = Join-Path ([System.IO.Path]::GetTempPath()) "velocix-browser-proxy-$([guid]::NewGuid().ToString('N'))"
-$fakeChild = Join-Path $fakeRoot 'fake-curl.ps1'
-$fakeHost = (Get-Process -Id $PID).Path
+$fakeOnWindows = $env:OS -eq 'Windows_NT'
+$fakeChild = Join-Path $fakeRoot $(if ($fakeOnWindows) { 'fake-curl.cmd' } else { 'fake-curl.sh' })
 $fakeQueue = New-Object System.Collections.Queue
 $fakeModes = New-Object System.Collections.ArrayList
 
@@ -74,11 +76,11 @@ function Start-Process {
     $text = if ($fake.ContainsKey('Raw')) { $fake.Raw } else {
         $ArgumentList[[array]::IndexOf($ArgumentList, '-w') + 1].Replace('%{http_code}', $fake.Http).Replace('%{size_download}', [string]$fake.Size)
     }
-    $childArgs = @('-NoProfile')
-    if ($env:OS -eq 'Windows_NT') { $childArgs += @('-ExecutionPolicy', 'Bypass') }
-    $childArgs += @('-File', "`"$fakeChild`"", $fake.Exit)
-    if ($text) { $childArgs += $text }
-    Microsoft.PowerShell.Management\Start-Process -FilePath $fakeHost -ArgumentList $childArgs -RedirectStandardOutput $RedirectStandardOutput -PassThru
+    $textFile = Join-Path $fakeRoot "output-$($fakeModes.Count).txt"
+    [System.IO.File]::WriteAllText($textFile, $text)
+    if ($fakeOnWindows) { $childHost = 'cmd.exe'; $childArgs = "/d /s /c `"`"$fakeChild`" $($fake.Exit) `"$textFile`"`"" }
+    else { $childHost = '/bin/sh'; $childArgs = "`"$fakeChild`" $($fake.Exit) `"$textFile`"" }
+    Microsoft.PowerShell.Management\Start-Process -FilePath $childHost -ArgumentList $childArgs -RedirectStandardOutput $RedirectStandardOutput -PassThru
 }
 
 $ok = @{ Http = '200'; Size = 1000000; Exit = 0 }
@@ -94,8 +96,10 @@ function Invoke-Script {
     & (Join-Path $PSScriptRoot '../verify-browser-proxy.ps1') -Url 'https://example.invalid/file' -SingleNicProxyPort 18081 `
         -Connections $Runs[0].Connections.Count -Repeat $Runs.Count -OutDir $out 6>$null 3>$null | Out-Null
     $text = Get-Content -LiteralPath (Join-Path $out 'verify-browser-proxy.json') -Raw -Encoding UTF8
-    $check = Test-BrowserProxyArtifact -Text $text -FileName 'verify-browser-proxy.json'
-    Assert-Equal 0 @($check.Findings).Count "${Name}: 既存の成果物検査で指摘なし"
+    if ($canCheckArtifact) {
+        $check = Test-BrowserProxyArtifact -Text $text -FileName 'verify-browser-proxy.json'
+        Assert-Equal 0 @($check.Findings).Count "${Name}: 既存の成果物検査で指摘なし"
+    }
     Assert-Equal 0 $fakeQueue.Count "${Name}: 全接続を起動した"
     $text | ConvertFrom-Json
 }
@@ -106,7 +110,8 @@ Write-Host '=== verify-browser-proxy.ps1 失敗判定と速度統計（模擬 cu
 
 try {
     New-Item -ItemType Directory -Force $fakeRoot | Out-Null
-    'param([int]$Code, [string]$Text) [Console]::Out.Write($Text); exit $Code' | Out-File -LiteralPath $fakeChild -Encoding ascii
+    $childText = if ($fakeOnWindows) { "@type %2`r`n@exit %1`r`n" } else { "cat `"`$2`"`nexit `"`$1`"`n" }
+    [System.IO.File]::WriteAllText($fakeChild, $childText)
 
     # --- 正常な複数接続: 既存フィールドの名前・順序・値を維持 ---------------
     $report = Invoke-Script 'success' @(@{ Connections = @($ok, $ok) }, @{ Connections = @($ok, $ok) })
