@@ -477,10 +477,11 @@ if ($script:StatisticsPlan.Available) {
 # 出力（JSON / CSV）
 # ---------------------------------------------------------------------------
 if ($OutputDir) {
-    if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
+    $directory = (New-Item -ItemType Directory -Path $OutputDir -Force).FullName
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-    $jsonPath = Join-Path $OutputDir "nic-inventory_$stamp.json"
-    $csvPath = Join-Path $OutputDir "nic-inventory_$stamp.csv"
+    $stem = "nic-inventory_${stamp}_$([guid]::NewGuid().ToString('N'))"
+    $jsonPath = Join-Path $directory "$stem.json"
+    $csvPath = Join-Path $directory "$stem.csv"
 
     $report = [PSCustomObject]@{
         GeneratedAt       = (Get-Date).ToString('s')
@@ -500,7 +501,6 @@ if ($OutputDir) {
         DefaultRoutes     = $inv.DefaultRoutes
         Tailscale         = $tsInfo
     }
-    $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
 
     $csvRows = foreach ($row in $inv.Rows) {
         [PSCustomObject]@{
@@ -525,7 +525,27 @@ if ($OutputDir) {
             ReceivedDeltaBytes = $row.ReceivedDeltaBytes
         }
     }
-    $csvRows | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+    # Publish the discoverable JSON last. File.Move never overwrites existing evidence.
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $directory "$stem.tmp")).FullName
+    $stageJson = Join-Path $stage 'report.json'
+    $stageCsv = Join-Path $stage 'report.csv'
+    try {
+        $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $stageJson -Encoding UTF8
+        $csvRows | Export-Csv -LiteralPath $stageCsv -NoTypeInformation -Encoding UTF8
+        [IO.File]::Move($stageCsv, $csvPath)
+        try {
+            [IO.File]::Move($stageJson, $jsonPath)
+        }
+        catch {
+            [IO.File]::Delete($csvPath)
+            throw
+        }
+    }
+    finally {
+        [IO.File]::Delete($stageCsv)
+        [IO.File]::Delete($stageJson)
+        [IO.Directory]::Delete($stage)
+    }
 
     Write-Host ''
     Write-Host "JSON: $jsonPath"
