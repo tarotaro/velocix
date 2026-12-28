@@ -8,6 +8,8 @@
 
 VELOCIX は Windows 11 x64 向けのアプリです。普段使う Chrome や Edge の新しい接続を複数のネットワークアダプターに振り分けます。以下の操作はすべて画面から行えます。
 
+**ベータ版をお試しの方へ**　テスト用の未署名インストーラーです。Windows で発行元を確認できない旨の警告が表示される場合があります。 正式版にはコード署名が必要です。
+
 1. **インストールする。** 公開版は [GitHub Releases](https://github.com/tarotaro/velocix/releases) の対象バージョンの **Assets** から Windows x64 用の MSI をダウンロードしてダブルクリックします。Assets に MSI がない場合、そのバージョンのインストーラーはまだ配布されていません。ランタイムを求められたら、[Microsoft の .NET 10 ダウンロードページ](https://dotnet.microsoft.com/download/dotnet/10.0) で **.NET Desktop Runtime** の **Windows x64** をインストールし、MSI を開き直します。
 2. **使う回線を選ぶ。** スタートメニューの **VELOCIX Dashboard** を開き、サービスに接続されたことを確認します。有線 LAN は既定で自動選択されます。Wi-Fi を併用する場合は Windows で Wi-Fi に接続し、**NIC の選択（新規接続）** で使いたい有線 LAN と Wi-Fi のすべてにチェックを入れ、**選択を適用** を押します。「明示選択」に名前が並べば適用済みです。「物理候補 NIC 数」は自動選択の対象数なので、手動で追加した Wi-Fi はここには含まれません。
 3. **高速化を有効にする。** 「ローカルプロキシ」で **プロキシを有効化** を押し、実行中になったら **ブラウザ高速化を有効化** を押して変更を確認します。いつもの Chrome / Edge で新しいタブを開きます。反映されない場合はブラウザのウィンドウをすべて閉じて開き直します。
@@ -21,6 +23,8 @@ VELOCIX は Windows の既存設定を保護するため、有効化を中断し
 ## English setup
 
 VELOCIX distributes new browser connections across multiple network adapters on Windows 11 x64. You can set it up entirely from the desktop and use Chrome or Edge as usual.
+
+**Testing a beta?** This unsigned installer is intended for testing. Windows may warn that the publisher could not be verified. Stable releases require code signing.
 
 1. **Install.** Open [GitHub Releases](https://github.com/tarotaro/velocix/releases), expand **Assets** for the version you want, and double-click the downloaded Windows x64 MSI. If no MSI is listed, the installer for that version is not available yet. If prompted for a runtime, install **.NET Desktop Runtime** for **Windows x64** from [Microsoft's .NET 10 downloads](https://dotnet.microsoft.com/download/dotnet/10.0), then reopen the MSI.
 2. **Choose adapters.** Open **VELOCIX Dashboard** from Start and check that the service is connected. Automatic selection uses eligible wired adapters. To include Wi-Fi, connect it in Windows first. Under **NIC selection (new connections)**, check every Ethernet and Wi-Fi adapter you want to use, then click **Apply selection**. Verify the names in the explicit selection. The **Physical candidate NICs** count covers automatic candidates and excludes manually selected Wi-Fi.
