@@ -18,7 +18,7 @@
     日本語 Windows 5.1 と同じ判定になる。
 
     対象: observe-longrun.ps1 と、それが直接 dot-source するライブラリ
-    （lib/VelocixLongRun.ps1・lib/VelocixIpc.ps1）、およびその専用テスト。
+    （lib/VelocixLongRun.ps1・lib/VelocixLongRunOutput.ps1・lib/VelocixIpc.ps1）、およびその専用テスト。
 
     注意（誠実な報告）: これは「読み込み（構文解析）互換性」の静的検査であり、
     5.1 上での実行時挙動は Test-VelocixLongRun.ps1 / Test-VelocixIpc.ps1 を
@@ -74,8 +74,12 @@ $targets = @(
     'lib/VelocixLongRun.ps1'
     'lib/VelocixIpc.ps1'
     'tests/Test-VelocixLongRun.ps1'
+    'tests/Test-LongRunRawThreshold.ps1'
     'tests/Test-VelocixIpc.ps1'
     'tests/Test-LongRunPs51Compat.ps1'
+    'lib/VelocixLongRunOutput.ps1'
+    'tests/Test-LongRunOutputSet.ps1'
+    'tests/Test-LongRunConcurrentThreshold.ps1'
 )
 
 $cp932 = Get-Ps51SourceEncoding

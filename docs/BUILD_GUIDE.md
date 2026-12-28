@@ -735,7 +735,10 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
 | `longrun_events_<stamp>.csv` | イベント 1 行 = 1 イベント（Index + Type で一意）。11.5 の種別 |
 | `longrun_intervals_<stamp>.csv` | インターバルスループット（監査用）。無効行は Valid=false / Note 付きで残す |
 | `longrun_summary_<stamp>.json` | パラメータ・要約・判定（Checks/Notes）・ログエビデンス・注記 |
-| `service_log_<stamp>.log` / `_err` | サービスの stdout/stderr（managed モードのみ） |
+| `service_log_<stamp>.log` / `service_log_err_<stamp>.log` | サービスの stdout/stderr（managed モードのみ） |
+
+一式は観測の開始前に確保する。同じ `<stamp>` のファイルが 1 つでもあれば書き換えず、一式すべてを `<stamp>_2`,
+`<stamp>_3`, ... にする（VELO-156）。途中で中断した回には 0 バイトのファイルが残る（完了した観測ではない）。
 
 終了コード: **0 = 判定 PASS / 1 = 判定 FAIL**（チェック一覧と注記が画面と summary JSON に残る）。
 
@@ -809,7 +812,14 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   打ち切り観測は終了コード 0 でも完全な観測として PASS にしない。成果物検査も
   `EarlyServiceExit=true` と Verdict=PASS の同居を `INCONSISTENT_PASS` ERROR にする）/
   タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
-- 可用性は `round(100 × 成功サンプル数 / 全サンプル数, 2)`。`-ExpectRestart` を指定しても
+- 下限との比較は丸め前の値で行う（VELO-142）。可用性は `100 × OkSampleCount >= 下限 × SampleCount`、
+  観測時間は先頭〜末尾サンプルの時刻差（`Summary.ObservedDurationTicks`・100 ns 単位）を使う。
+  `AvailabilityPercent`（小数 2 桁）と `ObservedDurationSec`（小数 1 桁）は表示用。
+  `ObservedDurationTicks` がない既存 JSON は `FirstObservedUtc` / `LastObservedUtc` の差で判定する。
+  件数または時刻が欠ける場合、判定は該当チェックを FAIL にする。成果物検査も同じ比較を行い、
+  Verdict=PASS なのに件数・`Parameters.MinAvailabilityPercent`・丸め前の観測時間のどれかを
+  復元できなければ `MISSING_FIELD` ERROR にする。
+- 可用性の分母は全サンプル。`-ExpectRestart` を指定しても
   再起動中の失敗サンプルは除外されず、下限も自動では変わらない（B3 の値は runbook §6.1）。
 - IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
   「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。

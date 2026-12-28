@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — 受入ゲート成果物（JSON/CSV/JSONL）の静的バリデーション（純粋関数のみ・VELO-78）
 
@@ -116,6 +116,8 @@
 # T7 証跡の再検証（Get-T7EvidenceOutcome）を validate-artifacts.ps1 で使うため、
 # 純粋関数ライブラリ VelocixAcceptance.ps1 を共有する（関数定義のみ・副作用なし）。
 . (Join-Path $PSScriptRoot 'VelocixAcceptance.ps1')
+# VELO-142: 長時間観測の下限判定（丸め前の値）を生成元と共有する。
+. (Join-Path $PSScriptRoot 'VelocixLongRun.ps1')
 
 # VELO-93 レビュー修正（Claude-mac 独立レビュー）: バリデーターは成果物が
 # 自己申告する RequiredCount / RequiredRuns / MaxCoV / DurationSufficient を
@@ -608,6 +610,31 @@ function Test-VelocixVerifyArtifact {
         }
     }
 
+    # VELO-140: 最速単独 NIC 比（条件 5）と PASS 主張の突合。未丸めの比があればそれで、
+    # なければ（VELO-140 より前の成果物）小数第3位の比で検査する。比の記録がない成果物は対象外。
+    $ratioProp = $null
+    if ($null -ne $gate) {
+        $ratioProp = $gate.PSObject.Properties['AggregationRatioVsBestUnrounded']
+        if ($null -eq $ratioProp) { $ratioProp = $gate.PSObject.Properties['AggregationRatioVsBest'] }
+    }
+    if ($null -ne $ratioProp -and @('PASS', 'PASS_WITH_NOTE') -contains $verdict) {
+        # 新形式の BestSingleMeanGbps は表示用の丸め値なので、ゼロ判定には未丸めの基準を使う
+        $bestMeanField = if ($ratioProp.Name -eq 'AggregationRatioVsBestUnrounded') { 'BestSingleMeanBitsPerSecond' } else { 'BestSingleMeanGbps' }
+        $bestMean = Get-ArtifactJsonField -Object $gate -Name $bestMeanField
+        if ($null -eq $ratioProp.Value -or ($null -ne $bestMean -and [double]$bestMean -le 0)) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RATIO_THRESHOLD' `
+                    -Message "velocix-verify: Gate.Verdict=$verdict but the best single-NIC baseline is zero or the ratio is not recorded (no valid aggregation ratio)"))
+        }
+        elseif ([double]$ratioProp.Value -lt $script:VelocixM1MinAggregationRatio) {
+            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RATIO_THRESHOLD' `
+                    -Message "velocix-verify: Gate.Verdict=$verdict but Gate.$($ratioProp.Name)=$($ratioProp.Value) < $($script:VelocixM1MinAggregationRatio) (condition 5 — threshold breach must not be PASS)"))
+        }
+        elseif ($ratioProp.Name -eq 'AggregationRatioVsBest' -and [double]$ratioProp.Value -eq $script:VelocixM1MinAggregationRatio) {
+            $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'RATIO_ROUNDED' `
+                    -Message "velocix-verify: Gate.AggregationRatioVsBest=$($ratioProp.Value) is rounded and equals the threshold (pre-VELO-140 artifact) — recompute from the raw iperf3 JSON before relying on this PASS"))
+        }
+    }
+
     if ($null -eq $acceptance) {
         # VELO-93 以前の成果物: 中核ゲートの証跡として引き続き有効（WARN のみ）
         $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'ACCEPTANCE_MISSING' `
@@ -910,7 +937,9 @@ function Test-VelocixVerifyArtifact {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                             -Message "velocix-verify: Iterations[$groupIndex] ($gLabel) RunsSufficient=true but Count=$gCount < fixed RequiredCount=$gRequiredFixed"))
                 }
-                $gCov = Get-ArtifactJsonField -Object $g -Name 'CoV'
+                # VELO-140: 未丸めの CoV があればそれで判定する
+                $gCov = Get-ArtifactJsonField -Object $g -Name 'CoVUnrounded'
+                if ($null -eq $gCov) { $gCov = Get-ArtifactJsonField -Object $g -Name 'CoV' }
                 $gCovOk = $true
                 if ($gCount -ge 2) {
                     if ($null -eq $gCov) { $gCovOk = $false }
@@ -1450,6 +1479,11 @@ function Test-LongRunSummaryArtifact {
         }
         if ($null -ne $summary) {
             $passRequiredFields.Add(@($summary, 'ObservedDurationSec'))
+            # VELO-142: SampleCount も OkSampleCount と同じく「存在するが null」だけを追加。
+            if ((Test-ArtifactJsonHasField -Object $summary -Name 'SampleCount') -and
+                $null -eq (Get-ArtifactJsonField -Object $summary -Name 'SampleCount')) {
+                $passRequiredFields.Add(@($summary, 'SampleCount'))
+            }
             if ((Test-ArtifactJsonHasField -Object $summary -Name 'OkSampleCount') -and
                 $null -eq (Get-ArtifactJsonField -Object $summary -Name 'OkSampleCount')) {
                 $passRequiredFields.Add(@($summary, 'OkSampleCount'))
@@ -1459,6 +1493,7 @@ function Test-LongRunSummaryArtifact {
             $passRequiredFields.Add(@($parameters, 'DurationSec'))
             $passRequiredFields.Add(@($parameters, 'SampleIntervalSec'))
             $passRequiredFields.Add(@($parameters, 'ExpectRestart'))
+            $passRequiredFields.Add(@($parameters, 'MinAvailabilityPercent'))
             $expectRestartParam = Get-ArtifactJsonField -Object $parameters -Name 'ExpectRestart'
             if ($null -ne $expectRestartParam -and [bool]$expectRestartParam -and $null -ne $summary) {
                 $passRequiredFields.Add(@($summary, 'RestartCount'))
@@ -1494,6 +1529,16 @@ function Test-LongRunSummaryArtifact {
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                         -Message 'longrun-summary: Verdict=PASS but Summary.OkSampleCount=0 — no successful IPC sample (observation never established; must FAIL)'))
             }
+            # VELO-142: 可用性は丸めた AvailabilityPercent ではなく件数で突き合わせる
+            # （OkSampleCount=0 と、件数・下限の欠落 / null は別途報告済み）。
+            $sampleCount = Get-ArtifactJsonField -Object $summary -Name 'SampleCount'
+            $minAvailability = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'MinAvailabilityPercent' } else { $null }
+            if ($null -ne $sampleCount -and $null -ne $okSampleCount -and [double]$okSampleCount -ne 0 -and
+                $null -ne $minAvailability -and
+                -not (Test-LongRunAvailability -OkCount $okSampleCount -SampleCount $sampleCount -MinPercent $minAvailability)) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                        -Message "longrun-summary: Verdict=PASS but $okSampleCount of $sampleCount samples succeeded, below Parameters.MinAvailabilityPercent=$minAvailability (compared without rounding)"))
+            }
             $restartCount = Get-ArtifactJsonField -Object $summary -Name 'RestartCount'
             $expectRestart = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'ExpectRestart' } else { $null }
             if ($null -ne $expectRestart -and [bool]$expectRestart -and
@@ -1510,9 +1555,17 @@ function Test-LongRunSummaryArtifact {
                 # 要求時間 120 秒以下でも下限が効く）。
                 $minObservedSec = [Math]::Max([double]$durationSec / 2,
                     [double]$durationSec - [Math]::Max(2 * [double]$sampleIntervalSec, 120))
-                if ([double]$observedSec -lt $minObservedSec) {
+                # VELO-142: 丸め前の観測時間で比べる。復元できなければ証拠不足とし、
+                # 丸めた ObservedDurationSec では代用しない。
+                $observedTicks = Get-LongRunObservedTicks -Summary $summary
+                if ($null -eq $observedTicks) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'MISSING_FIELD' `
+                            -Message 'longrun-summary: Verdict=PASS but the unrounded observed duration cannot be determined (ObservedDurationTicks, or both FirstObservedUtc and LastObservedUtc, required)'))
+                }
+                elseif (-not (Test-LongRunObservedDuration -Ticks $observedTicks -MinSec $minObservedSec)) {
+                    $observedSec = [decimal]$observedTicks / [TimeSpan]::TicksPerSecond
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                            -Message "longrun-summary: Verdict=PASS but Summary.ObservedDurationSec=$observedSec s is below the required minimum $minObservedSec s (DurationSec=$durationSec, SampleIntervalSec=$sampleIntervalSec) — observation ended short"))
+                            -Message "longrun-summary: Verdict=PASS but the observed duration $observedSec s is below the required minimum $minObservedSec s (DurationSec=$durationSec, SampleIntervalSec=$sampleIntervalSec) — observation ended short"))
                 }
             }
         }

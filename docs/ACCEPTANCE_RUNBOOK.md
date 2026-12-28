@@ -551,6 +551,9 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 - 上記 JSON / CSV の `Retransmits`・`LostPercent`（VELO-116）は iperf3 の報告値。`0` は実測 0、
   JSON の `null` / CSV の空欄は欠測（TCP の損失率など、iperf3 が報告しない値）。Aggregate の合計行は
   集計せず常に欠測とする。VELO-116 より前の成果物の `Retransmits=0` は欠測の可能性がある。判定には使わない
+- `*BitsPerSecond`（`Results`）と `Gate.AggregationRatioVsBestUnrounded`（VELO-140）は丸めていない値で、合否は
+  これで判定する。`*Gbps` と `AggregationRatioVsBest` は小数第3位の表示値。単独 NIC の平均がすべて 0、または
+  単独測定が 1 回でも欠けていれば比は `null` で FAIL。VELO-140 より前の成果物で比が `1.8` のものは、iperf3 生 JSON から再計算して確認する
 - `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
@@ -771,7 +774,8 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 - 共通エビデンス: `artifacts/longrun/` — `longrun_samples_<stamp>.jsonl` /
   `longrun_events_<stamp>.csv` / `longrun_intervals_<stamp>.csv` / `longrun_summary_<stamp>.json`
   （attach モードではサービスログは成果物に含まれない — **サービス側ログは別に保存**:
-  イベントログのエクスポート）。
+  イベントログのエクスポート）。同じ秒に複数の観測を始めると、2 件目以降は一式すべてが `<stamp>_2` のような
+  名前になる。画面に表示されたパス、または summary JSON の `Artifacts` で同じ回の一式を確認する。
 - 共通判定: ハーネスの終了コード（0 = PASS / 1 = FAIL）+ summary JSON の Checks/Notes +
   各シナリオの期待証拠（下表）。**短時間 PASS は長時間安定性の証明ではない**（BUILD_GUIDE §11.1）。
 - 各 B ゲート完了後: `artifacts/longrun/` の一式 + サービスログを issue に添付し、
@@ -819,7 +823,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 代わりに、許容する停止時間から下限を決め、`-MinAvailabilityPercent` で明示する。
 
 ```text
-可用性(%) = round(100 × IPC 成功サンプル数 / 全サンプル数, 2)     判定: 可用性 >= 下限
+可用性(%) = 100 × IPC 成功サンプル数 / 全サンプル数     判定: 丸めずに 可用性 >= 下限（表示は小数 2 桁）
 全サンプル数 N = 600 秒 / 10 秒 = 60（終了時刻の丸めで 61 になることがある）
 停止時間 T 秒に入る失敗サンプルの上限 K = floor(T / 10) + 1
 ```

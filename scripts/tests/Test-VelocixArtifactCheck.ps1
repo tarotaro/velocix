@@ -496,6 +496,28 @@ Assert-True (Test-HasFinding $rCovHigh.Findings 'ERROR' 'COV_THRESHOLD') 'CoV 0.
 $rCovGate = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AggregateCoV": 0.02', '"AggregateCoV": 0.25'))
 Assert-True (Test-HasFinding $rCovGate.Findings 'ERROR' 'COV_THRESHOLD') 'Gate.AggregateCoV=0.25 超過なのに CoV check PASS → COV_THRESHOLD'
 
+# --- VELO-140: 最速単独 NIC 比と PASS 主張の突合 → RATIO_THRESHOLD ----------
+$withRatio = { param($Fields) Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AggregateCoV": 0.02', "$Fields, `"AggregateCoV`": 0.02")) }
+$r = & $withRatio '"AggregationRatioVsBest": 1.8, "AggregationRatioVsBestUnrounded": 1.7996'
+Assert-True (Test-HasFinding $r.Findings 'ERROR' 'RATIO_THRESHOLD') '未丸めの比 1.7996 のまま PASS → RATIO_THRESHOLD'
+$r = & $withRatio '"AggregationRatioVsBest": 1.8, "AggregationRatioVsBestUnrounded": 1.8'
+Assert-Equal 0 $r.Findings.Count '未丸めの比 1.8 ちょうど → 指摘なし'
+$r = & $withRatio '"AggregationRatioVsBest": null, "AggregationRatioVsBestUnrounded": null'
+Assert-True (Test-HasFinding $r.Findings 'ERROR' 'RATIO_THRESHOLD') '比が算出不能（基準ゼロ）のまま PASS → RATIO_THRESHOLD'
+foreach ($bps in '', '"BestSingleMeanBitsPerSecond": 400000, ') {
+    $r = & $withRatio ($bps + '"BestSingleMeanGbps": 0, "AggregationRatioVsBest": 2, "AggregationRatioVsBestUnrounded": 2')
+    Assert-Equal 0 $r.Findings.Count "新形式: 基準の表示だけが 0 で未丸めの比が有効 → 指摘なし（$bps）"
+}
+$r = & $withRatio '"BestSingleMeanBitsPerSecond": 0, "BestSingleMeanGbps": 0, "AggregationRatioVsBest": 2, "AggregationRatioVsBestUnrounded": 2'
+Assert-True (Test-HasFinding $r.Findings 'ERROR' 'RATIO_THRESHOLD') '新形式: 未丸めの基準が 0 のまま PASS → RATIO_THRESHOLD'
+$r = & $withRatio '"BestSingleMeanGbps": 0, "AggregationRatioVsBest": 4500'
+Assert-True (Test-HasFinding $r.Findings 'ERROR' 'RATIO_THRESHOLD') '旧形式: 基準ゼロのまま PASS → RATIO_THRESHOLD'
+$r = & $withRatio '"BestSingleMeanGbps": 2.373, "AggregationRatioVsBest": 1.999'
+Assert-Equal 0 $r.Findings.Count '旧形式: 比 1.999 → 指摘なし（読み取り互換）'
+$r = & $withRatio '"BestSingleMeanGbps": 2.5, "AggregationRatioVsBest": 1.8'
+Assert-True (Test-HasFinding $r.Findings 'WARN' 'RATIO_ROUNDED') '旧形式: 丸め後の比が 1.8 → RATIO_ROUNDED（WARN）'
+Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings $r.Findings) '旧形式: RATIO_ROUNDED だけでは FAIL にしない'
+
 # --- (e) Gate.Checks の内部矛盾 → INCONSISTENT_CHECK ------------------------
 $rCheckLie = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"Pass": true, "Result": "PASS", "Detail": "0.02"', '"Pass": false, "Result": "PASS", "Detail": "0.02"'))
 Assert-True (Test-HasFinding $rCheckLie.Findings 'ERROR' 'INCONSISTENT_CHECK') 'Checks の Result=PASS / Pass=false → INCONSISTENT_CHECK（VELO-93 回帰要点）'
@@ -876,7 +898,7 @@ $longrunGood = @'
   "EarlyServiceExit": false,
   "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false, "MinAvailabilityPercent": 99 },
   "ServiceExitCode": 0,
-  "Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0 },
+  "Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0, "ObservedDurationTicks": 35900000000 },
   "Throughput": [],
   "Artifacts": {
     "Samples": "artifacts\\longrun\\longrun_samples_x.jsonl",
@@ -927,8 +949,8 @@ $rLrIpc0 = @'
   "Notes": [],
   "Mode": "managed",
   "EarlyServiceExit": false,
-  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": false },
-  "Summary": { "SampleCount": 60, "OkSampleCount": 0, "AvailabilityPercent": 0.0, "ObservedDurationSec": 590.0 },
+  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": false, "MinAvailabilityPercent": 99 },
+  "Summary": { "SampleCount": 60, "OkSampleCount": 0, "AvailabilityPercent": 0.0, "ObservedDurationSec": 590.0, "ObservedDurationTicks": 5900000000 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
 '@
@@ -945,8 +967,8 @@ $rLrRestart0 = @'
   "Notes": [],
   "Mode": "attach",
   "EarlyServiceExit": false,
-  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": true },
-  "Summary": { "SampleCount": 60, "OkSampleCount": 60, "AvailabilityPercent": 100.0, "RestartCount": 0, "ObservedDurationSec": 590.0 },
+  "Parameters": { "DurationSec": 600, "SampleIntervalSec": 10, "ExpectRestart": true, "MinAvailabilityPercent": 99 },
+  "Summary": { "SampleCount": 60, "OkSampleCount": 60, "AvailabilityPercent": 100.0, "RestartCount": 0, "ObservedDurationSec": 590.0, "ObservedDurationTicks": 5900000000 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
 '@
@@ -966,17 +988,17 @@ $rLrShortRun = @'
   "Notes": [],
   "Mode": "attach",
   "EarlyServiceExit": false,
-  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false },
-  "Summary": { "SampleCount": 4, "OkSampleCount": 4, "AvailabilityPercent": 100.0, "ObservedDurationSec": 30.0 },
+  "Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false, "MinAvailabilityPercent": 99 },
+  "Summary": { "SampleCount": 4, "OkSampleCount": 4, "AvailabilityPercent": 100.0, "ObservedDurationSec": 30.0, "ObservedDurationTicks": 300000000 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
 '@
 $rLrShortRes = Test-LongRunSummaryArtifact -Text $rLrShortRun -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrShortRes.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun PASS + 観測 30 s < 下限 3480 s → INCONSISTENT_PASS（早期終了）'
-$rLrFullRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": 3590.0')) -FileName 'x.json'
+$rLrFullRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0, "ObservedDurationTicks": 300000000', '"ObservedDurationSec": 3590.0, "ObservedDurationTicks": 35900000000')) -FileName 'x.json'
 Assert-Equal 0 $rLrFullRun.Findings.Count 'longrun 観測 3590 s >= 下限 3480 s → finding 0（偽陽性なし）'
 # 境界（== 下限）は不合格にしない
-$rLrEdgeRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": 3480.0')) -FileName 'x.json'
+$rLrEdgeRun = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0, "ObservedDurationTicks": 300000000', '"ObservedDurationSec": 3480.0, "ObservedDurationTicks": 34800000000')) -FileName 'x.json'
 Assert-Equal 0 $rLrEdgeRun.Findings.Count 'longrun 観測 3480 s == 下限 → finding 0（境界含む）'
 
 # VELO-97 レビュー修正 1（Claude-mac 独立レビュー）: EarlyServiceExit=true（サービスが
@@ -991,9 +1013,9 @@ $rLrEarlyExit = @'
   "Checks": [ { "Item": "IPC 可用性", "Pass": true, "Detail": "100 %" } ],
   "Notes": [],
   "Mode": "managed",
-  "Parameters": { "DurationSec": 100, "SampleIntervalSec": 1, "ExpectRestart": false },
+  "Parameters": { "DurationSec": 100, "SampleIntervalSec": 1, "ExpectRestart": false, "MinAvailabilityPercent": 99 },
   "EarlyServiceExit": true,
-  "Summary": { "SampleCount": 50, "OkSampleCount": 50, "AvailabilityPercent": 100.0, "ObservedDurationSec": 50.0 },
+  "Summary": { "SampleCount": 50, "OkSampleCount": 50, "AvailabilityPercent": 100.0, "ObservedDurationSec": 50.0, "ObservedDurationTicks": 500000000 },
   "Artifacts": { "Samples": "a", "Events": "b", "Intervals": "c", "Summary": "d" }
 }
 '@
@@ -1008,17 +1030,17 @@ Assert-Equal 0 $rLrEarlyExitFalse.Findings.Count 'longrun EarlyServiceExit=false
 # 旧式 max(0, 100 - max(2, 120)) = 0 でチェックが消えていた（実機レビューの再現条件:
 # 100 s 要求を約 25 s で打ち切りでも PASS）。新式 max(100 / 2, 100 - 120) = 50 s →
 # 観測 25 s は INCONSISTENT_PASS（EarlyServiceExit フラグなしでも検出）。
-$rLrShortReqText = $rLrEarlyExitFalseText.Replace('"ObservedDurationSec": 50.0', '"ObservedDurationSec": 25.0')
+$rLrShortReqText = $rLrEarlyExitFalseText.Replace('"ObservedDurationSec": 50.0, "ObservedDurationTicks": 500000000', '"ObservedDurationSec": 25.0, "ObservedDurationTicks": 250000000')
 $rLrShortReq = Test-LongRunSummaryArtifact -Text $rLrShortReqText -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrShortReq.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun 短時間要求 100 s + 観測 25 s < 下限 50 s → INCONSISTENT_PASS（/2 下限・フラグなし）'
 # 境界（== 50 s）は不合格にしない（$rLrEarlyExitFalse が 50 s == 下限の境界兼制御）
-$rLrShortReqEdge = Test-LongRunSummaryArtifact -Text ($rLrShortReqText.Replace('"ObservedDurationSec": 25.0', '"ObservedDurationSec": 49.0')) -FileName 'x.json'
+$rLrShortReqEdge = Test-LongRunSummaryArtifact -Text ($rLrShortReqText.Replace('"ObservedDurationSec": 25.0, "ObservedDurationTicks": 250000000', '"ObservedDurationSec": 49.0, "ObservedDurationTicks": 490000000')) -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrShortReqEdge.Findings 'ERROR' 'INCONSISTENT_PASS') 'longrun 短時間要求 観測 49 s < 下限 50 s → INCONSISTENT_PASS（境界の直下）'
 
 # VELO-97 レビュー修正 2: PASS の突き合わせに使うフィールドの欠落/Null は
 # MISSING_FIELD ERROR（旧実装はスキップして finding 0 だった — 実機レビューで
 # RestartCount / ObservedDurationSec / SampleIntervalSec すべて指摘 0 の穴を確認）。
-$rLrNoObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace(', "ObservedDurationSec": 30.0', '')) -FileName 'x.json'
+$rLrNoObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace(', "ObservedDurationSec": 30.0, "ObservedDurationTicks": 300000000', '')) -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrNoObsDur.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Summary.ObservedDurationSec 欠落 → MISSING_FIELD'
 $rLrNoInterval = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"SampleIntervalSec": 10, ', '')) -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrNoInterval.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Parameters.SampleIntervalSec 欠落 → MISSING_FIELD'
@@ -1027,7 +1049,7 @@ Assert-True (Test-HasFinding $rLrNoDuration.Findings 'ERROR' 'MISSING_FIELD') 'l
 $rLrNoRestartCountRes = Test-LongRunSummaryArtifact -Text ($rLrRestart0.Replace(', "RestartCount": 0', '')) -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrNoRestartCountRes.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + ExpectRestart=true + Summary.RestartCount 欠落 → MISSING_FIELD'
 # Null（フィールドは存在するが値が null）も証跡不完全として検出
-$rLrNullObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0', '"ObservedDurationSec": null')) -FileName 'x.json'
+$rLrNullObsDur = Test-LongRunSummaryArtifact -Text ($rLrShortRun.Replace('"ObservedDurationSec": 30.0, "ObservedDurationTicks": 300000000', '"ObservedDurationSec": null')) -FileName 'x.json'
 Assert-True (Test-HasFinding $rLrNullObsDur.Findings 'ERROR' 'MISSING_FIELD') 'longrun PASS + Summary.ObservedDurationSec=null → MISSING_FIELD'
 # 制御: FAIL のときは突き合わせ必須フィールドの欠落で MISSING_FIELD を追加しない
 # （OkSampleCount 等の中核必須は従来どおり報告されるが、PASS 限定の追加要求ではない）
@@ -1043,7 +1065,7 @@ Assert-Equal 0 $failMissingObsDur.Count 'longrun FAIL + ObservedDurationSec 欠�
 $rLrNullOkCount = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"OkSampleCount": 3600', '"OkSampleCount": null')) -FileName 'x.json'
 $nullOkFindings = @($rLrNullOkCount.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'OkSampleCount'*" })
 Assert-Equal 1 $nullOkFindings.Count 'longrun PASS + Summary.OkSampleCount=null → MISSING_FIELD'
-$rLrNullSummary = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0 }', '"Summary": null')) -FileName 'x.json'
+$rLrNullSummary = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Summary": { "SampleCount": 3600, "OkSampleCount": 3600, "FailedSampleCount": 0, "AvailabilityPercent": 100.0, "ObservedDurationSec": 3590.0, "ObservedDurationTicks": 35900000000 }', '"Summary": null')) -FileName 'x.json'
 $nullSummaryFindings = @($rLrNullSummary.Findings | Where-Object { $_.Code -eq 'MISSING_FIELD' -and $_.Message -like "*longrun-summary: field 'Summary'*" })
 Assert-Equal 1 $nullSummaryFindings.Count 'longrun PASS + Summary=null → MISSING_FIELD（Summary 自体）'
 $rLrNullParams = Test-LongRunSummaryArtifact -Text ($longrunGood.Replace('"Parameters": { "DurationSec": 3600, "SampleIntervalSec": 10, "ExpectRestart": false, "MinAvailabilityPercent": 99 }', '"Parameters": null')) -FileName 'x.json'
