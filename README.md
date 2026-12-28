@@ -47,7 +47,11 @@ SOCKS5 / HTTP CONNECT を待ち受け、明示設定したアプリ（Chrome / E
 Phase 3 の WPF ダッシュボード（VELO-6）は Core の NIC 検出/フィルタと接続統計モデルを再利用し、
 サービス状態・物理候補 NIC 数・NIC 別リンク速度（**OS 報告値。実測スループットとは明確に区別**）・
 接続数・分散方式・NIC 別/合計の転送統計を表示する。日本語/英語切替・ダーク/ライトテーマ・
-高 DPI に対応。Windows 実機での GUI 実行・描画は未検証。
+高 DPI に対応。GUI の描画・テーマ・トレイ・ミニモニターの基本動作は Windows 実機で確認済み
+（2026-12-25・VELO-112 受入 — `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行）。DPI の異なる
+モニターでミニモニターが欠ける不具合は修正済みで、同日の実機再確認に合格（VELO-103）。
+**24 時間の連続表示・モニターの物理的な取り外し・`LocalService` での保存と ACL・負荷時の
+CPU 値は未検証**（VELO-103 行は PARTIAL のまま）。
 
 Phase 4 のサービスホスト + ローカル IPC（VELO-7、ADR 0004）は、コンソール/Windows サービス
 （SCM）で同一ロジックの `MultiLAN.Service` と、名前パイプ上の読み取り専用 IPC
