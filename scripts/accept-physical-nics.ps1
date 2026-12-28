@@ -360,6 +360,8 @@ function Invoke-MultiLan {
     return [PSCustomObject]@{
         ExitCode       = $code
         ElapsedSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 3)
+        # VELO-141: 合算比の判定用（ElapsedSeconds は表示・保存用の丸め値）
+        ElapsedSecondsUnrounded = $sw.Elapsed.TotalSeconds
         StdOut         = $stdout
         StdErr         = $stderr
     }
@@ -692,6 +694,11 @@ else {
 $runRows = @()      # run 単位（CSV/JSON）
 $perNicRows = @()   # NIC 単位（CSV/JSON）
 
+# VELO-141: 合算比の判定に使う未丸めの観測値（bits/s）。runRows の TotalGbps は丸め済みで、
+# 列も CSV に出るため別に持つ。統計系列と同じく CLI/JSON 失敗の run は含まない。
+$singleBpsByNic = @{}   # NIC 名 -> run ごとの値
+$aggBps = @()
+
 function New-RunRow {
     param(
         [string]$Mode,
@@ -839,6 +846,8 @@ foreach ($nic in $candidates) {
         }
 
         $gbps = if ($res.ElapsedSeconds -gt 0) { [math]::Round($appBytes * 8 / $res.ElapsedSeconds / 1e9, 3) } else { 0 }
+        if (-not $singleBpsByNic.ContainsKey($nic.Name)) { $singleBpsByNic[$nic.Name] = @() }
+        $singleBpsByNic[$nic.Name] += $(if ($res.ElapsedSecondsUnrounded -gt 0) { $appBytes * 8 / $res.ElapsedSecondsUnrounded } else { 0 })
         # 成否はスナップショット時点の状態別数ではなく「完了接続」で判定する:
         # 接続は正常完了すると Established → Closed へ遷移するため、実行終了時の
         # 成功 run は Established=0・Closed=N・Failed=0 となり得る。
@@ -1023,6 +1032,7 @@ if ($candidates.Count -ge 2) {
         }
 
         $gbps = if ($res.ElapsedSeconds -gt 0) { [math]::Round($stats.TotalBytesSent * 8 / $res.ElapsedSeconds / 1e9, 3) } else { 0 }
+        $aggBps += $(if ($res.ElapsedSecondsUnrounded -gt 0) { $stats.TotalBytesSent * 8 / $res.ElapsedSecondsUnrounded } else { 0 })
         $aggCompleted = $stats.Established + $stats.Closed
         # 実失敗信号: 分散未成立 / 送出検証 FAIL / 完了接続 0 / 失敗接続
         $runRealFailure = $anyRealFailure -or ($aggCompleted -le 0) -or ($stats.Failed -gt 0)
@@ -1080,20 +1090,36 @@ if ($aggSummary) {
 }
 
 # 合算比（N1 と同じく最速単独 NIC 平均が基準。+BLOCKED NIC がある場合は情報のみ）
+# VELO-141: 最速単独 NIC の選択・比・判定は未丸めの観測値で行う。$ratioBest は表示・保存用の丸め値。
+# 最速単独 NIC の平均が 0 なら比は算出不能（$null）。
+$ratioBestUnrounded = $null
 $ratioBest = $null
+$ratioText = $null
+$ratioOk = $true   # 評価できない場合は比を理由に FAIL にしない（欠測・BLOCKED は別の条件で扱う）
 $efficiency = $null
 $bestNicName = $null
 $sumSingleMean = $null
 if ($singleByNic.Count -gt 0 -and $aggSummary) {
-    $best = ($singleByNic.GetEnumerator() | Sort-Object -Property { $_.Value.Mean } -Descending | Select-Object -First 1)
-    $bestNicName = $best.Key
-    $bestMean = [math]::Round([double]$best.Value.Mean, 3)
+    $best = ($singleBpsByNic.GetEnumerator() |
+        ForEach-Object { [PSCustomObject]@{ Nic = $_.Key; MeanBps = ($_.Value | Measure-Object -Average).Average } } |
+        Sort-Object -Property MeanBps -Descending | Select-Object -First 1)
+    $bestNicName = $best.Nic
+    $bestMean = [math]::Round([double]$singleByNic[$bestNicName].Mean, 3)
     $sumSingleMean = [math]::Round(($singleByNic.Values | ForEach-Object { [double]$_.Mean } | Measure-Object -Sum).Sum, 3)
-    if ($bestMean -gt 0) { $ratioBest = [math]::Round($aggSummary.Mean / $bestMean, 3) }
+    if ($best.MeanBps -gt 0) {
+        $ratioBestUnrounded = ($aggBps | Measure-Object -Average).Average / $best.MeanBps
+        $ratioBest = [math]::Round($ratioBestUnrounded, 3)
+        $ratioOk = ($ratioBestUnrounded -ge $MinAggregationRatio)
+        # 丸め値としきい値の大小が判定と食い違って見える場合だけ、未丸めの値を併記する
+        $ratioText = "$ratioBest x"
+        if (($ratioBest -ge $MinAggregationRatio) -ne $ratioOk) {
+            $ratioText += "（未丸め $($ratioBestUnrounded.ToString('R', [cultureinfo]::InvariantCulture))）"
+        }
+    }
     if ($sumSingleMean -gt 0) { $efficiency = [math]::Round($aggSummary.Mean / $sumSingleMean, 3) }
     if ($null -ne $ratioBest) {
-        Write-Host ("  合算比: Aggregate 平均 / 最速単独 NIC($bestNicName) 平均 = {0} / {1} = {2} x（しきい値 {3} x）" -f `
-            $aggSummary.Mean, $bestMean, $ratioBest, $MinAggregationRatio)
+        Write-Host ("  合算比: Aggregate 平均 / 最速単独 NIC($bestNicName) 平均 = {0} / {1} = {2}（しきい値 {3} x）" -f `
+            $aggSummary.Mean, $bestMean, $ratioText, $MinAggregationRatio)
     }
     if ($null -ne $efficiency) {
         Write-Host ("  合算効率: Aggregate 平均 / Σ各 NIC 単独平均 = {0} / {1} = {2}" -f $aggSummary.Mean, $sumSingleMean, $efficiency)
@@ -1208,7 +1234,6 @@ $aggUnobservableRuns = @($aggRuns | Where-Object { (-not $_.RealFailure) -and ($
 $aggNoRealFailure = ($aggRuns.Count -gt 0) -and ($aggFailRuns.Count -eq 0)
 # 定量（合算比・CoV）: 評価可能なものは全て閾値内
 $ratioEvaluable = ($null -ne $ratioBest)
-$ratioOk = (-not $ratioEvaluable) -or ($ratioBest -ge $MinAggregationRatio)
 $covEvaluable = ($aggSummary -and ($null -ne $aggSummary.CoV))
 $covOk = (-not $covEvaluable) -or ($aggSummary.CoV -le $MaxCoV)
 # Tailscale: 未要求なら OK。要求済みならチェック通過が必須（黙って成功にしない）
@@ -1235,7 +1260,7 @@ if ($aggRan) {
         $checks += [PSCustomObject]@{
             Item   = "Aggregate 平均 >= ${MinAggregationRatio} x 最速単独 NIC 平均"
             Pass   = $ratioOk
-            Detail = "$ratioBest x（最速 '$bestNicName' / Aggregate $($aggSummary.Mean) Gbps）$(if ($blockedNics.Count -gt 0) { ' ※ BLOCKED NIC ありの部分比較' })"
+            Detail = "$ratioText（最速 '$bestNicName' / Aggregate $($aggSummary.Mean) Gbps）$(if ($blockedNics.Count -gt 0) { ' ※ BLOCKED NIC ありの部分比較' })"
         }
     }
     if ($covEvaluable) {
@@ -1299,7 +1324,7 @@ elseif ($singleFailRuns.Count -gt 0 -or ($aggRan -and $aggFailRuns.Count -gt 0))
 }
 elseif (-not $ratioOk -or -not $covOk) {
     $verdict = 'FAIL'
-    if (-not $ratioOk) { $verdictNotes += "合算比 ${ratioBest} x < ${MinAggregationRatio} x" }
+    if (-not $ratioOk) { $verdictNotes += "合算比 $ratioText < ${MinAggregationRatio} x" }
     if (-not $covOk) { $verdictNotes += "CoV $($aggSummary.CoV) > $MaxCoV" }
 }
 elseif ($singleUnobservableRuns.Count -gt 0 -or ($aggRan -and $aggUnobservableRuns.Count -gt 0)) {
@@ -1419,6 +1444,8 @@ $report = [PSCustomObject]@{
             SumSingleMeanGbps  = $sumSingleMean
             AggregateMeanGbps  = $(if ($aggSummary) { $aggSummary.Mean } else { $null })
             AggregationRatioVsBest = $ratioBest
+            # VELO-141: 判定に使った未丸めの比
+            AggregationRatioVsBestUnrounded = $ratioBestUnrounded
             AggregationEfficiency  = $efficiency
         }
     }

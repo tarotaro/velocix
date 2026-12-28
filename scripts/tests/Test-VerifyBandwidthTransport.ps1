@@ -1,11 +1,13 @@
-<#
+﻿<#
 .SYNOPSIS
-    VELOCIX — verify-bandwidth.ps1 の再送回数・損失率の回帰テスト（VELO-116）
+    VELOCIX — verify-bandwidth.ps1 の iperf3 JSON 読み取りの回帰テスト（VELO-116 / VELO-146）
 
 .DESCRIPTION
     verify-bandwidth.ps1 本体を最後まで実行し、iperf3 JSON の解析から結果 JSON /
     CSV / NIC 別 CSV の出力までを検証する。実測 0 は 0、欠測（キー欠落 / null）は
     JSON の null・CSV の空欄になること、既存列とスループットが変わらないことを確認する。
+    必須値（送受の bytes / bits_per_second）が欠落・null・不正値の測定は、Single の
+    サンプルにも完全な Aggregate にもならず、数値の 0 は有効なままであることも確認する。
 
     NIC 検出・接続確認・iperf3 起動はこのファイルの関数で置き換える（ネットワーク
     通信・プロセス起動・権限昇格なし、OS 中立）。NIC カウンタは取得不能として扱うため、
@@ -54,6 +56,18 @@ $cases = @(
     # 片方だけ欠測しても、もう片方の実測値に影響しない
     @{ Nic = 'nic-mixed'; Ip = '192.0.2.5'; Sent = ', "retransmits": 3'; Recv = ''
         Retransmits = 3; LostPercent = $null; CsvRetransmits = '3'; CsvLostPercent = '' }
+    @{ Nic = 'nic-fraction'; Ip = '192.0.2.6'; Sent = ', "retransmits": 1.5'; Recv = ', "lost_percent": 1.5'
+        Retransmits = $null; LostPercent = 1.5; CsvRetransmits = ''; CsvLostPercent = '1.5' }
+    @{ Nic = 'nic-large'; Ip = '192.0.2.7'; Sent = ', "retransmits": 9007199254740993'; Recv = ', "lost_percent": 1.5'
+        Retransmits = 9007199254740993; LostPercent = 1.5; CsvRetransmits = '9007199254740993'; CsvLostPercent = '1.5' }
+    @{ Nic = 'nic-max'; Ip = '192.0.2.8'; Sent = ', "retransmits": 9223372036854775807'; Recv = ', "lost_percent": 1.5'
+        Retransmits = 9223372036854775807; LostPercent = 1.5; CsvRetransmits = '9223372036854775807'; CsvLostPercent = '1.5' }
+    @{ Nic = 'nic-overflow'; Ip = '192.0.2.9'; Sent = ', "retransmits": 9223372036854775808'; Recv = ', "lost_percent": 1.5'
+        Retransmits = $null; LostPercent = 1.5; CsvRetransmits = ''; CsvLostPercent = '1.5' }
+    @{ Nic = 'nic-exponent'; Ip = '192.0.2.10'; Sent = ', "retransmits": 1e20'; Recv = ', "lost_percent": 1.5'
+        Retransmits = $null; LostPercent = 1.5; CsvRetransmits = ''; CsvLostPercent = '1.5' }
+    @{ Nic = 'nic-integral'; Ip = '192.0.2.11'; Sent = ', "retransmits": 12.0'; Recv = ', "lost_percent": 1.5'
+        Retransmits = 12; LostPercent = 1.5; CsvRetransmits = '12'; CsvLostPercent = '1.5' }
 )
 $fixtureByIp = @{}
 foreach ($case in $cases) {
@@ -107,7 +121,7 @@ function Assert-CsvColumns {
     Assert-Equal "$Existing,Retransmits,LostPercent" (@($Rows[0].PSObject.Properties.Name) -join ',') $Name
 }
 
-Write-Host '=== verify-bandwidth.ps1 再送回数・損失率（合成 iperf3 JSON）===' -ForegroundColor Cyan
+Write-Host '=== verify-bandwidth.ps1 iperf3 JSON の読み取り（合成データ）===' -ForegroundColor Cyan
 
 $root = Join-Path ([System.IO.Path]::GetTempPath()) "velocix-transport-$([guid]::NewGuid().ToString('N'))"
 try {
@@ -146,6 +160,7 @@ try {
             foreach ($key in $observations.Keys) {
                 Assert-Equal 1 $observations[$key].Count "$label/$nic ${key}: 1 件"
                 Assert-Equal $case.Retransmits $observations[$key][0].Retransmits "$label/$nic ${key}: Retransmits"
+                Assert-Equal $true ($observations[$key][0].PSObject.Properties.Name -contains 'Retransmits') "$label/$nic ${key}: Retransmits key"
                 Assert-Equal $case.LostPercent $observations[$key][0].LostPercent "$label/$nic ${key}: LostPercent"
                 Assert-Equal $true ($observations[$key][0].PSObject.Properties.Name -contains 'LostPercent') "$label/$nic ${key}: 欠測でもキーを残す"
                 Assert-Equal 2.0 $observations[$key][0].SentGbps "$label/$nic ${key}: SentGbps 不変"
@@ -172,6 +187,113 @@ try {
         Assert-Equal '' $aggregateCsv.LostPercent "${label}: 合計行 CSV の LostPercent は空欄"
         Assert-Equal ([math]::Round($gbps * $cases.Count, 3)) $aggregate.TotalGbps "${label}: TotalGbps は全 NIC の合計"
         Assert-Equal $true $aggregate.Complete "${label}: 欠測は run の失敗にしない"
+    }
+
+    # --- VELO-146: 必須測定値の欠落・null・不正値は測定失敗、数値の 0 は有効 ---
+    $broken = $cases[0]
+    $validJson = $fixtureByIp[$broken.Ip]
+    $literals = @{
+        'sum_sent.bytes' = '1048576000'; 'sum_sent.bits_per_second' = '2000000000'
+        'sum_received.bytes' = '943718400'; 'sum_received.bits_per_second' = '1900000000'
+    }
+    $requiredCases = @(foreach ($path in ($literals.Keys | Sort-Object)) {
+        foreach ($bad in $null, 'null', '"n/a"', '"1000"', '-1', 'true') { @{ Path = $path; Value = $bad; Valid = $false } }
+        if ($path -like '*.bytes') { foreach ($bad in '1.5', '1e30', '9223372036854775808', '9223372036854775808.0') { @{ Path = $path; Value = $bad; Valid = $false } } }
+        @{ Path = $path; Value = '0'; Valid = $true }
+        # Int64 最大値は精度を落とさず受理する
+        if ($path -like '*.bytes') { @{ Path = $path; Value = '9223372036854775807'; Valid = $true } }
+    })
+    # 集計がオブジェクトでなければ、中の値が正しくても失敗（{0} は元のオブジェクト）
+    foreach ($path in 'sum_sent', 'sum_received', 'end') {
+        foreach ($bad in '[{0}]', '[{0}, {0}]') { $requiredCases += @{ Path = $path; Value = $bad; Valid = $false; Wrap = $true } }
+    }
+    foreach ($path in 'sum_sent', 'sum_received') {
+        foreach ($bad in '[]', '"text"', '1') { $requiredCases += @{ Path = $path; Value = $bad; Valid = $false; Wrap = $true } }
+    }
+    # 全 NIC が不正な run も、合計 0 の完全な測定にしない
+    $requiredCases += @{ Path = 'sum_sent.bytes'; Value = $null; Valid = $false; AllNics = $true }
+    foreach ($path in $literals.Keys) {
+        $requiredCases += @{ Path = $path; Value = $null; Valid = $false; InvalidRetransmits = $true }
+    }
+    $runIndex = 0
+    foreach ($reverse in @($false, $true)) {
+        foreach ($case in $requiredCases) {
+            $leaf = $case.Path.Split('.')[-1]
+            $fullPath = if ($case.Path -eq 'end') { 'end' } else { "end.$($case.Path)" }
+            $label = "$(if ($reverse) { 'Download' } else { 'Upload' })/$($case.Path)=$(if ($null -eq $case.Value) { '欠落' } else { $case.Value })$(if ($case.AllNics) { '（全 NIC）' })"
+            $old = "`"$leaf`": $($literals[$case.Path])"
+            $json = if ($case.Wrap) {
+                $parsed = $validJson | ConvertFrom-Json
+                $original = if ($leaf -eq 'end') { $parsed.end } else { $parsed.end.$leaf }
+                $text = $case.Value.Replace('{0}', ($original | ConvertTo-Json -Compress -Depth 5))
+                if ($leaf -eq 'end') { "{ `"end`": $text }" }
+                else {
+                    $otherSum = if ($leaf -eq 'sum_sent') { 'sum_received' } else { 'sum_sent' }
+                    "{ `"end`": { `"$leaf`": $text, `"$otherSum`": $($parsed.end.$otherSum | ConvertTo-Json -Compress) } }"
+                }
+            }
+            elseif ($null -eq $case.Value) { $validJson.Replace($old, '"unrelated": 1') } else { $validJson.Replace($old, "`"$leaf`": $($case.Value)") }
+            if ($json -eq $validJson) { throw "fixture を変更できません: $label" }
+            if ($case.InvalidRetransmits) {
+                $label += '/retransmits=1e20'
+                $json = $json.Replace('"retransmits": 12', '"retransmits": 1e20')
+                if ($json -notlike '*"retransmits": 1e20*') { throw "Invalid fixture: $label" }
+            }
+            $saved = $fixtureByIp.Clone()
+            $brokenCases = @(if ($case.AllNics) { $cases } else { $broken })
+            foreach ($b in $brokenCases) { $fixtureByIp[$b.Ip] = $json }
+
+            $out = Join-Path $root "required-$runIndex"
+            $runIndex++
+            try {
+                $warnings = @(& (Join-Path $PSScriptRoot '../verify-bandwidth.ps1') -ServerIp '192.0.2.100' -Mode Both -Runs 1 `
+                    -DurationSec 5 -Iperf3Path 'Invoke-FakeIperf3' -OutputDir $out -Reverse:$reverse 6>$null 3>&1)
+            }
+            catch {
+                # 不正な 1 件で本体が中断すると、ほかの NIC の測定結果も失われる
+                Assert-Equal '中断なし' "中断: $($_.Exception.Message)" "${label}: 本体が最後まで完了する"
+                continue
+            }
+            finally { foreach ($ip in $saved.Keys) { $fixtureByIp[$ip] = $saved[$ip] } }
+
+            $report = Get-Content -Path (Join-Path $out 'velocix-verify_*.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $csvFiles = @(Get-ChildItem -Path $out -Filter 'velocix-verify_*.csv')
+            $csv = @($csvFiles | Where-Object { $_.Name -notlike '*_pernic_*' } | ForEach-Object { Import-Csv -LiteralPath $_.FullName -Encoding UTF8 })
+            $perNicCsv = @($csvFiles | Where-Object { $_.Name -like '*_pernic_*' } | ForEach-Object { Import-Csv -LiteralPath $_.FullName -Encoding UTF8 })
+            $single = @($report.Results | Where-Object { $_.Mode -eq 'Single' })
+            $singleBroken = @($single | Where-Object { $_.Nic -eq $broken.Nic })
+            $aggregate = @($report.Results | Where-Object { $_.Mode -eq 'Aggregate' })[0]
+            $aggregateCsv = @($csv | Where-Object { $_.Mode -eq 'Aggregate' })[0]
+            $fieldWarnings = @($warnings | Where-Object { "$_" -like "*($fullPath)*" })
+
+            $goodCount = if ($case.Valid) { $cases.Count } else { $cases.Count - $brokenCases.Count }
+            Assert-Equal $goodCount $single.Count "${label}: Single の有効サンプル数"
+            Assert-Equal ([int]$case.Valid) $singleBroken.Count "${label}: Single の対象 NIC のサンプル数"
+            Assert-Equal $goodCount @($aggregate.PerNic).Count "${label}: Aggregate に集計した NIC 数"
+            Assert-Equal $(if ($case.Valid) { '' } else { @($brokenCases | ForEach-Object { $_.Nic }) -join ',' }) (@($aggregate.FailedNics) -join ',') "${label}: Aggregate の FailedNics"
+            Assert-Equal $case.Valid $aggregate.Complete "${label}: Aggregate の Complete"
+            Assert-Equal "$($case.Valid)" $aggregateCsv.Complete "${label}: Aggregate の Complete（CSV）"
+            Assert-Equal ($goodCount * 2) @($perNicCsv | Where-Object { $_.Nic }).Count "${label}: NIC 別 CSV の行数"
+            Assert-Equal $(if ($case.Valid) { 0 } else { $brokenCases.Count * 2 }) $fieldWarnings.Count "${label}: 該当フィールドの警告（Single + Aggregate）"
+
+            if ($case.Valid) {
+                Assert-Equal $true $report.Gate.RunsComplete "${label}: 数値の 0 は run の失敗にしない"
+                $isSent = $case.Path -like 'sum_sent.*'
+                $isRate = $leaf -eq 'bits_per_second'
+                foreach ($row in @($singleBroken) + @($aggregate.PerNic | Where-Object { $_.Nic -eq $broken.Nic })) {
+                    Assert-Equal $(if ($isRate -and $isSent) { 0 } else { 2.0 }) $row.SentGbps "${label}: SentGbps"
+                    Assert-Equal $(if ($isRate -and -not $isSent) { 0 } else { 1.9 }) $row.RecvGbps "${label}: RecvGbps"
+                    $appMB = if (-not $isRate -and $isSent -ne $reverse) { [math]::Round([long]$case.Value / 1MB, 2) } elseif ($reverse) { 900 } else { 1000 }
+                    Assert-Equal $appMB $row.AppMB "${label}: AppMB"
+                }
+            }
+            else {
+                Assert-Equal $false $aggregate.Verified "${label}: Aggregate の Verified"
+                Assert-Equal $(if ($case.AllNics) { 'NOT_EVALUATED' } else { 'FAIL' }) $report.Acceptance.CoreVerdict "${label}: 中核判定を合格にしない"
+                if (-not $case.AllNics) { Assert-Equal $false $report.Gate.RunsComplete "${label}: Gate.RunsComplete" }
+                Assert-Equal ([math]::Round($(if ($reverse) { 1.9 } else { 2.0 }) * $goodCount, 3)) $aggregate.TotalGbps "${label}: TotalGbps は有効な NIC だけの部分合計"
+            }
+        }
     }
 }
 finally {

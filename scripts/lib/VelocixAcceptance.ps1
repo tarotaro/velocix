@@ -235,7 +235,9 @@ function Get-EffectiveQuietThresholdMB {
     NIC カウンタ増分とアプリ転送量の整合を検証する（実送出 NIC 確認の中核）。
 .DESCRIPTION
     ratio = カウンタ増分 (bytes) / アプリ転送量 (bytes)。
-    Ok は (アプリ転送量 > 0) かつ (ratio >= MinRatio)。
+    Ok は (アプリ転送量 > 0) かつ (ratio >= MinRatio)。判定には丸め前の比を使う。
+    戻り値の Ratio は表示用に小数 3 桁へ丸めた値で、判定には使わない（VELO-143:
+    8996 / 10000 = 0.8996 が 0.9 に丸められ、閾値 0.9 を通過していた）。
     アプリ転送量 0・カウンタ増分負（カウンターリセット等）はすべて Ok=$false。
     ※ カウンタ増分には実行中の他トラフィック（Tailscale 等）のノイズが含まれ得る
       ため、しきい値 1.0 ではなく 0.9 等のマージンを既定にする。
@@ -248,12 +250,13 @@ function Test-CounterVerification {
     )
     $appMB = $AppBytes / 1MB
     $counterMB = $CounterDeltaBytes / 1MB
-    $ratio = if ($AppBytes -gt 0) { [math]::Round($CounterDeltaBytes / $AppBytes, 3) } else { 0 }
+    # VELO-140: 判定は未丸めの比で行う（Ratio は表示用の丸め値）
+    $ratio = if ($AppBytes -gt 0) { $CounterDeltaBytes / $AppBytes } else { 0 }
     $ok = ($AppBytes -gt 0) -and ($ratio -ge $MinRatio)
     return [PSCustomObject]@{
         AppMB      = [math]::Round($appMB, 2)
         CounterMB  = [math]::Round($counterMB, 2)
-        Ratio      = $ratio
+        Ratio      = [math]::Round($ratio, 3)
         Ok         = $ok
     }
 }
@@ -1044,7 +1047,7 @@ function Get-M1GateVerdict {
       - RunsSufficient = Count >= RequiredCount
         （VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復 — 条件 6）。
     丸め: Mean/Median/Min/Max/StdDev は小数 3 桁、CoV は小数 4 桁
-    （Get-StatisticsSummary と同じ規約）。
+    （Get-StatisticsSummary と同じ規約）。CoVUnrounded は判定用の未丸め値（VELO-140）。
     純粋関数。
 #>
 function Get-IterationStats {
@@ -1055,7 +1058,7 @@ function Get-IterationStats {
     $v = @($Values)
     if ($v.Count -eq 0) {
         return [PSCustomObject]@{
-            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null
+            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null; CoVUnrounded = $null
             RequiredCount = $RequiredCount; RunsSufficient = $false
         }
     }
@@ -1066,7 +1069,6 @@ function Get-IterationStats {
         $var = (($v | ForEach-Object { ($_ - $mean) * ($_ - $mean) } | Measure-Object -Sum).Sum) / ($v.Count - 1)
         $stdDev = [math]::Round([math]::Sqrt($var), 3)
         $cov = Get-Cov $v   # 平均 <= 0 → $null（Get-Cov 契約）
-        if ($null -ne $cov) { $cov = [math]::Round($cov, 4) }
     }
     return [PSCustomObject]@{
         Count  = $v.Count
@@ -1075,7 +1077,8 @@ function Get-IterationStats {
         StdDev = $stdDev
         Min    = [math]::Round(($v | Measure-Object -Minimum).Minimum, 3)
         Max    = [math]::Round(($v | Measure-Object -Maximum).Maximum, 3)
-        CoV    = $cov
+        CoV    = $(if ($null -ne $cov) { [math]::Round($cov, 4) } else { $null })
+        CoVUnrounded = $cov
         RequiredCount   = $RequiredCount
         RunsSufficient  = ($v.Count -ge $RequiredCount)
     }
@@ -1236,6 +1239,17 @@ function Get-Iperf3TransportMetrics {
         return $null
     }
     $retransmits = & $toNumber $End.sum_sent.retransmits
+    # Double rounds Int64.MaxValue up to 2^63. Use an exclusive bound for that type.
+    if ($retransmits -is [double]) {
+        if ($retransmits -ge 9223372036854775808.0 -or [math]::Truncate($retransmits) -ne $retransmits) {
+            $retransmits = $null
+        }
+    }
+    elseif ($retransmits -is [decimal]) {
+        if ($retransmits -gt [long]::MaxValue -or [decimal]::Truncate($retransmits) -ne $retransmits) {
+            $retransmits = $null
+        }
+    }
     $lostPercent = & $toNumber $End.sum_received.lost_percent
     return [PSCustomObject]@{
         Retransmits = $(if ($null -ne $retransmits) { [long]$retransmits } else { $null })
@@ -1460,13 +1474,15 @@ function Get-M1AcceptanceVerdict {
         $count = 0
         if ($g.PSObject.Properties['Count']) { $count = [int]$g.Count }
         if ($count -ge 2) {
-            $covProp = $g.PSObject.Properties['CoV']
+            # VELO-140: 未丸めの CoV があればそれで判定する（旧形式の入力は CoV のみ）
+            $covProp = $g.PSObject.Properties['CoVUnrounded']
+            if ($null -eq $covProp) { $covProp = $g.PSObject.Properties['CoV'] }
             if ($null -eq $covProp -or $null -eq $covProp.Value) {
                 $reasons.Add("${label}: CoV 未定義（平均<=0 またはデータ欠損）— 成功扱いしない")
                 $measuredFail = $true
             }
             elseif ([double]$covProp.Value -gt $MaxCoV) {
-                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 4)) > $MaxCoV")
+                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 6)) > $MaxCoV")
                 $measuredFail = $true
             }
         }

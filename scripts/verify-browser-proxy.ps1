@@ -102,7 +102,8 @@ function Invoke-Run([string] $Mode) {
         try { $null = $proc.Handle } catch { }
         $proc
     })
-    $procs | Wait-Process
+    # Join each already-running transfer before sampling counters or reading output.
+    foreach ($proc in $procs) { $proc.WaitForExit() }
     $sw.Stop()
     $after = Get-PhysicalRx
 
