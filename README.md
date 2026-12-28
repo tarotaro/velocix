@@ -1,5 +1,7 @@
 # VELOCIX
 
+[![Windows CI](https://github.com/tarotaro/velocix/actions/workflows/windows-ci.yml/badge.svg?branch=main)](https://github.com/tarotaro/velocix/actions/workflows/windows-ci.yml?query=branch%3Amain)
+
 [日本語](#日本語セットアップ) · [English](#english-setup)
 
 ## 日本語セットアップ
