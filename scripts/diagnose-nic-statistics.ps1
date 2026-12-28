@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — NIC 統計オブザーバビリティ診断（読み取り専用・VELO-20）
 
@@ -58,7 +58,7 @@
     作成: Qwen4-win (Windows/QA) / 2026-12-18 (VELO-20)
     必要環境: Windows 10/11 + NetAdapter モジュール（標準同梱）。
       PowerShell 5.1 以上（7 推奨）。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM) / LF
 #>
 
 [CmdletBinding()]
@@ -318,10 +318,12 @@ else {
 # [5] 出力（JSON / CSV）
 # ---------------------------------------------------------------------------
 if ($OutputDir) {
-    if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
+    $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+    [IO.Directory]::CreateDirectory($OutputDir) | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-    $jsonPath = Join-Path $OutputDir "nic-statistics-diagnosis_$stamp.json"
-    $csvPath = Join-Path $OutputDir "nic-statistics-diagnosis_$stamp.csv"
+    $stem = "nic-statistics-diagnosis_${stamp}_$(New-Guid)"
+    $jsonPath = Join-Path $OutputDir "$stem.json"
+    $csvPath = Join-Path $OutputDir "$stem.csv"
 
     $report = [PSCustomObject]@{
         GeneratedAt      = (Get-Date).ToString('s')
@@ -346,9 +348,21 @@ if ($OutputDir) {
             Deltas  = $deltas
         }
     }
-    $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
-
-    $rows | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+    # Reserve both names exclusively before invoking the existing serializers.
+    $ownedPaths = @()
+    try {
+        foreach ($path in @($jsonPath, $csvPath)) {
+            $file = [IO.File]::Open($path, [IO.FileMode]::CreateNew)
+            $ownedPaths += $path
+            $file.Dispose()
+        }
+        $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
+        $rows | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding UTF8
+    }
+    catch {
+        foreach ($path in $ownedPaths) { [IO.File]::Delete($path) }
+        throw
+    }
 
     Write-Host ''
     Write-Host "JSON: $jsonPath"
