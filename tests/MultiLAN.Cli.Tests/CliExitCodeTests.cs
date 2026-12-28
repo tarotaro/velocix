@@ -62,6 +62,51 @@ public class CliExitCodeTests
         Assert.Contains("--nic-exact", stdout, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("sink", "--port", "typo")]
+    [InlineData("source", "--buffer", "--json")]
+    [InlineData("benchmark", "--duration", "2147483648")]
+    [InlineData("relay", "--attempts", "1.5")]
+    [InlineData("proxy", "--stats-interval", "")]
+    [InlineData("relay-udp", "--STATS-INTERVAL", "-2147483649")]
+    [InlineData("transfer", "--bytes", "9223372036854775808")]
+    [InlineData("transfer", "--bytes", null)]
+    public void InvalidNumberFailsBeforeCommandStarts(string command, string option, string? value)
+    {
+        var result = value is null ? RunCli(command, option) : RunCli(command, option, value);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal($"error: {option} requires an integer in the " +
+            (option == "--bytes" ? "Int64" : "Int32") + " range.", result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("sink", "--port=typo", "--port")]
+    [InlineData("sink", "--port=", "--port")]
+    [InlineData("transfer", "--BYTES=1024", "--BYTES")]
+    public void NumericOptionWithEqualsFailsBeforeCommandStarts(string command, string argument, string option)
+    {
+        var result = RunCli(command, argument);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal($"error: {option} requires a separate integer argument.", result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    [Fact]
+    public void NumericReadersPreserveDefaultsAndRepresentableLimits()
+    {
+        var omitted = new ArgMap([], "transfer");
+        Assert.Equal(5201, omitted.Int("port", 5201));
+        Assert.Equal(8L << 20, omitted.Long("bytes", 8L << 20));
+
+        foreach (var (i, l) in new[] { (int.MinValue, long.MinValue), (int.MaxValue, long.MaxValue), (5201, 1L << 32) })
+        {
+            var args = new ArgMap(["--port", i.ToString(), "--bytes", l.ToString()], "transfer");
+            Assert.Equal(i, args.Int("port", 0));
+            Assert.Equal(l, args.Long("bytes", 0));
+        }
+    }
+
     [Fact]
     public void Transfer_NicExactNoMatch_Exits2WithDistinctError()
     {
