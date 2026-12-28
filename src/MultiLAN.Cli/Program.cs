@@ -23,7 +23,8 @@ internal static class Program
         if (args.Length == 0) { PrintUsage(); return 1; }
 
         string[] commandArgs = args.Skip(1).ToArray();
-        Func<ArgMap, Task<int>>? command = args[0].ToLowerInvariant() switch
+        string commandName = args[0].ToLowerInvariant();
+        Func<ArgMap, Task<int>>? command = commandName switch
         {
             "list" => o => Task.FromResult(CmdList(o)),
             "benchmark" => CmdBenchmark,
@@ -44,7 +45,7 @@ internal static class Program
 
         try
         {
-            return await command(new ArgMap(commandArgs)).ConfigureAwait(false);
+            return await command(new ArgMap(commandArgs, commandName)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1092,12 +1093,31 @@ internal sealed class ArgMap
 {
     private readonly Dictionary<string, string?> _map = new(StringComparer.OrdinalIgnoreCase);
 
-    public ArgMap(string[] args)
+    public ArgMap(string[] args, string command)
     {
+        // Validate each occurrence before dispatch, including options consumed after DNS or bind.
+        string[] intOptions = command switch
+        {
+            "benchmark" => ["port", "source-port", "connections", "duration", "buffer"],
+            "transfer" => ["port", "connections", "connect-timeout", "attempts", "op-timeout", "proxy-port", "proxy-max-handshake"],
+            "relay" => ["listen-port", "upstream-port", "max-connections", "buffer", "connect-timeout", "idle-timeout", "attempts"],
+            "relay-udp" => ["listen-port", "upstream-port", "max-flows", "buffer", "idle-timeout", "stats-interval"],
+            "proxy" => ["port", "max-connections", "buffer", "idle-timeout", "connect-timeout", "attempts", "stats-interval"],
+            "sink" => ["port"],
+            "source" => ["port", "buffer"],
+            _ => [],
+        };
         for (int i = 0; i < args.Length; i++)
         {
             if (!args[i].StartsWith("--", StringComparison.Ordinal)) continue;
             string key = args[i][2..];
+            int equalsIndex = key.IndexOf('=');
+            string option = equalsIndex < 0 ? key : key[..equalsIndex];
+            bool isInt = intOptions.Contains(option, StringComparer.OrdinalIgnoreCase);
+            bool isLong = command == "transfer" && option.Equals("bytes", StringComparison.OrdinalIgnoreCase);
+            if (equalsIndex >= 0 && (isInt || isLong))
+                throw new ArgumentException($"--{option} requires a separate integer argument.");
+
             if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
             {
                 _map[key] = args[++i];
@@ -1106,11 +1126,20 @@ internal sealed class ArgMap
             {
                 _map[key] = null;
             }
+            if (isInt) Int(key, 0);
+            if (isLong) Long(key, 0);
         }
     }
 
     public bool Has(string key) => _map.ContainsKey(key);
     public string? Value(string key) => _map.TryGetValue(key, out var v) ? v : null;
-    public int Int(string key, int dflt) => Value(key) is { } v && int.TryParse(v, out int r) ? r : dflt;
-    public long Long(string key, long dflt) => Value(key) is { } v && long.TryParse(v, out long r) ? r : dflt;
+    public int Int(string key, int dflt) => Number(key, dflt);
+    public long Long(string key, long dflt) => Number(key, dflt);
+
+    private T Number<T>(string key, T dflt) where T : struct, IParsable<T>
+    {
+        if (!_map.TryGetValue(key, out var value)) return dflt;
+        if (T.TryParse(value, null, out T number)) return number;
+        throw new ArgumentException($"--{key} requires an integer in the {typeof(T).Name} range.");
+    }
 }
