@@ -97,6 +97,51 @@ public sealed class DashboardNicSelectionTests
         Assert.False(vm.CanApplyNicSelection); // nothing unapplied
     }
 
+    private static ServiceSnapshot WiredAutoSnapshot(bool? candidate) => new()
+    {
+        Availability = ServiceAvailability.Connected,
+        NicSelection = new IpcNicSelection { Mode = IpcNicSelectionMode.Auto },
+        ServiceNics = candidate.HasValue
+            ? new[] { new IpcNicInfo { Name = NicA, Description = "wired", IsCandidate = candidate.Value } }
+            : null,
+    };
+
+    [Fact]
+    public void WiredAutoSelection_FollowsServiceLossRecoveryAndInventoryFallback()
+    {
+        var (vm, service) = Build();
+        var row = vm.Nics.First(n => n.Name == NicA);
+        Assert.True(row.IsChecked);
+        foreach (bool? candidate in new bool?[] { false, true, false, null })
+        {
+            service.Push(WiredAutoSnapshot(candidate));
+            bool expected = candidate ?? true;
+            Assert.Equal(expected, row.SelectionCheckBoxEnabled);
+            Assert.Equal(expected, row.IsChecked);
+            Assert.Equal(expected ? 2 : 1, vm.CandidateNicCount);
+            Assert.False(vm.HasPendingSelectionChange);
+        }
+    }
+
+    [Fact]
+    public async Task WiredDraft_DropsRejectedNicFromCheckboxCountAndApply()
+    {
+        var (vm, service) = Build();
+        var a = vm.Nics.First(n => n.Name == NicA);
+        var b = vm.Nics.First(n => n.Name == NicB);
+        b.IsChecked = false;
+        Assert.True(vm.CanApplyNicSelection);
+        service.Push(WiredAutoSnapshot(false));
+        Assert.False(a.IsChecked);
+        Assert.False(b.IsChecked);
+        Assert.False(vm.CanApplyNicSelection);
+
+        b.IsChecked = true;
+        Assert.True(vm.CanApplyNicSelection);
+        await vm.ApplyNicSelectionAsync();
+        Assert.Equal(new[] { NicB }, service.LastSelectedNames);
+    }
+
     [Fact]
     public void ExplicitMode_OnlySelectedRowsChecked()
     {
