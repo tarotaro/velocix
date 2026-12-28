@@ -29,4 +29,33 @@ public sealed class DisplayFormatTests
     [Fact]
     public void LinkSpeed_Unknown_ReturnsNull()
         => Assert.Null(DisplayFormat.LinkSpeedBitsPerSecondOrNull(-1));
+
+    /// <summary>
+    /// VELO-183 composite inputs: null / insufficient samples stay unmeasured, zero and
+    /// positive values keep rendering, and a negative average — including the negative
+    /// smallest unit — is an impossible measurement and must count as unmeasured.
+    /// </summary>
+    public static TheoryData<TimeSpan?, int, string?> TcpRttInputs() => new()
+    {
+        // null average / insufficient or invalid sample count → not measured (unchanged)
+        { null, 0, null },
+        { null, 5, null },
+        { TimeSpan.Zero, 0, null },
+        { TimeSpan.FromMilliseconds(3), 0, null },
+        { TimeSpan.FromMilliseconds(3), -1, null },
+        // zero and positive averages keep their measured rendering (unchanged)
+        { TimeSpan.Zero, 3, "0.00 ms (n=3)" },
+        { TimeSpan.FromMilliseconds(1.25), 4, "1.25 ms (n=4)" },
+        { TimeSpan.FromMilliseconds(77), 1, "77.00 ms (n=1)" },
+        // negative averages → not measured, never a negative number (VELO-183)
+        { TimeSpan.FromTicks(-1), 1, null },
+        { TimeSpan.FromMilliseconds(-0.5), 2, null },
+        { TimeSpan.FromSeconds(-1), 3, null },
+        { TimeSpan.MinValue, 1, null },
+    };
+
+    [Theory]
+    [MemberData(nameof(TcpRttInputs))]
+    public void TcpRtt_NegativeIsNotMeasured_ZeroAndPositiveKeepRendering(TimeSpan? average, int samples, string? expected)
+        => Assert.Equal(expected, DisplayFormat.TcpRttOrNull(average, samples));
 }

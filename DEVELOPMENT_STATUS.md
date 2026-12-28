@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-28 / Codex-win（VELO-179: GUI 設定保存時の一時ファイルを保存ごとに排他作成。
+最終更新: 2026-12-28 / Qwen4-mac（VELO-183: GUI の TCP RTT 表示で負の平均値を未測定として扱う —
+Presentation + Tests。**実機ゲートの状態は不変**。下記 VELO-183 節参照。）
+前回更新: 2026-12-28 / Codex-win（VELO-179: GUI 設定保存時の一時ファイルを保存ごとに排他作成。
 既存の一時ファイルの保持と置換失敗時の後始末を含め、Windows で Presentation の Release 試験 210 件合格。）
 前回更新: 2026-12-27 / Claude-mac（VELO-154: B3 の復帰観測で不正な IPC 稼働時間を復帰の根拠から除外 —
 スクリプト + テスト。**B3 は未実施のまま・実機ゲートの状態は不変**。下記 VELO-154 節参照。）
@@ -3399,3 +3401,24 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - JSON と CSV はタイムスタンプと呼び出しごとの GUID を共有する。同じ出力先で採取が重なっても、既存ファイルを上書きしない移動で CSV、JSON の順に公開する。
 - Windows / PowerShell 7 で `scripts/tests/Test-NicInventoryOutput.ps1` を実行。修正前は先行 CSV のハッシュが変化して失敗。修正後は模擬 NIC・固定時刻で連続 2 回と並列 2 回の全 4 組を識別でき、先行ファイルのハッシュと既存検査のファイル種別判定も合格。
 - Windows PowerShell 5.1 では、この環境の既定コードページで BOM なしの既存検査ライブラリの読み込みに失敗。スクリプトとライブラリを UTF-8 BOM 付きにした検証用コピーで同じ試験に合格。PowerShell 7 の `scripts/build.ps1` は RESULT: OK（1 件スキップ）。物理 NIC での採取は未実施。
+
+## VELO-183: GUI の TCP RTT 表示で負の平均値を未測定として扱う（Presentation + Tests）
+
+- **不具合**: `DisplayFormat.TcpRttOrNull` はサンプル数が正なら負の `TimeSpan` にも ms 表示を返していた
+  （例: -1 tick → `-0.00 ms (n=1)`、`TimeSpan.MinValue` → `-922337203685477.00 ms (n=1)`）。負の RTT は
+  物理的にあり得ない計測であり、無効値が実測値として表示されていた。ダッシュボードと NIC 行は
+  null をローカライズ済みの「未実測」表示に変換する経路は既に持っていた。
+- **変更**: `TcpRttOrNull` の実測条件に `rtt >= TimeSpan.Zero` を追加し、負の平均値を未測定（null）として
+  扱う。ゼロ・正値の表示、null・サンプル不足（samples ≤ 0）の扱いは変更なし。呼び出し元
+  （Dashboard / NIC 行）は変更なし — null は既にローカライズ済みの「未実測」表示になる。
+- **検証（macOS・.NET SDK 11 + roll-forward で net10.0 テスト実行）**: 合成入力プローブ 12 ケースで
+  変更前後を記録。変更前は負の最小単位（-1 tick）→ `-0.00 ms (n=1)`・-0.5 ms → `-0.50 ms (n=2)`・
+  -1 s → `-1000.00 ms (n=3)`・`TimeSpan.MinValue` → `-922337203685477.00 ms (n=1)` を返したが、
+  変更後はすべて未測定（null）。正常なゼロ（`0.00 ms (n=3)`）・正値・null・サンプル不足は
+  変更前後とも不変。`MultiLAN.Presentation.Tests`（Release）: 変更前 208 合格 / 0 失敗 →
+  変更後 221 合格 / 0 失敗（TheoryData 12 ケース + Fact 1 件を追加: `DisplayFormatTests` の
+  `TcpRtt_NegativeIsNotMeasured_ZeroAndPositiveKeepRendering` と `TcpRttDisplayTests` の
+  `NegativeRtt_ShowsNotMeasured_NeverANegativeNumber` — ダッシュボード合計と NIC 行の両方が
+  日本語「未実測」/英語 "Not measured" を表示することを検証）。
+- **未検証**: Windows 実機での WPF 描画での確認（Presentation 層はクロスプラットフォームの
+  ユニットテストのみ。WPF シェルは Windows 以外ではビルドのみの扱い）。**実機ゲートの状態は変更なし。**
