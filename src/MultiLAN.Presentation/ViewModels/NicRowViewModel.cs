@@ -49,7 +49,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     public string Name => Nic.Name;
     public string Description => Nic.Description;
     public string Address => string.IsNullOrEmpty(Nic.Address) ? "—" : Nic.Address;
-    public bool IsCandidate => Nic.IsCandidate;
+    public bool IsCandidate => _serviceNic?.IsCandidate ?? Nic.IsCandidate;
 
     /// <summary>True for wireless (802.11) adapters — displayed, still excluded by default policy.</summary>
     public bool IsWireless => Nic.IsWireless;
@@ -59,11 +59,11 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// live view wins: the local inventory is only read at startup/manual refresh, so it goes
     /// stale when Wi-Fi connects or drops, and an older service does not accept Wi-Fi at all.
     /// </summary>
-    public bool IsExplicitlySelectable => Nic.IsCandidate
-        || (_serviceNic is { } s ? s.IsCandidate || s.IsExplicitlySelectable : Nic.IsExplicitlySelectable);
+    public bool IsExplicitlySelectable => IsCandidate
+        || (_serviceNic?.IsExplicitlySelectable ?? Nic.IsExplicitlySelectable);
 
     /// <summary>Excluded by default policy and not opted in through an explicit selection.</summary>
-    private bool ShowsAsExcluded => !Nic.IsCandidate && !(_isSelectedInService && Nic.IsWireless);
+    private bool ShowsAsExcluded => !IsCandidate && !(_isSelectedInService && Nic.IsWireless);
 
     /// <summary>OS-reported link speed, or a localized "unknown" when the OS did not report one.</summary>
     public string ReportedLinkSpeedText
@@ -206,6 +206,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         if (ReferenceEquals(_serviceNic, serviceNic) && _isSelectedInService == isSelectedInService) return;
         _serviceNic = serviceNic;
         _isSelectedInService = isSelectedInService;
+        OnPropertyChanged(nameof(IsCandidate));
         OnPropertyChanged(nameof(IsExplicitlySelectable));
         OnPropertyChanged(nameof(SelectionCheckBoxEnabled));
         OnPropertyChanged(nameof(StatusText));

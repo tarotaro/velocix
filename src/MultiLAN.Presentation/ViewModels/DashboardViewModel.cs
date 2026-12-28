@@ -502,17 +502,19 @@ public class DashboardViewModel : ObservableObject, IDisposable
     private void SyncSelectionRowsFromSnapshot()
     {
         bool support = HasNicSelectionSupport;
-        if (support && (!_selectionDirty || !_hadSelectionSupport))
+        if (support)
         {
             IpcNicSelection selection = _snapshot.NicSelection!;
+            bool preserveDraft = _selectionDirty && _hadSelectionSupport;
             foreach (NicRowViewModel row in Nics)
             {
+                if (preserveDraft && row.IsExplicitlySelectable) continue;
                 bool checkedState = selection.Mode == IpcNicSelectionMode.Auto
                     ? row.IsCandidate
                     : row.IsExplicitlySelectable && ContainsName(selection.Names, row.Name);
                 row.SetCheckedFromService(checkedState);
             }
-            _selectionDirty = false;
+            _selectionDirty = preserveDraft;
         }
         _hadSelectionSupport = support;
     }
@@ -557,7 +559,6 @@ public class DashboardViewModel : ObservableObject, IDisposable
             Nics.Add(row);
         }
 
-        CandidateNicCount = all.Count(n => n.IsCandidate);
         // The rows were just rebuilt: any draft edits referenced the old row objects, so the
         // draft is dropped and the fresh rows sync from the service's reported selection.
         _selectionDirty = false;
@@ -591,6 +592,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
                 snapshot.NicSelection is { Mode: IpcNicSelectionMode.Explicit } selection
                     && ContainsName(selection.Names, row.Name));
         }
+
+        CandidateNicCount = Nics.Count(row => row.IsCandidate);
 
         // The service's live view wins: the local inventory is only read at startup and refresh.
         AppRules.Update(snapshot, (serviceNics is null
