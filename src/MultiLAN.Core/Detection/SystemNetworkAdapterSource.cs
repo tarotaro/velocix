@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using MultiLAN.Core.Models;
 
 namespace MultiLAN.Core.Detection;
@@ -12,11 +13,20 @@ namespace MultiLAN.Core.Detection;
 public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
 {
     private readonly Func<IEnumerable<NetworkInterface>> _enumerate;
+    private readonly Func<AddressFamily, int, uint?>? _readIpMtu;
 
     public SystemNetworkAdapterSource() : this(NetworkInterface.GetAllNetworkInterfaces) { }
 
     /// <summary>Test seam: supplies the interfaces instead of the live OS enumeration.</summary>
-    internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate) => _enumerate = enumerate;
+    internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate)
+        : this(enumerate, OperatingSystem.IsWindows() ? WindowsIpInterfaceMtu.Read : null) { }
+
+    internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate,
+        Func<AddressFamily, int, uint?>? readIpMtu)
+    {
+        _enumerate = enumerate;
+        _readIpMtu = readIpMtu;
+    }
 
     public IReadOnlyList<AdapterDescriptor> GetAdapters()
     {
@@ -36,15 +46,27 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
             }
 
             int ipv4Index = 0, ipv6Index = 0;
-            int mtu = 0;
+            int? managedMtu4 = null, managedMtu6 = null;
             var unicast = new List<IpAddressInfo>();
             var gateways = new List<IPAddress>();
             var dns = new List<IPAddress>();
 
             if (props is not null)
             {
-                try { var p4 = props.GetIPv4Properties(); ipv4Index = p4.Index; mtu = p4.Mtu; } catch { /* no IPv4 */ }
-                try { var p6 = props.GetIPv6Properties(); ipv6Index = p6.Index; if (mtu == 0) mtu = p6.Mtu; } catch { /* no IPv6 */ }
+                try
+                {
+                    var p4 = props.GetIPv4Properties();
+                    ipv4Index = p4.Index;
+                    managedMtu4 = p4.Mtu;
+                }
+                catch { /* IPv4 properties unavailable */ }
+                try
+                {
+                    var p6 = props.GetIPv6Properties();
+                    ipv6Index = p6.Index;
+                    managedMtu6 = p6.Mtu;
+                }
+                catch { /* IPv6 properties unavailable */ }
 
                 foreach (var ua in props.UnicastAddresses)
                     unicast.Add(new IpAddressInfo(ua.Address, ua.PrefixLength));
@@ -57,6 +79,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
             long speed;
             try { speed = nic.Speed; } catch { speed = -1; }
 
+            var (errors, received, sent) = ReadCounters(nic);
             result.Add(new AdapterDescriptor
             {
                 Id = nic.Id,
@@ -67,10 +90,14 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
                 InterfaceType = nic.NetworkInterfaceType,
                 OperationalStatus = nic.OperationalStatus,
                 SpeedBitsPerSecond = speed,
-                Mtu = mtu,
+                Mtu = managedMtu4 is not null and not 0 ? managedMtu4.Value : managedMtu6.GetValueOrDefault(),
+                IPv4Mtu = ReadFamilyMtu(AddressFamily.InterNetwork, ipv4Index, managedMtu4),
+                IPv6Mtu = ReadFamilyMtu(AddressFamily.InterNetworkV6, ipv6Index, managedMtu6),
                 MacAddress = FormatMac(nic.GetPhysicalAddress()),
                 IsReceiveOnly = false, // not derivable portably via NetworkInterface
-                ErrorCounters = ReadErrorCounters(nic),
+                ErrorCounters = errors,
+                ReceivePackets = received,
+                TransmitPackets = sent,
                 UnicastAddresses = unicast,
                 GatewayAddresses = gateways,
                 DnsAddresses = dns,
@@ -80,17 +107,25 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
         return result;
     }
 
+    private uint? ReadFamilyMtu(AddressFamily family, int index, int? managedMtu)
+    {
+        // Windows managed properties share an adapter-level MTU. Only an IP row
+        // can supply the family-specific value, even if the managed read succeeded.
+        if (_readIpMtu is null) return unchecked((uint?)managedMtu);
+        return index > 0 ? _readIpMtu(family, index) : null;
+    }
+
     /// <summary>
     /// Reads the counters of one adapter (GetIfEntry2 on Windows; no elevation needed). Never
     /// throws: a failure leaves only the affected values null, so it cannot affect enumeration.
     /// </summary>
-    private static AdapterErrorCounters ReadErrorCounters(NetworkInterface nic)
+    private static (AdapterErrorCounters Errors, long? Received, long? Sent) ReadCounters(NetworkInterface nic)
     {
         IPInterfaceStatistics stats;
         try { stats = nic.GetIPStatistics(); }
-        catch (Exception) { return AdapterErrorCounters.Unknown; }
+        catch (Exception) { return (AdapterErrorCounters.Unknown, null, null); }
 
-        return new AdapterErrorCounters
+        var errors = new AdapterErrorCounters
         {
             ReceiveErrors = ReadCounter(() => stats.IncomingPacketsWithErrors),
             ReceiveDiscards = ReadCounter(() => stats.IncomingPacketsDiscarded),
@@ -99,7 +134,16 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
             TransmitDiscards = ReadCounter(() => stats.OutgoingPacketsDiscarded),
 #pragma warning restore CA1416
         };
+
+        return (errors,
+            ReadCounter(() => TotalPackets(stats.UnicastPacketsReceived, stats.NonUnicastPacketsReceived)),
+#pragma warning disable CA1416 // Linux can omit non-unicast TX. ReadCounter then reports the total as unknown.
+            ReadCounter(() => TotalPackets(stats.UnicastPacketsSent, stats.NonUnicastPacketsSent)));
+#pragma warning restore CA1416
     }
+
+    private static long TotalPackets(long unicast, long nonUnicast)
+        => unicast < 0 || nonUnicast < 0 ? -1 : checked(unicast + nonUnicast);
 
     private static long? ReadCounter(Func<long> read)
     {

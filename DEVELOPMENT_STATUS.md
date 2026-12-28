@@ -3399,3 +3399,9 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - JSON と CSV はタイムスタンプと呼び出しごとの GUID を共有する。同じ出力先で採取が重なっても、既存ファイルを上書きしない移動で CSV、JSON の順に公開する。
 - Windows / PowerShell 7 で `scripts/tests/Test-NicInventoryOutput.ps1` を実行。修正前は先行 CSV のハッシュが変化して失敗。修正後は模擬 NIC・固定時刻で連続 2 回と並列 2 回の全 4 組を識別でき、先行ファイルのハッシュと既存検査のファイル種別判定も合格。
 - Windows PowerShell 5.1 では、この環境の既定コードページで BOM なしの既存検査ライブラリの読み込みに失敗。スクリプトとライブラリを UTF-8 BOM 付きにした検証用コピーで同じ試験に合格。PowerShell 7 の `scripts/build.ps1` は RESULT: OK（1 件スキップ）。物理 NIC での採取は未実施。
+
+
+### VELO-127 / VELO-174 — CLI インベントリのパケット数と系統別 MTU
+
+- JSON と CSV の末尾に ReceivePackets、TransmitPackets、IPv4Mtu、IPv6Mtu を追加。欠測は JSON の null と CSV の空欄で表す。既存 Mtu は従来の取得経路と選択順を維持する。
+- VELO-175 と VELO-174 の独立レビューは承認。非昇格 Windows で系統・ifIndex が対応する MTU 18 件が OS 値と一致。系統間で異なる実機 MTU と片側欠測は未観測で、合成試験で検証した。
