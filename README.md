@@ -6,7 +6,7 @@
 
 ## 日本語セットアップ
 
-Windows PC に、空いている LAN ポートや使っていない Wi-Fi はありませんか？ 空いているポートに LAN ケーブルをつなぐか、Wi-Fi に接続して、普段の接続と一緒に VELOCIX で選んでください。VELOCIX は Chrome や Edge の新しい接続をそれぞれに振り分けます。たとえば複数のファイルを同時にダウンロードするとき、回線に余裕があれば、全体のダウンロード速度が上がります。
+Windows PC に、空いている LAN ポートや使っていない Wi-Fi はありませんか？ VELOCIX を使うと、複数のネットワーク接続を活用してブラウザ通信を高速化できます。空いているポートに LAN ケーブルをつなぐか、Wi-Fi に接続して、普段の接続と一緒に VELOCIX で選んでください。VELOCIX は Chrome や Edge の新しい接続をそれぞれに振り分けます。たとえば複数のファイルを同時にダウンロードするとき、回線に余裕があれば、全体のダウンロード速度が上がります。
 
 Windows 11 x64 に対応しています。設定はすべて画面から行えます。
 
@@ -24,7 +24,7 @@ VELOCIX は Windows の既存設定を保護するため、有効化を中断し
 
 ## English setup
 
-Does your Windows PC have a spare Ethernet port or a Wi-Fi adapter you rarely use? Plug an Ethernet cable into the spare port or connect to Wi-Fi, then select it alongside your usual connection in VELOCIX. VELOCIX distributes new Chrome or Edge connections across the selected adapters. When you download several files at once, for example, the combined download speed can increase if your network has bandwidth to spare.
+Does your Windows PC have a spare Ethernet port or a Wi-Fi adapter you rarely use? VELOCIX can speed up browser traffic by using multiple network connections together. Plug an Ethernet cable into the spare port or connect to Wi-Fi, then select it alongside your usual connection in VELOCIX. VELOCIX distributes new Chrome or Edge connections across the selected adapters. When you download several files at once, for example, the combined download speed can increase if your network has bandwidth to spare.
 
 VELOCIX runs on Windows 11 x64. You can set it up entirely from the desktop.
 
