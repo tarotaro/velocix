@@ -36,7 +36,7 @@
       - NIC 検出・サービス/ランタイム/MSI の検索はすべて読み取り（Get-NetAdapter /
         Get-Service / dotnet --list-runtimes / Get-ChildItem）。
       - 唯一の書き込み: 成果物ディレクトリの**書き込み可能性確認のための一時
-        ファイルの作成と削除**（<dir>\.velocix-preflight-probe.tmp。
+        ファイルの作成と削除**（成果物ディレクトリ内の一意な一時ファイル。
         -SkipWriteProbe でスキップ可 → 書き込み可能性は BLOCKED として報告）。
       - ゲート実施の自動実行はしない（verify-bandwidth.ps1 等は起動しない）。
 
@@ -350,15 +350,8 @@ function Get-PreflightFacts {
         $path = $dirMap[$gateTag]
         $exists = Test-Path -LiteralPath $path -PathType Container
         $writable = $null
-        if ($exists -and -not $SkipWriteProbe) {
-            # 唯一の書き込み: 一時 probe ファイルの作成と削除（自己後始末）
-            try {
-                $probeFile = Join-Path $path '.velocix-preflight-probe.tmp'
-                Set-Content -LiteralPath $probeFile -Value 'velocix preflight write probe' -Encoding ascii -ErrorAction Stop
-                Remove-Item -LiteralPath $probeFile -Force -ErrorAction Stop
-                $writable = $true
-            }
-            catch { $writable = $false }
+        if ($exists) {
+            $writable = Test-PreflightDirectoryWrite -Path $path -SkipWriteProbe:$SkipWriteProbe
         }
         $dirs.Add([PSCustomObject]@{ Gate = $gateTag; Path = $path; Exists = $exists; Writable = $writable })
     }
