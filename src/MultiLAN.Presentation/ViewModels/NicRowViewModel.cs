@@ -107,8 +107,8 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         get
         {
             if (ShowsAsExcluded)
-                return Nic.ExclusionReason.Length > 0
-                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.ExclusionReason"), Nic.ExclusionReason)
+                return ExclusionReason.Length > 0
+                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.ExclusionReason"), ExclusionReason)
                     : string.Empty;
             return _serviceNic is { } n && n.HealthReason.Length > 0
                 ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.HealthReason"), n.HealthReason)
@@ -116,7 +116,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string ExclusionReason => Nic.ExclusionReason;
+    public string ExclusionReason => _serviceNic?.ExclusionReason ?? Nic.ExclusionReason;
 
     /// <summary>Per-NIC bytes sent from live stats, or a localized "unavailable" label.</summary>
     public string SentText => _stats is null ? _loc.Get("Stats.Unavailable") : DisplayFormat.Bytes(_stats.BytesSent);
@@ -206,6 +206,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         if (ReferenceEquals(_serviceNic, serviceNic) && _isSelectedInService == isSelectedInService) return;
         _serviceNic = serviceNic;
         _isSelectedInService = isSelectedInService;
+        OnPropertyChanged(nameof(ExclusionReason));
         OnPropertyChanged(nameof(IsCandidate));
         OnPropertyChanged(nameof(IsExplicitlySelectable));
         OnPropertyChanged(nameof(SelectionCheckBoxEnabled));

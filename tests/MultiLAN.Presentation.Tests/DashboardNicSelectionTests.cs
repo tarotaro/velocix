@@ -226,6 +226,47 @@ public sealed class DashboardNicSelectionTests
 
     // ---- Disconnect / recovery visibility ----------------------------------------------------
 
+    [Theory]
+    [InlineData(AppLanguage.Japanese)]
+    [InlineData(AppLanguage.English)]
+    public void ExclusionDetail_FollowsServiceChangesAndInventoryFallback(AppLanguage language)
+    {
+        var loc = new LocalizationManager(language);
+        var service = new MockServiceConnection(MockServiceConnection.SampleConnected());
+        using var vm = new DashboardViewModel(new WifiInventory(selectable: true), service, loc);
+        var row = vm.Nics.Single(n => n.Name == WifiName);
+        var changed = new List<string?>();
+        row.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        void Push(IpcNicInfo? nic, string expectedReason, string expectedDetail)
+        {
+            changed.Clear();
+            service.Push(new ServiceSnapshot
+            {
+                Availability = ServiceAvailability.Connected,
+                ServiceNics = nic is null ? null : new[] { nic },
+            });
+            Assert.Equal(expectedDetail, row.StatusDetailText);
+            Assert.Equal(expectedReason, row.ExclusionReason);
+            Assert.Contains(nameof(row.StatusDetailText), changed);
+            Assert.Contains(nameof(row.ExclusionReason), changed);
+        }
+
+        string Excluded(string reason) => string.Format(loc.Get("Nic.ExclusionReason"), reason);
+        foreach (string reason in new[] { "link down", "no address", string.Empty })
+        {
+            Push(new IpcNicInfo { Name = WifiName, Description = "wireless", IsCandidate = false, ExclusionReason = reason },
+                reason, reason.Length == 0 ? string.Empty : Excluded(reason));
+        }
+        Push(null, "wireless excluded by default", Excluded("wireless excluded by default"));
+        Push(new IpcNicInfo
+        {
+            Name = WifiName, Description = "wireless", IsCandidate = true,
+            HealthState = NicHealthState.Degraded, HealthReason = "connection failures",
+        }, string.Empty, string.Format(loc.Get("Nic.HealthReason"), "connection failures"));
+        Assert.Equal(loc.Get("Nic.Health.Degraded"), row.StatusText);
+    }
+
     [Fact]
     public void ServiceHealth_ShownPerRow_AndNeverFabricatedWhenUntracked()
     {
