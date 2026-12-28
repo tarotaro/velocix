@@ -63,7 +63,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         || (_serviceNic?.IsExplicitlySelectable ?? Nic.IsExplicitlySelectable);
 
     /// <summary>Excluded by default policy and not opted in through an explicit selection.</summary>
-    private bool ShowsAsExcluded => !Nic.IsCandidate && !(_isSelectedInService && Nic.IsWireless);
+    private bool ShowsAsExcluded => !IsCandidate && !(_isSelectedInService && Nic.IsWireless);
 
     /// <summary>OS-reported link speed, or a localized "unknown" when the OS did not report one.</summary>
     public string ReportedLinkSpeedText

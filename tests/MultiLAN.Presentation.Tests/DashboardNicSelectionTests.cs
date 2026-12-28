@@ -118,6 +118,7 @@ public sealed class DashboardNicSelectionTests
             bool expected = candidate ?? true;
             Assert.Equal(expected, row.SelectionCheckBoxEnabled);
             Assert.Equal(expected, row.IsChecked);
+            Assert.Equal(Ja(expected ? "Nic.Candidate" : "Nic.Excluded"), row.StatusText);
             Assert.Equal(expected ? 2 : 1, vm.CandidateNicCount);
             Assert.False(vm.HasPendingSelectionChange);
         }
