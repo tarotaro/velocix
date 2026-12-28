@@ -38,6 +38,10 @@ public static class OutputFormatter
             a.Descriptor.ErrorCounters.ReceiveDiscards,
             a.Descriptor.ErrorCounters.TransmitErrors,
             a.Descriptor.ErrorCounters.TransmitDiscards,
+            a.Descriptor.ReceivePackets,
+            a.Descriptor.TransmitPackets,
+            a.Descriptor.IPv4Mtu,
+            a.Descriptor.IPv6Mtu,
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -47,7 +51,7 @@ public static class OutputFormatter
         var sb = new StringBuilder();
         // The counters are appended after the historical columns so consumers that read by position
         // are unaffected. An empty field means the counter could not be read.
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards");
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu");
         foreach (var a in adapters)
         {
             string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
@@ -64,7 +68,10 @@ public static class OutputFormatter
                 Counter(a.Descriptor.ErrorCounters.ReceiveErrors),
                 Counter(a.Descriptor.ErrorCounters.ReceiveDiscards),
                 Counter(a.Descriptor.ErrorCounters.TransmitErrors),
-                Counter(a.Descriptor.ErrorCounters.TransmitDiscards)));
+                Counter(a.Descriptor.ErrorCounters.TransmitDiscards),
+                Counter(a.Descriptor.ReceivePackets),
+                Counter(a.Descriptor.TransmitPackets),
+                Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu)));
         }
         return sb.ToString();
     }

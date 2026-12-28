@@ -48,6 +48,9 @@ VELOCIX Network Accelerator の変更履歴。
   取得できない場合は「未実測」/ `n/a`（VELO-102・Windows 実機の物理 NIC では未検証）。
 - **NIC 別のエラー・破棄カウンター**: CLI `list` の JSON / CSV に、受信・送信それぞれの累積エラー数と破棄数を追加。
   取得できない値は `null` / 空欄（VELO-117・Windows 実機では実測ゼロの一致のみ確認、非ゼロ値は未検証）。
+- **NIC 別の送受信パケット数**: CLI `list` の JSON / CSV に、受信・送信それぞれの累積パケット数
+  （unicast + non-unicast 合計）を追加。取得できない値は `null` / 空欄で、実測 `0` とは区別する
+  （VELO-127・Windows 実機では実装者による読み取り専用照合で非ゼロ・ゼロ・欠測を確認。独立の実機照合は未検証）。
 - **ベンチマークの CPU・メモリ**: `multilan benchmark` の表・JSON・CSV に、ベンチプロセス自身の CPU 時間・使用率と
   測定前後のワーキングセットを追加（VELO-121・Windows 実機では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
