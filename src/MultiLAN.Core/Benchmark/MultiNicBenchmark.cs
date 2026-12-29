@@ -28,6 +28,7 @@ public sealed class MultiNicBenchmark
     private readonly INicBoundConnector _connector;
     private readonly IProcessResourceProbe _resourceProbe;
     private readonly Func<Socket, uint?> _sampleRetransmittedBytes;
+    private readonly ISocketTransfer _socketIo;
 
     public MultiNicBenchmark(INicBoundConnector? connector = null)
         : this(connector, new CurrentProcessResourceProbe())
@@ -35,10 +36,11 @@ public sealed class MultiNicBenchmark
     }
 
     internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe,
-        Func<Socket, uint?>? sampleRetransmittedBytes = null)
+        Func<Socket, uint?>? sampleRetransmittedBytes = null, ISocketTransfer? socketIo = null)
     {
         _connector = connector ?? new NicBoundConnector();
         _resourceProbe = resourceProbe;
+        _socketIo = socketIo ?? new SocketTransfer();
         _sampleRetransmittedBytes = sampleRetransmittedBytes ?? new TcpInfoRetransmissionSampler().TrySample;
     }
 
@@ -113,7 +115,7 @@ public sealed class MultiNicBenchmark
                     {
                         while (!deadlineToken.IsCancellationRequested)
                         {
-                            int n = await conn.Socket.ReceiveAsync(recvBuffer, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                            int n = await _socketIo.ReceiveAsync(conn.Socket, recvBuffer, deadlineToken).ConfigureAwait(false);
                             if (n == 0)
                             {
                                 if (sourcePort.HasValue && !deadlineToken.IsCancellationRequested)
@@ -137,7 +139,7 @@ public sealed class MultiNicBenchmark
                     {
                         while (!deadlineToken.IsCancellationRequested)
                         {
-                            int n = await conn.Socket.SendAsync(payload, SocketFlags.None, deadlineToken).ConfigureAwait(false);
+                            int n = await _socketIo.SendAsync(conn.Socket, payload, deadlineToken).ConfigureAwait(false);
                             if (n <= 0) break;
                             sent += n;
                         }
@@ -161,6 +163,24 @@ public sealed class MultiNicBenchmark
             catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested || !sourcePort.HasValue)
             {
                 /* Duration deadline reached: normal partial result, already accounted. */
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.OperationAborted
+                                             && deadlineToken.IsCancellationRequested)
+            {
+                // VELO-169: when this run's own cancellation (the duration deadline, or a
+                // bidirectional teardown after a sibling failure) aborts an in-flight socket
+                // operation, the Windows runtime can surface the abort as a raw Winsock 995
+                // (OperationAborted) instead of the OperationCanceledException the catch above
+                // handles — observed once on a Windows integration run. The bytes transferred
+                // before the abort are already accounted in the finally block, so this is the
+                // same normal partial result. Deliberately narrow:
+                //  - only OperationAborted (995): SocketError.Interrupted (WSAEINTR) is not
+                //    produced by this async path (nothing calls WSACancelBlockingCall), so it
+                //    stays an error;
+                //  - only with this run's own cancellation behind it: a 995 raised before any
+                //    cancellation is a real transfer failure and keeps the error handling below;
+                //  - caller cancellation is unaffected: the ThrowIfCancellationRequested after
+                //    Task.WhenAll still propagates it even if the abort leaked through here.
             }
             catch (Exception ex)
             {
@@ -236,4 +256,30 @@ public sealed class MultiNicBenchmark
         return addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
                ?? addrs.First();
     }
+}
+
+/// <summary>
+/// The two per-operation socket calls a benchmark connection task makes during transfer.
+/// Extracted as an internal seam (same pattern as <see cref="IProcessResourceProbe"/>) so
+/// the VELO-169 regression tests can inject — deterministically and cross-platform — the
+/// raw Winsock abort (995 / <see cref="SocketError.OperationAborted"/>) that the Windows
+/// runtime occasionally surfaces instead of an <see cref="OperationCanceledException"/>
+/// when the run's own cancellation aborts an in-flight operation. Production uses
+/// <see cref="SocketTransfer"/>, a direct pass-through; implementations are shared by all
+/// connection tasks of a run and must therefore be thread-safe.
+/// </summary>
+internal interface ISocketTransfer
+{
+    ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken);
+    ValueTask<int> ReceiveAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken);
+}
+
+/// <summary>Default <see cref="ISocketTransfer"/>: delegates straight to the socket.</summary>
+internal sealed class SocketTransfer : ISocketTransfer
+{
+    public ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
+        => socket.SendAsync(payload, SocketFlags.None, cancellationToken);
+
+    public ValueTask<int> ReceiveAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken)
+        => socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
 }
