@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     VELOCIX — verify-bandwidth.ps1 の iperf3 JSON 読み取りの回帰テスト（VELO-116 / VELO-146）
 
@@ -21,7 +21,7 @@
 #>
 
 [CmdletBinding()]
-param()
+param([string]$SharedOutput, [int]$FixturePort)
 
 $ErrorActionPreference = 'Stop'
 
@@ -106,8 +106,21 @@ function Start-Process {
     param($FilePath, [switch]$PassThru, $WindowStyle, $ArgumentList, $RedirectStandardOutput, $RedirectStandardError)
     if ($FilePath -ne 'Invoke-FakeIperf3') { throw "unexpected Start-Process $FilePath" }
     $bindIp = $ArgumentList[[array]::IndexOf($ArgumentList, '-B') + 1]
-    [System.IO.File]::WriteAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RedirectStandardOutput), $fixtureByIp[$bindIp])
+    $payload = $fixtureByIp[$bindIp]
+    if ($SharedOutput) {
+        $sample = $payload | ConvertFrom-Json
+        $sample.end.sum_sent | Add-Member -Force NoteProperty retransmits $FixturePort
+        $payload = $sample | ConvertTo-Json -Depth 4
+        Set-Content -LiteralPath $RedirectStandardError -Value "$FixturePort/$bindIp"
+    }
+    [System.IO.File]::WriteAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RedirectStandardOutput), $payload)
     [PSCustomObject]@{ Handle = 1; ExitCode = 0 } | Add-Member -PassThru ScriptMethod WaitForExit { $true }
+}
+
+if ($SharedOutput) {
+    & (Join-Path $PSScriptRoot '../verify-bandwidth.ps1') -ServerIp '192.0.2.100' -ServerPort $FixturePort -Mode Both -Runs 1 `
+        -DurationSec 5 -Iperf3Path 'Invoke-FakeIperf3' -OutputDir $SharedOutput 6>$null 3>$null
+    return
 }
 
 . (Join-Path $PSScriptRoot '../lib/VelocixAcceptance.ps1')
@@ -295,6 +308,53 @@ try {
             }
         }
     }
+
+    $shared = Join-Path $root 'shared'
+    New-Item -ItemType Directory -Path $shared | Out-Null
+    Set-Content -LiteralPath (Join-Path $shared 'iperf3_single_if9001_run1.json') -Value 'existing evidence'
+    & $PSCommandPath -SharedOutput $shared -FixturePort 5201
+    $original = Get-ChildItem -LiteralPath $shared | Get-FileHash
+    $jobs = @()
+    try {
+        foreach ($port in 6201, 7201) {
+            $jobs += Start-Job -ScriptBlock {
+                param($testScript, $outputPath, $port)
+                & $testScript -SharedOutput $outputPath -FixturePort $port
+            } -ArgumentList $PSCommandPath, $shared, $port
+        }
+        $jobs | Wait-Job | Receive-Job -ErrorAction Stop
+    }
+    finally {
+        $jobs | Remove-Job -Force
+    }
+    foreach ($file in $original) {
+        Assert-Equal $file.Hash (Get-FileHash -LiteralPath $file.Path).Hash "preserved $($file.Path)"
+    }
+    $reports = @(Get-ChildItem -LiteralPath $shared -Filter 'velocix-verify_*.json')
+    Assert-Equal 3 $reports.Count 'one report per invocation'
+    $ports = foreach ($file in $reports) {
+        $id = $file.BaseName.Substring('velocix-verify_'.Length)
+        $report = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+        $port = $report.Parameters.ServerPort
+        $port
+        $summary = Import-Csv -LiteralPath (Join-Path $shared "velocix-verify_$id.csv")
+        $perNic = Import-Csv -LiteralPath (Join-Path $shared "velocix-verify_pernic_$id.csv")
+        foreach ($row in $perNic) {
+            $mode = $row.Mode.ToLowerInvariant()
+            $raw = Join-Path $shared "iperf3_${mode}_if$($row.ifIndex)_run$($row.Run)_$id.json"
+            $ip = $cases[[int]$row.ifIndex - 9001].Ip
+            Assert-Equal "$port/$ip" (Get-Content -LiteralPath "$raw.err") "stderr $raw"
+            Assert-Equal $port (Get-Content -LiteralPath $raw -Raw | ConvertFrom-Json).end.sum_sent.retransmits "stdout $raw"
+            Assert-Equal $port $row.Retransmits "per-NIC CSV $raw"
+        }
+        Assert-Equal ($cases.Count * 2) $perNic.Count "per-NIC rows $id"
+        foreach ($rows in @(@{ Data = $summary }, @{ Data = $report.Results })) {
+            $single = @($rows.Data | Where-Object Mode -eq Single)
+            Assert-Equal $cases.Count $single.Count "single rows $id"
+            foreach ($row in $single) { Assert-Equal $port $row.Retransmits "summary $id" }
+        }
+    }
+    Assert-Equal '5201,6201,7201' (($ports | Sort-Object) -join ',') 'all invocations represented'
 }
 finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

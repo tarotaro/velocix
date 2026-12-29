@@ -542,7 +542,8 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 
 ### 4.3 エビデンス保存先
 
-`artifacts\`（スクリプト既定の `-OutputDir`）:
+測定開始時に出力先（既定は `artifacts\`）と実行 ID `<stamp>`（開始時刻と GUID）を表示する。
+再実行や並列実行の結果が同じディレクトリにある場合は、同じ ID のファイルを一組として解析する。
 
 - `velocix-verify_<stamp>.json` / `.csv` — 定量ゲート判定 (F3)・チェック一覧・数値・
   実行パラメータ・候補 NIC（N2）。JSON には VELO-93 以降 `Acceptance` ブロック
@@ -554,7 +555,7 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 - `*BitsPerSecond`（`Results`）と `Gate.AggregationRatioVsBestUnrounded`（VELO-140）は丸めていない値で、合否は
   これで判定する。`*Gbps` と `AggregationRatioVsBest` は小数第3位の表示値。単独 NIC の平均がすべて 0、または
   単独測定が 1 回でも欠けていれば比は `null` で FAIL。VELO-140 より前の成果物で比が `1.8` のものは、iperf3 生 JSON から再計算して確認する
-- `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
+- `iperf3_single_if<N>_run<R>_<stamp>.json` / `iperf3_aggregate_if<N>_run<R>_<stamp>.json` — iperf3 生 JSON。対応する標準エラーは各ファイル名の末尾に `.err` が付く。
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
 ### 4.4 判定（PASS / PARTIAL / FAIL）
