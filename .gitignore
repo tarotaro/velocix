@@ -21,5 +21,6 @@ artifacts/
 
 # WiX MSI payload (merged publish output) and built installers (VELO-22)
 installer/wix/publish/
+installer/wix/publish.velocix-publish.json
 *.msi
 *.wixpdb
