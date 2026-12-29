@@ -10,6 +10,7 @@
         名前 / InterfaceIndex / 説明 / MAC / Status / リンク速度 /
         Virtual・HardwareInterface・ConnectorPresent（取得できる場合）
       - IPv4 アドレス（169.254.* 除外）と既定ルート (0.0.0.0/0) の保持 IF
+        （RouteMetric / InterfaceMetric / 合計メトリックによる順位 — VELO-118）
       - Get-NetAdapterStatistics のカウンタ（絶対値。
         -SampleIntervalSec 指定時は 2 回サンプリングした差分）
       - Tailscale アダプター / Tailscale ルート (100.64.*, fd7a:*) の存在
@@ -77,6 +78,11 @@
       統計インスタンスなしのアダプター（実測: USB Ethernet）向けに
       Win32_PerfRawData_Tcpip_NetworkInterface フォールバックを追加
       （CounterSource 列 / 診断表示。ガッターは lib 共有に移動）。
+    修正: Claude-win / 2026-12-27 (VELO-118) —
+      既定経路の順位を RouteMetric のみから RouteMetric + InterfaceMetric
+      （Get-NetIPInterface を InterfaceIndex + AddressFamily で照合）の合計へ修正。
+      同値・欠測は一意の最有力として断定しない（DefaultRouteChoice.Status =
+      Unique / Tie / Indeterminate / NoDefaultRoute。コンソールと JSON は同じ判定）。
     必要環境: Windows 10/11 + NetAdapter モジュール（標準同梱）。
       PowerShell 5.1 以上（7 推奨 — 5.1 のコンソールでは日本語が
       コードページにより文字化けすることがある）。
@@ -227,8 +233,32 @@ function Get-AdapterInventory {
     $adapters = @(Get-NetAdapter)
     $allIpv4 = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notlike '169.254.*' })
-    $defaultRoutes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-        Sort-Object -Property RouteMetric)
+    # VELO-118: Windows の経路選択は RouteMetric + InterfaceMetric（同じアドレス
+    # ファミリーの IP インターフェース）の合計で決まる。RouteMetric だけで並べると
+    # インターフェースのメトリック差で順位が逆転するため、Get-NetIPInterface の
+    # InterfaceMetric を (InterfaceIndex, AddressFamily) で照合して順位付けする
+    # （lib の Get-DefaultRouteRanking — 同値・欠測は一意の最有力として断定しない）。
+    $rawDefaultRoutes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
+    $ipInterfaces = @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            [PSCustomObject]@{
+                InterfaceIndex  = [int]$_.InterfaceIndex
+                AddressFamily   = [string]$_.AddressFamily
+                InterfaceMetric = $_.InterfaceMetric
+            }
+        })
+    $ranking = Get-DefaultRouteRanking -AddressFamily IPv4 -Interfaces $ipInterfaces -Routes @(
+        $rawDefaultRoutes | ForEach-Object {
+            [PSCustomObject]@{
+                DestinationPrefix = [string]$_.DestinationPrefix
+                NextHop           = [string]$_.NextHop
+                InterfaceIndex    = [int]$_.InterfaceIndex
+                InterfaceAlias    = [string]$_.InterfaceAlias
+                AddressFamily     = [string]$_.AddressFamily
+                RouteMetric       = $_.RouteMetric
+            }
+        })
+    $defaultRoutes = @($ranking.Routes)
 
     $rows = @()
     foreach ($a in $adapters) {
@@ -275,16 +305,22 @@ function Get-AdapterInventory {
         }
     }
     return [PSCustomObject]@{
-        Rows          = $rows
-        DefaultRoutes = @($defaultRoutes | ForEach-Object {
+        Rows               = $rows
+        # 合計メトリック昇順（欠測は末尾）。VELO-118 で InterfaceMetric / TotalMetric /
+        # MetricStatus を追加（既存プロパティは不変・加算のみ。RouteMetric は欠測時 null）。
+        DefaultRoutes      = @($defaultRoutes | ForEach-Object {
                 [PSCustomObject]@{
-                    DestinationPrefix = [string]$_.DestinationPrefix
-                    NextHop           = [string]$_.NextHop
-                    InterfaceIndex    = [int]$_.InterfaceIndex
-                    InterfaceAlias    = [string]$_.InterfaceAlias
-                    RouteMetric       = [int]$_.RouteMetric
+                    DestinationPrefix = $_.DestinationPrefix
+                    NextHop           = $_.NextHop
+                    InterfaceIndex    = $_.InterfaceIndex
+                    InterfaceAlias    = $_.InterfaceAlias
+                    RouteMetric       = $_.RouteMetric
+                    InterfaceMetric   = $_.InterfaceMetric
+                    TotalMetric       = $_.TotalMetric
+                    MetricStatus      = $_.MetricStatus
                 }
             })
+        DefaultRouteChoice = $ranking.Best
     }
 }
 
@@ -308,11 +344,23 @@ if ($SampleIntervalSec -gt 0) {
 
 $tsInfo = Get-TailscaleInfo
 
-$bestRoute = $inv.DefaultRoutes | Select-Object -First 1
-$bestRouteName = if ($bestRoute) {
-    $alias = $inv.Rows | Where-Object { $_.IfIndex -eq $bestRoute.InterfaceIndex } | Select-Object -First 1
-    "ifIndex $($bestRoute.InterfaceIndex) ($(if ($alias) { $alias.Name } else { $bestRoute.InterfaceAlias }))"
-} else { 'なし' }
+# VELO-118: コンソール表示と JSON 要約は同じ判定（$inv.DefaultRouteChoice）と
+# 同じラベル（$bestRouteName）を使う。同値・欠測は一意の最有力として表示しない。
+function Format-RouteInterfaceLabel {
+    param([int]$IfIndex)
+    $row = $inv.Rows | Where-Object { $_.IfIndex -eq $IfIndex } | Select-Object -First 1
+    $route = $inv.DefaultRoutes | Where-Object { $_.InterfaceIndex -eq $IfIndex } | Select-Object -First 1
+    $name = if ($row) { $row.Name } elseif ($route) { $route.InterfaceAlias } else { '' }
+    return "ifIndex $IfIndex ($name)"
+}
+$choice = $inv.DefaultRouteChoice
+$choiceLabels = @($choice.InterfaceIndexes | ForEach-Object { Format-RouteInterfaceLabel -IfIndex $_ })
+$bestRouteName = switch ($choice.Status) {
+    'Unique'        { "$($choiceLabels[0]) / 合計メトリック $($choice.TotalMetric)" }
+    'Tie'           { "同値のため一意に決定できません: $($choiceLabels -join ', ') / 合計メトリック $($choice.TotalMetric)" }
+    'Indeterminate' { 'メトリック欠測のため判定できません' }
+    default         { 'なし' }
+}
 
 foreach ($row in $inv.Rows) {
     # VELO-20: 取得元（Source）を記録する。前後で取得元が異なる場合は累積値の
@@ -342,8 +390,11 @@ $inv.Rows |
 
 Write-Host '--- 既定ルート (0.0.0.0/0) ---'
 if ($inv.DefaultRoutes.Count -gt 0) {
-    $inv.DefaultRoutes | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-    Write-Host "最有力（メトリック最小）: $bestRouteName"
+    $inv.DefaultRoutes |
+        Format-Table InterfaceIndex, InterfaceAlias, NextHop, RouteMetric, InterfaceMetric, TotalMetric, MetricStatus -AutoSize |
+        Out-String -Width 200 | Write-Host
+    Write-Host "最有力（合計メトリック = RouteMetric + InterfaceMetric が最小）: $bestRouteName"
+    Write-Host "  判定: $($choice.Status) / $($choice.Reason)"
 }
 else {
     Write-Host '既定ルートなし'
@@ -426,10 +477,11 @@ if ($script:StatisticsPlan.Available) {
 # 出力（JSON / CSV）
 # ---------------------------------------------------------------------------
 if ($OutputDir) {
-    if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
+    $directory = (New-Item -ItemType Directory -Path $OutputDir -Force).FullName
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-    $jsonPath = Join-Path $OutputDir "nic-inventory_$stamp.json"
-    $csvPath = Join-Path $OutputDir "nic-inventory_$stamp.csv"
+    $stem = "nic-inventory_${stamp}_$([guid]::NewGuid().ToString('N'))"
+    $jsonPath = Join-Path $directory "$stem.json"
+    $csvPath = Join-Path $directory "$stem.csv"
 
     $report = [PSCustomObject]@{
         GeneratedAt       = (Get-Date).ToString('s')
@@ -440,13 +492,15 @@ if ($OutputDir) {
             TotalAdapters        = $inv.Rows.Count
             CandidateCount       = $candidates.Count
             DefaultRouteInterface = $bestRouteName
+            # VELO-118: 構造化された判定（Status = Unique / Tie / Indeterminate /
+            # NoDefaultRoute）。DefaultRouteInterface はコンソールと同じ表示ラベル。
+            DefaultRouteChoice    = $choice
             TailscaleAdapterCount = $tsInfo.AdapterCount
         }
         Adapters          = $inv.Rows
         DefaultRoutes     = $inv.DefaultRoutes
         Tailscale         = $tsInfo
     }
-    $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
 
     $csvRows = foreach ($row in $inv.Rows) {
         [PSCustomObject]@{
@@ -471,7 +525,27 @@ if ($OutputDir) {
             ReceivedDeltaBytes = $row.ReceivedDeltaBytes
         }
     }
-    $csvRows | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+    # Publish the discoverable JSON last. File.Move never overwrites existing evidence.
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $directory "$stem.tmp")).FullName
+    $stageJson = Join-Path $stage 'report.json'
+    $stageCsv = Join-Path $stage 'report.csv'
+    try {
+        $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $stageJson -Encoding UTF8
+        $csvRows | Export-Csv -LiteralPath $stageCsv -NoTypeInformation -Encoding UTF8
+        [IO.File]::Move($stageCsv, $csvPath)
+        try {
+            [IO.File]::Move($stageJson, $jsonPath)
+        }
+        catch {
+            [IO.File]::Delete($csvPath)
+            throw
+        }
+    }
+    finally {
+        [IO.File]::Delete($stageCsv)
+        [IO.File]::Delete($stageJson)
+        [IO.Directory]::Delete($stage)
+    }
 
     Write-Host ''
     Write-Host "JSON: $jsonPath"

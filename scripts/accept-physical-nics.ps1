@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Windows 物理 NIC 実機受入ゲート: MultiLAN.Cli (list/transfer) 測定 + NIC カウンタ検証（VELO-8）
 
@@ -28,8 +28,10 @@
                                    （Aggregate 平均 / 最速単独 NIC 平均）と合算効率
       6. Tailscale 併存（H3）    — -CheckTailscale 時: アダプター/ルート状態と
                                    tailscale status（読み取り）を前後で記録
-      7. 停止後復元（H4）        — 既定ルート (0.0.0.0/0) の前後比較 + 受信側への
-                                   TCP 再接続 + （任意）DNS プローブ
+      7. 停止後復元（H4）        — 受信側への TCP 再接続 + （任意）DNS プローブで判定。
+                                   既定ルート (0.0.0.0/0) と IPv4 インターフェース
+                                   メトリックの前後比較は記録のみ（不変 / 変化 /
+                                   判定不能 — VELO-119）
       8. 永続化                  — 実行パラメータ・チェック一覧・総合判定・run ごと
                                    ・NIC ごとカウンタ増分を JSON/CSV に保存
 
@@ -109,7 +111,7 @@
     multilan に --include-wireless を転送し、無線も候補に含める。
 
 .PARAMETER OutputDir
-    成果物の保存先（既定 .\artifacts\acceptance）。
+    成果物の親ディレクトリ（既定 .\artifacts\acceptance）。起動ごとに専用の子ディレクトリを作成する。
 
 .PARAMETER MinSentRatio
     実送出 NIC 確認の閾値: 対象 NIC のカウンタ増分 >= MinSentRatio x アプリ転送量。
@@ -171,7 +173,7 @@
         （合成データ）で検証。本スクリプトの受入測定一連の実機再実行は
         受信側（multilan sink）の起動待ち — 未実行を成功扱いしない。
     実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 9。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-119)。
 #>
 
 [CmdletBinding()]
@@ -241,6 +243,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 . (Join-Path $PSScriptRoot 'lib/VelocixAcceptance.ps1')
+. (Join-Path $PSScriptRoot 'lib/VelocixDefaultRoute.ps1')
 
 if (-not (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue)) {
     throw 'Get-NetAdapter が見つかりません。NetAdapter モジュール（Windows 10/11 標準）が必要です。本スクリプトは Windows 専用です。'
@@ -357,6 +360,8 @@ function Invoke-MultiLan {
     return [PSCustomObject]@{
         ExitCode       = $code
         ElapsedSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 3)
+        # VELO-141: 合算比の判定用（ElapsedSeconds は表示・保存用の丸め値）
+        ElapsedSecondsUnrounded = $sw.Elapsed.TotalSeconds
         StdOut         = $stdout
         StdErr         = $stderr
     }
@@ -506,19 +511,15 @@ function Invoke-TailscaleStatus {
     }
 }
 
-# 既定ルート (0.0.0.0/0) の正規化スナップショット（比較用）
-function Get-DefaultRouteSnapshot {
-    return @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-        ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.DestinationPrefix, $_.NextHop, $_.InterfaceIndex, $_.RouteMetric } |
-        Sort-Object)
-}
-
 # ===========================================================================
 # 事前準備
 # ===========================================================================
 
-if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+$runName = "run_${stamp}_$([guid]::NewGuid().ToString('N'))"
+$parentDir = New-Item -ItemType Directory -Path $OutputDir -Force
+$OutputDir = (New-Item -ItemType Directory -Path $parentDir.FullName -Name $runName -ErrorAction Stop).FullName
+Write-Host "実行証跡: $OutputDir"
 
 Write-Host '=== VELOCIX 物理 NIC 実機受入ゲート (accept-physical-nics.ps1) ===' -ForegroundColor Cyan
 Write-Host "受信側: ${ServerIp}:${ServerPort} / 戦略: $Strategy / 反復: $Runs 回"
@@ -654,7 +655,7 @@ if ($CheckTailscale) {
 }
 
 # --- 既定ルート事前スナップショット（H4）---
-$routesBefore = @(Get-DefaultRouteSnapshot)
+$routeSnapshotBefore = Get-DefaultRouteSnapshot
 
 # --- 実行計画の表示（安全: 送信先と予定転送量）---
 $unblockedNics = @($candidates | Where-Object { -not $_.FilterAmbiguous })
@@ -695,6 +696,11 @@ else {
 
 $runRows = @()      # run 単位（CSV/JSON）
 $perNicRows = @()   # NIC 単位（CSV/JSON）
+
+# VELO-141: 合算比の判定に使う未丸めの観測値（bits/s）。runRows の TotalGbps は丸め済みで、
+# 列も CSV に出るため別に持つ。統計系列と同じく CLI/JSON 失敗の run は含まない。
+$singleBpsByNic = @{}   # NIC 名 -> run ごとの値
+$aggBps = @()
 
 function New-RunRow {
     param(
@@ -843,6 +849,8 @@ foreach ($nic in $candidates) {
         }
 
         $gbps = if ($res.ElapsedSeconds -gt 0) { [math]::Round($appBytes * 8 / $res.ElapsedSeconds / 1e9, 3) } else { 0 }
+        if (-not $singleBpsByNic.ContainsKey($nic.Name)) { $singleBpsByNic[$nic.Name] = @() }
+        $singleBpsByNic[$nic.Name] += $(if ($res.ElapsedSecondsUnrounded -gt 0) { $appBytes * 8 / $res.ElapsedSecondsUnrounded } else { 0 })
         # 成否はスナップショット時点の状態別数ではなく「完了接続」で判定する:
         # 接続は正常完了すると Established → Closed へ遷移するため、実行終了時の
         # 成功 run は Established=0・Closed=N・Failed=0 となり得る。
@@ -1027,6 +1035,7 @@ if ($candidates.Count -ge 2) {
         }
 
         $gbps = if ($res.ElapsedSeconds -gt 0) { [math]::Round($stats.TotalBytesSent * 8 / $res.ElapsedSeconds / 1e9, 3) } else { 0 }
+        $aggBps += $(if ($res.ElapsedSecondsUnrounded -gt 0) { $stats.TotalBytesSent * 8 / $res.ElapsedSecondsUnrounded } else { 0 })
         $aggCompleted = $stats.Established + $stats.Closed
         # 実失敗信号: 分散未成立 / 送出検証 FAIL / 完了接続 0 / 失敗接続
         $runRealFailure = $anyRealFailure -or ($aggCompleted -le 0) -or ($stats.Failed -gt 0)
@@ -1084,20 +1093,36 @@ if ($aggSummary) {
 }
 
 # 合算比（N1 と同じく最速単独 NIC 平均が基準。+BLOCKED NIC がある場合は情報のみ）
+# VELO-141: 最速単独 NIC の選択・比・判定は未丸めの観測値で行う。$ratioBest は表示・保存用の丸め値。
+# 最速単独 NIC の平均が 0 なら比は算出不能（$null）。
+$ratioBestUnrounded = $null
 $ratioBest = $null
+$ratioText = $null
+$ratioOk = $true   # 評価できない場合は比を理由に FAIL にしない（欠測・BLOCKED は別の条件で扱う）
 $efficiency = $null
 $bestNicName = $null
 $sumSingleMean = $null
 if ($singleByNic.Count -gt 0 -and $aggSummary) {
-    $best = ($singleByNic.GetEnumerator() | Sort-Object -Property { $_.Value.Mean } -Descending | Select-Object -First 1)
-    $bestNicName = $best.Key
-    $bestMean = [math]::Round([double]$best.Value.Mean, 3)
+    $best = ($singleBpsByNic.GetEnumerator() |
+        ForEach-Object { [PSCustomObject]@{ Nic = $_.Key; MeanBps = ($_.Value | Measure-Object -Average).Average } } |
+        Sort-Object -Property MeanBps -Descending | Select-Object -First 1)
+    $bestNicName = $best.Nic
+    $bestMean = [math]::Round([double]$singleByNic[$bestNicName].Mean, 3)
     $sumSingleMean = [math]::Round(($singleByNic.Values | ForEach-Object { [double]$_.Mean } | Measure-Object -Sum).Sum, 3)
-    if ($bestMean -gt 0) { $ratioBest = [math]::Round($aggSummary.Mean / $bestMean, 3) }
+    if ($best.MeanBps -gt 0) {
+        $ratioBestUnrounded = ($aggBps | Measure-Object -Average).Average / $best.MeanBps
+        $ratioBest = [math]::Round($ratioBestUnrounded, 3)
+        $ratioOk = ($ratioBestUnrounded -ge $MinAggregationRatio)
+        # 丸め値としきい値の大小が判定と食い違って見える場合だけ、未丸めの値を併記する
+        $ratioText = "$ratioBest x"
+        if (($ratioBest -ge $MinAggregationRatio) -ne $ratioOk) {
+            $ratioText += "（未丸め $($ratioBestUnrounded.ToString('R', [cultureinfo]::InvariantCulture))）"
+        }
+    }
     if ($sumSingleMean -gt 0) { $efficiency = [math]::Round($aggSummary.Mean / $sumSingleMean, 3) }
     if ($null -ne $ratioBest) {
-        Write-Host ("  合算比: Aggregate 平均 / 最速単独 NIC($bestNicName) 平均 = {0} / {1} = {2} x（しきい値 {3} x）" -f `
-            $aggSummary.Mean, $bestMean, $ratioBest, $MinAggregationRatio)
+        Write-Host ("  合算比: Aggregate 平均 / 最速単独 NIC($bestNicName) 平均 = {0} / {1} = {2}（しきい値 {3} x）" -f `
+            $aggSummary.Mean, $bestMean, $ratioText, $MinAggregationRatio)
     }
     if ($null -ne $efficiency) {
         Write-Host ("  合算効率: Aggregate 平均 / Σ各 NIC 単独平均 = {0} / {1} = {2}" -f $aggSummary.Mean, $sumSingleMean, $efficiency)
@@ -1140,8 +1165,10 @@ if ($CheckTailscale) {
 }
 
 # 停止後復元: 既定ルート比較 + 受信側 TCP 再接続 + 任意 DNS
-$routesAfter = @(Get-DefaultRouteSnapshot)
-$routesChanged = (($routesBefore -join ',') -ne ($routesAfter -join ','))
+# （VELO-119: 既定経路は 不変 / 変化 / 判定不能 の 3 値。H4 の Pass は従来どおり TCP と DNS だけで決まる）
+$routeSnapshotAfter = Get-DefaultRouteSnapshot
+$routeComparison = Compare-DefaultRouteSnapshot -Before $routeSnapshotBefore -After $routeSnapshotAfter
+$routeText = $routeComparison.Label + $(if ($routeComparison.Detail) { " [$($routeComparison.Detail)]" })
 $restoreTcp = Test-RawTcpReceiver -Ip $ServerIp -Port $ServerPort
 $dnsOk = $null
 $dnsDetail = ''
@@ -1157,23 +1184,32 @@ if ($RestoreProbeDomain) {
     }
 }
 $restorePass = $restoreTcp.Ok -and ($null -eq $dnsOk -or $dnsOk)
-if ($routesChanged) {
-    Write-Warning '既定ルート (0.0.0.0/0) が測定前後で異なっています。本スクリプトは設定変更しませんが、外部要因（Tailscale 再接続等）の可能性があります。内容を確認してください。'
+if ($routeComparison.Status -eq 'Changed') {
+    Write-Warning '既定ルート (0.0.0.0/0) または IPv4 インターフェースメトリックが測定前後で異なっています。本スクリプトは設定変更しませんが、外部要因（Tailscale 再接続等）の可能性があります。内容を確認してください。'
+}
+elseif ($routeComparison.Status -eq 'Indeterminate') {
+    Write-Warning '既定ルート (0.0.0.0/0) の前後比較に必要な値を取得できず、不変かどうかを判定できません。'
 }
 Write-Host ''
-Write-Host ("=== 停止後復元チェック (H4): [{0}] TCP 再接続 {1} / ルート変化 {2} / DNS {3} ===" -f `
+Write-Host ("=== 停止後復元チェック (H4): [{0}] TCP 再接続 {1} / 既定経路 {2} / DNS {3} ===" -f `
     $(if ($restorePass) { 'PASS' } else { 'FAIL' }),
     $(if ($restoreTcp.Ok) { 'OK' } else { "NG ($($restoreTcp.Detail))" }),
-    $(if ($routesChanged) { 'あり（要確認）' } else { 'なし' }),
+    $routeText,
     $(if ($null -eq $dnsOk) { 'スキップ' } elseif ($dnsOk) { 'OK' } else { "NG ($dnsDetail)" }))
 
 $restoreCheck = [PSCustomObject]@{
     Pass           = $restorePass
     TcpReconnectOk = $restoreTcp.Ok
     TcpDetail      = $restoreTcp.Detail
-    RoutesUnchanged = (-not $routesChanged)
-    RoutesBefore   = $routesBefore
-    RoutesAfter    = $routesAfter
+    # VELO-119: 判定不能は null（true / false は比較できた場合だけ）。
+    # RoutesBefore / RoutesAfter は従来の文字列形式で、取得失敗は null、0 件は空配列。
+    RoutesUnchanged = $routeComparison.Unchanged
+    RoutesBefore   = (ConvertTo-DefaultRouteStrings -Snapshot $routeSnapshotBefore)
+    RoutesAfter    = (ConvertTo-DefaultRouteStrings -Snapshot $routeSnapshotAfter)
+    RouteStatus    = $routeComparison.Status
+    RouteDetail    = $routeComparison.Detail
+    RouteSnapshotBefore = $routeSnapshotBefore
+    RouteSnapshotAfter  = $routeSnapshotAfter
     DnsProbed      = ($null -ne $dnsOk)
     DnsOk          = $dnsOk
     DnsDetail      = $dnsDetail
@@ -1201,7 +1237,6 @@ $aggUnobservableRuns = @($aggRuns | Where-Object { (-not $_.RealFailure) -and ($
 $aggNoRealFailure = ($aggRuns.Count -gt 0) -and ($aggFailRuns.Count -eq 0)
 # 定量（合算比・CoV）: 評価可能なものは全て閾値内
 $ratioEvaluable = ($null -ne $ratioBest)
-$ratioOk = (-not $ratioEvaluable) -or ($ratioBest -ge $MinAggregationRatio)
 $covEvaluable = ($aggSummary -and ($null -ne $aggSummary.CoV))
 $covOk = (-not $covEvaluable) -or ($aggSummary.CoV -le $MaxCoV)
 # Tailscale: 未要求なら OK。要求済みならチェック通過が必須（黙って成功にしない）
@@ -1228,7 +1263,7 @@ if ($aggRan) {
         $checks += [PSCustomObject]@{
             Item   = "Aggregate 平均 >= ${MinAggregationRatio} x 最速単独 NIC 平均"
             Pass   = $ratioOk
-            Detail = "$ratioBest x（最速 '$bestNicName' / Aggregate $($aggSummary.Mean) Gbps）$(if ($blockedNics.Count -gt 0) { ' ※ BLOCKED NIC ありの部分比較' })"
+            Detail = "$ratioText（最速 '$bestNicName' / Aggregate $($aggSummary.Mean) Gbps）$(if ($blockedNics.Count -gt 0) { ' ※ BLOCKED NIC ありの部分比較' })"
         }
     }
     if ($covEvaluable) {
@@ -1247,9 +1282,9 @@ if ($CheckTailscale) {
     }
 }
 $checks += [PSCustomObject]@{
-    Item   = '停止後の正常復元（H4: TCP 再接続 + ルート不変 + DNS）'
+    Item   = '停止後の正常復元（H4: TCP 再接続 + DNS。既定経路は記録のみ）'
     Pass   = $restorePass
-    Detail = "TCP $($restoreTcp.Ok) / ルート不変 $(-not $routesChanged) / DNS $(if ($null -eq $dnsOk) { 'n/a' } else { $dnsOk })"
+    Detail = "TCP $($restoreTcp.Ok) / 既定経路 $routeText / DNS $(if ($null -eq $dnsOk) { 'n/a' } else { $dnsOk })"
 }
 
 Write-Host ''
@@ -1292,7 +1327,7 @@ elseif ($singleFailRuns.Count -gt 0 -or ($aggRan -and $aggFailRuns.Count -gt 0))
 }
 elseif (-not $ratioOk -or -not $covOk) {
     $verdict = 'FAIL'
-    if (-not $ratioOk) { $verdictNotes += "合算比 ${ratioBest} x < ${MinAggregationRatio} x" }
+    if (-not $ratioOk) { $verdictNotes += "合算比 $ratioText < ${MinAggregationRatio} x" }
     if (-not $covOk) { $verdictNotes += "CoV $($aggSummary.CoV) > $MaxCoV" }
 }
 elseif ($singleUnobservableRuns.Count -gt 0 -or ($aggRan -and $aggUnobservableRuns.Count -gt 0)) {
@@ -1412,6 +1447,8 @@ $report = [PSCustomObject]@{
             SumSingleMeanGbps  = $sumSingleMean
             AggregateMeanGbps  = $(if ($aggSummary) { $aggSummary.Mean } else { $null })
             AggregationRatioVsBest = $ratioBest
+            # VELO-141: 判定に使った未丸めの比
+            AggregationRatioVsBestUnrounded = $ratioBestUnrounded
             AggregationEfficiency  = $efficiency
         }
     }

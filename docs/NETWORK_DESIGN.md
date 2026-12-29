@@ -67,6 +67,25 @@
   「実機受入ゲート」1 項）。OS イベントの**実発火・即時検知の実測は未検証**
   （`docs/ACCEPTANCE_RUNBOOK.md` §9.2/§10）。
 
+- **エラー・破棄カウンター（VELO-117）**: `multilan list` の JSON / CSV に、OS が公開する NIC 別の累積値
+  `ReceiveErrors` / `ReceiveDiscards` / `TransmitErrors` / `TransmitDiscards` を出す。
+  取得元は `NetworkInterface.GetIPStatistics()`（Windows では `GetIfEntry2`・昇格不要）。
+  - 起動やドライバーのリセットからの累積であり、速度や差分ではない。
+  - 取得できない値は JSON で `null`、CSV で空欄。`0` は実測ゼロだけを表す。
+  - 値ごとに独立して読む。失敗しても、列挙・候補判定・NIC 選択と他の NIC の値には影響しない。
+  - macOS は送信破棄を公開しないため、常に `null` になる。
+  - 既存のフィールドと列順は変えず、CSV の 4 列は末尾に追加した。表形式の出力は変更なし。
+
+- **送受信パケット数（VELO-127）**: `multilan list` の JSON / CSV に、NIC 別の累積値
+  `ReceivePackets` / `TransmitPackets`（unicast + non-unicast の合計）を出す。取得元はエラー・破棄カウンター
+  と同じ `NetworkInterface.GetIPStatistics()`（Windows では `GetIfEntry2`・昇格不要）。
+  - 起動やドライバーのリセットからの累積であり、速度や差分ではない。範囲は方向ごとの
+    unicast と non-unicast の合計（受信 / 送信それぞれ）。
+  - unicast / non-unicast のどちらかでも取得不能・負値・Int64 を超える合計の場合は、その**方向だけ**
+    JSON で `null`、CSV で空欄。`0` は実測ゼロだけを表す。
+  - 方向・NIC ごとに独立して読む。失敗しても、列挙・候補判定・NIC 選択と他の NIC・方向の値には影響しない。
+  - 既存のフィールドと列順は変えず、CSV の 2 列は末尾に追加した。表形式の出力は変更なし。
+
 ## 5. NIC 固定送出（`docs/adr/0002`・`docs/PHASE0_FINDINGS.md` §7.1）
 
 - **`bind`（送信元 IP）+ `IP_UNICAST_IF`/`IPV6_UNICAST_IF`（送出 IF）の併用**が基本。

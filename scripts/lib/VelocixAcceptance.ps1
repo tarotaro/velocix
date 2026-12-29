@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — 受入ゲート ツール共有ヘルパー（純粋関数のみ・VELO-8）
 
@@ -70,7 +70,7 @@
       -MinSentRatio の緩和で PASS 化しない）を追加。Get-T7EvidenceOutcome
       は NicsBefore の空配列を INVALID / 2 本未満を PARTIAL にする
       （T7 手順は 2 NIC × 4 接続 — runbook §4.2）。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-119)。
     除外パターンは verify-bandwidth.ps1 のリストを踏襲（PR #1 でレビュー済み）。
     プロジェクト側の AdapterFilter（C#）はこれより広いパターンリストを持つため、
     両者の判定差は「情報の相違」として報告され得る（accept-physical-nics.ps1 参照）。
@@ -235,7 +235,9 @@ function Get-EffectiveQuietThresholdMB {
     NIC カウンタ増分とアプリ転送量の整合を検証する（実送出 NIC 確認の中核）。
 .DESCRIPTION
     ratio = カウンタ増分 (bytes) / アプリ転送量 (bytes)。
-    Ok は (アプリ転送量 > 0) かつ (ratio >= MinRatio)。
+    Ok は (アプリ転送量 > 0) かつ (ratio >= MinRatio)。判定には丸め前の比を使う。
+    戻り値の Ratio は表示用に小数 3 桁へ丸めた値で、判定には使わない（VELO-143:
+    8996 / 10000 = 0.8996 が 0.9 に丸められ、閾値 0.9 を通過していた）。
     アプリ転送量 0・カウンタ増分負（カウンターリセット等）はすべて Ok=$false。
     ※ カウンタ増分には実行中の他トラフィック（Tailscale 等）のノイズが含まれ得る
       ため、しきい値 1.0 ではなく 0.9 等のマージンを既定にする。
@@ -248,12 +250,13 @@ function Test-CounterVerification {
     )
     $appMB = $AppBytes / 1MB
     $counterMB = $CounterDeltaBytes / 1MB
-    $ratio = if ($AppBytes -gt 0) { [math]::Round($CounterDeltaBytes / $AppBytes, 3) } else { 0 }
+    # VELO-140: 判定は未丸めの比で行う（Ratio は表示用の丸め値）
+    $ratio = if ($AppBytes -gt 0) { $CounterDeltaBytes / $AppBytes } else { 0 }
     $ok = ($AppBytes -gt 0) -and ($ratio -ge $MinRatio)
     return [PSCustomObject]@{
         AppMB      = [math]::Round($appMB, 2)
         CounterMB  = [math]::Round($counterMB, 2)
-        Ratio      = $ratio
+        Ratio      = [math]::Round($ratio, 3)
         Ok         = $ok
     }
 }
@@ -1044,7 +1047,7 @@ function Get-M1GateVerdict {
       - RunsSufficient = Count >= RequiredCount
         （VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復 — 条件 6）。
     丸め: Mean/Median/Min/Max/StdDev は小数 3 桁、CoV は小数 4 桁
-    （Get-StatisticsSummary と同じ規約）。
+    （Get-StatisticsSummary と同じ規約）。CoVUnrounded は判定用の未丸め値（VELO-140）。
     純粋関数。
 #>
 function Get-IterationStats {
@@ -1055,7 +1058,7 @@ function Get-IterationStats {
     $v = @($Values)
     if ($v.Count -eq 0) {
         return [PSCustomObject]@{
-            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null
+            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null; CoVUnrounded = $null
             RequiredCount = $RequiredCount; RunsSufficient = $false
         }
     }
@@ -1066,7 +1069,6 @@ function Get-IterationStats {
         $var = (($v | ForEach-Object { ($_ - $mean) * ($_ - $mean) } | Measure-Object -Sum).Sum) / ($v.Count - 1)
         $stdDev = [math]::Round([math]::Sqrt($var), 3)
         $cov = Get-Cov $v   # 平均 <= 0 → $null（Get-Cov 契約）
-        if ($null -ne $cov) { $cov = [math]::Round($cov, 4) }
     }
     return [PSCustomObject]@{
         Count  = $v.Count
@@ -1075,7 +1077,8 @@ function Get-IterationStats {
         StdDev = $stdDev
         Min    = [math]::Round(($v | Measure-Object -Minimum).Minimum, 3)
         Max    = [math]::Round(($v | Measure-Object -Maximum).Maximum, 3)
-        CoV    = $cov
+        CoV    = $(if ($null -ne $cov) { [math]::Round($cov, 4) } else { $null })
+        CoVUnrounded = $cov
         RequiredCount   = $RequiredCount
         RunsSufficient  = ($v.Count -ge $RequiredCount)
     }
@@ -1213,6 +1216,45 @@ function Get-VelocixNumericOrNull {
         return $d
     }
     return $null
+}
+
+<#
+.SYNOPSIS
+    iperf3 -J の end 集計から再送回数・損失率を欠測を保って取り出す（VELO-116）。
+.DESCRIPTION
+    iperf3 は観測できない指標のキーを出力しない（TCP の損失率、TCP_INFO を
+    取得できない送信側の再送回数）。[long]$null は 0 になるため直接変換せず、
+    実測 0 は 0、欠測（キー欠落 / null）は $null として返す。
+    数値以外・範囲外（負値、100% 超）の値も観測値として扱わない。
+    損失率は iperf3 の報告値のみを使い、他の値から推計しない。純粋関数。
+#>
+function Get-Iperf3TransportMetrics {
+    param([AllowNull()]$End)
+
+    $toNumber = {
+        param($Value)
+        if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
+            if ($Value -ge 0) { return $Value }
+        }
+        return $null
+    }
+    $retransmits = & $toNumber $End.sum_sent.retransmits
+    # Double rounds Int64.MaxValue up to 2^63. Use an exclusive bound for that type.
+    if ($retransmits -is [double]) {
+        if ($retransmits -ge 9223372036854775808.0 -or [math]::Truncate($retransmits) -ne $retransmits) {
+            $retransmits = $null
+        }
+    }
+    elseif ($retransmits -is [decimal]) {
+        if ($retransmits -gt [long]::MaxValue -or [decimal]::Truncate($retransmits) -ne $retransmits) {
+            $retransmits = $null
+        }
+    }
+    $lostPercent = & $toNumber $End.sum_received.lost_percent
+    return [PSCustomObject]@{
+        Retransmits = $(if ($null -ne $retransmits) { [long]$retransmits } else { $null })
+        LostPercent = $(if ($null -ne $lostPercent -and $lostPercent -le 100) { [double]$lostPercent } else { $null })
+    }
 }
 
 <#
@@ -1432,13 +1474,15 @@ function Get-M1AcceptanceVerdict {
         $count = 0
         if ($g.PSObject.Properties['Count']) { $count = [int]$g.Count }
         if ($count -ge 2) {
-            $covProp = $g.PSObject.Properties['CoV']
+            # VELO-140: 未丸めの CoV があればそれで判定する（旧形式の入力は CoV のみ）
+            $covProp = $g.PSObject.Properties['CoVUnrounded']
+            if ($null -eq $covProp) { $covProp = $g.PSObject.Properties['CoV'] }
             if ($null -eq $covProp -or $null -eq $covProp.Value) {
                 $reasons.Add("${label}: CoV 未定義（平均<=0 またはデータ欠損）— 成功扱いしない")
                 $measuredFail = $true
             }
             elseif ([double]$covProp.Value -gt $MaxCoV) {
-                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 4)) > $MaxCoV")
+                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 6)) > $MaxCoV")
                 $measuredFail = $true
             }
         }
@@ -1507,4 +1551,168 @@ function Get-M1AcceptanceVerdict {
         return [PSCustomObject]@{ Verdict = 'PARTIAL'; Reasons = @($reasons) }
     }
     return [PSCustomObject]@{ Verdict = 'PASS'; Reasons = @($reasons) }
+}
+
+<#
+.SYNOPSIS
+    既定経路を Windows の有効メトリック（RouteMetric + InterfaceMetric）で順位付けし、
+    最有力の既定経路インターフェースを断定できるかを判定する（VELO-118）。
+.DESCRIPTION
+    Windows は経路選択に「経路のメトリック（RouteMetric）+ インターフェースの
+    メトリック（同じアドレスファミリーの InterfaceMetric）」の合計を使う。RouteMetric
+    だけで並べると、インターフェースのメトリックが異なる場合に順位が逆転する
+    （例: Route 0 + Interface 50 = 50 は Route 10 + Interface 5 = 15 より劣後する）。
+
+    入力:
+      Routes     : DestinationPrefix / NextHop / InterfaceIndex / InterfaceAlias /
+                   AddressFamily / RouteMetric を持つオブジェクト（Get-NetRoute 相当）。
+                   AddressFamily を省略した経路は DestinationPrefix から推定する
+                   （'0.0.0.0/0' → IPv4、'::/0' → IPv6）。
+      Interfaces : InterfaceIndex / AddressFamily / InterfaceMetric を持つオブジェクト
+                   （Get-NetIPInterface 相当）。経路と「同じ InterfaceIndex かつ同じ
+                   AddressFamily」の行だけを照合する。該当なし・該当が複数でメトリックが
+                   食い違う場合は InterfaceMetric を欠測（null）とする。
+      AddressFamily : 'IPv4'（既定）/ 'IPv6'。これ以外のアドレスファミリーの経路は無視する。
+
+    戻り値:
+      Routes : 合計メトリック昇順（欠測は末尾、同値は InterfaceIndex 昇順）の経路一覧。
+               各行に InterfaceMetric / TotalMetric / MetricStatus
+               （'Ok' / 'RouteMetricMissing' / 'InterfaceMetricMissing' /
+               'InterfaceMetricAmbiguous'）を付与する。
+      Best   : 判定結果。Status は次のいずれか:
+                 'Unique'         — 合計メトリック最小のインターフェースが 1 つに決まる
+                 'Tie'            — 最小値を複数のインターフェースが共有（断定しない）
+                 'Indeterminate'  — いずれかの経路のメトリックが欠測（断定しない）
+                 'NoDefaultRoute' — 対象アドレスファミリーの既定経路なし
+               InterfaceIndexes（最小値を持つ IF。Indeterminate では既知の最小値の IF、
+               参考扱い）/ TotalMetric / Reason（日本語）。
+
+    純粋関数（Windows 呼び出しなし・合成データで検証可能）。
+#>
+function Get-DefaultRouteRanking {
+    param(
+        [AllowNull()][object[]]$Routes,
+        [AllowNull()][object[]]$Interfaces,
+        [ValidateSet('IPv4', 'IPv6')][string]$AddressFamily = 'IPv4'
+    )
+
+    function ConvertTo-MetricOrNull {
+        param($Value)
+        if ($null -eq $Value) { return $null }
+        $s = [string]$Value
+        if ([string]::IsNullOrWhiteSpace($s)) { return $null }
+        $n = 0L
+        if ([long]::TryParse($s.Trim(), [ref]$n) -and $n -ge 0) { return $n }
+        return $null
+    }
+
+    function Get-RouteFamily {
+        param($Route)
+        if ($Route.PSObject.Properties['AddressFamily'] -and $null -ne $Route.AddressFamily -and
+            -not [string]::IsNullOrWhiteSpace([string]$Route.AddressFamily)) {
+            return [string]$Route.AddressFamily
+        }
+        $prefix = [string]$Route.DestinationPrefix
+        if ($prefix -eq '0.0.0.0/0') { return 'IPv4' }
+        if ($prefix -eq '::/0') { return 'IPv6' }
+        return ''
+    }
+
+    $ranked = @()
+    foreach ($r in @($Routes)) {
+        if ($null -eq $r) { continue }
+        if ((Get-RouteFamily $r) -ne $AddressFamily) { continue }
+
+        $ifIndex = [int]$r.InterfaceIndex
+        $routeMetric = ConvertTo-MetricOrNull $r.RouteMetric
+
+        $ifMatches = @(@($Interfaces) | Where-Object {
+                $null -ne $_ -and [int]$_.InterfaceIndex -eq $ifIndex -and
+                [string]$_.AddressFamily -eq $AddressFamily
+            })
+        $ifMetrics = @($ifMatches | ForEach-Object { ConvertTo-MetricOrNull $_.InterfaceMetric } |
+            Where-Object { $null -ne $_ } | Sort-Object -Unique)
+
+        $interfaceMetric = $null
+        $status = 'Ok'
+        if ($null -eq $routeMetric) {
+            $status = 'RouteMetricMissing'
+        }
+        if ($ifMetrics.Count -eq 1 -and $ifMatches.Count -ge 1 -and
+            @($ifMatches | Where-Object { $null -eq (ConvertTo-MetricOrNull $_.InterfaceMetric) }).Count -eq 0) {
+            $interfaceMetric = [long]$ifMetrics[0]
+        }
+        elseif ($ifMetrics.Count -gt 1) {
+            if ($status -eq 'Ok') { $status = 'InterfaceMetricAmbiguous' }
+        }
+        else {
+            if ($status -eq 'Ok') { $status = 'InterfaceMetricMissing' }
+        }
+
+        $total = $null
+        if ($null -ne $routeMetric -and $null -ne $interfaceMetric) { $total = $routeMetric + $interfaceMetric }
+
+        $ranked += [PSCustomObject]@{
+            DestinationPrefix = [string]$r.DestinationPrefix
+            NextHop           = [string]$r.NextHop
+            InterfaceIndex    = $ifIndex
+            InterfaceAlias    = [string]$r.InterfaceAlias
+            AddressFamily     = $AddressFamily
+            RouteMetric       = $routeMetric
+            InterfaceMetric   = $interfaceMetric
+            TotalMetric       = $total
+            MetricStatus      = $status
+        }
+    }
+
+    $ranked = @($ranked | Sort-Object -Property `
+            @{ Expression = { if ($null -eq $_.TotalMetric) { 1 } else { 0 } } },
+            @{ Expression = { if ($null -eq $_.TotalMetric) { [long]::MaxValue } else { $_.TotalMetric } } },
+            @{ Expression = { $_.InterfaceIndex } })
+
+    if ($ranked.Count -eq 0) {
+        return [PSCustomObject]@{
+            Routes = @()
+            Best   = [PSCustomObject]@{
+                Status           = 'NoDefaultRoute'
+                InterfaceIndexes = @()
+                TotalMetric      = $null
+                Reason           = "$AddressFamily の既定経路がありません。"
+            }
+        }
+    }
+
+    $known = @($ranked | Where-Object { $null -ne $_.TotalMetric })
+    $missing = @($ranked | Where-Object { $null -eq $_.TotalMetric })
+    $minTotal = $null
+    $minIfs = @()
+    if ($known.Count -gt 0) {
+        $minTotal = $known[0].TotalMetric
+        $minIfs = @($known | Where-Object { $_.TotalMetric -eq $minTotal } |
+            ForEach-Object { $_.InterfaceIndex } | Sort-Object -Unique)
+    }
+
+    if ($missing.Count -gt 0) {
+        $missingDesc = ($missing | ForEach-Object { "ifIndex $($_.InterfaceIndex): $($_.MetricStatus)" }) -join ', '
+        $status = 'Indeterminate'
+        $reason = "メトリックを取得できない既定経路があるため最有力を断定できません（$missingDesc）。"
+    }
+    elseif ($minIfs.Count -gt 1) {
+        $status = 'Tie'
+        $reason = "合計メトリック $minTotal を複数のインターフェース（ifIndex $($minIfs -join ', ')）が共有しており、一意の最有力ではありません。"
+    }
+    else {
+        $status = 'Unique'
+        $reason = "合計メトリック（RouteMetric + InterfaceMetric）最小 = $minTotal。"
+    }
+
+    return [PSCustomObject]@{
+        Routes = $ranked
+        Best   = [PSCustomObject]@{
+            Status           = $status
+            InterfaceIndexes = @($minIfs)
+            TotalMetric      = $minTotal
+            Reason           = $reason
+        }
+    }
 }

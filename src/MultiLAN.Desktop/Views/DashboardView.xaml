@@ -168,6 +168,18 @@
             <TextBlock Text="{Binding StrategyText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
           </StackPanel>
         </Border>
+        <Border Style="{StaticResource CardStyle}">
+          <StackPanel>
+            <TextBlock Text="{loc:Loc Dashboard.ServiceCpu}" Style="{StaticResource MetricLabelText}" />
+            <TextBlock Text="{Binding CpuUsageText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
+          </StackPanel>
+        </Border>
+        <Border Style="{StaticResource CardStyle}">
+          <StackPanel>
+            <TextBlock Text="{loc:Loc Dashboard.ServiceMemory}" Style="{StaticResource MetricLabelText}" />
+            <TextBlock Text="{Binding MemoryUsageText}" Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
+          </StackPanel>
+        </Border>
       </UniformGrid>
 
       <!-- Measured throughput (VELO-99): derived from transferred bytes, never from link speed.
@@ -260,6 +272,7 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
 
+          <TextBlock Text="{Binding ResolutionText}" Style="{StaticResource SubtleText}" Margin="0,6,0,0" />
           <TextBlock Text="{loc:Loc Throughput.Note}" Style="{StaticResource SubtleText}" Margin="0,6,0,0" />
         </StackPanel>
       </Border>
@@ -413,6 +426,96 @@
             <TextBlock Text="{loc:Loc Nic.Selection.Help}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,6,0,0" />
           </StackPanel>
           <TextBlock Text="{Binding NicSelectionUnsupportedText}" Style="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,10,0,0" />
+        </StackPanel>
+      </Border>
+
+      <!-- Per-application rules (VELO-103): kept by the service; the note says they are not applied yet. -->
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel DataContext="{Binding AppRules}">
+          <TextBlock Text="{loc:Loc AppRules.Title}" Style="{StaticResource SectionHeaderText}" />
+          <TextBlock Text="{loc:Loc AppRules.NotApplied}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{loc:Loc AppRules.Help}" Style="{StaticResource SubtleText}" Margin="0,4,0,8" />
+
+          <TextBlock Text="{Binding UnavailableText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding NoticeText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" />
+
+          <TextBlock Text="{loc:Loc AppRules.Path}" Style="{StaticResource MetricLabelText}" Margin="0,0,0,4" />
+          <DockPanel IsEnabled="{Binding CanEdit}">
+            <Button DockPanel.Dock="Right" Padding="16,6" Margin="8,0,0,0"
+                    Command="{Binding AddCommand}" Content="{loc:Loc AppRules.Add}" />
+            <Button DockPanel.Dock="Right" Padding="16,6" Margin="8,0,0,0"
+                    Command="{Binding BrowseCommand}" Content="{loc:Loc AppRules.Browse}" />
+            <TextBox Text="{Binding NewPath, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="{loc:Loc AppRules.Path}" />
+          </DockPanel>
+          <TextBlock Text="{Binding Message}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+
+          <TextBlock Text="{loc:Loc AppRules.Empty}" Style="{StaticResource SubtleText}" Margin="0,4,0,0"
+                     Visibility="{Binding ShowsEmptyText, Converter={StaticResource BoolToVis}}" />
+          <ItemsControl ItemsSource="{Binding Rows}" IsEnabled="{Binding CanEdit}" Focusable="False" Margin="0,4,0,0">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Grid Margin="0,6,0,6">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="260" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Margin="0,0,12,0">
+                    <TextBlock Text="{Binding FileName}" Style="{StaticResource BodyText}" />
+                    <TextBlock Text="{Binding ExecutablePath}" Style="{StaticResource SubtleText}" />
+                    <TextBlock Text="{Binding OutcomeText}" Style="{StaticResource SubtleText}" />
+                  </StackPanel>
+                  <ComboBox Grid.Column="1" VerticalAlignment="Center" ItemsSource="{Binding Options}" DisplayMemberPath="Label"
+                            SelectedItem="{Binding SelectedOption, Mode=TwoWay}"
+                            AutomationProperties.Name="{loc:Loc AppRules.Route}" />
+                  <Button Grid.Column="2" VerticalAlignment="Center" Padding="12,6" Margin="8,0,0,0"
+                          Command="{Binding RemoveCommand}" Content="{loc:Loc AppRules.Remove}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+      <!-- Mini monitor (VELO-103). Also reachable from the tray, because a click-through window
+           cannot be operated directly. -->
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel DataContext="{Binding MiniMonitor}">
+          <TextBlock Text="{loc:Loc Mini.Title}" Style="{StaticResource SectionHeaderText}" />
+          <CheckBox IsChecked="{Binding IsVisible}" Content="{loc:Loc Mini.Show}" Foreground="{DynamicResource ForegroundBrush}" />
+          <CheckBox IsChecked="{Binding AlwaysOnTop}" Content="{loc:Loc Mini.AlwaysOnTop}" Margin="0,6,0,0"
+                    Foreground="{DynamicResource ForegroundBrush}" />
+          <CheckBox IsChecked="{Binding ClickThrough}" Content="{loc:Loc Mini.ClickThrough}" Margin="0,6,0,0"
+                    Foreground="{DynamicResource ForegroundBrush}" />
+          <TextBlock Text="{loc:Loc Mini.ClickThroughHelp}" Style="{StaticResource SubtleText}" Margin="20,2,0,0" />
+          <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+            <TextBlock Text="{loc:Loc Mini.Opacity}" Style="{StaticResource BodyText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <!-- Delay: every change is saved, so do not write the file for each step of a drag. -->
+            <Slider Width="180" Minimum="{Binding MinOpacityPercent, Mode=OneWay}" Maximum="100" SmallChange="5" LargeChange="10"
+                    Value="{Binding OpacityPercent, Mode=TwoWay, Delay=250}" VerticalAlignment="Center"
+                    AutomationProperties.Name="{loc:Loc Mini.Opacity}" />
+            <TextBlock Text="{Binding OpacityPercent, StringFormat={}{0} %, Mode=OneWay}" Style="{StaticResource BodyText}"
+                       VerticalAlignment="Center" Margin="8,0,0,0" />
+          </StackPanel>
+          <Button HorizontalAlignment="Left" Padding="16,6" Margin="0,10,0,0"
+                  Command="{Binding RestoreCommand}" Content="{loc:Loc Mini.Restore}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Display settings (VELO-103) -->
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel DataContext="{Binding Settings}">
+          <TextBlock Text="{loc:Loc Settings.Title}" Style="{StaticResource SectionHeaderText}" />
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="{loc:Loc Settings.Interval}" Style="{StaticResource BodyText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBox Width="80" Text="{Binding IntervalText, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="{loc:Loc Settings.Interval}" />
+            <Button Padding="16,6" Margin="8,0,0,0" Command="{Binding ApplyIntervalCommand}" Content="{loc:Loc Settings.Apply}" />
+            <TextBlock Text="{Binding IntervalStateText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" Margin="12,0,0,0" />
+          </StackPanel>
+          <TextBlock Text="{Binding IntervalError}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          <TextBlock Text="{Binding ProblemText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
         </StackPanel>
       </Border>
 

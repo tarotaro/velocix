@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Phase 7 長時間観測 解析ヘルパー（純粋関数のみ・VELO-16）
 
@@ -54,7 +54,7 @@
         下限追加（要求時間 120 秒以下でも下限が効く — 同期側は
         VelocixArtifactCheck.ps1 / observe-longrun.ps1）
       正本: docs/BUILD_GUIDE.md セクション 11.5 / docs/ACCEPTANCE_RUNBOOK.md §6。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — VELO-123: 日本語 Windows PowerShell 5.1 は BOM なしファイルを ANSI (CP932) として解析し構文エラーになるため BOM 必須（scripts/tests/Test-LongRunPs51Compat.ps1 で検査）。
     このファイルは「ドットソースして関数定義のみを使う」ことを前提としており、
     単独実行しても何も実行しない。
 #>
@@ -81,6 +81,40 @@ function Get-LongRunMedian {
     if ($v.Count -eq 0) { return $null }
     if ($v.Count % 2 -eq 1) { return [math]::Round($v[[int](($v.Count - 1) / 2)], 3) }
     return [math]::Round(($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2, 3)
+}
+
+# 可用性の下限判定（VELO-142）。丸めた AvailabilityPercent ではなく件数で比べる。
+# 件数が欠ける・サンプル 0 件・成功数が全数を超える要約は充足と扱わない。
+function Test-LongRunAvailability {
+    param($OkCount, $SampleCount, [double]$MinPercent)
+    if ($null -eq $OkCount -or $null -eq $SampleCount) { return $false }
+    if ([long]$SampleCount -le 0 -or [long]$OkCount -gt [long]$SampleCount) { return $false }
+    return (100 * [decimal]$OkCount -ge [decimal]$MinPercent * [decimal]$SampleCount)
+}
+
+# 要約の観測時間を丸めずに 100 ns 単位で返す（VELO-142）。
+# ObservedDurationTicks がない既存 JSON は先頭・末尾時刻（ミリ秒精度）の差を使う。
+# どちらもなければ $null（丸めた ObservedDurationSec では代用しない）。
+function Get-LongRunObservedTicks {
+    param($Summary)
+    if ($Summary.ObservedDurationTicks -is [ValueType]) { return [long]$Summary.ObservedDurationTicks }
+    $utc = @()
+    foreach ($value in @($Summary.FirstObservedUtc, $Summary.LastObservedUtc)) {
+        # ConvertFrom-Json は pwsh 7 では DateTime、5.1 では文字列を返す。
+        if ($value -is [DateTime]) { $utc += $value.ToUniversalTime(); continue }
+        $dto = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind, [ref]$dto)) { return $null }
+        $utc += $dto.UtcDateTime
+    }
+    return ($utc[1] - $utc[0]).Ticks
+}
+
+# 観測時間の下限判定（VELO-142）。Ticks が $null（証拠なし）なら充足と扱わない。
+function Test-LongRunObservedDuration {
+    param($Ticks, [double]$MinSec)
+    if ($null -eq $Ticks) { return $false }
+    return ([decimal]$Ticks -ge [decimal]$MinSec * [TimeSpan]::TicksPerSecond)
 }
 
 function New-LongRunEvent {
@@ -500,6 +534,8 @@ function Get-LongRunEvents {
 .DESCRIPTION
     すべての値は時点サンプルからの導出値であり、速率の合計は出さない
     （二重計上防止 — docs/BUILD_GUIDE.md セクション 11.5）。
+    AvailabilityPercent / ObservedDurationSec は表示用の丸め値で、下限判定には
+    使わない（VELO-142 — 判定は件数と ObservedDurationTicks で行う）。
     TotalBytesSentDelta は stats-reset が 0 件のときのみ算出
     （最初〜最後の IPC 成功サンプルのデルタ）。リセットがある場合は $null。
     サンプル 0 件のときはすべて ゼロ / $null（安全）。
@@ -522,6 +558,8 @@ function Get-LongRunSummary {
     $firstTs = if ($sampleCount -gt 0) { $all[0].TimestampUtc } else { $null }
     $lastTs = if ($sampleCount -gt 0) { $all[$sampleCount - 1].TimestampUtc } else { $null }
     $durationSec = if ($firstTs -and $lastTs) { [math]::Round(($lastTs - $firstTs).TotalSeconds, 1) } else { 0 }
+
+    $durationTicks = if ($firstTs -and $lastTs) { ($lastTs - $firstTs).Ticks } else { $null }
 
     $statesObserved = @()
     foreach ($s in $ok) {
@@ -606,6 +644,7 @@ function Get-LongRunSummary {
         FirstObservedUtc            = if ($firstTs) { Format-LongRunUtc $firstTs } else { $null }
         LastObservedUtc             = if ($lastTs) { Format-LongRunUtc $lastTs } else { $null }
         ObservedDurationSec         = $durationSec
+        ObservedDurationTicks       = $durationTicks
         StatesObserved              = ($statesObserved -join ',')
         FinalState                  = $finalState
         UptimeFirstSeconds          = $uptimeFirst
@@ -722,7 +761,8 @@ function Get-LongRunIntervalStats {
     FAIL 条件（いずれか）:
       - IPC 成功サンプルが 0 件（観測自体が成立していない — 他の証拠依存
         チェックも「未観測を充足」と扱わない: VELO-97）
-      - IPC 可用性 < MinAvailabilityPercent
+      - IPC 可用性 < MinAvailabilityPercent（丸めた表示値ではなく
+        OkSampleCount / SampleCount で比較 — VELO-142）
       - サービス Error 状態の観測
       - 予期しないサービス再起動（uptime-reset かつ ExpectRestart 未指定）
       - 再起動シナリオ（ExpectRestart 指定）で再起動の観測 0 件 —
@@ -744,8 +784,10 @@ function Get-LongRunIntervalStats {
       証明ではない（実機ゲートは別途 — docs/BUILD_GUIDE.md セクション 11）。
 .PARAMETER MinObservedDurationSec
     観測時間（秒）の下限（VELO-97・既定 0 = チェック追加しない）。
-    Summary.ObservedDurationSec（最初〜最後のサンプル間隔）この値未満なら
-    FAIL。observe-longrun.ps1 は
+    最初〜最後のサンプル間隔がこの値未満なら FAIL。丸めた
+    Summary.ObservedDurationSec ではなく ObservedDurationTicks（ない場合は
+    FirstObservedUtc / LastObservedUtc）で比較し、どちらもなければ FAIL
+    （VELO-142）。observe-longrun.ps1 は
     「max(要求時間 / 2, 要求時間 - max(2 x サンプリング間隔, 120 秒))」
     を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度。
     要求時間 / 2 の下限は VELO-97 レビュー修正 — 旧式は要求時間が 120 秒
@@ -785,8 +827,8 @@ function Get-LongRunVerdict {
     $gapSecText = if ($null -eq $Summary.LongestGapSec) { 'n/a' } else { "$($Summary.LongestGapSec) s" }
     $checks += [PSCustomObject]@{
         Item   = "IPC 可用性 >= $MinAvailabilityPercent %"
-        Pass   = ($Summary.AvailabilityPercent -ge $MinAvailabilityPercent)
-        Detail = "可用性 $($Summary.AvailabilityPercent) % / gap $($Summary.IpcGapCount) 件（最長 $gapSecText）"
+        Pass   = (Test-LongRunAvailability -OkCount $Summary.OkSampleCount -SampleCount $Summary.SampleCount -MinPercent $MinAvailabilityPercent)
+        Detail = "可用性 $($Summary.AvailabilityPercent) %（成功 $($Summary.OkSampleCount) / 全 $($Summary.SampleCount)）/ gap $($Summary.IpcGapCount) 件（最長 $gapSecText）"
     }
     $checks += [PSCustomObject]@{
         Item   = 'サービス Error 状態の未観測'
@@ -824,10 +866,13 @@ function Get-LongRunVerdict {
     }
     if ($MinObservedDurationSec -gt 0) {
         # VELO-97: 観測時間不足（大幅不足）を PASS にしない。
+        $observedTicks = Get-LongRunObservedTicks -Summary $Summary
+        $observedText = if ($null -eq $observedTicks) { '不明（先頭・末尾時刻なし — 未検証）' }
+                        else { "$([decimal]$observedTicks / [TimeSpan]::TicksPerSecond) s" }
         $checks += [PSCustomObject]@{
             Item   = "観測時間 >= $MinObservedDurationSec s（要求観測時間の下限）"
-            Pass   = ([double]$Summary.ObservedDurationSec -ge $MinObservedDurationSec)
-            Detail = "観測 $($Summary.ObservedDurationSec) s / 下限 $MinObservedDurationSec s"
+            Pass   = (Test-LongRunObservedDuration -Ticks $observedTicks -MinSec $MinObservedDurationSec)
+            Detail = "観測 $observedText / 下限 $MinObservedDurationSec s"
         }
     }
     if ($EarlyServiceExit) {
@@ -885,6 +930,8 @@ function Get-LongRunVerdict {
 .DESCRIPTION
     再起動前のインスタンスの uptime は操作後の経過時間より必ず長いため、
     uptime が経過時間以下のものだけを再起動後と扱う。
+    0 以上の有限値でない uptime（負値・NaN・空文字など）は復帰の根拠にせず $false を返す
+    （例外にはしない — 呼び出し側は次の応答で判定を続ける。VELO-154）。
 #>
 function Test-RestartedInstanceRunning {
     param(
@@ -892,8 +939,26 @@ function Test-RestartedInstanceRunning {
         [AllowNull()]$UptimeSeconds,
         [Parameter(Mandatory = $true)][double]$SecondsSinceOperation
     )
-    return ($State -eq 'Running' -and $null -ne $UptimeSeconds -and
-        [double]$UptimeSeconds -le $SecondsSinceOperation)
+    if ($State -ne 'Running') { return $false }
+    $uptime = $null
+    if ($UptimeSeconds -is [string]) {
+        # [double] への変換は空文字や桁区切り（"0,,,"）を、TryParse は末尾の NUL を受け入れるため、
+        # 通常の 10 進表記（前後の空白・符号・小数・指数）だけを変換する。
+        # "-1e-400" は変換すると負のゼロに丸められるため、仮数が 0 でない負値は変換前に除外する。
+        $parsed = 0.0
+        if ($UptimeSeconds -cmatch '\A[ \t\r\n]*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?[ \t\r\n]*\z' -and
+            $UptimeSeconds -cnotmatch '\A[ \t\r\n]*-[0-9.]*[1-9]' -and
+            [double]::TryParse($UptimeSeconds, [System.Globalization.NumberStyles]::Float,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) { $uptime = $parsed }
+    }
+    elseif ($null -ne $UptimeSeconds -and $UptimeSeconds -isnot [bool]) {   # $null と $false も 0 に変換される
+        $uptime = $UptimeSeconds -as [double]   # 数値に変換できなければ $null
+        # double の負のゼロは、JSON の -1e-400 などが丸められた値と区別できないため根拠にしない。
+        if ($UptimeSeconds -is [double] -and $uptime -eq 0 -and
+            [BitConverter]::DoubleToInt64Bits($uptime) -lt 0) { return $false }
+    }
+    # NaN と -Infinity は 0 以上の比較で、+Infinity は経過時間との比較で除外される。
+    return ($null -ne $uptime -and $uptime -ge 0 -and $uptime -le $SecondsSinceOperation)
 }
 
 <#

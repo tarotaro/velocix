@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX Network Accelerator — ユーザーモード帯域合算検証スクリプト (Phase 1 / M1 ゲート)
 
@@ -434,18 +434,64 @@ function Read-Iperf3Json {
         return $null
     }
     $end = $json.end
+    # VELO-146: 送受の集計があっても、必須値の欠落・null・不正値は測定失敗とする
+    # （数値変換すると欠測が実測 0 に化ける）。数値の 0 は有効な実測値
+    if ($null -ne $end.sum_sent -and $null -ne $end.sum_received) {
+        # 配列は要素のプロパティが列挙されて有効に見えるため、オブジェクトに限る
+        $isObject = { param($Value) $Value -is [System.Management.Automation.PSCustomObject] }
+        $invalidFields = @(
+            if (-not (& $isObject $end)) { 'end' }
+            else {
+                foreach ($sum in 'sum_sent', 'sum_received') {
+                    $summary = $end.$sum
+                    if (-not (& $isObject $summary)) { "end.$sum"; continue }
+                    foreach ($field in 'bytes', 'bits_per_second') {
+                        $value = $summary.$field
+                        $valid = ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal]) -and
+                            $value -ge 0 -and -not [double]::IsInfinity([double]$value)
+                        # bytes は後で [long] に変換する。整数型はそのまま有効とし（double を経由すると
+                        # Int64 最大値が 2^63 に丸まる）、それ以外は整数値かつ範囲内に限る
+                        if ($valid -and $field -eq 'bytes') {
+                            if ($value -is [double]) { $valid = $value -lt [math]::Pow(2, 63) -and [math]::Floor($value) -eq $value }
+                            elseif ($value -is [decimal]) { $valid = $value -le [long]::MaxValue -and [math]::Floor($value) -eq $value }
+                        }
+                        if (-not $valid) { "end.$sum.$field" }
+                    }
+                }
+            }
+        )
+        if ($invalidFields.Count -gt 0) {
+            Write-Warning "iperf3 JSON の必須測定値が欠落または不正です ($($invalidFields -join ', ')): $OutFile"
+            return $null
+        }
+    }
     if ($null -eq $end -or $null -eq $end.sum_sent -or $null -eq $end.sum_received) {
         Write-Warning "iperf3 JSON に end.sum_sent / end.sum_received がありません: $OutFile"
         return $null
     }
+    $sentBps = [double]$end.sum_sent.bits_per_second
+    $recvBps = [double]$end.sum_received.bits_per_second
+    # VELO-116: 再送回数・損失率は実測 0 と欠測（$null）を区別する
+    $transport = Get-Iperf3TransportMetrics -End $end
     return [PSCustomObject]@{
         SentBytes   = [long]$end.sum_sent.bytes
         RecvBytes   = [long]$end.sum_received.bytes
-        SentGbps    = [math]::Round($end.sum_sent.bits_per_second / 1e9, 3)
-        RecvGbps    = [math]::Round($end.sum_received.bits_per_second / 1e9, 3)
-        Retransmits = [long]$end.sum_sent.retransmits
-        LostPercent = $end.sum_received.lost_percent
+        # VELO-140: 判定は未丸めの観測値（*BitsPerSecond）を使う。*Gbps は表示用の丸め値
+        SentBitsPerSecond = $sentBps
+        RecvBitsPerSecond = $recvBps
+        SentGbps    = $(if ($null -ne $sentBps) { [math]::Round($sentBps / 1e9, 3) } else { $null })
+        RecvGbps    = $(if ($null -ne $recvBps) { [math]::Round($recvBps / 1e9, 3) } else { $null })
+        Retransmits = $transport.Retransmits
+        LostPercent = $transport.LostPercent
     }
+}
+
+# VELO-116: コンソール表示用。欠測を空白や 0 に見せない
+function Format-TransportMetrics {
+    param($Metrics)
+    return '再送 {0}, ロス {1}' -f `
+        $(if ($null -ne $Metrics.Retransmits) { $Metrics.Retransmits } else { 'n/a' }),
+        $(if ($null -ne $Metrics.LostPercent) { "$($Metrics.LostPercent)%" } else { 'n/a' })
 }
 
 function Get-StatsDelta {
@@ -708,6 +754,8 @@ if ($Mode -in @('Single', 'Both')) { $runModes += 'Single' }
 if ($Mode -in @('Aggregate', 'Both')) { $runModes += 'Aggregate' }
 if ($Mode -eq 'MultiConn') { $runModes += 'MultiConn' }
 
+$stamp = '{0}_{1}' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), [guid]::NewGuid().ToString('N')
+Write-Host "測定出力先: $((Get-Item -LiteralPath $OutputDir).FullName)  実行 ID: $stamp"
 $results = @()
 $direction = if ($Reverse) { 'Download (-R)' } else { 'Upload' }
 $counterDirection = if ($Reverse) { 'Download' } else { 'Upload' }
@@ -763,7 +811,7 @@ if ($runModes -contains 'Single') {
 
             $beforeAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "Single $($c.Name) run$r before"
 
-            $outFile = Join-Path $OutputDir "iperf3_single_if$($c.ifIndex)_run$r.json"
+            $outFile = Join-Path $OutputDir "iperf3_single_if$($c.ifIndex)_run${r}_$stamp.json"
             $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $ServerPort `
                 -BindIp $c.IPv4 -Streams $ParallelStreams -Duration $DurationSec -OutFile $outFile -Reverse:$Reverse
             if (-not (Wait-Iperf3Process -Process $proc -TimeoutSec $iperf3TimeoutSec)) {
@@ -807,10 +855,10 @@ if ($runModes -contains 'Single') {
             $verified = ($co.Outcome -eq 'PASS') -and ($quietCheck -eq 'PASS')
 
             if ($Reverse) {
-                Write-Host ("  受信 {0} Gbps / 送信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.RecvGbps, $m.SentGbps, $m.Retransmits, $m.LostPercent)
+                Write-Host ("  受信 {0} Gbps / 送信 {1} Gbps, {2}" -f $m.RecvGbps, $m.SentGbps, (Format-TransportMetrics $m))
             }
             else {
-                Write-Host ("  送信 {0} Gbps / 受信 {1} Gbps, 再送 {2}, ロス {3}%" -f $m.SentGbps, $m.RecvGbps, $m.Retransmits, $m.LostPercent)
+                Write-Host ("  送信 {0} Gbps / 受信 {1} Gbps, {2}" -f $m.SentGbps, $m.RecvGbps, (Format-TransportMetrics $m))
             }
             Write-Host ("  {0}検証 [{1}] アプリ転送 {2:N1} MB, ソース {3} {4} / 対象外 NIC 静寂 [{5}] 最大増分 {6:N2} MB (有効閾値 {7:N1} MB){8}" -f `
                 $(if ($Reverse) { '受信' } else { '送出' }), $co.Outcome, ($appBytes / 1MB), $co.CounterSource,
@@ -832,6 +880,8 @@ if ($runModes -contains 'Single') {
                 DurationSec = $DurationSec
                 SentGbps    = $m.SentGbps
                 RecvGbps    = $m.RecvGbps
+                SentBitsPerSecond = $m.SentBitsPerSecond
+                RecvBitsPerSecond = $m.RecvBitsPerSecond
                 AppMB       = [math]::Round($appBytes / 1MB, 2)
                 NicDeltaMB  = $(if ($co.Verification) { $co.Verification.CounterMB } else { $null })
                 NicSentDeltaBytes     = $co.SentDeltaBytes
@@ -871,7 +921,7 @@ if ($runModes -contains 'Aggregate') {
         for ($i = 0; $i -lt $candidates.Count; $i++) {
             $c = $candidates[$i]
             $port = $aggregatePorts[$i]
-            $outFile = Join-Path $OutputDir "iperf3_aggregate_if$($c.ifIndex)_run$r.json"
+            $outFile = Join-Path $OutputDir "iperf3_aggregate_if$($c.ifIndex)_run${r}_$stamp.json"
             $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $port `
                 -BindIp $c.IPv4 -Streams $ParallelStreams -Duration $DurationSec -OutFile $outFile -Reverse:$Reverse
             $procs += [PSCustomObject]@{
@@ -891,7 +941,7 @@ if ($runModes -contains 'Aggregate') {
         $perNic = @()
         $failedNics = @()
         $totalAppBytes = [long]0
-        $totalGbps = 0.0
+        $totalBitsPerSecond = 0.0
         foreach ($p in $procs) {
             if ($timedOut -contains $p.Nic.Name) {
                 Write-Warning "iperf3 タイムアウト (NIC=$($p.Nic.Name), port=$($p.Port), ${iperf3TimeoutSec} 秒) — 打ち切り。"
@@ -906,10 +956,9 @@ if ($runModes -contains 'Aggregate') {
             }
             $m = Read-Iperf3Json -OutFile $p.OutFile
             if (-not $m) { $failedNics += $p.Nic.Name; continue }
-            if ($Reverse) { $appBytes = [long]$m.RecvBytes; $appGbps = $m.RecvGbps }
-            else { $appBytes = [long]$m.SentBytes; $appGbps = $m.SentGbps }
+            if ($Reverse) { $appBytes = [long]$m.RecvBytes; $appGbps = $m.RecvGbps; $totalBitsPerSecond += $m.RecvBitsPerSecond }
+            else { $appBytes = [long]$m.SentBytes; $appGbps = $m.SentGbps; $totalBitsPerSecond += $m.SentBitsPerSecond }
             $totalAppBytes += $appBytes
-            $totalGbps += $appGbps
             $perNic += [PSCustomObject]@{
                 Nic         = $p.Nic.Name
                 ifIndex     = $p.Nic.ifIndex
@@ -917,6 +966,8 @@ if ($runModes -contains 'Aggregate') {
                 ServerPort  = $p.Port
                 SentGbps    = $m.SentGbps
                 RecvGbps    = $m.RecvGbps
+                SentBitsPerSecond = $m.SentBitsPerSecond
+                RecvBitsPerSecond = $m.RecvBitsPerSecond
                 AppGbps     = $appGbps
                 AppBytes    = $appBytes
                 AppMB       = [math]::Round($appBytes / 1MB, 2)
@@ -947,10 +998,10 @@ if ($runModes -contains 'Aggregate') {
         }
         $allVerified = $complete -and ($verification.Count -gt 0) -and (@($verification | Where-Object { -not $_.Ok }).Count -eq 0)
 
-        Write-Host ("  合計 {0:N3} Gbps (アプリ転送 {1:N1} MB){2}" -f $totalGbps, ($totalAppBytes / 1MB),
+        Write-Host ("  合計 {0:N3} Gbps (アプリ転送 {1:N1} MB){2}" -f ($totalBitsPerSecond / 1e9), ($totalAppBytes / 1MB),
             $(if (-not $complete) { " ※ 未完了 NIC: $($failedNics -join ', ') — この run は不完全" } else { '' }))
         foreach ($pn in $perNic) {
-            Write-Host ("  - {0} ({1} → :{2}): 送信 {3} Gbps, 受信 {4} Gbps, 再送 {5}, ロス {6}%" -f $pn.Nic, $pn.IPv4, $pn.ServerPort, $pn.SentGbps, $pn.RecvGbps, $pn.Retransmits, $pn.LostPercent)
+            Write-Host ("  - {0} ({1} → :{2}): 送信 {3} Gbps, 受信 {4} Gbps, {5}" -f $pn.Nic, $pn.IPv4, $pn.ServerPort, $pn.SentGbps, $pn.RecvGbps, (Format-TransportMetrics $pn))
         }
         foreach ($v in $verification) {
             Write-Host ("  {0}検証 [{1}] {2}: アプリ転送 {3} MB, ソース {4} {5}" -f $(if ($Reverse) { '受信' } else { '送出' }), $v.SendCheck, $v.Nic, $v.AppMB, $v.CounterSource,
@@ -971,7 +1022,8 @@ if ($runModes -contains 'Aggregate') {
             DurationSec = $DurationSec
             SentGbps    = $null
             RecvGbps    = $null
-            TotalGbps   = [math]::Round($totalGbps, 3)
+            TotalGbps   = [math]::Round($totalBitsPerSecond / 1e9, 3)
+            TotalBitsPerSecond = $totalBitsPerSecond
             AppMB       = [math]::Round($totalAppBytes / 1MB, 2)
             Retransmits = $null
             LostPercent = $null
@@ -1066,7 +1118,8 @@ if ($runModes -contains 'MultiConn') {
         $connDist = Get-T2bDistributionStats -Values @($connRecords | Where-Object { -not $_.Error } | ForEach-Object { [double]$_.BytesWritten })
 
         $elapsed = [math]::Max($DurationSec, 1)
-        $aggGbps = [math]::Round(($totalBytes * 8) / ($elapsed * 1e9), 3)
+        $aggBitsPerSecond = ($totalBytes * 8) / $elapsed
+        $aggGbps = [math]::Round($aggBitsPerSecond / 1e9, 3)
         Write-Host ("  合計 {0:N2} Gbps (アプリ転送 {1:N1} MB) ※ 機構実証。スループット値は補助" -f $aggGbps, ($totalBytes / 1MB))
         Write-Host ("  接続単位分散: 接続 {0}（期待 {1}）, エラー {2}, 待機 {3} — 全接続転送={4}, 分散 CoV={5}" -f `
             $connRecords.Count, $expectedConnections, $connErrors, $connZero, $allConnectionsCarried,
@@ -1085,6 +1138,7 @@ if ($runModes -contains 'MultiConn') {
             Streams     = ($candidates.Count * $ConnectionsPerNic)
             DurationSec = $DurationSec
             TotalGbps   = $aggGbps
+            TotalBitsPerSecond = $aggBitsPerSecond
             AppMB       = [math]::Round($totalBytes / 1MB, 2)
             PerNic      = $perNic
             AllNicsCarried = $allNicsCarried
@@ -1102,14 +1156,17 @@ if ($runModes -contains 'MultiConn') {
 # ---------------------------------------------------------------------------
 # 統計と出力
 # ---------------------------------------------------------------------------
+# VELO-140: 平均・比・CoV は未丸めの観測値（bits/s）から求め、Gbps への換算と丸めは表示値を作るときだけ行う
+function Get-RowBitsPerSecond {
+    param($Row)
+    if ($Row.Mode -ne 'Single') { return [double]$Row.TotalBitsPerSecond }
+    if ($Row.Direction -like 'Download*') { return [double]$Row.RecvBitsPerSecond }
+    return [double]$Row.SentBitsPerSecond
+}
+
 $summary = foreach ($m in ($runModes | Select-Object -Unique)) {
     $set = @($results | Where-Object { $_.Mode -eq $m })
-    $gbps = @($set | ForEach-Object {
-        if ($_.Mode -eq 'Single') {
-            if ($_.Direction -like 'Download*') { [double]$_.RecvGbps } else { [double]$_.SentGbps }
-        }
-        else { [double]$_.TotalGbps }
-    })
+    $gbps = @($set | ForEach-Object { (Get-RowBitsPerSecond $_) / 1e9 })
     if ($gbps.Count -eq 0) { continue }
     $mean = [math]::Round(($gbps | Measure-Object -Average).Average, 3)
     [PSCustomObject]@{
@@ -1137,12 +1194,6 @@ $summary | Format-Table -AutoSize | Out-String | Write-Host
 Write-Host ''
 Write-Host '=== 定量ゲート判定 (F3) ===' -ForegroundColor Cyan
 Write-Host '前提: M1 ゲートは LAN 内 10GbE サーバー構成。結果は「リンク合算の実証」であり「インターネット速度が倍になる」実証ではない。' -ForegroundColor Yellow
-
-function Get-SingleThroughputGbps {
-    param($Row)
-    if ($Row.Direction -like 'Download*') { return [double]$Row.RecvGbps }
-    return [double]$Row.SentGbps
-}
 
 $singleSet = @($results | Where-Object { $_.Mode -eq 'Single' })
 $aggSet = @($results | Where-Object { $_.Mode -eq 'Aggregate' })
@@ -1186,6 +1237,9 @@ $gateResult = [PSCustomObject]@{
     AggregateMeanGbps      = $null
     AggregateMedianGbps    = $null
     AggregationRatioVsBest = $null
+    # VELO-140: 判定に使った未丸めの比。最速単独 NIC の平均が 0、または単独測定が欠けていれば $null（比は算出不能）
+    AggregationRatioVsBestUnrounded = $null
+    BestSingleMeanBitsPerSecond = $null
     AggregationEfficiency  = $null
     AggregateCoV           = $null
     PerNicSingleMeanGbps   = $null
@@ -1200,23 +1254,46 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     $perNicRows = @{}
     foreach ($row in $singleSet) {
         if (-not $perNicRows.ContainsKey($row.Nic)) { $perNicRows[$row.Nic] = @() }
-        $perNicRows[$row.Nic] += (Get-SingleThroughputGbps $row)
+        $perNicRows[$row.Nic] += (Get-RowBitsPerSecond $row)
     }
     $nicAverages = @{}
     foreach ($k in $perNicRows.Keys) {
-        $nicAverages[$k] = [math]::Round(($perNicRows[$k] | Measure-Object -Average).Average, 3)
+        $nicAverages[$k] = ($perNicRows[$k] | Measure-Object -Average).Average
     }
     $bestNic = ($nicAverages.GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 1)
-    $bestSingleMean = [math]::Round([double]$bestNic.Value, 3)
-    $sumSingleMean = [math]::Round(($nicAverages.Values | ForEach-Object { [double]$_ } | Measure-Object -Sum).Sum, 3)
-    $allSingleMean = [math]::Round((($singleSet | ForEach-Object { Get-SingleThroughputGbps $_ }) | Measure-Object -Average).Average, 3)
-
-    $aggMean = [math]::Round(($aggSet | ForEach-Object { [double]$_.TotalGbps } | Measure-Object -Average).Average, 3)
-    $aggCov = Get-Cov (@($aggSet | ForEach-Object { [double]$_.TotalGbps }))
+    $bestSingleMeanRaw = [double]$bestNic.Value
+    $sumSingleMeanRaw = ($nicAverages.Values | Measure-Object -Sum).Sum
+    $aggValues = @($aggSet | ForEach-Object { Get-RowBitsPerSecond $_ })
+    $aggMeanRaw = ($aggValues | Measure-Object -Average).Average
+    $aggCov = Get-Cov $aggValues
 
     # N1: 最速単独 NIC 比（ゲート）＋合算効率（併記報告）
-    $ratioBest = [math]::Round($aggMean / [math]::Max($bestSingleMean, 0.001), 3)
-    $efficiency = [math]::Round($aggMean / [math]::Max($sumSingleMean, 0.001), 3)
+    # VELO-140: 比は未丸めで判定する。基準が 0、または単独測定が欠けて最速 NIC を
+    # 確定できない場合は、比を主張せず不合格にする
+    $missingSingleNics = @($candidates | Where-Object { @($perNicRows[$_.Name]).Count -ne $Runs -or $null -eq $perNicRows[$_.Name] } | ForEach-Object { $_.Name })
+    $baselineKnown = ($missingSingleNics.Count -eq 0)
+    $ratioBestRaw = $null
+    $ratioBest = $null
+    $efficiency = $null
+    if ($baselineKnown -and $bestSingleMeanRaw -gt 0) {
+        $ratioBestRaw = $aggMeanRaw / $bestSingleMeanRaw
+        $ratioBest = [math]::Round($ratioBestRaw, 3)
+        $efficiency = [math]::Round($aggMeanRaw / $sumSingleMeanRaw, 3)
+    }
+    $ratioOk = ($null -ne $ratioBestRaw) -and ($ratioBestRaw -ge $MinAggregationRatio)
+
+    # 以下は表示・既存 JSON フィールド用の丸め値
+    $bestNicName = if ($null -ne $ratioBestRaw) { $bestNic.Key } else { $null }
+    $bestSingleMean = if ($baselineKnown) { [math]::Round($bestSingleMeanRaw / 1e9, 3) } else { $null }
+    $sumSingleMean = if ($baselineKnown) { [math]::Round($sumSingleMeanRaw / 1e9, 3) } else { $null }
+    $allSingleMean = [math]::Round(($singleSet | ForEach-Object { Get-RowBitsPerSecond $_ } | Measure-Object -Average).Average / 1e9, 3)
+    $aggMean = [math]::Round($aggMeanRaw / 1e9, 3)
+    foreach ($k in @($nicAverages.Keys)) { $nicAverages[$k] = [math]::Round($nicAverages[$k] / 1e9, 3) }
+    $ratioDetail = if ($null -ne $ratioBestRaw) {
+        "$ratioBest x（未丸め $ratioBestRaw）(最速 NIC '$bestNicName' $bestSingleMean Gbps / Aggregate $aggMean Gbps)"
+    }
+    elseif (-not $baselineKnown) { "算出不能: 単独測定が欠けていて最速 NIC を確定できない ($($missingSingleNics -join ', ') / Aggregate $aggMean Gbps)" }
+    else { "算出不能: 単独 NIC の平均がすべて 0 Gbps (Aggregate $aggMean Gbps)" }
 
     # VELO-27: 送出検証は三値（PASS / FAIL / NOT_OBSERVABLE）。NOT_OBSERVABLE は
     # 成功にも未送出 FAIL にも読み替えず、総合判定を PARTIAL 側へ倒す。
@@ -1230,7 +1307,7 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
     $sendDetail = "PASS $(& $countOf 'PASS') / FAIL $(& $countOf 'FAIL') / NOT_OBSERVABLE $(& $countOf 'NOT_OBSERVABLE')"
 
     $checks = @(
-        [PSCustomObject]@{ Item = "Aggregate 平均 >= ${MinAggregationRatio}x 最速単独 NIC 平均 (N1)"; Pass = ($ratioBest -ge $MinAggregationRatio); Result = $(if ($ratioBest -ge $MinAggregationRatio) { 'PASS' } else { 'FAIL' }); Detail = "$ratioBest x (最速 NIC '$($bestNic.Key)' $bestSingleMean Gbps / Aggregate $aggMean Gbps)" }
+        [PSCustomObject]@{ Item = "Aggregate 平均 >= ${MinAggregationRatio}x 最速単独 NIC 平均 (N1)"; Pass = $ratioOk; Result = $(if ($ratioOk) { 'PASS' } else { 'FAIL' }); Detail = $ratioDetail }
         [PSCustomObject]@{ Item = "反復の CoV <= $MaxCoV"; Pass = ($aggCov -le $MaxCoV); Result = $(if ($aggCov -le $MaxCoV) { 'PASS' } else { 'FAIL' }); Detail = "CoV $([math]::Round($aggCov,4)) ($($aggSet.Count) 回)" }
         [PSCustomObject]@{ Item = '全 run 完了（iperf3 失敗・タイムアウトなし、Aggregate は全 NIC 完了）'; Pass = $runsComplete; Result = $(if ($runsComplete) { 'PASS' } else { 'FAIL' }); Detail = "Single $($singleSet.Count)/$expectedSingleRows, Aggregate $($aggSet.Count)/$Runs" }
         [PSCustomObject]@{ Item = '全送出検証 + Single 対象外 NIC 静寂 (F1, 三値)'; Pass = ((& $countOf 'FAIL') -eq 0 -and (& $countOf 'NOT_OBSERVABLE') -eq 0 -and $sendOutcomes.Count -gt 0); Result = $(if ((& $countOf 'FAIL') -gt 0) { 'FAIL' } elseif ((& $countOf 'NOT_OBSERVABLE') -gt 0 -or $sendOutcomes.Count -eq 0) { 'NOT_OBSERVABLE' } else { 'PASS' }); Detail = $sendDetail }
@@ -1239,10 +1316,10 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
         # N2: 書式修正（旧版は [$mark] と {0} が重複し Detail が出力されていなかった）
         Write-Host ("  [{0}] {1} — {2}" -f $chk.Result, $chk.Item, $chk.Detail)
     }
-    $verdict = Get-M1GateVerdict -RatioOk ($ratioBest -ge $MinAggregationRatio) -CovOk ($aggCov -le $MaxCoV) `
+    $verdict = Get-M1GateVerdict -RatioOk $ratioOk -CovOk ($aggCov -le $MaxCoV) `
         -AllRunsComplete $runsComplete -SendOutcomes $sendOutcomes -CandidateCount $candidates.Count
 
-    Write-Host ("  [情報] 合算効率 = Aggregate 平均 / Σ各 NIC 単独平均 = {0:N2} / {1:N2} = {2} (N1 併記)" -f $aggMean, $sumSingleMean, $efficiency)
+    Write-Host ("  [情報] 合算効率 = Aggregate 平均 / Σ各 NIC 単独平均 = {0:N2} / {1:N2} = {2} (N1 併記)" -f $aggMean, $(if ($null -ne $sumSingleMean) { $sumSingleMean } else { 'n/a' }), $(if ($null -ne $efficiency) { $efficiency } else { 'n/a' }))
     Write-Host ("  [情報] NIC 別単独平均: " + (($nicAverages.GetEnumerator() | Sort-Object -Property Value -Descending | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ') + " Gbps")
 
     switch ($verdict) {
@@ -1273,16 +1350,18 @@ if ($singleSet.Count -gt 0 -and $aggSet.Count -gt 0) {
         $coreVerdictForAcceptance = 'PARTIAL'
         Write-Host ('  [注] 実行時しきい値（-MinAggregationRatio {0} / -MaxCoV {1} / -MinSentRatio {2} / -QuietThresholdMB {3} / -QuietRelativePercent {4}）が固定基準（{5} / {6} / {7} / {8} / {9}）から緩和 → Acceptance 中核判定は PARTIAL として記録（実行時ノブでの受入緩和なし — runbook §4.4）' -f $MinAggregationRatio, $MaxCoV, $MinSentRatio, $QuietThresholdMB, $QuietRelativePercent, $m1RequiredMinAggregationRatio, $m1MaxCoV, $m1RequiredMinSentRatio, $m1RequiredQuietThresholdMB, $m1RequiredQuietRelativePercent) -ForegroundColor Yellow
     }
-    $gateResult.BestNic = $bestNic.Key
+    $gateResult.BestNic = $bestNicName
     $gateResult.BestSingleMeanGbps = $bestSingleMean
     $gateResult.SumSingleMeanGbps = $sumSingleMean
     $gateResult.AllSingleMeanGbps = $allSingleMean
     $gateResult.AggregateMeanGbps = $aggMean
     $gateResult.AggregationRatioVsBest = $ratioBest
+    $gateResult.AggregationRatioVsBestUnrounded = $ratioBestRaw
+    $gateResult.BestSingleMeanBitsPerSecond = $(if ($baselineKnown) { $bestSingleMeanRaw } else { $null })
     $gateResult.AggregationEfficiency = $efficiency
     $gateResult.AggregateCoV = [math]::Round($aggCov, 4)
     $gateResult.PerNicSingleMeanGbps = $nicAverages
-    $gateResult.AggregateMedianGbps = [math]::Round((Get-Median @($aggSet | ForEach-Object { [double]$_.TotalGbps })), 3)
+    $gateResult.AggregateMedianGbps = [math]::Round((Get-Median $aggValues) / 1e9, 3)
     $gateResult.SendCheckCounts = [PSCustomObject]@{ PASS = (& $countOf 'PASS'); FAIL = (& $countOf 'FAIL'); NOT_OBSERVABLE = (& $countOf 'NOT_OBSERVABLE') }
     $gateResult.RunsComplete = $runsComplete
 }
@@ -1305,7 +1384,6 @@ Write-Host '=== M1 受入判定 (VELO-93: T2b / T7 / 反復充足) ===' -Foregro
 # --- 反復統計（平均 / 標準偏差 / CoV / 試行数 — グループごとに保存） ---------
 # グループ: Single は NIC ごと（T1 マトリクス）、Aggregate / MultiConn は方向ごと。
 $iterGroups = @()
-$singleValueProp = if ($direction -like 'Download*') { 'RecvGbps' } else { 'SentGbps' }
 
 function New-VelocixAcceptanceGroup {
     param(
@@ -1313,14 +1391,10 @@ function New-VelocixAcceptanceGroup {
         [string]$NicName,
         [string]$DirName,
         [object[]]$Rows,
-        [string]$ValueProp,
         [int]$RequiredRuns,
         [int]$RequiredDurationSec
     )
-    $vals = @($Rows | ForEach-Object {
-            $p = $_.$ValueProp
-            if ($null -ne $p -and "$p" -ne '') { [double]$p }
-        })
+    $vals = @($Rows | ForEach-Object { (Get-RowBitsPerSecond $_) / 1e9 })
     $stats = Get-IterationStats -Values $vals -RequiredCount $RequiredRuns
     $durSec = 0
     if (@($Rows).Count -gt 0 -and $null -ne $Rows[0].DurationSec) { $durSec = [int]$Rows[0].DurationSec }
@@ -1336,6 +1410,7 @@ function New-VelocixAcceptanceGroup {
         Min                 = $stats.Min
         Max                 = $stats.Max
         CoV                 = $stats.CoV
+        CoVUnrounded        = $stats.CoVUnrounded
         RequiredCount       = $stats.RequiredCount
         RunsSufficient      = $stats.RunsSufficient
         DurationSec         = $durSec
@@ -1346,17 +1421,17 @@ function New-VelocixAcceptanceGroup {
 
 foreach ($nicName in (@($singleSet | ForEach-Object { $_.Nic }) | Select-Object -Unique)) {
     $iterGroups += New-VelocixAcceptanceGroup -ModeName 'Single' -NicName $nicName -DirName $direction `
-        -Rows @($singleSet | Where-Object { $_.Nic -eq $nicName }) -ValueProp $singleValueProp `
+        -Rows @($singleSet | Where-Object { $_.Nic -eq $nicName }) `
         -RequiredRuns $m1RequiredRuns -RequiredDurationSec $m1RequiredDurationSec
 }
 if ($aggSet.Count -gt 0) {
     $iterGroups += New-VelocixAcceptanceGroup -ModeName 'Aggregate' -NicName 'ALL' -DirName $direction `
-        -Rows $aggSet -ValueProp 'TotalGbps' -RequiredRuns $m1RequiredRuns -RequiredDurationSec $m1RequiredDurationSec
+        -Rows $aggSet -RequiredRuns $m1RequiredRuns -RequiredDurationSec $m1RequiredDurationSec
 }
 $mcSet = @($results | Where-Object { $_.Mode -eq 'MultiConn' })
 if ($mcSet.Count -gt 0) {
     $iterGroups += New-VelocixAcceptanceGroup -ModeName 'MultiConn' -NicName 'ALL' -DirName 'Upload' `
-        -Rows $mcSet -ValueProp 'TotalGbps' -RequiredRuns $t2bRequiredRuns -RequiredDurationSec $m1RequiredDurationSec
+        -Rows $mcSet -RequiredRuns $t2bRequiredRuns -RequiredDurationSec $m1RequiredDurationSec
 }
 
 # --- T2b（MultiConn: 同一宛先への接続単位分散）------------------------------
@@ -1504,7 +1579,6 @@ $acceptance = [PSCustomObject]@{
     Scope               = '単一成果物（単一実行）で判定できる範囲。M1 9 条件の完全充足は upload / download / MultiConn / T7 の成果物一式で構成 — docs/ACCEPTANCE_RUNBOOK.md §4.4 / 付録F.2'
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $jsonPath = Join-Path $OutputDir "velocix-verify_$stamp.json"
 $csvPath = Join-Path $OutputDir "velocix-verify_$stamp.csv"
 
@@ -1550,20 +1624,21 @@ $report = [PSCustomObject]@{
 }
 $report | ConvertTo-Json -Depth 10 | Set-Content -Path $jsonPath -Encoding UTF8
 $results |
-    Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, RecvGbps, TotalGbps, AppMB, SentRatio, CounterSource, SendCheck, QuietCheck, Complete, Verified |
+    Select-Object Timestamp, Mode, Direction, Nic, Run, Streams, DurationSec, SentGbps, RecvGbps, TotalGbps, AppMB, SentRatio, CounterSource, SendCheck, QuietCheck, Complete, Verified, Retransmits, LostPercent |
     Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
 
 # VELO-27: NIC ごとの送受信カウンタ増分・取得元・三値判定（Single は対象 NIC、Aggregate は全 NIC）
+# VELO-116: 再送回数・損失率も NIC ごとに出力する（欠測は空欄。Aggregate の合計行では集計しない）
 $perNicCsvPath = Join-Path $OutputDir "velocix-verify_pernic_$stamp.csv"
 $perNicRowsOut = @()
 foreach ($row in $results) {
     if ($row.Mode -eq 'Single') {
-        $perNicRowsOut += [PSCustomObject]@{ Mode = 'Single'; Direction = $row.Direction; Run = $row.Run; Nic = $row.Nic; ifIndex = $row.ifIndex; ServerPort = $row.ServerPort; AppMB = $row.AppMB; Gbps = $(if ($row.Direction -like 'Download*') { $row.RecvGbps } else { $row.SentGbps }); CounterSource = $row.CounterSource; BytesSentDelta = $row.NicSentDeltaBytes; BytesReceivedDelta = $row.NicReceivedDeltaBytes; Ratio = $row.SentRatio; SendCheck = $row.SendCheck; Reason = $row.SendCheckReason }
+        $perNicRowsOut += [PSCustomObject]@{ Mode = 'Single'; Direction = $row.Direction; Run = $row.Run; Nic = $row.Nic; ifIndex = $row.ifIndex; ServerPort = $row.ServerPort; AppMB = $row.AppMB; Gbps = $(if ($row.Direction -like 'Download*') { $row.RecvGbps } else { $row.SentGbps }); CounterSource = $row.CounterSource; BytesSentDelta = $row.NicSentDeltaBytes; BytesReceivedDelta = $row.NicReceivedDeltaBytes; Ratio = $row.SentRatio; SendCheck = $row.SendCheck; Reason = $row.SendCheckReason; Retransmits = $row.Retransmits; LostPercent = $row.LostPercent }
     }
     elseif ($row.Mode -eq 'Aggregate') {
         foreach ($v in @($row.CounterCheck)) {
             $pn = @($row.PerNic | Where-Object { $_.Nic -eq $v.Nic }) | Select-Object -First 1
-            $perNicRowsOut += [PSCustomObject]@{ Mode = 'Aggregate'; Direction = $row.Direction; Run = $row.Run; Nic = $v.Nic; ifIndex = $v.ifIndex; ServerPort = $(if ($pn) { $pn.ServerPort } else { $null }); AppMB = $v.AppMB; Gbps = $(if ($pn) { $pn.AppGbps } else { $null }); CounterSource = $v.CounterSource; BytesSentDelta = $v.SentDeltaBytes; BytesReceivedDelta = $v.ReceivedDeltaBytes; Ratio = $v.SentRatio; SendCheck = $v.SendCheck; Reason = $v.Reason }
+            $perNicRowsOut += [PSCustomObject]@{ Mode = 'Aggregate'; Direction = $row.Direction; Run = $row.Run; Nic = $v.Nic; ifIndex = $v.ifIndex; ServerPort = $(if ($pn) { $pn.ServerPort } else { $null }); AppMB = $v.AppMB; Gbps = $(if ($pn) { $pn.AppGbps } else { $null }); CounterSource = $v.CounterSource; BytesSentDelta = $v.SentDeltaBytes; BytesReceivedDelta = $v.ReceivedDeltaBytes; Ratio = $v.SentRatio; SendCheck = $v.SendCheck; Reason = $v.Reason; Retransmits = $(if ($pn) { $pn.Retransmits } else { $null }); LostPercent = $(if ($pn) { $pn.LostPercent } else { $null }) }
         }
     }
 }

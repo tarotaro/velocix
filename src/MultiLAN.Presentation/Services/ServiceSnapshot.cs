@@ -66,6 +66,16 @@ public sealed class ServiceSnapshot
     /// </summary>
     public long? ServiceUptimeSeconds { get; init; }
 
+    /// <summary>
+    /// Resource counters of the service process (VELO-103); null when not reported.
+    /// </summary>
+    public IpcProcessUsage? ProcessUsage { get; init; }
+
+    /// <summary>
+    /// The service's per-application rules (VELO-103); null when not connected or not supported.
+    /// </summary>
+    public IpcAppRulesResult? AppRules { get; init; }
+
     /// <summary>True when live statistics are present and can be shown as real data.</summary>
     public bool HasLiveStatistics => Availability == ServiceAvailability.Connected && Statistics is not null;
 

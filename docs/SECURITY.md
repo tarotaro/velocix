@@ -58,8 +58,11 @@
 - メッセージはスキーマ検証。サイズ上限は `IpcProtocol`（CI が定数と manifest を突合）。
 - プロトコルバージョンは完全一致のみ受理（`MultiLAN.Ipc.v1`・新旧混在は `ProtocolMismatch`
   として明示的に失敗 — 黙って混ざらない）。
-- **書き込みメソッドは `proxy.start` / `proxy.stop` / `nics.select` のみ**（いずれも同意フラグ必須・
-  監査ログ）。汎用の設定変更書き込みメソッドは持たない（`DEVELOPMENT_STATUS.md`「既知の制約」）。
+- **書き込みメソッドは `proxy.start` / `proxy.stop` / `nics.select` / `apps.rules.set` のみ**（いずれも
+  監査ログ。有効化・変更には同意フラグ必須）。`apps.rules.set`（VELO-103）はアプリ別設定を保存するだけで、
+  通信には影響しない。監査ログには件数だけを残し、実行ファイルのパスは書かない。保存先の
+  `%ProgramData%\VELOCIX\config` には MSI が ACL を設定していないため、**設定を通信に適用する前に
+  一般ユーザーの書き込みを禁止する ACL が必要**（未対応）。汎用の設定変更書き込みメソッドは持たない（`DEVELOPMENT_STATUS.md`「既知の制約」）。
 - `proxy.start` は `userConsent: true` がないと `ConsentRequired` を返して何も有効化しない。
 
 ## 5. ローカルプロキシの安全性（`docs/adr/0010`）

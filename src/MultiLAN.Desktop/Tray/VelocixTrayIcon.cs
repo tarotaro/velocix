@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Windows;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.ViewModels;
 using WinForms = System.Windows.Forms;
 
 namespace MultiLAN.Desktop.Tray;
@@ -29,14 +30,16 @@ public sealed class VelocixTrayIcon : IDisposable
     private readonly Window _window;
     private readonly ISystemProxyControl _proxyControl;
     private readonly ILocalizer _loc;
+    private readonly MiniMonitorViewModel _miniMonitor;
     private bool _exiting;
     private bool _disposed;
 
-    public VelocixTrayIcon(Window window, ISystemProxyControl proxyControl, ILocalizer loc)
+    public VelocixTrayIcon(Window window, ISystemProxyControl proxyControl, ILocalizer loc, MiniMonitorViewModel miniMonitor)
     {
         _window = window ?? throw new ArgumentNullException(nameof(window));
         _proxyControl = proxyControl ?? throw new ArgumentNullException(nameof(proxyControl));
         _loc = loc ?? throw new ArgumentNullException(nameof(loc));
+        _miniMonitor = miniMonitor ?? throw new ArgumentNullException(nameof(miniMonitor));
 
         _icon = new WinForms.NotifyIcon
         {
@@ -64,11 +67,29 @@ public sealed class VelocixTrayIcon : IDisposable
         menu.Items.Add(_loc.Get("Tray.Open"), image: null, (_, _) => ShowWindow());
         menu.Items.Add(_loc.Get("Tray.StopAcceleration"), image: null, (_, _) => StopAcceleration());
         menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // The way back from a click-through mini monitor, which the mouse cannot reach.
+        var show = new WinForms.ToolStripMenuItem(null, null, (_, _) => _miniMonitor.IsVisible = !_miniMonitor.IsVisible);
+        var clickThrough = new WinForms.ToolStripMenuItem(null, null, (_, _) => _miniMonitor.ClickThrough = !_miniMonitor.ClickThrough);
+        var restore = new WinForms.ToolStripMenuItem(null, null, (_, _) => _miniMonitor.RestoreCommand.Execute(null));
+        menu.Items.AddRange(new WinForms.ToolStripItem[] { show, clickThrough, restore, new WinForms.ToolStripSeparator() });
+        void UpdateMiniMonitorItems()
+        {
+            show.Text = _loc.Get("Mini.Show");
+            show.Checked = _miniMonitor.IsVisible;
+            clickThrough.Text = _loc.Get("Mini.ClickThrough");
+            clickThrough.Checked = _miniMonitor.ClickThrough;
+            restore.Text = _loc.Get("Mini.Restore");
+        }
+        UpdateMiniMonitorItems();
+        menu.Opening += (_, _) => UpdateMiniMonitorItems();
+
         menu.Items.Add(_loc.Get("Tray.Exit"), image: null, (_, _) => RequestExit());
         return menu;
     }
 
-    private void ShowWindow()
+    /// <summary>Brings the main window back from the tray.</summary>
+    public void ShowWindow()
     {
         _window.Show();
         _window.WindowState = WindowState.Normal;

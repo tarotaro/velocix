@@ -28,14 +28,14 @@ public sealed record ThroughputLegendItem(int Slot, string Name, string RateText
 
 /// <summary>
 /// The dashboard's real-time throughput section: latest measured rates and the receive/send
-/// charts. Holds the short in-memory history; nothing is persisted.
+/// charts, over at most 24 hours. The history is in memory only (see <see cref="ThroughputHistory"/>).
 /// </summary>
 public sealed class ThroughputViewModel : ObservableObject, IDisposable
 {
     private readonly ILocalizer _loc;
     private readonly PropertyChangedEventHandler _locHandler;
     private readonly ThroughputSampler _sampler = new();
-    private readonly List<ThroughputSample> _history = new();
+    private readonly ThroughputHistory _history = new();
     // First-seen order. A NIC keeps its slot, so its color never changes when others come and go.
     private readonly List<string> _nicSlots = new();
     private ThroughputRangeOption _selectedRange;
@@ -49,6 +49,9 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
             new ThroughputRangeOption(TimeSpan.FromMinutes(1), "Throughput.Range.1m", _loc),
             new ThroughputRangeOption(TimeSpan.FromMinutes(5), "Throughput.Range.5m", _loc),
             new ThroughputRangeOption(TimeSpan.FromMinutes(10), "Throughput.Range.10m", _loc),
+            new ThroughputRangeOption(TimeSpan.FromHours(1), "Throughput.Range.1h", _loc),
+            new ThroughputRangeOption(TimeSpan.FromHours(6), "Throughput.Range.6h", _loc),
+            new ThroughputRangeOption(TimeSpan.FromHours(24), "Throughput.Range.24h", _loc),
         };
         _selectedRange = Ranges[1];
         _locHandler = (_, _) => OnLanguageChanged();
@@ -68,8 +71,8 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>All retained samples, oldest first (bounded by the longest range).</summary>
-    public IReadOnlyList<ThroughputSample> History => _history;
+    /// <summary>The individual samples of the last 10 minutes, oldest first.</summary>
+    public IReadOnlyList<ThroughputSample> History => _history.Raw;
 
     public ThroughputChart ReceivedChart { get; private set; } = ThroughputChart.Empty;
     public ThroughputChart SentChart { get; private set; } = ThroughputChart.Empty;
@@ -88,11 +91,19 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
 
     public string RangeStartText => string.Format(CultureInfo.InvariantCulture, _loc.Get("Throughput.Ago"), _selectedRange.Label);
 
-    private ThroughputSample? Latest => _history.Count > 0 ? _history[^1] : null;
+    /// <summary>For the longer ranges: how much time one point averages. Empty otherwise.</summary>
+    public string ResolutionText => ThroughputHistory.BucketLength(_selectedRange.Range) is { } length
+        ? string.Format(CultureInfo.InvariantCulture, _loc.Get("Throughput.Resolution"), length.TotalSeconds)
+        : string.Empty;
+
+    private ThroughputSample? Latest => History.Count > 0 ? History[^1] : null;
 
     /// <summary>The NIC's rate in the latest interval, or null when it was not measured.</summary>
     public ThroughputRate? LatestRate(string nicName)
         => Latest is { } s && s.PerNic.TryGetValue(nicName, out ThroughputRate rate) ? rate : null;
+
+    /// <summary>Tells the sampler how often snapshots are expected.</summary>
+    public void SetUpdateInterval(TimeSpan interval) => _sampler.SetUpdateInterval(interval);
 
     /// <summary>Feeds the newest snapshot (see <see cref="ThroughputSampler.Add"/>).</summary>
     public void Update(ServiceSnapshot snapshot, IReadOnlySet<string> virtualNics)
@@ -100,9 +111,6 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
         if (_sampler.Add(snapshot, virtualNics) is not { } sample) return;
 
         _history.Add(sample);
-        TimeSpan oldest = sample.Time - Ranges[^1].Range;
-        _history.RemoveAll(s => s.Time < oldest);
-
         foreach (string name in sample.PerNic.Keys)
             if (!_nicSlots.Contains(name)) _nicSlots.Add(name);
 
@@ -111,14 +119,15 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
 
     private void Rebuild()
     {
+        IReadOnlyList<ThroughputSample> samples = _history.For(_selectedRange.Range);
         TimeSpan start = (Latest?.Time ?? TimeSpan.Zero) - _selectedRange.Range;
         List<(int Slot, string Name)> nics = _nicSlots
             .Select((name, slot) => (slot, name))
-            .Where(n => _history.Any(s => s.Time >= start && s.PerNic.ContainsKey(n.name)))
+            .Where(n => samples.Any(s => s.Time >= start && s.PerNic.ContainsKey(n.name)))
             .ToList();
 
-        ReceivedChart = BuildChart(nics, r => r.ReceivedBitsPerSecond);
-        SentChart = BuildChart(nics, r => r.SentBitsPerSecond);
+        ReceivedChart = BuildChart(samples, nics, r => r.ReceivedBitsPerSecond);
+        SentChart = BuildChart(samples, nics, r => r.SentBitsPerSecond);
         Legend = nics
             .Select(n => new ThroughputLegendItem(n.Slot, n.Name, FormatRate(_loc, LatestRate(n.Name))))
             .Prepend(new ThroughputLegendItem(ChartSeries.TotalSlot, _loc.Get("Throughput.Total"), FormatRate(_loc, Latest?.Total)))
@@ -126,7 +135,8 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
         OnPropertyChanged(string.Empty); // every derived property changed
     }
 
-    private ThroughputChart BuildChart(IEnumerable<(int Slot, string Name)> nics, Func<ThroughputRate, double> direction)
+    private ThroughputChart BuildChart(
+        IReadOnlyList<ThroughputSample> samples, IEnumerable<(int Slot, string Name)> nics, Func<ThroughputRate, double> direction)
     {
         // The total is drawn last, on top of the NIC lines.
         var lines = nics
@@ -134,7 +144,8 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
                 s.PerNic.TryGetValue(n.Name, out ThroughputRate rate) ? direction(rate) : null)))
             .Append((ChartSeries.TotalSlot, s => s.Total is { } total ? direction(total) : null))
             .ToList();
-        return ThroughputChart.Build(_history, _selectedRange.Range, lines);
+        return ThroughputChart.Build(samples, _selectedRange.Range, lines,
+            (s, slot) => slot == ChartSeries.TotalSlot ? s.IsTotalPartial : s.PartialNics.Contains(_nicSlots[slot]));
     }
 
     /// <summary>Both directions of a measured rate, or the localized "not measured".</summary>

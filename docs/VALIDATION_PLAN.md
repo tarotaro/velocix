@@ -55,6 +55,19 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
   `BytesReceived` / `Direction` と総計 `TotalBytesReceived` / `TotalTransferredBytes` を追加する
   （既存の `BytesSent` / `TotalBytesSent` フィールドと CSV の先頭列順は不変）。`MbitsPerSecond` は
   測定方向のバイト（upload=送信、download=受信）から算出される。
+- **ベンチプロセス自身の CPU・メモリ（VELO-121）**: 両方向の JSON 末尾に `ProcessUsage`、CSV 末尾に 6 列を出力する。
+  対象は `multilan benchmark` のプロセスだけで、対向（`sink` / `source`）やマシン全体の負荷ではない。
+
+  | JSON（`ProcessUsage`） | CSV | 定義・単位 |
+  |---|---|---|
+  | `CpuTimeMs` | `ProcessCpuTimeMs` | 測定区間の user + kernel CPU 時間の差（ミリ秒） |
+  | `CpuPercentOfOneLogicalProcessor` | `ProcessCpuPercentOfOneLogicalProcessor` | CPU 時間 ÷ `DurationSeconds` × 100。論理プロセッサ 1 個の全使用 = 100（100 を超えうる） |
+  | `CpuPercentOfAllLogicalProcessors` | `ProcessCpuPercentOfAllLogicalProcessors` | 上の値 ÷ `LogicalProcessorCount` |
+  | `LogicalProcessorCount` | `LogicalProcessorCount` | プロセスが使える論理プロセッサ数 |
+  | `WorkingSetStartBytes` / `WorkingSetEndBytes` | `ProcessWorkingSetStartBytes` / `ProcessWorkingSetEndBytes` | 測定区間の直前 / 直後のワーキングセット（バイト）。ピーク値ではない |
+
+  プロセス全体の値なので NIC には割り当てず、CSV では `TOTAL` 行だけに入れて NIC 行は空欄にする。取得できない値は
+  JSON が null、CSV が空欄、表が `n/a`（0 は実測の 0）。理由は `ProcessUsage.Errors` に入り、転送結果には影響しない。
 
 **再現可能な測定手順（起動オーバーヘッドを帯域判定に含めない）**: 短時間測定では接続確立とランプ
 アップが実効レートを押し下げるため、`--duration` を十分長く（実機では 30 秒、ループバック回帰では
@@ -89,7 +102,7 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 2. NIC 指定の独立 TCP 接続が確立する。
 3. 複数 NIC で同時通信が成立する（T2）。
 4. **T2b: 同一宛先への複数接続が NIC ごとに分散され、全 NIC のカウンタで実送受信が確認できる（H2b）。**
-5. **Aggregate 平均 >= 1.8 x 最速単独 NIC の平均**（2 NIC 構成。N1: 基準は NIC 混在の総平均ではなく最速単独 NIC とすることで非対称 NIC 構成での誤 PASS を防止。合算効率 = Aggregate 平均 / Σ各 NIC 単独平均も併記報告。3 NIC 以上は ideal ratio ~NIC 数を目安に評価）。
+5. **Aggregate 平均 >= 1.8 x 最速単独 NIC の平均**（2 NIC 構成。N1: 基準は NIC 混在の総平均ではなく最速単独 NIC とすることで非対称 NIC 構成での誤 PASS を防止。合算効率 = Aggregate 平均 / Σ各 NIC 単独平均も併記報告。3 NIC 以上は ideal ratio ~NIC 数を目安に評価）。比は iperf3 の観測値から丸めずに判定する。単独平均がすべて 0、または単独測定が欠けて最速 NIC を確定できないなら、比は算出不能で不合格（VELO-140）。
 6. **5 回反復の CoV <= 0.10。**
 7. **全テストで送出検証合格**（対象 NIC 増分 >= 0.9 x アプリ転送量、Single では対象外 NIC が有効閾値（max(1 MB, 対象転送量 x 0.5%)、N3）以下で静寂）。
 8. Tailscale が非干渉（H3、T5）。

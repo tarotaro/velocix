@@ -1,9 +1,34 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-26 / Claude-mac（VELO-115: 本体画面を 2 台のモニターの境界で離すと片方に収まらない問題の修正 —
+最終更新: 2026-12-29 / Codex-win（VELO-189: NIC の再試行倍率が 1 のとき連続障害で待ち時間の計算量が増える問題を修正 —
+コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-189 節参照。）
+前回更新: 2026-12-29 / Codex-win（VELO-197: NIC 候補と送信元の選択で IPv4・IPv6 の未指定アドレスを除外。
+スコープ ID 付き IPv6 を含む模擬列挙で検証。）
+前回更新: 2026-12-28 / Codex-win（VELO-179: GUI 設定保存時の一時ファイルを保存ごとに排他作成。
+既存の一時ファイルの保持と置換失敗時の後始末を含め、Windows で Presentation の Release 試験 210 件合格。）
+前回更新: 2026-12-27 / Claude-mac（VELO-143: 送出検証の下限を丸め前の比で判定 —
+スクリプト + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-143 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-141: 物理 NIC 受入の合算比を未丸めの観測値で判定 —
+スクリプト + テスト + CI + 文書。**実機ゲートの状態は不変**。下記 VELO-141 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-140: M1 の最速単独 NIC 比を未丸めの観測値で判定 —
+スクリプト + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-140 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-142: 長時間観測の可用性と観測時間を丸め前の値で判定 —
+スクリプト + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-142 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-154: B3 の復帰観測で不正な IPC 稼働時間を復帰の根拠から除外 —
+スクリプト + テスト。**B3 は未実施のまま・実機ゲートの状態は不変**。下記 VELO-154 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-116: 帯域検証の再送回数・損失率の欠測を 0 と区別し CSV に出力 —
+スクリプト + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-116 節参照。）
+前回更新: 2026-12-27 / Claude-mac（VELO-121: CLI ベンチマークの出力にプロセス CPU・メモリを追加 —
+コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-121 節参照。）
+前回更新: 2026-12-26 / Claude-mac（VELO-115: 本体画面を 2 台のモニターの境界で離すと片方に収まらない問題の修正 —
 コード + テスト + 文書。**修正後の Windows 実機確認は §12 の手順 1〜9 が PASS、手順 10・11 は未実施**。下記 VELO-114 節参照。）
 前回更新: 2026-12-25 / Claude-mac（VELO-114: DPI の異なるモニターへ移した本体画面が最小サイズを下回る問題の修正 —
 コード + テスト + 文書。**Windows 実機での確認は未実施・実機ゲートの状態は不変**。下記 VELO-114 節参照。）
+前回更新: 2026-12-25 / Claude-mac（VELO-103: DPI の異なるモニターでミニモニターが欠ける不具合を修正 —
+コード + テスト + 文書。Windows 実機での再確認は合格（`ed287ec`）。下記 VELO-103 節参照。）
+前回更新: 2026-12-24 / Claude-mac（VELO-103: 24 時間グラフ・更新間隔・サービスの CPU/メモリ・
+アプリ別設定・ミニモニター — コード + テスト + 文書。**アプリ別設定は保存のみで通信には未適用。
+WPF の描画と Windows での動作は未検証・実機ゲートの状態は不変**。下記 VELO-103 節参照。）
 前回更新: 2026-12-24 / Claude-mac（VELO-101: B3 の再起動中サンプルの扱いと可用性下限を実施前に固定 —
 文書 + テスト。**B3 は未実施のまま・実機ゲートの状態は不変**。下記 VELO-101 節参照。）
 前回更新: 2026-12-24 / Qwen4-mac（VELO-97: 長時間観測の偽 PASS 防止 —
@@ -291,6 +316,45 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 （11 プロジェクト）記述を同期（`docs/BROWSER_PROXY.md` は WFP 記述なし・変更なし）。
 文書のみの変更 — 製品コード・ドライバー・ネットワーク設定・署名の変更なし）
 
+## VELO-103: GUI の残機能とミニモニター（コードレベル）
+
+- **24 時間グラフ**: 範囲に 1 / 6 / 24 時間を追加。直近 10 分は全サンプル（最大 2,401 件）、それより長い範囲は
+  5 / 30 / 120 秒の時間加重平均で保持し、1 本の線は平均 720 点まで。保持は合計で最大 2,401 + 3 × 722 件。
+  未計測を含む区間は線でつながず、未計測だけの区間は未計測のまま残す。履歴はメモリ上のみ（終了時に消える）。
+- **更新間隔**: 0.5〜10 秒（既定 1 秒）を GUI で変更できる。「未計測」とする間隔の上限は
+  5 秒と更新間隔の 2.5 倍の大きい方。
+- **CPU / メモリ**: PC 全体ではなく**サービスプロセス**の値。サービスは `status.process` で生のカウンタを返し、
+  GUI が差分から CPU 使用率（100% = 全論理プロセッサ）を計算する。初回・再起動直後・カウンタ減少・
+  取得不可は「未実測」。
+- **アプリ別設定**: 自動 / 特定 NIC / 除外（通常の Windows の経路）を GUI で編集し、サービスが保存する
+  （`apps.rules` / `apps.rules.set`。同意必須・監査ログは件数のみ・楽観的ロック・最大 128 件）。
+  GUI は追加・変更・削除のたびに確認ダイアログを出し、承諾したときだけ送信する。
+  仮想 / VPN アダプターは拒否。保存済みの NIC が仮想になった場合は、読み出し時に「除外」として扱い、
+  `Detail` に理由を返す（ファイルは書き換えない）。指定 NIC が使えないときは通常の Windows の経路とする判定を用意した。
+  **保存と判定ロジックのみで、通信には適用されない**（適用は WFP・G3 が前提。GUI にもそう表示する）。
+- **保存先**: アプリ別設定は `%ProgramData%\VELOCIX\config\app-rules.json`（SCM 起動時。コンソールモードは
+  `MultiLANService:AppRulesFile` に絶対パスを指定しない限りメモリのみ）。更新間隔とミニモニターは
+  `%LOCALAPPDATA%\VELOCIX\gui-settings.json`。どちらも一時ファイル経由で置き換え、読めないファイルは
+  次の保存前に `.bak` へ残す。
+- **ミニモニター**: 最前面・不透明度 20〜100%・クリック透過・位置を保存して復元する。画面外の位置は
+  画面内へ戻す。クリック透過は `WM_NCHITTEST` への `HTTRANSPARENT` 応答と拡張スタイルの併用。クリック透過中でも、本体画面とトレイから解除・初期化できる。
+- **VELO-109 の修正**: 経路の変更を「いいえ」で断ると、同じ確認ダイアログが開き続ける不具合
+  （VELO-107 の Windows 実機確認で検出）を修正した。表示の更新中に ComboBox が書き戻す値を、ユーザーの選択として扱わない。
+  断った後は、ComboBox を保存済みの経路の表示に戻す。
+  回帰テストは ComboBox の動作を模したもの。Windows 実機（Claude-win）では `87b32f3` で
+  ダイアログの繰り返しが解消し、表示が戻らない問題が残った。その追加修正は、同等のパッチで合格したが、
+  **コミット後のビルドでの再確認は未実施**。
+  （2026-12-25 の VELO-112 で、`641ebca` のビルドの再確認も合格した。）
+- **DPI の異なるモニターの修正**: 100% のモニターから 200% のモニターへ移すと、ミニモニターの表示だけが拡大され、
+  ウィンドウの大きさが変わらず内容が欠けた（VELO-112 の Windows 実機確認で検出）。移動先の DPI からピクセル単位の
+  大きさを計算して設定し、位置はその大きさで決め直す。ドラッグ中は変えず、ボタンを離したときに直す。
+  Windows 実機での再確認（Claude-win・`ed287ec`・100% と 200% のモニター）は、移動・再起動後の復元・初期化・
+  境界でのドロップのすべてで合格。境界をまたいで保存した位置は、復元時に少しずれることがある（内容は欠けない）。本体画面の同じ問題は VELO-114 で対応した。
+- **テスト**: Core / Service / Presentation のクロスプラットフォームテスト。WPF の動作は自動テストの対象外。
+- **実機確認**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（一部実施）。
+- **残課題**: MSI は `config` ディレクトリを作成せず、ACL も設定しない。`ProgramData` の既定 ACL を継承するため、
+  アプリ別設定を通信に適用する前に、一般ユーザーが書き換えられない ACL を MSI で設定する必要がある。
+
 ## VELO-114: 本体画面の DPI 変更と最小サイズ（コードレベル）
 
 - **問題**: 100% から 200% のモニターへ移すと、本体画面は 1080×720 ピクセルのままで、論理サイズは 540×360 になり、
@@ -321,8 +385,8 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 - **表示**: 受信/送信を別グラフ、範囲 30 秒/1 分/5 分/10 分（既定 1 分）。履歴はメモリ上のみ。
   GUI の既定ポーリング間隔を 5 秒 → 1 秒に変更。
 - **テスト**: `ThroughputTests`（クロスプラットフォーム）。WPF はビルドのみ確認。
-- **未検証・未実装**: 実機での描画・高 DPI・テーマは GUI 受入ゲートに残る。24 時間表示、
-  更新間隔の設定 UI、ホバーでの値表示は未実装。
+- **未検証・未実装**: 実機での描画・高 DPI・テーマは GUI 受入ゲートに残る。ホバーでの値表示は未実装
+  （24 時間表示と更新間隔の設定は VELO-103 で追加）。
 
 ## 製品の主軸
 
@@ -343,7 +407,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
 | 0 | API/制約調査 | 調査済み（別ブランチ PR #1 の `docs/PHASE0_FINDINGS.md` に集約。要点は本リポジトリの ADR にも反映） |
 | 1 | CLI: NIC 検出 / NIC 指定 TCP / 複数 NIC 分散 / JSON・CSV 出力 / テスト | **実装・ビルド・テスト済み（コードレベル）。実機帯域合算受入（upload）PASS**（2026-12-18・VELO-10/26・合算比 1.967x / 2.00x。download 方向は 2026-12-22 に実測（定量中核 PASS・9 条件は PARTIAL）— 下記 VELO-10 セクションの更新 subsection） |
 | 2 | IOCP 通信エンジン, HTTP CONNECT/SOCKS5, 4 分散方式, 障害検知 | **部分実装（コードレベル）**: ユーザーモード非同期接続エンジン（`ConnectionEngine`）+ 接続統計 + CLI `transfer`（VELO-5）。HTTP CONNECT / SOCKS5（no-auth）フォワードプロキシ中継（`ProxyConnector`、CLI `--proxy`、既定は直接接続）を追加（VELO-11）。ユーザーモード TCP 中継（リッスン側、`TcpRelayListener`、CLI `relay`、既定 loopback 限定）を追加（VELO-13）。Adaptive 分散方式（`AdaptiveNicBalancer`、ランタイム観測値による新規接続の NIC 選択、平滑化/ヒステリシス/探索/安全フォールバック、CLI `--strategy adaptive`、opt-in・既定は不変）を追加（VELO-14、ADR 0007）。NIC 健康状態（`NicHealthTracker`、Available/Degraded/Stopped/Revalidating・接続失敗しきい値・リンク状態/インベントリ差分・クールダウン+プローブによる安全再参加、新規接続の選択にのみ反映）を追加（VELO-15、ADR 0008）。実機帯域合算受入（upload）は **PASS**（2026-12-18 再測定: 合算比 1.967x ≥ 1.8x・両 NIC の実送出を 2 系統カウンタ + pktmon で確認。初回の 0.74x FAIL は受信側 Wi-Fi 律速 + 測定方法のアーティファクト — 下記 VELO-10 セクション）。download 方向は 2026-12-22 に実測（定量中核 PASS・9 条件は PARTIAL — 下記 VELO-10 セクションの更新 subsection） |
-| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。VELO-56 でブラウザ高速化カード（GUI 同意導線・トレイ常駐・終了時復元フック・PR #50）と NIC 候補の表示/選択（チェックボックス + 自動モード・`nics.select`・PR #52）を追加。Windows 実機での GUI 実行は**部分検証済み**（2026-12-20 VELO-58: Dashboard 描画/高速化カード/同意ダイアログ/競合拒否/トレイ常駐 — 描画品質・テーマ/言語/高 DPI・トレイメニュー/Exit の実操作は未検証 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C） |
+| 3 | WPF GUI | **部分実装（コードレベル）**: WPF ダッシュボード最小基盤（MVVM）+ クロスプラットフォーム Presentation 層 + 単体テスト（VELO-6）。Service 接続は Phase 4 の IPC 実接続（`IpcServiceConnection`・サービス未接続時は unavailable を明示表示・VELO-7 以降）。NIC 別リンク速度は OS 報告値（実測スループットと別フィールド）。VELO-56 でブラウザ高速化カード（GUI 同意導線・トレイ常駐・終了時復元フック・PR #50）と NIC 候補の表示/選択（チェックボックス + 自動モード・`nics.select`・PR #52）を追加。VELO-103 で 24 時間グラフ・更新間隔・サービスの CPU/メモリ・アプリ別設定（保存のみ）・ミニモニターを追加（Windows では未検証）。Windows 実機での GUI 実行は**部分検証済み**（2026-12-20 VELO-58: Dashboard 描画/高速化カード/同意ダイアログ/競合拒否/トレイ常駐 — 描画品質・テーマ/言語/高 DPI・トレイメニュー/Exit の実操作は未検証 — `docs/ACCEPTANCE_RUNBOOK.md` 付録C） |
 | 4 | Windows Service | **部分実装（コードレベル）**: .NET サービスホスト（コンソール/SCM 共通ロジック）+ 名前パイプ IPC（status/nics/statistics・読み取り専用）+ GUI 実接続（VELO-7）。VELO-31 で同意必須の proxy.start/stop と常駐ローカルプロキシを追加し、`AccelerationActive` はプロキシ待受中のみ true（ADR 0011）。パイプ ACL の非昇格ユーザー拒否不具合を修正し、Windows 11 実機で GUI ⇄ サービス接続を確認。周期再検出駆動の NIC 健康状態管理（`NicHealthMonitor`・エンジン再構築またぎの持続・IPC `nics` への health 追加フィールド）を追加（VELO-15、ADR 0008）。VELO-56 で NIC 候補の明示/自動選択の書き込みメソッド `nics.select` を追加（同意必須・プロトコル v1 の追加的拡張・PR #52 — `NicSelectionPolicy` が選択を候補インベントリへ射影してエンジン再構築に反映、新規接続のみ・サービス再起動後は自動モードへ・旧サービスは `UnknownMethod` → GUI が選択 UI 無効化）。イベント駆動の即時再検出（`INicChangeSignal`/`SystemNicChangeSignal`・通知のみ・周期再検出はフォールバック）とエンジン再構築またぎの統計保持（`EngineStatisticsAccumulator`・ライブゲージのみ current engine）を追加（VELO-60、ADR 0015）。VELO-69 で電源復帰信号（`IPowerResumeSignal`/`SystemPowerResumeSignal`・`RegisterSuspendResumeNotification` + `RegisterPowerSettingNotification`・ユーザーモードのみ・フェイルセーフ・非 Windows は no-op・ADR 0016）を同一のイベントドレイン経路へ追加 — **実機での OS 電源通知の実発火は未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §10）。SCM 登録・実パイプ ACL・イベントログは Windows 実機未検証 |
 | 5 | WFP TCP 透過制御 | **設計境界 + managed コード実装済み（コードレベル・VELO-32/40/43/44）**: `MultiLAN.Core.Wfp` のポリシー seam に対象プロセス選択、元宛先保持、loop/VPN/Tailscale/LAN/DNS/DHCP/ARP/IPv6近隣探索除外、既定IPv6バイパス、fail-open 契約（VELO-32）。VELO-40 でリダイレクト ライフサイクル/保持スキャフォールド（`WfpRedirectCoordinator` / `WfpFlowRedirectTable` / `WfpRedirectSession`・FlowId 相関）、VELO-43 で arm plan（静的契約検査）+ 設置可能性プローブ、VELO-44 で FWPM ユーザーモード arm/teardown 結線（`MultiLAN.Wfp.Windows`・動的セッション・単一トランザクション・失敗時 abort・fail-open 理由分類）を追加 — いずれも純粋ロジック/契約テストで macOS 実測 + Windows CI 合格。**ただし実トラフィックは一切誘導しない**: live WFP 登録・ドライバー導入・署名（G1）・実機サービス登録（G2）・実トラフィック・HVCI/Secure Boot 互換は未実施・未検証（G3）であり、Service/CLI にも未結線（`docs/adr/0012-wfp-redirect-boundary.md`・下記 VELO-40/43/44 節） |
 | 6 | UDP/QUIC | **UDP フロー NIC 固定 seam 実装済み（コードレベル・VELO-51、ADR 0013）/ QUIC 非採用維持（VELO-17、ADR 0009）**: ADR 0009 分割 #1 として `MultiLAN.Core.Net.Datagram` に `INicBoundDatagramBinder`/`NicBoundDatagramFlow`（`Socket(Dgram,Udp)` を `bind`+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`+`connect` で 1 ソケット=1 フローに固定）、`DatagramFlowStatistics`（方向別バイト/データグラム数・ペイロード非参照）、共通 NIC 選択 API（`NicBinding.FromAdapter`/IPv6 対応・リンクローカル除外）を追加。キャンセル/タイムアウトは ADR 0003 契約を踏襲（timeout→`TimeoutException`、caller cancel→`OperationCanceledException`）。純粋ロジック+ループバック契約テストで macOS 実測合格。既存 TCP エンジン/CLI は無改変。QUIC は `System.Net.Quic` の egress 保証が弱く合算に寄与しないため実装せず非採用のまま（ADR 0009）。`IP_UNICAST_IF`(UDP) の egress 実効性は実機未検証（VELO-10 ゲート — M6・ADR 0009 U1）。**UDP フロー分散配線（分割 #2）+ ユーザーモード UDP relay 入口 実装済み（コードレベル・VELO-52、ADR 0014）**: `MultiLAN.Core.Net.Datagram` に `IDatagramFlowNicSelector`/`DatagramFlowNicSelector`（RR/WRR/LeastConn をフロー逐次適用・Adaptive は weighted 縮退・空 NIC は fail-safe）、`MultiLAN.Core.Net.Relay` に `UdpRelayOptions`/`UdpRelayStatistics`/`UdpRelayListener`（loopback 既定・クライアント 5-tuple ごとに NIC 固定上流フローを開き双方向中継・フローは生涯 1 NIC 固定で不移動・アイドルスイープ回収・`MaxConcurrentFlows` 上限・NIC bind 失敗 fail-safe・ペイロード非参照）、CLI `relay-udp`（`--nic`/`--nic-exact`/`--strategy`/loopback 既定/`--allow-nonloopback`/`--listen6`）を追加。listen と upstream のアドレスファミリは独立（IPv4/IPv6 混在可）。loopback echo 契約テストで macOS 実測合格（IPv4/IPv6 往復・NIC 別フロー分散・上限拒否・アイドル回収・bind 失敗 fail-safe・clean dispose）。QUIC は `relay-udp` 対象外・非実装のまま（ADR 0009 決定 2 維持、起動時に明記）。QUIC spike（分割 #3）/WFP 由来 UDP relay（分割 #4 本来版・U4）は後続 |
@@ -1316,8 +1380,8 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   ADR 0015・周期再検出はフォールバックとして恒存 — **Windows 実機での OS イベント実発火・
   即時検知の実測は未検証**・`docs/ACCEPTANCE_RUNBOOK.md` §9.2）。CLI 単発経路には
   健康管理がない。
-- IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）と `nics.select`
-  （VELO-56・NIC 候補の明示/自動選択）のみ。汎用の設定変更書き込みメソッドは持たない。
+- IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）、`nics.select`
+  （VELO-56・NIC 候補の明示/自動選択）、`apps.rules.set`（VELO-103・アプリ別設定の保存）のみ。汎用の設定変更書き込みメソッドは持たない。
 - Phase 4: エンジン再構築またぎの統計は VELO-60 以降**累積保持**（`EngineStatisticsAccumulator`・
   ADR 0015・ライブゲージは current engine のみ・**実機での境界実測は未検証** —
   `docs/ACCEPTANCE_RUNBOOK.md` §9.3）。スリープ復帰/NIC ホットプラグはイベント駆動の即時再検出 +
@@ -1327,7 +1391,7 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   ADR 0016・VELO-60 と同一のイベントドレイン経路を再利用）だが、**Windows 実機での OS 電源通知の
   実発火・復帰からのレイテンシは未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 手順のみ・未実施）。
   IPC の書き込み経路は「IPC の書き込みメソッド」
-  項目どおり `proxy.start` / `proxy.stop` / `nics.select` に限定（汎用の設定変更は無い）。
+  項目どおり `proxy.start` / `proxy.stop` / `nics.select` / `apps.rules.set` に限定（汎用の設定変更は無い）。
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
   （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
   検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
@@ -2651,6 +2715,23 @@ PR #70（文書のみ・head `193e20c`）の Windows CI run 51253845312 で `Bad
 - **残存リスク**: 2 秒を超える遅延が起きれば再発し得る（確率の低減であり根絶ではない）。
 - **境界**: 合成データによるロジック検証であり、Windows 実機ゲートの状態は変えない。
 
+## VELO-119: H4 の既定経路比較で取得失敗とインターフェースメトリック変更を識別
+
+- **不具合**: `accept-physical-nics.ps1` の H4 は `Get-NetRoute` のエラーを抑制しており、前後とも取得に
+  失敗しても `RoutesUnchanged=true` と記録した。`InterfaceMetric` だけの変化も検出できなかった。
+- **修正**: `scripts/lib/VelocixDefaultRoute.ps1` を追加し、不変 / 変化 / 判定不能の 3 値で比較する。
+  コンソール・JSON・チェック一覧は同じ比較結果を使う。JSON の仕様は `docs/BUILD_GUIDE.md` §9.2。
+- **不変**: H4 の Pass・総合判定・終了コードは、従来どおり TCP 再接続と DNS だけで決まる。
+- **過去の成果物**: 付録F などの `RoutesUnchanged=true` は旧方式の記録で、再判定していない。
+- **テスト**: `scripts/tests/Test-VelocixDefaultRoute.ps1`（合成データ・CI に追加）。Windows では実際の
+  `Get-NetRoute` の「該当なし」エラーの識別も確認する。
+- **Windows での確認（VELO-120・Codex-win・`5548510`）**: PowerShell 7.6.11 で専用テスト 165 件が合格し、実 API の
+  既定経路 3 件は個別照会の結果と一致した。日本語環境の 5.1 は BOM なしのファイルを CP932 と解釈し、構文エラーになった。
+- **5.1 対応**: 受入スクリプト・その lib 2 本・専用テストを UTF-8 BOM 付きにした。他のスクリプトは BOM なしのままで、
+  同じ制限が残る。
+- **未検証**: BOM 付きにした後の 5.1 / 7 での再実行と、物理 NIC を使った受入スクリプトの再実行。
+  **実機ゲートの状態は変更なし。**
+
 ## VELO-85: H4 `DnsDetail` 空文字化の修正（診断情報のみ）
 
 `scripts/accept-physical-nics.ps1` の H4 DNS プローブが、解決したアドレスを `DnsDetail` に
@@ -3286,3 +3367,172 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
   ループバックで照合するテストは、Windows で実行したときだけ有効になる。
 - **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**
+
+## VELO-117: CLI の NIC 一覧にエラー・破棄カウンターを追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceiveErrors` / `ReceiveDiscards` /
+  `TransmitErrors` / `TransmitDiscards`。CSV は末尾に 4 列追加。既存のフィールド・列順・表形式の出力は変更なし。
+- **未取得時**: JSON は `null`、CSV は空欄で、実測の `0` と区別する。失敗した NIC・項目だけが未取得になり、
+  列挙・候補判定・NIC 選択には影響しない。仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **検証（macOS）**: Release ビルド警告 0、全テスト 862 件合格（+5・main 取り込み後）。値あり・実測ゼロ・欠測・複数 NIC の分離は
+  合成データで確認した。実際の `list --all --json` / `--csv` も実行し、macOS が公開しない送信破棄だけが未取得になった。
+- **検証（Windows・Codex-win、main 取り込み前の `863d997`）**: 全テスト 841 件合格・スキップ 1。非管理者の
+  `list --all --json` と `Get-NetAdapterStatistics` を、Killer E3100G・Wi-Fi・Tailscale の 3 件で照合し、全値が一致した（すべて 0）。
+- **未検証**: Windows 実機での非ゼロ値と欠測。**実機ゲートの状態は変更なし。**
+
+## VELO-121: CLI ベンチマークにプロセス CPU・メモリを記録（コード + テスト + 文書）
+
+- **追加**: `multilan benchmark` の表・JSON（`ProcessUsage`）・CSV（末尾 6 列）に、ベンチプロセス自身の CPU 時間・
+  使用率と、測定区間の直前・直後のワーキングセットを upload / download 両方で出す。定義と単位の正本は
+  `docs/VALIDATION_PLAN.md` の CLI 測定の節。
+- **互換性**: 既存の JSON フィールド・CSV 列順・速度計算は変更なし。プロセス全体の値なので CSV は `TOTAL` 行だけに入る。
+- **未取得時**: JSON は null、CSV は空欄、表は `n/a`。観測に失敗しても転送結果は残る。
+- **検証（macOS）**: `dotnet build` / `dotnet test MultiLAN.sln -c Release` 857 件合格。同一マシン内で実 CLI を
+  upload / download × JSON / CSV / 表で実行し、CPU 時間が `time` の user + sys とおおむね一致した。
+- **未検証**: Windows 実機での値と、物理 NIC 経由の測定時の値。ピークメモリ・対向側・マシン全体の負荷は記録しない。
+  **実機ゲートの状態は変更なし。**
+
+## VELO-116: 帯域検証の再送回数・損失率の欠測を保持し CSV に出力（スクリプト + テスト + 文書）
+
+- **不具合**: `verify-bandwidth.ps1` は iperf3 の `retransmits` を直接 `[long]` に変換し、キーがない場合や null を
+  0 と記録していた。結果 CSV と NIC 別 CSV には再送回数・損失率の列がなかった。
+- **変更**: `Get-Iperf3TransportMetrics`（`scripts/lib/VelocixAcceptance.ps1`）で実測 0 と欠測を区別する。
+  欠測は JSON の null・CSV の空欄・画面の `n/a`。両 CSV の末尾に `Retransmits`・`LostPercent` を追加した。
+  Aggregate の合計行は推計せず欠測のまま。既存列・スループット・ゲート判定は変更なし。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBandwidthTransport.ps1`（新規・CI に追加）256 合格 / 0 失敗。NIC と iperf3 を
+  置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
+- **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**
+
+## VELO-147: ブラウザプロキシ比較で curl の失敗を速度統計から除外（スクリプト + テスト + 文書）
+
+- **不具合**: `verify-browser-proxy.ps1` は curl の終了コードと HTTP ステータスを見ず、途中で切れた転送や
+  HTTP エラー本文も受信サイズだけで速度に含めていた。
+- **変更**: 終了コード 0・HTTP 2xx・受信 1 バイト以上を満たさない接続が 1 本でもあれば、その反復を無効とし、
+  理由を記録して速度統計から除外する。全反復失敗の統計は null。仕様の正本は `docs/BROWSER_PROXY.md` §4。
+- **互換性**: 既存の JSON フィールドは維持し、`Valid`・`Failures`・`FailedRuns` を追加した。既存の成果物検査は変更なしで通る。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBrowserProxy.ps1`（新規・CI に追加）440 合格 / 0 失敗。実際の curl と
+  ローカルサーバーでも、正常・途中切断（終了コード 18）・HTTP 429・接続拒否を確認した。
+- **未検証**: Windows 実機での実行と性能値。**実機ゲートの状態は変更なし。**
+
+## VELO-156: 同じ秒に始まった長時間観測の原件・要約・ログの混在を防止（スクリプト + テスト + 文書）
+
+- **不具合**: `observe-longrun.ps1` は秒単位の時刻だけで成果物の名前を決め、存在を確認せずに開いていた。同じ秒に
+  始まった観測の JSONL が 1 ファイルに混ざり、CSV・要約・サービスログと同名の既存ファイルは上書きされた。
+- **変更**: `New-LongRunOutputSet`（`scripts/lib/VelocixLongRunOutput.ps1`）が、観測の開始前に一式を
+  `FileMode.CreateNew` で確保する。同じ `<stamp>` のファイルが 1 つでもあれば、一式すべてを `<stamp>_2`, `_3`, ... にする。
+  成果物の読み書きは `-LiteralPath` で行い、パスに角括弧があっても隣のディレクトリに触れない（レビュー修正）。
+- **互換性**: 衝突しなければ名前は従来どおりで、別名も既存の探索パターンで見つかる。判定・終了コード・JSON の
+  フィールドは変更なし。`Artifacts` のパスは絶対パスになった。中断した回には 0 バイトのファイルが残る。
+- **検証（macOS・pwsh 7）**: `Test-LongRunOutputSet.ps1`（新規・CI の pwsh 7 と 5.1 に追加）は、修正前 38 項目中
+  17 失敗（関数がなく、項目の一部を実行できない）、修正後 114 合格 / 0 失敗。
+- **未検証**: Windows（PowerShell 5.1 での実行を含む）と実機。**実機ゲートの状態は変更なし。**
+
+## VELO-154: B3 の復帰観測で不正な IPC 稼働時間を復帰の根拠から除外（スクリプト + テスト）
+
+- **不具合**: `Test-RestartedInstanceRunning` は uptime が経過秒以下かだけを見ていたため、負値・-Infinity と、
+  0 に変換される空文字・空白・false、桁区切りが無視される `"0,,,"` などを復帰済みと判定していた。
+- **変更**: 0 以上の有限値で、経過秒以下の uptime だけを復帰の根拠にする。数値に変換できない値は例外にせず
+  false を返し、`measure-restart-recovery.ps1` は次の応答で判定を続ける。引数と呼び出し元は変更なし。
+  文字列は通常の 10 進表記（符号・小数・指数・前後の空白）だけを許し、桁区切り・16 進数・NUL を含むものは
+  受け付けない。負のゼロに丸められる `"-1e-400"` などの負値と、double の負のゼロも除外する（PR #106 レビュー修正）。
+- **検証（macOS・pwsh 7）**: `Test-VelocixLongRun.ps1` は修正前 249 項目中 30 失敗、修正後 249 合格 / 0 失敗。
+  合成パイプで `measure-restart-recovery.ps1` を実行し、-1・空文字・"abc"・0 の順の応答に対して、
+  修正前は 1 件目（-1）、修正後は 4 件目（0）で復帰を観測した。`"0,,,"`・`"0,,1"`・0 の順でも、
+  レビュー修正後は 3 件目（0）で観測した。`"0\u0000"`・0 の順では 2 件目（0）、`"-1e-400"`・`-1e-400`（数値）・0 の順では
+  3 件目（0）で観測した。
+- **未検証**: Windows PowerShell 5.1 で JSON の数値 `-1e-400` を読み取った場合の挙動、Windows 実機（SCM の経路を含む）。**B3 は未実施のまま・実機ゲートの状態は変更なし。**
+
+### VELO-225 — 同一秒の NIC インベントリ保存
+
+- JSON と CSV はタイムスタンプと呼び出しごとの GUID を共有する。同じ出力先で採取が重なっても、既存ファイルを上書きしない移動で CSV、JSON の順に公開する。
+- Windows / PowerShell 7 で `scripts/tests/Test-NicInventoryOutput.ps1` を実行。修正前は先行 CSV のハッシュが変化して失敗。修正後は模擬 NIC・固定時刻で連続 2 回と並列 2 回の全 4 組を識別でき、先行ファイルのハッシュと既存検査のファイル種別判定も合格。
+- Windows PowerShell 5.1 では、この環境の既定コードページで BOM なしの既存検査ライブラリの読み込みに失敗。スクリプトとライブラリを UTF-8 BOM 付きにした検証用コピーで同じ試験に合格。PowerShell 7 の `scripts/build.ps1` は RESULT: OK（1 件スキップ）。物理 NIC での採取は未実施。
+
+### VELO-127 / VELO-174 — CLI インベントリのパケット数と系統別 MTU
+
+- JSON と CSV の末尾に ReceivePackets、TransmitPackets、IPv4Mtu、IPv6Mtu を追加。欠測は JSON の null と CSV の空欄で表す。既存 Mtu は従来の取得経路と選択順を維持する。
+- VELO-175 と VELO-174 の独立レビューは承認。非昇格 Windows で系統・ifIndex が対応する MTU 18 件が OS 値と一致。系統間で異なる実機 MTU と片側欠測は未観測で、合成試験で検証した。
+
+## VELO-142: 長時間観測の下限を丸め前の値で判定（スクリプト + テスト + 文書）
+
+- **不具合**: `Get-LongRunVerdict` は表示用に丸めた値を下限と比べていた。成功 9899/9999 は 99.00 %、
+  59.96 秒は 60.0 秒となり、下限未満でも PASS になっていた。
+- **変更**: 可用性は成功数と全サンプル数、観測時間は先頭・末尾サンプルの時刻差で比べる。要約 JSON に
+  `ObservedDurationTicks` を追加した。既存フィールドの名前・値・丸めは変更なし。件数や時刻が欠ける要約は
+  該当チェックを FAIL にする。成果物検査も同じ比較を使い、旧ハーネスが丸めで PASS とした JSON と、
+  再検証に必要な件数・下限・観測時刻が欠けた PASS の JSON を ERROR にする。
+- **検証（macOS・pwsh 7）**: `Test-LongRunRawThreshold.ps1`（新規・CI に追加）95 項目が、修正前は 38 件失敗、
+  修正後は全件合格。既存の長時間観測・成果物検査のテストも合格した。
+- **未検証**: Windows 実機での長時間観測。**実機ゲートの状態は変更なし。**
+
+## VELO-142 + VELO-156: 長時間観測の統合候補（テスト + CI）
+
+- 両者のスクリプト変更は競合せず、判定コードの手修正はない。競合した CI 定義と本ファイルは、双方の記載を残した。
+- `Test-LongRunConcurrentThreshold.ps1`（新規・CI に追加）は、下限の直下・一致・直上の 8 回を同じ秒に並行開始し、
+  要約が自分の原件と一致すること、下限未満の回が表示値の丸めで PASS にならないことを確認する。
+- **検証（macOS・pwsh 7）**: 165 合格 / 0 失敗。**未検証**: Windows と実機。**実機ゲートの状態は変更なし。**
+
+## VELO-140: M1 の合算比を丸める前の値で判定（スクリプト + テスト + 文書）
+
+- **不具合**: `verify-bandwidth.ps1` は観測値・平均・比を小数第3位へ丸めてから 1.8 倍と比較していたため、
+  4.499 / 2.500 = 1.7996 が合格になった。単独 NIC の平均が 0 のときは基準を 0.001 Gbps に置き換え、合格にしていた。
+- **変更**: 比と平均は iperf3 の bits/s から丸めずに計算して判定する。基準が 0 なら比は null で FAIL。
+  速度の欠測は 0 とせず測定失敗とし、単独測定が欠けて最速 NIC を確定できないときも比は null で FAIL。
+  同じ経路にあった CoV（Acceptance）と送出検証比（0.9）の丸め後比較も未丸めに変更した。送出検証比の関数は
+  `accept-physical-nics.ps1` と共用なので、そちらの判定にも効く。
+- **互換性**: 既存の JSON フィールドと CSV 列は残し、JSON に `*BitsPerSecond`・`AggregationRatioVsBestUnrounded`・
+  `CoVUnrounded`・`BestSingleMeanBitsPerSecond` を追加した。成果物検査は、比が 1.8 未満または算出不能なのに PASS のものを ERROR、
+  旧形式で丸め後の比がちょうど 1.8 のものを WARN にする。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBandwidthRatio.ps1`（新規・CI に追加）は修正前 132 合格 / 148 失敗
+  （追加項目の欠如による失敗を含む）、修正後 280 合格 / 0 失敗。
+- **未検証**: Windows CI と実機。2026-12-22 の実測比（2.000x / 1.999x）は境界から離れており、
+  **実機ゲートの状態は変更なし。**
+
+## VELO-141: 物理 NIC 受入の合算比を丸める前の値で判定（スクリプト + テスト + CI + 文書）
+
+- **不具合**: `accept-physical-nics.ps1` は経過時間・run ごとの Gbps・平均・比を小数第3位へ丸めてから 1.8 倍と
+  比較していたため、4.499 / 2.500 = 1.7996 が合格になった。最速単独 NIC も丸めた平均で選んでいた。
+- **変更**: 転送バイト数と未丸めの経過時間から平均と比を計算し、最速単独 NIC の選択と判定に使う。基準が 0 なら
+  比は null。欠測・BLOCKED の扱いは変更なし。
+- **互換性**: 既存の JSON フィールドと CSV 列は変更なし。JSON に `AggregationRatioVsBestUnrounded` を追加した。
+- **検証（合成測定 20 ケース・実機通信なし）**: `Test-AcceptPhysicalNicsRatio.ps1`（新規・CI に追加）は、macOS の
+  pwsh 7.7.1、Windows build 26300 の PowerShell 7.6.11 と Windows PowerShell 5.1（独立レビュー）のいずれも
+  197 合格 / 0 失敗。修正前の本体では pwsh 7 で 136 合格 / 61 失敗。
+- **未検証**: Windows CI と実機。CoV（0.10 以下）は丸めた値での判定のまま。**実機ゲートの状態は変更なし。**
+
+## VELO-143: 送出検証の下限を丸め前の比で判定（スクリプト + テスト + 文書）
+
+- **不具合**: `Test-CounterVerification`（`scripts/lib/VelocixAcceptance.ps1`）は、カウンター増分 / アプリ転送量を
+  小数 3 桁に丸めてから下限と比べていた。8996 / 10000 = 0.8996 が 0.9 になり、下限 0.9 で PASS していた。
+- **変更**: 元のバイト数の比で判定する（判定式の修正は VELO-140 に含まれる。本件は専用の回帰テストと説明を追加）。戻り値の `Ratio` は表示用の 3 桁のまま。欠測の NOT_OBSERVABLE と、
+  転送量 0・負の増分（カウンターリセット）の FAIL も変更なし。`verify-bandwidth.ps1`（単独・合算・MultiConn）と
+  `accept-physical-nics.ps1`（単独・合算）はすべてこの判定を使うため、呼び出し側の変更はない。
+- **表示の注意**: 下限をわずかに下回ると、FAIL でも「比 0.9, 閾値 0.9」と表示される。増分のバイト数が
+  結果に残るのは `verify-bandwidth.ps1` の単独・合算だけで、MultiConn と `accept-physical-nics.ps1` は MB 表示のみ。
+- **検証（macOS・pwsh 7）**: `Test-VelocixAcceptance.ps1` 331 合格 / 0 失敗。下限の直下・一致・直上、転送量 0、
+  負の増分、欠測を追加した。旧実装に同じテストを適用すると 20 件失敗する。
+- **未検証**: Windows CI と実機。過去の実機結果は再判定していない。**実機ゲートの状態は変更なし。**
+
+## VELO-189: NIC の再試行倍率が 1 のとき連続障害で待ち時間の計算量が増える問題を修正（コード + テスト + 文書）
+
+- **不具合**: 正規の設定 `FlapBackoffFactor = 1` のとき、`NicHealthTracker.CooldownFor` は過去失敗回数
+  （`RejoinEscalation`）回ループするだけで、1 倍を掛け続けても待ち時間は基本値のまま不変。停止中の NIC に
+  失敗が記録されるたび、ロック内の計算量が失敗回数比例で増え続けた（待ち時間は一定なのに計算量だけ増加）。
+- **変更**: `CooldownFor` の先頭で `FlapBackoffFactor == 1.0` なら基本 `RejoinCooldown` を直接返す
+  （定数時間）。`NicHealthOptions.Validate` が `MaxRejoinCooldown >= RejoinCooldown` と
+  `FlapBackoffFactor >= 1`（有限）を強制するため、倍率 1 の帰結は旧ループの `min(基本, 上限) = 基本` と
+  同一で、待ち時間の意味は変わらない。通常倍率の段階的延長・上限・成功時リセット
+  （`RecordConnectSuccess` の `RejoinEscalation` / `EarliestProbeUtc` クリア）の既存契約は変更なし。
+- **検証（模擬時計・Codex-win）**: 停止中の NIC に 1 秒間隔で 4 回の失敗を与え、各失敗からの次回プローブ
+  時刻（`EarliestProbeUtc`）を確認。基本 10 秒・上限 45 秒で、倍率 1 は毎回 10 秒、倍率 2 は順に
+  20・40・45・45 秒。新規 `Theory` テスト
+  `Stopped_RepeatedFailures_RefreshProbeDeadlineFromLatestFailure`（2 ケース）として固定。
+- **検証（Windows Release・Codex-win）**: `MultiLAN.Core.Tests` 全件 493 合格 / 0 失敗 / 0 スキップ
+  （13 s・net10.0）。倍率 1・通常倍率・上限・成功時リセットの既存回帰テストを含む。試験ログは
+  VELO-189 Issue に添付（`VELO-189-release.txt`）。
+- **検証（macOS・独立レビュー）**: .NET 10 Release で `NicHealthTrackerTests` 24 合格 / 0 失敗
+  （新規 2 ケースを含む）。統合準備（Qwen4-mac）で承認済みパッチ（SHA-256 `a2421d90…614b39`、
+  基点 `9510c93` に適用確認・差分一致確認済み）を再適用し、.NET 11 ランタイム（roll-forward）で
+  同一テストを再実行して 24 合格を確認。
+- **未検証**: PR 統合と必須 Windows CI（windows-latest）。実機での連続障害下のロック競合・スループット
+  計測は未実施 — 定数時間はコード構造による保証であり、性能測定ではない。**実機ゲートの状態は変更なし。**

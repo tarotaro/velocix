@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — 受入ゲート成果物の静的バリデーション（読み取り専用・VELO-78）
 
@@ -57,7 +57,7 @@
     必要環境: PowerShell 5.1 以上（7 推奨）。macOS / Linux の pwsh でも動作
       （OS 固有情報を使わない — クロスプラットフォームのロジックテスト済み）。
     成果物の配置規約とブロッカー解除条件は docs/ACCEPTANCE_RUNBOOK.md §7 / §11。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF（Windows PowerShell 5.1 対応）。
 #>
 
 [CmdletBinding()]

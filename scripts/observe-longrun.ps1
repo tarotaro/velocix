@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Phase 7 長時間観測ハーネス: サービスの IPC サンプリング + 異常検出 + 永続化（VELO-16）
 
@@ -65,6 +65,9 @@
       - longrun_intervals_<stamp>.csv  — インターバルスループット（監査用・無効行含む）
       - longrun_summary_<stamp>.json   — パラメータ・要約・判定・ログエビデンス
       - service_log_<stamp>.log / _err — サービスの stdout/stderr（managed モードのみ）
+      一式は観測の開始前に空ファイルとして確保する（VELO-156）。同じ <stamp> のファイルが
+      1 つでもあれば書き換えず、一式すべての <stamp> の後に _2, _3, ... を付ける。
+      途中で中断した回には 0 バイトのファイルが残る（判定なし — 完了した観測ではない）。
 
     既知の制限（誠実な報告）:
       - このスクリプト自体の Windows 実機実行は未検証（macOS 上の実行走査のみ。
@@ -159,7 +162,7 @@
     VELO-74 の読み取りタイムアウト・クロスプラットフォーム）、
     構文チェックは scripts/build.ps1（CI 含む）で実施。
     実機ゲート手順全体は docs/BUILD_GUIDE.md セクション 11。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — VELO-123: 日本語 Windows PowerShell 5.1 は BOM なしファイルを ANSI (CP932) として解析し構文エラーになるため BOM 必須（scripts/tests/Test-LongRunPs51Compat.ps1 で検査）。
 #>
 
 [CmdletBinding()]
@@ -212,6 +215,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 . (Join-Path $PSScriptRoot 'lib/VelocixLongRun.ps1')
+. (Join-Path $PSScriptRoot 'lib/VelocixLongRunOutput.ps1')
 # VELO-74: IPC クライアント（IpcProtocol: 4 バイト LittleEndian 長さ前置 +
 # UTF-8 JSON。プロトコルバージョン 1 は IpcProtocol.Version と同期させること —
 # 不一致はサーバーが ProtocolMismatch エラーを返し、サンプルの ipcError に
@@ -398,15 +402,9 @@ $managedExitCode = $null
 $earlyExit = $false
 $ready = $false
 
-if (-not (Test-Path $OutputDir)) {
+if (-not (Test-Path -LiteralPath $OutputDir)) {
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 }
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$samplesPath = Join-Path $OutputDir "longrun_samples_$stamp.jsonl"
-$eventsPath = Join-Path $OutputDir "longrun_events_$stamp.csv"
-$intervalsPath = Join-Path $OutputDir "longrun_intervals_$stamp.csv"
-$summaryPath = Join-Path $OutputDir "longrun_summary_$stamp.json"
-
 Write-Host '=== VELOCIX 長時間観測ハーネス (scripts/observe-longrun.ps1) ===' -ForegroundColor Cyan
 Write-Host "モード        : $(if ($ManagedMode) { 'managed（サービスを起動して観測）' } else { 'attach（起動中サービスに接続）' })"
 Write-Host "観測時間      : $DurationSec s（間隔 $SampleIntervalSec s）"
@@ -414,12 +412,23 @@ Write-Host "パイプ        : $PipeName"
 if ($ExpectRestart) { Write-Host '再起動シナリオ: -ExpectRestart（uptime-reset / Stopping・Stopped を予期イベント扱い）' }
 Write-Host "成果物        : $OutputDir"
 
-# --- サービス起動（managed）---
 if ($ManagedMode) {
     $svc = Resolve-LongRunService -ServicePath $ServicePath -RepositoryRoot $RepoRoot -SkipBuild:$SkipBuild
-    $serviceLogOut = Join-Path $OutputDir "service_log_$stamp.log"
-    $serviceLogErr = Join-Path $OutputDir "service_log_err_$stamp.log"
+}
 
+# --- 成果物一式の確保（VELO-156）---
+# サービスの解決・ビルドが失敗しても空ファイルを残さないよう、その後・起動の前に行う。
+$outputSet = New-LongRunOutputSet -OutputDir $OutputDir -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') `
+    -IncludeServiceLog:$ManagedMode
+$samplesPath = $outputSet.Samples
+$eventsPath = $outputSet.Events
+$intervalsPath = $outputSet.Intervals
+$summaryPath = $outputSet.Summary
+$serviceLogOut = $outputSet.ServiceLog
+$serviceLogErr = $outputSet.ServiceLogErr
+
+# --- サービス起動（managed）---
+if ($ManagedMode) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $svc.Exe
     $psi.Arguments = $svc.Arguments
@@ -513,8 +522,8 @@ finally {
 
 $sampleObjects = @()
 $parseErrors = @()
-if (Test-Path $samplesPath) {
-    foreach ($line in @(Get-Content -Path $samplesPath)) {
+if (Test-Path -LiteralPath $samplesPath) {
+    foreach ($line in @(Get-Content -LiteralPath $samplesPath)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         try { $sampleObjects += ,(ConvertFrom-LongRunSample -Json $line) }
         catch { $parseErrors += $_.Exception.Message }
@@ -527,10 +536,10 @@ $intervals = @(Get-LongRunThroughputIntervals -Samples $sampleObjects)
 $intervalStats = Get-LongRunIntervalStats -Intervals $intervals
 
 $logLines = @()
-if ($serviceLogOut -and (Test-Path $serviceLogOut)) { $logLines = @(Get-Content -Path $serviceLogOut) }
+if ($serviceLogOut -and (Test-Path -LiteralPath $serviceLogOut)) { $logLines = @(Get-Content -LiteralPath $serviceLogOut) }
 $evidence = Measure-ServiceLogEvidence -Lines $logLines
 $stderrLines = @()
-if ($serviceLogErr -and (Test-Path $serviceLogErr)) { $stderrLines = @(Get-Content -Path $serviceLogErr) }
+if ($serviceLogErr -and (Test-Path -LiteralPath $serviceLogErr)) { $stderrLines = @(Get-Content -LiteralPath $serviceLogErr | ForEach-Object { $_.ToString() }) }
 
 # VELO-97: 観測時間不足（大幅不足）を FAIL 化する下限。
 # 通常実行の観測時間は DurationSec - SampleIntervalSec 程度（IPC 読み取り
@@ -557,20 +566,20 @@ $verdict = Get-LongRunVerdict -Summary $summary `
 
 # --- イベント CSV（1 行 = 1 イベント。空でもヘッダのみ書いて形状を安定）---
 if ($events.Count -gt 0) {
-    $events | Export-Csv -Path $eventsPath -NoTypeInformation -Encoding UTF8
+    $events | Export-Csv -LiteralPath $eventsPath -NoTypeInformation -Encoding UTF8
 }
 else {
     'Index,TimestampUtc,Type,Severity,Detail,From,To,Nic,DurationSec,Count,Explained' |
-        Set-Content -Path $eventsPath -Encoding UTF8
+        Set-Content -LiteralPath $eventsPath -Encoding UTF8
 }
 
 # --- インターバル CSV（監査用。無効行も残す — 静かに除外しない）---
 if ($intervals.Count -gt 0) {
-    $intervals | Export-Csv -Path $intervalsPath -NoTypeInformation -Encoding UTF8
+    $intervals | Export-Csv -LiteralPath $intervalsPath -NoTypeInformation -Encoding UTF8
 }
 else {
     'FromUtc,ToUtc,Seconds,BytesDelta,Gbps,Valid,Note' |
-        Set-Content -Path $intervalsPath -Encoding UTF8
+        Set-Content -LiteralPath $intervalsPath -Encoding UTF8
 }
 
 # --- サマリー JSON ---
@@ -618,7 +627,7 @@ $report = [PSCustomObject]@{
         '短時間観測の PASS は 5〜24 時間の長時間安定性の証明ではない。長時間運転は実機ゲート（docs/BUILD_GUIDE.md セクション 11.4 のブロッカー一覧）で実施すること。'
     )
 }
-$report | ConvertTo-Json -Depth 10 | Set-Content -Path $summaryPath -Encoding UTF8
+$report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
 
 # --- 結果表示 ---
 Write-Host ''

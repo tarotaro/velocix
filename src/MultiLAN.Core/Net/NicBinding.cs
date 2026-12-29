@@ -36,7 +36,7 @@ public sealed record NicBinding(string NicName, IPAddress LocalAddress, int Inte
         {
             if (addr.Address.AddressFamily != family)
                 continue;
-            if (!IsUsableSource(addr.Address))
+            if (!addr.IsUsableSource)
                 continue;
 
             int ifIndex = family switch
@@ -49,14 +49,4 @@ public sealed record NicBinding(string NicName, IPAddress LocalAddress, int Inte
         }
         return null;
     }
-
-    private static bool IsUsableSource(IPAddress address) => address.AddressFamily switch
-    {
-        // IPv4 link-local / APIPA (169.254.0.0/16) is not a usable egress source.
-        AddressFamily.InterNetwork =>
-            !address.ToString().StartsWith("169.254.", StringComparison.Ordinal),
-        // IPv6 link-local (fe80::/10) needs a scope id and is not a global egress source.
-        AddressFamily.InterNetworkV6 => !address.IsIPv6LinkLocal,
-        _ => false,
-    };
 }

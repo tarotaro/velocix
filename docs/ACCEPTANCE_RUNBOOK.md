@@ -66,6 +66,7 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
 | VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま。**2026-12-21 VELO-72: §9 サービス側サブケースを現 main `ef12350`（VELO-69 マージ後）で回帰実施 — 全 PASS・退行なし（付録E）**） | §9・付録D/E |
 | VELO-69 電源復帰信号 | スリープ復帰時の即時 NIC 再検出（OS 電源通知の実発火 — `PBT_APMRESUMEAUTOMATIC` / `PBT_POWERSETTINGCHANGE`・復帰からのレイテンシ・B8 のイベント駆動補完） | **PARTIAL**（2026-12-21 VELO-72 実機実施・付録E: 製品 P/Invoke と同一のネイティブ登録 2 種は製品インスタンスと並存してもの両方成功 = 登録パス PASS・**実スリープ発火は BLOCKED（ユーザーの物理操作必要）**・SC_MONITORPOWER ディスプレイサイクルは本機で no-op（DisplayLink USB + 仮想含む 5 ディスプレイ）・**F1: `Failure` が製品コードで log されず §10.3 step 2 が空転** — 起動ログへの登録結果記録を提案） | §10・付録E |
 | VELO-102 TCP RTT | `SIO_TCP_INFO` による RTT の実取得（物理 NIC ごとの値の妥当性・`statistics` / CLI / GUI への表示・未取得時の「未実測」表示） | **未実施**（コードレベルのみ。物理 NIC での確認は G2 / B ゲートの実施時に、同じ宛先への `ping` などと比較して記録する） | §2・§6 |
+| VELO-103 GUI の残機能 | 24 時間グラフ・設定画面の描画、ミニモニターの最前面 / 透過 / クリック透過 / 移動 / 再起動後の復元、高 DPI・複数モニター（モニターを外した後の復元を含む）、トレイの追加項目、CPU / メモリの値の妥当性、SCM 起動（`LocalService`）での `app-rules.json` の保存と `config` の ACL | **PARTIAL**（2026-12-25 VELO-112・`641ebca`: 描画・テーマ・トレイ・ミニモニターの基本動作・アプリ別設定の編集は PASS。DPI の異なるモニターでミニモニターが欠ける不具合は FAIL → `ed287ec` で修正し、同日の再確認で PASS（記録は issue VELO-103）。`LocalService` での保存と ACL、モニターの物理的な取り外し、24 時間の連続表示、負荷時の CPU 値は未実施。アプリ別設定は通信に未適用のため、経路の実機検証は G3 以降） | `docs/USER_MANUAL.md` §5.5〜§6 の操作を行い、G2 と併せて記録 |
 | VELO-114 本体画面の DPI 変更 | DPI の異なるモニターへ移したときの本体画面の大きさ（論理サイズの維持・最小 820×520 の確保）、手動リサイズ・最大化・スナップ・トレイ復元との両立 | **未完了**（2026-12-26 VELO-115・`a0c7d85`: 手順 1〜9 PASS、手順 10・11 未実施（所有者の操作が必要）。`41b21cc` で FAIL だった手順 6 は修正後に PASS） | §12 |
 | B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施（総合ゲート未完了）** — B1〜B8 本体はいずれも未実施。個別サブ項目の BLOCKED 理由/解除条件は §9.6/付録E.1、補足観測（B8 のイベント駆動登録パスのプローブ PASS・B4 の排除観測 — **いずれも B ゲートの PASS ではない**）は付録C/D/E 参照。B2/B4/B6/B8 の観測部分はコンソールモードで実施可能 — §9.1/§9.6。B8 のイベント駆動補完は §10 | §6 |
 
@@ -129,7 +130,7 @@ VELO-20 で解消済みの歴史的項目。本 runbook の **B1〜B8 は `docs/
 | 項目 | 要件 |
 |---|---|
 | 測定側マシン | Windows 11 x64 実機、物理 NIC 2 本以上（Up・IPv4 あり）。参考構成（MURAKUMO）: Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale |
-| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3） |
+| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3）。日本語環境（CP932）の 5.1 でも同様に失敗する。`accept-physical-nics.ps1` とその lib は BOM 付きにした（VELO-119・5.1 での再検証待ち） |
 | .NET | .NET 10 SDK（`multilan` / サービスのビルドに使用）。既ビルド成果物を使う場合は `-CliPath` / `-SkipBuild` 等で指定 |
 | 受信側（§3/§4/§5 で使用） | LAN 内で到達可能なマシン。**M1 は LAN 内 10GbE サーバー必須**（`docs/VALIDATION_PLAN.md` §0）。upload 測定では生 TCP シンク（`multilan sink`）、download 測定では生 TCP ソース（`multilan source`） |
 | Tailscale | Up 状態で実行（H3 併存検証・`-CheckTailscale` 使用時）。TAP-Windows / Wi-Fi は既定除外のままでよい |
@@ -542,13 +543,20 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 
 ### 4.3 エビデンス保存先
 
-`artifacts\`（スクリプト既定の `-OutputDir`）:
+測定開始時に出力先（既定は `artifacts\`）と実行 ID `<stamp>`（開始時刻と GUID）を表示する。
+再実行や並列実行の結果が同じディレクトリにある場合は、同じ ID のファイルを一組として解析する。
 
 - `velocix-verify_<stamp>.json` / `.csv` — 定量ゲート判定 (F3)・チェック一覧・数値・
   実行パラメータ・候補 NIC（N2）。JSON には VELO-93 以降 `Acceptance` ブロック
   （`Gate` とは別の M1 受入判定 — T2b / T7 / 反復充足・§4.4）が含まれる
 - `velocix-verify_pernic_<stamp>.csv` — NIC ごとのカウンタ増分・比・Verified（三値）
-- `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
+- 上記 JSON / CSV の `Retransmits`・`LostPercent`（VELO-116）は iperf3 の報告値。`0` は実測 0、
+  JSON の `null` / CSV の空欄は欠測（TCP の損失率など、iperf3 が報告しない値）。Aggregate の合計行は
+  集計せず常に欠測とする。VELO-116 より前の成果物の `Retransmits=0` は欠測の可能性がある。判定には使わない
+- `*BitsPerSecond`（`Results`）と `Gate.AggregationRatioVsBestUnrounded`（VELO-140）は丸めていない値で、合否は
+  これで判定する。`*Gbps` と `AggregationRatioVsBest` は小数第3位の表示値。単独 NIC の平均がすべて 0、または
+  単独測定が 1 回でも欠けていれば比は `null` で FAIL。VELO-140 より前の成果物で比が `1.8` のものは、iperf3 生 JSON から再計算して確認する
+- `iperf3_single_if<N>_run<R>_<stamp>.json` / `iperf3_aggregate_if<N>_run<R>_<stamp>.json` — iperf3 生 JSON。対応する標準エラーは各ファイル名の末尾に `.err` が付く。
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
 ### 4.4 判定（PASS / PARTIAL / FAIL）
@@ -768,7 +776,8 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 - 共通エビデンス: `artifacts/longrun/` — `longrun_samples_<stamp>.jsonl` /
   `longrun_events_<stamp>.csv` / `longrun_intervals_<stamp>.csv` / `longrun_summary_<stamp>.json`
   （attach モードではサービスログは成果物に含まれない — **サービス側ログは別に保存**:
-  イベントログのエクスポート）。
+  イベントログのエクスポート）。同じ秒に複数の観測を始めると、2 件目以降は一式すべてが `<stamp>_2` のような
+  名前になる。画面に表示されたパス、または summary JSON の `Artifacts` で同じ回の一式を確認する。
 - 共通判定: ハーネスの終了コード（0 = PASS / 1 = FAIL）+ summary JSON の Checks/Notes +
   各シナリオの期待証拠（下表）。**短時間 PASS は長時間安定性の証明ではない**（BUILD_GUIDE §11.1）。
 - 各 B ゲート完了後: `artifacts/longrun/` の一式 + サービスログを issue に添付し、
@@ -816,7 +825,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 代わりに、許容する停止時間から下限を決め、`-MinAvailabilityPercent` で明示する。
 
 ```text
-可用性(%) = round(100 × IPC 成功サンプル数 / 全サンプル数, 2)     判定: 可用性 >= 下限
+可用性(%) = 100 × IPC 成功サンプル数 / 全サンプル数     判定: 丸めずに 可用性 >= 下限（表示は小数 2 桁）
 全サンプル数 N = 600 秒 / 10 秒 = 60（終了時刻の丸めで 61 になることがある）
 停止時間 T 秒に入る失敗サンプルの上限 K = floor(T / 10) + 1
 ```
