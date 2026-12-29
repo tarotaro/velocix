@@ -215,7 +215,10 @@ try {
         $console = @(& $target -ServerIp '192.0.2.100' -CliPath $cliPath -Runs @($case.Agg).Count -OutputDir $out 6>&1 3>$null) -join "`n"
         $exitCode = $LASTEXITCODE
 
-        $report = Get-Content -Path (Join-Path $out 'acceptance_2*.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $runDirs = @(Get-ChildItem -LiteralPath $out -Directory)
+        if ($runDirs.Count -ne 1) { throw "Expected one evidence directory for $n, found $($runDirs.Count)" }
+        $runDir = $runDirs[0].FullName
+        $report = Get-Content -Path (Join-Path $runDir 'acceptance_2*.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         $cmp = $report.Statistics.Comparison
         $check = @($report.Checks | Where-Object { $_.Item -like 'Aggregate 平均 >=*' })
         $rawProp = $cmp.PSObject.Properties['AggregationRatioVsBestUnrounded']
@@ -236,7 +239,7 @@ try {
         Assert-Equal $needsRaw $console.Contains('（未丸め 1.79') "${n}: 未丸めの値の併記"
 
         # 出力形式の互換性
-        $csv = @(Import-Csv -Path (Join-Path $out 'acceptance_runs_*.csv') -Encoding UTF8)
+        $csv = @(Import-Csv -Path (Join-Path $runDir 'acceptance_runs_*.csv') -Encoding UTF8)
         Assert-Equal $runColumns (@($csv[0].PSObject.Properties.Name) -join ',') "${n}: run CSV の列"
         Assert-Equal $runColumns (@($report.Runs[0].PSObject.Properties.Name) -join ',') "${n}: JSON Runs の項目"
         Assert-Equal $comparisonFields (@($cmp.PSObject.Properties.Name | Where-Object { $_ -ne 'AggregationRatioVsBestUnrounded' }) -join ',') "${n}: JSON Comparison の既存項目"

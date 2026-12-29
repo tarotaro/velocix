@@ -111,7 +111,7 @@
     multilan に --include-wireless を転送し、無線も候補に含める。
 
 .PARAMETER OutputDir
-    成果物の保存先（既定 .\artifacts\acceptance）。
+    成果物の親ディレクトリ（既定 .\artifacts\acceptance）。起動ごとに専用の子ディレクトリを作成する。
 
 .PARAMETER MinSentRatio
     実送出 NIC 確認の閾値: 対象 NIC のカウンタ増分 >= MinSentRatio x アプリ転送量。
@@ -515,8 +515,11 @@ function Invoke-TailscaleStatus {
 # 事前準備
 # ===========================================================================
 
-if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+$runName = "run_${stamp}_$([guid]::NewGuid().ToString('N'))"
+$parentDir = New-Item -ItemType Directory -Path $OutputDir -Force
+$OutputDir = (New-Item -ItemType Directory -Path $parentDir.FullName -Name $runName -ErrorAction Stop).FullName
+Write-Host "実行証跡: $OutputDir"
 
 Write-Host '=== VELOCIX 物理 NIC 実機受入ゲート (accept-physical-nics.ps1) ===' -ForegroundColor Cyan
 Write-Host "受信側: ${ServerIp}:${ServerPort} / 戦略: $Strategy / 反復: $Runs 回"

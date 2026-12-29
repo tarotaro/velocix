@@ -431,7 +431,9 @@ cd <リポジトリ ルート>
    - `RouteSnapshotBefore` / `RouteSnapshotAfter`: 取得状態と `InterfaceMetric` を含む詳細。
    - `RouteStatus` がない VELO-119 より前の成果物では、`RoutesUnchanged=true` かつ前後が空の場合、
      取得失敗と区別できない。インターフェースメトリックの変化も検出していない。
-9. 永続化: `artifacts\acceptance\` に
+9. 永続化: 起動ごとに `artifacts\acceptance\run_<stamp>_<GUID>\` を作成する（親は `-OutputDir` で指定可能）。
+   コンソールの「実行証跡」に表示されるディレクトリを単位に、同じ実行の JSON・CSV・生ログを参照する。
+   CLI ヘルプ、list、transfer と任意の Tailscale 観測は、標準出力と対応する `.err` が対になる。
    - `acceptance_<stamp>.json` — 実行パラメータ・候補・統計・チェック一覧・総合判定・run 一覧・注記
    - `acceptance_runs_<stamp>.csv` / `acceptance_pernic_<stamp>.csv` — run ごと / NIC ごとの
      カウンタ増分・比・Verified
