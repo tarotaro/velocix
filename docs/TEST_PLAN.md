@@ -44,6 +44,7 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
 - `Test-VelocixLongRun.ps1` — 長時間観測の解析ロジック。
 - `Test-VelocixAcceptance.ps1` — 物理 NIC 受入ツールの判定ロジック。
 - `Test-VerifyBandwidthTransport.ps1` — `verify-bandwidth.ps1` の再送回数・損失率（iperf3 JSON 解析 → JSON/CSV 出力・VELO-116）。
+- `Test-LocalBenchmark.ps1` — `test-local-benchmark.ps1` の NIC 指定の適用結果表示と形式エラー（合成レポート・VELO-158）。
 - `Test-ExportIperf3Rtt.ps1` — 保存済み iperf3 JSON からのストリーム別 RTT 出力（単位・欠落・不正値・測定エラー・VELO-160）。
 - `Test-VerifyBrowserProxy.ps1` — `verify-browser-proxy.ps1` の接続失敗の判定と速度統計からの除外（模擬 curl・VELO-147）。
 - `Test-VerifyBandwidthRatio.ps1` — `verify-bandwidth.ps1` の最速単独 NIC 比を未丸めで判定すること（境界直下・一致・直上・基準ゼロ・欠測・VELO-140）。
