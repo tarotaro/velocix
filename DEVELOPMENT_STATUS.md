@@ -3984,3 +3984,43 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **修正の検証（macOS・.NET 10 SDK 10.0.405・Release）**: 対象試験 30 回反復すべて合格。
   `BenchmarkCancellationAbortTests` 全体 5 周すべて合格。`MultiLAN.Core.Tests` 全体は
   585 件合格・0 失敗。
+
+## VELO-245: 双方向ループバックのピーク回帰試験の安定化 — 決定論的フォーマット契約と時間非依存不変条件（テストのみ）
+
+- **不具合（観測された事実）**: `BenchmarkTableTests.BidirectionalLoopbackPeaksReachAllThreeFormats`
+  は main の Windows CI で断続的に失敗していた（main `ceefa1b` の run 52609836615、それ以前の
+  main `2d789d5` も）。失敗ログが示すのは**少なくとも一方向の合計ピーク**が null だったこと
+  （`TotalPeakMbitsPerSecond` → `Assert.IsType<double>(null)`、`BenchmarkTableTests.cs:96`）のみ。
+  試験は最初の null アサーションで停止するため、ログには方向が記録されておらず、その方向の
+  JSON フィールドの検証や CSV・表の出力には達していない。
+- **仮説（未検証）**: 負荷のかかった CI ランナーではスレッドプールと接続の枯渇が深刻化し、
+  250 ms のピーク観測が一度もバイトを記録できず合計ピークが null のまま残った、というメカニズム。
+  失敗ログにはスレッドプール/接続枯渇の直接エビデンス（カウンタ・接続失敗ログ等）がないため、
+  メカニズムは仮説のままとする。ただしいずれのメカニズムで null になったとしても、時間依存の
+  結合試験で正の実測ピークを要求することはもろい — 同じ種の Timing 依存アサーションは
+  `LoopbackBenchmarkTests` と windows-ci.yml でも既に断続失敗として認識済みだった。期限・
+  サンプラー・部分結果の挙動はいずれも設計通りであり、製品ロジックの不具合ではなく試験の
+  不安定性と判定した。
+- **変更（テストのみ）**: 検証強度は維持したまま試験を 2 つに分割し、レビュー依頼により
+  配列オーバーロードの試験を 1 つ追加。
+  1. `PeakValuesReachAllThreeFormats`（新規）: 合成の `BenchmarkResult`（Upload/Download
+     双方、ピーク = 1234.5678）で、正の double ピークがオブジェクト、JSON
+     （`Totals.TotalPeakMbitsPerSecond` と `PerNic[0].PeakMbitsPerSecond`）、CSV（F3・
+     InvariantCulture）、表（F1・CurrentCulture）で同一にレンダリングされることを検証する
+     決定論的テストデータ。
+  2. `BidirectionalLoopbackRunReportsBothDirectionLegs`（実測ラン）: 時間非依存の不変条件のみ
+     検証 — 完了、結果 2 件、方向順 [Upload, Download]、各 leg の `Single(PerNic)`（NicName
+     "loopback"、LocalAddress "127.0.0.1"、InterfaceIndex 0、ConnectionsPlanned 1）、JSON 配列長
+     2。ピーク・期間・確立数のアサーションは削除（VELO-23 の慣習に従う）。
+  3. `ArrayOverloadPreservesPerDirectionPeaksAndCsvRows`（新規・レビュー依頼対応）:
+     **方向ごとに異なるピーク**（Upload 1234.5678 / Download 567.8912）を持つ合成の leg を
+     `BenchmarkToJson(IReadOnlyList<>)` 配列オーバーロードに渡し、方向順 [Upload, Download]、
+     各要素の `Totals.TotalPeakMbitsPerSecond` と `PerNic[0].PeakMbitsPerSecond`、および各方向の
+     CSV に NIC 行と TOTAL 行の両方が存在し各方向のピーク（F3・InvariantCulture）を持つことを
+     検証する — データ行が欠けたり方向をまたいでピークが混ざれば試験が失敗する。
+- **検証（macOS・.NET 10 SDK 10.0.405・Release）**: 対象試験クラス 10/10 回反復すべて合格
+  （新規試験を含む）。`MultiLAN.Cli.Tests` 全体 125 件合格、`MultiLAN.Core.Tests` 全体
+  585 件合格・0 失敗・0 スキップ。元の flake は macOS では再現しなかった（CI ランナー負荷が
+  前提のため、実検証は PR head の Windows CI）。最新 head の Windows CI はコミット時点で
+  未完了（結果は issue のスレッドと PR で報告）。独立レビューは本記録の時点では未実施。
+  **実機受入ゲートの状態は不変** — テストのみの変更で、実機 NIC・管理者権限は不要。
