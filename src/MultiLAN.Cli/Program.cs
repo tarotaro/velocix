@@ -84,7 +84,10 @@ internal static class Program
         return 0;
     }
 
-    private static async Task<int> CmdBenchmark(ArgMap o)
+    private static Task<int> CmdBenchmark(ArgMap o)
+        => CmdBenchmark(o, new SystemNetworkAdapterSource(), new MultiNicBenchmark());
+
+    internal static async Task<int> CmdBenchmark(ArgMap o, INetworkAdapterSource adapterSource, MultiNicBenchmark benchmark)
     {
         string? host = o.Value("host");
         if (host is null) return Fail("benchmark requires --host <ip|name>.");
@@ -119,15 +122,18 @@ internal static class Program
             return Fail(ex.Message);
         }
 
-        var discovery = new AdapterDiscovery(new SystemNetworkAdapterSource(),
+        var discovery = new AdapterDiscovery(adapterSource,
             new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
         IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
 
         var bindings = new List<NicBinding>();
+        var speeds = new Dictionary<NicBinding, long>();
         foreach (var c in adapters.Where(a => a.IsCandidate))
         {
             var b = NicBinding.FromAdapterIPv4(c);
-            if (b is not null) bindings.Add(b);
+            if (b is null) continue;
+            bindings.Add(b);
+            speeds[b] = c.Descriptor.SpeedBitsPerSecond;
         }
 
         (string? nicError, _, IReadOnlyList<NicBinding>? selected) = SelectNicBindings(o, adapters, bindings);
@@ -143,6 +149,7 @@ internal static class Program
             ConnectionCount = o.Int("connections", 4),
             DurationSeconds = o.Int("duration", 10),
             Strategy = strategy,
+            LinkSpeeds = speeds,
             BufferSizeBytes = o.Int("buffer", 64 * 1024),
             Direction = direction,
         };
@@ -154,7 +161,7 @@ internal static class Program
             Console.CancelKeyPress += cancel;
             try
             {
-                var results = await new MultiNicBenchmark().RunBidirectionalAsync(bindings, options, sourcePort, stop.Token);
+                var results = await benchmark.RunBidirectionalAsync(bindings, options, sourcePort, stop.Token);
                 if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(results));
                 else if (o.Has("csv"))
                 {
@@ -184,7 +191,7 @@ internal static class Program
         Console.Error.WriteLine($"Benchmarking {bindings.Count} NIC(s) {(direction == BenchmarkDirection.Download ? "<-" : "->")} {host}:{port} ({peer}), " +
                                 $"{options.ConnectionCount} conns, {options.DurationSeconds}s, {options.Strategy}, {direction}...");
 
-        var result = await new MultiNicBenchmark().RunAsync(bindings, options).ConfigureAwait(false);
+        var result = await benchmark.RunAsync(bindings, options).ConfigureAwait(false);
 
         return WriteSingleDirectionResult(result, o, Console.Out, Console.Error);
     }

@@ -1,5 +1,10 @@
 # DEVELOPMENT_STATUS
 
+VELO-159: NIC 統計診断は、累積カウンターが減少した方向の増分を欠測として扱う。反対方向の増分と実測ゼロは保持する。
+欠測理由は画面と JSON の `ShippedPath.Deltas[].DeltaReason` に記録する。比較前後の取得失敗、記録欠落、取得元変更も欠測理由に含む。
+Windows PowerShell 5.1 と PowerShell 7 の合成スナップショット試験で各 136 項目合格。実機カウンターは未検証。
+リセット後にカウンターが前値以上まで戻った場合は、前後 2 点の比較では検出できない。
+
 最終更新: 2026-12-29 / Codex-win（VELO-135）。別アプリの設定保存で一時除外中の NIC 指定が消える不具合を修正（下記 VELO-103 節）。
 
 前回更新: 2026-12-29 / Codex-win（VELO-153・136）。測定対象が空の区間の欠測処理と、速度グラフの NIC 名・色の解放を統合。
@@ -3484,6 +3489,19 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
 - **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**
 
+## VELO-146: 帯域検証で iperf3 の必須測定値が不正なサンプルを除外
+
+- **修正前の再現**: 合成 JSON で必須値を欠落または null にすると 0 として取り込まれ、
+  Single の有効サンプルに入り、Aggregate が `Complete=true` になった。数値以外の値ではスクリプトが中断するケースもあった。
+- **修正後**: 送受の `bytes` と `bits_per_second` を検証し、欠落・null・不正値や、集計が JSON オブジェクトでない場合は測定失敗とする。
+  Single では対象サンプルを除外し、Aggregate では該当 NIC を `FailedNics` に記録して `Complete=false`・`Verified=false` とする。
+  部分合計には有効な NIC の測定値が入る。数値の 0 は有効で、任意項目の再送回数・損失率は欠測を保持する。
+- **検証**: 添付の R2 差分は独立レビューで承認済み。合成 JSON を使った Windows / PowerShell 7 の再検証では
+  現行 main（`0bad883`）で Transport が 2253 合格 / 0 失敗、Ratio が 282 合格 / 0 失敗。
+  実装を取り込んだ [PR #122](https://github.com/tarotaro/velocix/pull/122) の
+  [Windows CI](https://github.com/tarotaro/velocix/actions/runs/52412029501) でも両テストが合格した。
+- **残る検証**: 物理 NIC と実際の iperf3 出力での確認。
+
 ## VELO-147: ブラウザプロキシ比較で curl の失敗を速度統計から除外（スクリプト + テスト + 文書）
 
 - **不具合**: `verify-browser-proxy.ps1` は curl の終了コードと HTTP ステータスを見ず、途中で切れた転送や
@@ -3858,3 +3876,9 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   実際の publish 成果物でも、正常系の合格と読取り不能時の不合格を確認した。
 - **検証（Windows・pwsh 7）**: 現行 main に適用し、`Test-VelocixReleaseManifest.ps1` 345 合格 / 0 失敗。
 - **未検証**: Windows CI。**実機ゲートの状態は変更なし。**
+
+## VELO-144: 配布マニフェスト検査で主 DLL のバージョン未確認を不合格にする
+
+- **不具合**: `verify-release-manifest.ps1 -CheckPublishOutput` は、主 DLL のバージョンを読めない場合に warning を出し、終了コード 0 を返していた。
+- **変更**: バージョンを読めない場合と、`requiredFiles` に宣言のない主 DLL が存在しない場合を error にした。VELO-138 が追加したコンポーネント別のエラー判定により、対象は `[NG]`、検査の終了コードは 1 になる。
+- **検証（Windows・PowerShell 7）**: 主 DLL バージョンの合成回帰テストは 88 件、VELO-138 の出力分離テストは 126 件が合格した。実際の `dotnet publish` を使った検査でも 3 コンポーネントがすべて合格した。新しい回帰テストを Windows CI に追加した。
