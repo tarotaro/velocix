@@ -3484,6 +3484,19 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   置き換えて本体を実行し、数値・0・キー欠落・null を Single / Aggregate の両方向で確認した。
 - **未検証**: 実機の iperf3 出力。**実機ゲートの状態は変更なし。**
 
+## VELO-146: 帯域検証で iperf3 の必須測定値が不正なサンプルを除外
+
+- **修正前の再現**: 合成 JSON で必須値を欠落または null にすると 0 として取り込まれ、
+  Single の有効サンプルに入り、Aggregate が `Complete=true` になった。数値以外の値ではスクリプトが中断するケースもあった。
+- **修正後**: 送受の `bytes` と `bits_per_second` を検証し、欠落・null・不正値や、集計が JSON オブジェクトでない場合は測定失敗とする。
+  Single では対象サンプルを除外し、Aggregate では該当 NIC を `FailedNics` に記録して `Complete=false`・`Verified=false` とする。
+  部分合計には有効な NIC の測定値が入る。数値の 0 は有効で、任意項目の再送回数・損失率は欠測を保持する。
+- **検証**: 添付の R2 差分は独立レビューで承認済み。合成 JSON を使った Windows / PowerShell 7 の再検証では
+  現行 main（`0bad883`）で Transport が 2253 合格 / 0 失敗、Ratio が 282 合格 / 0 失敗。
+  実装を取り込んだ [PR #122](https://github.com/tarotaro/velocix/pull/122) の
+  [Windows CI](https://github.com/tarotaro/velocix/actions/runs/52412029501) でも両テストが合格した。
+- **残る検証**: 物理 NIC と実際の iperf3 出力での確認。
+
 ## VELO-147: ブラウザプロキシ比較で curl の失敗を速度統計から除外（スクリプト + テスト + 文書）
 
 - **不具合**: `verify-browser-proxy.ps1` は curl の終了コードと HTTP ステータスを見ず、途中で切れた転送や
