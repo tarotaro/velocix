@@ -53,6 +53,7 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
 - `Test-NicInventoryStatistics.ps1` — `nic-inventory` の統計互換ロジック（VELO-18/20）。
 - `Test-NicInventoryDns.ps1` — `nic-inventory` のアダプター別 IPv4/IPv6 DNS サーバーの JSON/CSV 出力（模擬コマンドレット・VELO-165）。
 - `Test-NicInventoryIPv6.ps1` — IPv6 アドレス・プレフィックスと DNS の同時出力および IPv4 候補判定（模擬コマンドレット・VELO-128）。
+- `Test-DiagnoseNicStatistics.ps1` — `diagnose-nic-statistics.ps1` のサンプリング増分（リセット・欠落・取得元変更は null + 理由・VELO-159）。
 - `Test-VelocixDefaultRoute.ps1` — H4 の IPv4 既定経路・インターフェースメトリックの前後比較（不変 / 変化 / 判定不能）。
 
 ### 1.3 静的検証（読み取り専用・任意 OS / Windows）
