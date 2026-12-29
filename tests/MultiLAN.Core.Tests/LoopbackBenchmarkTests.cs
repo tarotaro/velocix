@@ -15,6 +15,37 @@ namespace MultiLAN.Core.Tests;
 /// </summary>
 public class LoopbackBenchmarkTests
 {
+    [Fact]
+    public async Task WeightedBidirectionalRun_RecordsUploadRetransmissionsPerSelectedNic()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+        var slow = new NicBinding("slow", IPAddress.Loopback, 0);
+        var fast = new NicBinding("fast", IPAddress.Loopback, 0);
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false),
+            new CurrentProcessResourceProbe(), sampleRetransmittedBytes: _ => 17u);
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1", Port = sink.Port, DurationSeconds = 2, ConnectionCount = 8,
+            Strategy = MultiLAN.Core.Balancing.LoadBalancingStrategy.WeightedByLinkSpeed,
+            LinkSpeeds = new Dictionary<NicBinding, long> { [slow] = 1_000_000_000, [fast] = 3_000_000_000 },
+        };
+
+        var legs = await benchmark.RunBidirectionalAsync([slow, fast], options, source.Port);
+        foreach (var leg in legs)
+        {
+            Assert.Equal(new[] { 2, 6 }, leg.PerNic.Select(n => n.ConnectionsPlanned));
+            Assert.Equal(new[] { 2, 6 }, leg.PerNic.Select(n => n.ConnectionsEstablished));
+            Assert.All(leg.PerNic, n => Assert.Empty(n.Errors));
+        }
+        var upload = legs.Single(l => l.Direction == BenchmarkDirection.Upload);
+        Assert.Equal(new long?[] { 34, 102 }, upload.PerNic.Select(n => n.ObservedRetransmittedBytes));
+        Assert.Equal(136L, upload.ObservedRetransmittedBytes);
+        var download = legs.Single(l => l.Direction == BenchmarkDirection.Download);
+        Assert.Null(download.ObservedRetransmittedBytes);
+    }
     [Theory]
     [InlineData(null, null, null, 0)]
     [InlineData(0L, 0L, 0L, 2)]
