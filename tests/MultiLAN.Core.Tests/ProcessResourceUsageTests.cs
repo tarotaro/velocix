@@ -253,12 +253,25 @@ public class ProcessResourceUsageTests
     {
         BenchmarkResult result = await RunLoopbackAsync(direction, FakeProbe.AlwaysThrowing());
 
-        Assert.True(result.TotalTransferredBytes > 0);
-        Assert.True(result.TotalMbitsPerSecond > 0);
-        Assert.All(result.PerNic, n => Assert.Empty(n.Errors)); // not a transfer error
+        string perNic = string.Join(Environment.NewLine, result.PerNic.Select(n =>
+            $"{n.NicName}: connections established={n.ConnectionsEstablished}/{n.ConnectionsPlanned}, " +
+            $"failed={n.ConnectionsFailed}, bytes sent={n.BytesSent}, bytes received={n.BytesReceived}, " +
+            $"transfer errors=[{string.Join("; ", n.Errors)}]"));
+        string observationErrors = result.ProcessUsage is { } usage
+            ? $"[{string.Join("; ", usage.Errors)}]"
+            : "process usage missing";
+        string diagnostics =
+            $"{direction}: bytes transferred={result.TotalTransferredBytes}, " +
+            $"Mbit/s={result.TotalMbitsPerSecond}, duration={result.DurationSeconds}s" + Environment.NewLine +
+            perNic + Environment.NewLine + $"Observation errors: {observationErrors}";
+
+        Assert.True(result.TotalTransferredBytes > 0, $"Expected positive transferred bytes. {diagnostics}");
+        Assert.True(result.TotalMbitsPerSecond > 0, $"Expected positive throughput. {diagnostics}");
+        Assert.All(result.PerNic, n =>
+            Assert.True(n.Errors.Count == 0, $"Expected no transfer errors. {diagnostics}"));
+        Assert.True(result.ProcessUsage is { Errors.Count: > 0 }, $"Expected observation errors. {diagnostics}");
         Assert.Null(result.ProcessUsage!.CpuTime);
         Assert.Null(result.ProcessUsage.WorkingSetEndBytes);
-        Assert.NotEmpty(result.ProcessUsage.Errors);
     }
 
     [Theory]
