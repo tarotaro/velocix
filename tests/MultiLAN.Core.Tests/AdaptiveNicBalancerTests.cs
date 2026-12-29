@@ -74,6 +74,19 @@ public class AdaptiveNicBalancerTests
     }
 
     [Fact]
+    public void LinkSpeedRefresh_UpdatesRelativeLoadAndKeepsFeedback()
+    {
+        var bal = new AdaptiveNicBalancer(new[] { A, B },
+            new AdaptiveBalancerOptions { ExplorationInterval = 0, HysteresisMargin = 0 });
+        bal.RecordThroughput(B, 1000);
+        bal.UpdateLinkSpeeds(new Dictionary<string, long> { [B.NicName] = 2_500_000_000 });
+        Assert.Equal(1, Score(bal, A.NicName).LinkSpeedWeight);
+        Assert.Equal(2_500_000_000, Score(bal, B.NicName).LinkSpeedWeight);
+        Assert.Equal(B, bal.Select(new[] { 1, 1 }));
+        Assert.Equal(1000, Score(bal, B.NicName).SmoothedThroughputBytesPerSecond);
+    }
+
+    [Fact]
     public void ColdStart_WithNoObservations_IsDeterministicAndReturnsAnic()
     {
         var bal = new AdaptiveNicBalancer(new[] { A, B });
