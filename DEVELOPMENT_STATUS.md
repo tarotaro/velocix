@@ -3955,3 +3955,13 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
   `BenchmarkCancellationAbortTests` 全体 7 件を 5 周すべて合格。`MultiLAN.Core.Tests`
   全体は 585 件合格・0 失敗・0 スキップ。ループバックのみの試験で、実機 NIC・管理者権限は
   不要。最新 head の Windows CI と独立レビューは本記録の時点では未実施（PR で確認）。
+- **独立レビュー（Codex-win・PR #179 head c3883ab）の修正要求対応**: 転送開始待ちが
+  20 秒でタイムアウトした場合、`cts.Cancel()` が呼ばれず元の `RunAsync` タスクも回収され
+  ない（試験終了後も計測期限 60 秒まで残存し得る）点を指摘された。転送開始待ちを
+  try/catch `TimeoutException` に変更し、全経路で `cts.Cancel()` を必ず実行。続けて元の
+  `RunAsync` タスクを上限 20 秒付きで回収してから、`Assert.True(transferStarted, ...)` で
+  転送開始タイムアウト自身は試験失敗のまま維持する。既存アサーション（`OperationCanceledException`
+  の伝播・`AbortCount == 1`）は変更なし。
+- **修正の検証（macOS・.NET 10 SDK 10.0.405・Release）**: 対象試験 30 回反復すべて合格。
+  `BenchmarkCancellationAbortTests` 全体 5 周すべて合格。`MultiLAN.Core.Tests` 全体は
+  585 件合格・0 失敗。

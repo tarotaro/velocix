@@ -263,8 +263,8 @@ public class BenchmarkCancellationAbortTests
         using var cts = new CancellationTokenSource(); // no timer: the cancel is synchronized with the transfer below
         var options = new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 60 };
 
-        var run = benchmark.RunAsync(new[] { LoopbackNic() }, options, cts.Token)
-            .WaitAsync(TimeSpan.FromSeconds(20));
+        var runTask = benchmark.RunAsync(new[] { LoopbackNic() }, options, cts.Token);
+        var run = runTask.WaitAsync(TimeSpan.FromSeconds(20)); // hang-prevention cap on the final await
 
         // Cancel only once the transfer phase has actually begun (connection established and
         // the transfer operation entered). A fixed timer instead could fire during the connect
@@ -272,8 +272,29 @@ public class BenchmarkCancellationAbortTests
         // raw abort is ever injected and AbortCount stays 0 — the VELO-244 Windows CI flake.
         // A cancel landing between this signal and the blocking delay is still safe: the
         // Task.Delay over an already-cancelled token takes the same abort path.
-        await io.TransferStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        bool transferStarted;
+        try
+        {
+            await io.TransferStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            transferStarted = true;
+        }
+        catch (TimeoutException)
+        {
+            transferStarted = false;
+        }
+
+        // Cancel the caller token on every path, the transfer-start timeout included:
+        // WaitAsync only cuts the wait short and never notifies the CTS, so without this
+        // cancel the run could linger until its 60-second measurement deadline after the
+        // test has already moved on.
         cts.Cancel();
+
+        // Reclaim the underlying run with a bounded wait so no benchmark outlives the test.
+        // The outcome is classified by the assertions below, so a fault here is swallowed.
+        await Task.WhenAny(runTask, Task.Delay(TimeSpan.FromSeconds(20)));
+
+        // The transfer-start timeout itself stays a test failure.
+        Assert.True(transferStarted, "The transfer phase never started within the 20-second wait window.");
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             async () => await run.ConfigureAwait(false));
