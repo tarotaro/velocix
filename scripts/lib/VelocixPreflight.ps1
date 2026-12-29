@@ -608,5 +608,23 @@ function New-PreflightReport {
         Counts      = [PSCustomObject]@{ PASS = $passCount; FAIL = $failCount; BLOCKED = $blockedCount }
         ExitCode    = $exitCode
         Verdict     = $verdict
-    }
++function Test-PreflightDirectoryWrite {
++    param([string]$Path, [switch]$SkipWriteProbe)
++
++    if ($SkipWriteProbe) { return $null }
++    try {
++        $directory = (Get-Item -LiteralPath $Path -Force -ErrorAction Stop).FullName
++        $probePath = [IO.Path]::Combine($directory, [IO.Path]::GetRandomFileName())
++        $stream = [IO.FileStream]::new($probePath, [IO.FileMode]::CreateNew,
++            [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
++        try {
++            $stream.WriteByte(1)
++            $stream.Flush()
++        }
++        finally { $stream.Dispose() }
++        return $true
++    }
++    catch { return $false }
++}
++    }
 }
