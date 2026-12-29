@@ -1,4 +1,5 @@
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Ipc;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
@@ -49,5 +50,36 @@ public sealed class TcpRttDisplayTests
 
         row.UpdateStatistics(Stats(TimeSpan.FromMilliseconds(3), 2));
         Assert.Equal("3.00 ms (n=2)", row.TcpRttText);
+    }
+
+    [Fact]
+    public void NegativeRtt_ShowsNotMeasured_NeverANegativeNumber()
+    {
+        // VELO-183: a negative average is not a possible measurement — the dashboard total and
+        // the NIC row must show the localized "not measured" label, never a negative number.
+        var loc = new LocalizationManager();
+        var service = new MockServiceConnection();
+        using var vm = new DashboardViewModel(new MockNicInventory(), service, loc);
+
+        service.Push(new ServiceSnapshot
+        {
+            Availability = ServiceAvailability.Connected,
+            Statistics = new EngineStatistics
+            {
+                GeneratedAtUtc = DateTimeOffset.UtcNow,
+                Strategy = "LeastConnections",
+                PerNic = new[] { Stats(TimeSpan.FromTicks(-1), 1) },
+                AverageTcpRtt = TimeSpan.FromMilliseconds(-1.6),
+                TcpRttSamples = 9,
+                Failures = Array.Empty<ConnectionFailureInfo>(),
+            },
+        });
+
+        Assert.Equal("未実測", vm.TcpRttText);
+        Assert.Equal("未実測", vm.Nics.Single(n => n.Name == NicName).TcpRttText);
+
+        loc.Language = AppLanguage.English;
+        Assert.Equal("Not measured", vm.TcpRttText);
+        Assert.Equal("Not measured", vm.Nics.Single(n => n.Name == NicName).TcpRttText);
     }
 }

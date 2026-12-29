@@ -49,9 +49,11 @@ public static class DisplayFormat
     /// <summary>
     /// Formats an average TCP RTT with its connection count, e.g. "1.25 ms (n=4)"; null when
     /// it was not measured, so callers substitute a localized label instead of a number.
+    /// A negative average is not a possible measurement, so it counts as not measured too
+    /// instead of rendering a negative number (VELO-183). Zero stays a measured value.
     /// </summary>
     public static string? TcpRttOrNull(TimeSpan? average, int samples)
-        => average is { } rtt && samples > 0
+        => average is { } rtt && rtt >= TimeSpan.Zero && samples > 0
             ? string.Format(CultureInfo.InvariantCulture, "{0:0.00} ms (n={1})", rtt.TotalMilliseconds, samples)
             : null;
 
