@@ -8,6 +8,10 @@ namespace MultiLAN.Presentation.Throughput;
 ///
 /// Averaging never hides missing data: a bucket containing unmeasured time is marked partial
 /// (<see cref="ThroughputSample.PartialNics"/>), and one with no measurement stays unmeasured.
+///
+/// Approximation: only the average rate of a measured interval is known, so an interval crossing
+/// a bucket boundary is taken to have had that rate throughout. Each bucket is weighted by its
+/// own overlap with the interval.
 /// </summary>
 public sealed class ThroughputHistory
 {
@@ -24,6 +28,7 @@ public sealed class ThroughputHistory
     public static readonly int MaxRawSamples = (int)(RawRetention / ThroughputSampler.MinInterval) + 1;
 
     private readonly List<ThroughputSample> _raw = new();
+    private TimeSpan? _lastTime;
     private readonly Tier[] _tiers =
     {
         new(TimeSpan.FromHours(1)),
@@ -55,7 +60,15 @@ public sealed class ThroughputHistory
         _raw.RemoveRange(0, FirstAtOrAfter(_raw, oldest));
         // Holds whatever the timing of the samples was.
         if (_raw.Count > MaxRawSamples) _raw.RemoveRange(0, _raw.Count - MaxRawSamples);
-        foreach (Tier tier in _tiers) tier.Add(sample);
+
+        // An unmeasured sample has no duration: it stands for the time since the previous sample.
+        // A measured one is timed by the service's clock, which may differ slightly from ours;
+        // starting no earlier than the previous sample keeps any time from being counted twice.
+        TimeSpan start = sample.Duration > TimeSpan.Zero ? sample.Time - sample.Duration : _lastTime ?? sample.Time;
+        if (start < _lastTime) start = _lastTime.Value;
+        if (sample.Time <= _lastTime) return; // covers no new time
+        _lastTime = sample.Time;
+        foreach (Tier tier in _tiers) tier.Add(sample, start);
     }
 
     /// <summary>The samples to draw for <paramref name="range"/>, oldest first.</summary>
@@ -79,16 +92,45 @@ public sealed class ThroughputHistory
         public TimeSpan Range => range;
         public int Count => _finished.Count + (_open is null ? 0 : 1);
 
-        public void Add(ThroughputSample sample)
+        /// <summary>Adds a sample covering <paramref name="start"/> to its own time.</summary>
+        public void Add(ThroughputSample sample, TimeSpan start)
         {
-            long index = (long)Math.Floor(sample.Time / _bucketLength);
+            // An interval ending exactly on a boundary belongs to the bucket before it.
+            long last = (long)Math.Ceiling(sample.Time / _bucketLength) - 1;
+            if (sample.Duration > TimeSpan.Zero)
+            {
+                // Older buckets would be dropped again below.
+                long first = Math.Max((long)Math.Floor(start / _bucketLength), last - BucketsPerRange);
+                for (long index = first; index <= last; index++)
+                {
+                    TimeSpan from = index * _bucketLength, to = from + _bucketLength;
+                    if (from < start) from = start;
+                    if (to > sample.Time) to = sample.Time;
+                    Open(index).Add(sample, to, to - from);
+                }
+            }
+            else
+            {
+                // Missing time breaks the line at both of its ends; the buckets in between are
+                // not created, however long it was.
+                if (_open is not null && _open.Index < last)
+                {
+                    TimeSpan end = (_open.Index + 1) * _bucketLength;
+                    if (start < end) _open.Add(sample, end, TimeSpan.Zero);
+                }
+                Open(last).Add(sample, sample.Time, TimeSpan.Zero);
+            }
+            _finished.RemoveRange(0, FirstAtOrAfter(_finished, sample.Time - range));
+        }
+
+        private Bucket Open(long index)
+        {
             if (_open is not null && _open.Index != index)
             {
                 _finished.Add(_open.ToSample());
                 _open = null;
             }
-            (_open ??= new Bucket(index)).Add(sample);
-            _finished.RemoveRange(0, FirstAtOrAfter(_finished, sample.Time - range));
+            return _open ??= new Bucket(index);
         }
 
         public HashSet<string> NicNames()
@@ -111,18 +153,20 @@ public sealed class ThroughputHistory
         private TimeSpan _time, _duration;
 
         public long Index => index;
+
         public IEnumerable<string> NicNames => _nics.Keys;
 
-        public void Add(ThroughputSample sample)
+        /// <summary>Adds the part of a sample that ends at <paramref name="end"/> within this bucket.</summary>
+        public void Add(ThroughputSample sample, TimeSpan end, TimeSpan overlap)
         {
             _samples++;
-            _time = sample.Time;
-            _duration += sample.Duration;
-            if (sample.Total is { } total) _total.Add(total, sample.Duration);
+            _time = end;
+            _duration += overlap;
+            if (sample.Total is { } total) _total.Add(total, overlap);
             foreach ((string name, ThroughputRate rate) in sample.PerNic)
             {
                 if (!_nics.TryGetValue(name, out Mean? mean)) _nics[name] = mean = new Mean();
-                mean.Add(rate, sample.Duration);
+                mean.Add(rate, overlap);
             }
         }
 
