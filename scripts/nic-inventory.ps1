@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — Windows 物理 NIC 診断インベントリ（読み取り専用・VELO-8）
 
@@ -11,9 +11,14 @@
         Virtual・HardwareInterface・ConnectorPresent（取得できる場合）
       - IPv4 アドレス（169.254.* 除外）と既定ルート (0.0.0.0/0) の保持 IF
         （RouteMetric / InterfaceMetric / 合計メトリックによる順位 — VELO-118）
+      - IPv6 アドレスとプレフィックス長（CIDR 形式。JSON は配列、CSV はカンマ区切り）。
+        IPv6Status は Assigned / Unassigned / QueryFailed。
       - Get-NetAdapterStatistics のカウンタ（絶対値。
         -SampleIntervalSec 指定時は 2 回サンプリングした差分）
       - Tailscale アダプター / Tailscale ルート (100.64.*, fd7a:*) の存在
+      - IPv4 / IPv6 の DNS サーバー（取得順。JSON は配列、CSV はカンマ区切り — VELO-165）。
+        DnsIPv4Status / DnsIPv6Status は Configured / NotConfigured（未設定）/
+        QueryFailed（取得失敗）/ NotReported（該当行なし）/ Ambiguous（行の食い違い）
       - 候補判定: 物理候補 vs 除外（理由付き。lib/VelocixAcceptance.ps1 の
         Get-AdapterExclusionReason — verify-bandwidth.ps1 と同じ判定基準）
 
@@ -92,7 +97,7 @@
     本修正では成功扱いしていない）。ロジック部分の静的検証は
     scripts/tests/Test-VelocixAcceptance.ps1 / Test-NicInventoryStatistics.ps1、
     構文チェックは scripts/build.ps1（CI 含む）で実施。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — 日本語 Windows の PowerShell 5.1 で必要 (VELO-166)。
 #>
 
 [CmdletBinding()]
@@ -233,6 +238,16 @@ function Get-AdapterInventory {
     $adapters = @(Get-NetAdapter)
     $allIpv4 = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notlike '169.254.*' })
+    # Enumerate without a family selector so an empty IPv6 result is a
+    # successful empty inventory, including on IPv4-only systems.
+    $ipv6QueryFailed = $false
+    try {
+        $allIpv6 = @(Get-NetIPAddress -ErrorAction Stop | Where-Object { $_.AddressFamily -eq 'IPv6' })
+    }
+    catch {
+        $ipv6QueryFailed = $true
+        $allIpv6 = @()
+    }
     # VELO-118: Windows の経路選択は RouteMetric + InterfaceMetric（同じアドレス
     # ファミリーの IP インターフェース）の合計で決まる。RouteMetric だけで並べると
     # インターフェースのメトリック差で順位が逆転するため、Get-NetIPInterface の
@@ -264,6 +279,8 @@ function Get-AdapterInventory {
     foreach ($a in $adapters) {
         $ipv4Addrs = @($allIpv4 | Where-Object { [int]$_.InterfaceIndex -eq [int]$a.ifIndex })
         $primary = $ipv4Addrs | Select-Object -First 1
+        $ipv6 = @($allIpv6 | Where-Object { [int]$_.InterfaceIndex -eq [int]$a.ifIndex } |
+            ForEach-Object { '{0}/{1}' -f $_.IPAddress, $_.PrefixLength })
         $primaryIp = if ($primary) { [string]$primary.IPAddress } else { $null }
 
         $reason = Get-AdapterExclusionReason `
@@ -302,6 +319,8 @@ function Get-AdapterInventory {
             DefaultGateway  = $(if ($gw.Count -gt 0) { [string]($gw[0]).NextHop } else { $null })
             Candidate       = ($null -eq $reason)
             ExcludedReason  = $reason
+            IPv6            = $ipv6
+            IPv6Status      = $(if ($ipv6QueryFailed) { 'QueryFailed' } elseif ($ipv6.Count) { 'Assigned' } else { 'Unassigned' })
         }
     }
     return [PSCustomObject]@{
@@ -343,6 +362,19 @@ if ($SampleIntervalSec -gt 0) {
 }
 
 $tsInfo = Get-TailscaleInfo
+
+# VELO-165: DNS サーバーを (InterfaceIndex, AddressFamily) で照合して各行の末尾に追加する
+$dnsSnapshot = Get-DnsServerSnapshot
+if ($null -ne $dnsSnapshot.QueryError) {
+    Write-Warning "DNS サーバーの取得に失敗しました（取得できなかった行は QueryFailed。インベントリは継続します）: $($dnsSnapshot.QueryError)"
+}
+foreach ($row in $inv.Rows) {
+    foreach ($family in 'IPv4', 'IPv6') {
+        $dns = Resolve-AdapterDnsServers -InterfaceIndex $row.IfIndex -AddressFamily $family -Snapshot $dnsSnapshot
+        $row | Add-Member -NotePropertyName "Dns$family" -NotePropertyValue $dns.Servers
+        $row | Add-Member -NotePropertyName "Dns${family}Status" -NotePropertyValue $dns.Status
+    }
+}
 
 # VELO-118: コンソール表示と JSON 要約は同じ判定（$inv.DefaultRouteChoice）と
 # 同じラベル（$bestRouteName）を使う。同値・欠測は一意の最有力として表示しない。
@@ -523,6 +555,16 @@ if ($OutputDir) {
             CounterSource   = $row.CounterSource
             SentDeltaBytes  = $row.SentDeltaBytes
             ReceivedDeltaBytes = $row.ReceivedDeltaBytes
+            IPv6            = $row.IPv6 -join ', '
+            IPv6Status      = $row.IPv6Status
+        }
+    }
+    # VELO-165: DNS 列は既存列の後ろに追加する（順序は JSON の配列と同じ）
+    foreach ($csvRow in $csvRows) {
+        $row = $inv.Rows | Where-Object { $_.IfIndex -eq $csvRow.IfIndex } | Select-Object -First 1
+        foreach ($family in 'IPv4', 'IPv6') {
+            $csvRow | Add-Member -NotePropertyName "Dns$family" -NotePropertyValue ($row."Dns$family" -join ', ')
+            $csvRow | Add-Member -NotePropertyName "Dns${family}Status" -NotePropertyValue $row."Dns${family}Status"
         }
     }
     # Publish the discoverable JSON last. File.Move never overwrites existing evidence.

@@ -45,7 +45,12 @@ internal static class Program
 
         try
         {
-            return await command(new ArgMap(commandArgs, commandName)).ConfigureAwait(false);
+            var options = new ArgMap(commandArgs, commandName);
+            if (commandName is ("benchmark" or "transfer" or "relay" or "relay-udp" or "proxy")
+                && options.HasBlankValue("nic"))
+                return Fail("--nic requires a non-empty <substr> value.");
+
+            return await command(options).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -181,10 +186,22 @@ internal static class Program
 
         var result = await new MultiNicBenchmark().RunAsync(bindings, options).ConfigureAwait(false);
 
-        if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(result));
-        else if (o.Has("csv")) Console.Write(OutputFormatter.BenchmarkToCsv(result));
-        else PrintBenchmarkTable(result);
-        return 0;
+        return WriteSingleDirectionResult(result, o, Console.Out, Console.Error);
+    }
+
+    internal static int WriteSingleDirectionResult(BenchmarkResult result, ArgMap o, TextWriter output, TextWriter error)
+    {
+        if (o.Has("json")) output.WriteLine(OutputFormatter.BenchmarkToJson(result));
+        else if (o.Has("csv")) output.Write(OutputFormatter.BenchmarkToCsv(result));
+        else PrintBenchmarkTable(result, output);
+
+        if (result.TotalTransferredBytes > 0) return 0;
+
+        error.WriteLine($"{result.Direction}: zero bytes transferred.");
+        foreach (var nic in result.PerNic)
+            foreach (var message in nic.Errors)
+                error.WriteLine($"{result.Direction} {nic.NicName}: {message}");
+        return 1;
     }
 
     private static async Task<int> CmdTransfer(ArgMap o)
@@ -267,6 +284,12 @@ internal static class Program
             return 2;
         }
 
+        return await SendTransferAsync(engine, opened, bytesPerConnection, sw, o, Console.Out).ConfigureAwait(false);
+    }
+
+    internal static async Task<int> SendTransferAsync(ConnectionEngine engine, IReadOnlyList<EngineConnection> opened,
+        long bytesPerConnection, Stopwatch sw, ArgMap o, TextWriter output)
+    {
         var payload = new byte[64 * 1024];
         Random.Shared.NextBytes(payload);
         var sendErrors = new ConcurrentBag<string>();
@@ -290,10 +313,10 @@ internal static class Program
         sw.Stop();
 
         EngineStatistics stats = engine.Snapshot();
-        if (o.Has("json")) Console.WriteLine(OutputFormatter.EngineStatsToJson(stats));
-        else if (o.Has("csv")) Console.Write(OutputFormatter.EngineStatsToCsv(stats));
-        else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray());
-        return 0;
+        if (o.Has("json")) output.WriteLine(OutputFormatter.EngineStatsToJson(stats));
+        else if (o.Has("csv")) output.Write(OutputFormatter.EngineStatsToCsv(stats));
+        else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray(), output);
+        return sendErrors.IsEmpty ? 0 : 2;
     }
 
     /// <summary>
@@ -894,16 +917,18 @@ internal static class Program
         output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
         output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}  TCP retrans B (observed/established)");
         foreach (var n in r.PerNic)
         {
             output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
-                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}");
+                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}  " +
+                              RetransmissionCell(r.Direction, n.ObservedRetransmittedBytes, n.RetransmissionObservations, n.ConnectionsEstablished));
             foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
         output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
-                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
+                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}  " +
+                          RetransmissionCell(r.Direction, r.ObservedRetransmittedBytes, r.RetransmissionObservations, r.TotalConnectionsEstablished));
         if (r.ProcessUsage is not { } u) return;
         // Whole-process values, hence below TOTAL and not in the NIC rows.
         output.WriteLine($"Process CPU: {OrNotMeasured(u.CpuTime?.TotalMilliseconds, "F0")} ms = " +
@@ -912,6 +937,14 @@ internal static class Program
         output.WriteLine($"Process working set: before={OrNotMeasured(u.WorkingSetStartBytes / 1_000_000.0, "F1")} MB " +
                          $"after={OrNotMeasured(u.WorkingSetEndBytes / 1_000_000.0, "F1")} MB");
         foreach (string e in u.Errors) output.WriteLine($"    ! process: {e}");
+    }
+
+    private static string RetransmissionCell(BenchmarkDirection direction, long? bytes, int observed, int established)
+    {
+        if (direction == BenchmarkDirection.Download) return "not applicable";
+        string coverage = $"({observed}/{established})";
+        if (bytes is null) return $"unavailable {coverage}";
+        return observed < established ? $"{bytes} subtotal {coverage}" : $"{bytes} {coverage}";
     }
 
     internal static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors, TextWriter? output = null)
@@ -988,6 +1021,9 @@ Usage:
       logical processor and of all of them) and its working set before/after.
       These are process-wide: CSV carries them on the TOTAL row only, and a value
       that could not be read is null (JSON) / empty (CSV) / n/a, never 0.
+      Upload TCP retransmission bytes sum final local sender counters on observed
+      connections. Compare observations with established connections for coverage.
+      Missing bytes are null in JSON and empty in CSV. Download is outside scope.
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]
@@ -1092,6 +1128,7 @@ Notes:
 internal sealed class ArgMap
 {
     private readonly Dictionary<string, string?> _map = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _keysWithBlankValues = new(StringComparer.OrdinalIgnoreCase);
 
     public ArgMap(string[] args, string command)
     {
@@ -1118,20 +1155,19 @@ internal sealed class ArgMap
             if (equalsIndex >= 0 && (isInt || isLong))
                 throw new ArgumentException($"--{option} requires a separate integer argument.");
 
+            string? value = null;
             if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
-            {
-                _map[key] = args[++i];
-            }
-            else
-            {
-                _map[key] = null;
-            }
+                value = args[++i];
+            _map[key] = value;
+            if (string.IsNullOrWhiteSpace(value))
+                _keysWithBlankValues.Add(key);
             if (isInt) Int(key, 0);
             if (isLong) Long(key, 0);
         }
     }
 
     public bool Has(string key) => _map.ContainsKey(key);
+    public bool HasBlankValue(string key) => _keysWithBlankValues.Contains(key);
     public string? Value(string key) => _map.TryGetValue(key, out var v) ? v : null;
     public int Int(string key, int dflt) => Number(key, dflt);
     public long Long(string key, long dflt) => Number(key, dflt);

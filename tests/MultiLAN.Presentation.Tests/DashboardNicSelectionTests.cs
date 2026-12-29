@@ -125,6 +125,58 @@ public sealed class DashboardNicSelectionTests
     }
 
     [Fact]
+    public void WiredAutoSelection_AddressAndDiagnosticsFollowTheSameSnapshot()
+    {
+        var (dashboard, service) = Build(WiredAutoSnapshot(true));
+        using var vm = dashboard;
+        var row = vm.Nics.Single(n => n.Name == NicA);
+        Assert.True(row.IsChecked);
+        var changed = new HashSet<string?>();
+        row.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        var excluded = new IpcNicInfo
+        {
+            Name = NicA, Description = "wired", IsCandidate = false,
+            Address = "2001:db8::42", ExclusionReason = "link down",
+        };
+        void Verify(IpcNicInfo[] reported, bool candidate, string address, string reason, string speed)
+        {
+            changed.Clear();
+            service.Push(new ServiceSnapshot
+            {
+                Availability = ServiceAvailability.Connected,
+                NicSelection = new IpcNicSelection { Mode = IpcNicSelectionMode.Auto },
+                ServiceNics = reported,
+            });
+            Assert.Same(row, vm.Nics.Single(n => n.Name == NicA));
+            Assert.Equal(candidate, row.IsCandidate);
+            Assert.Equal(candidate, row.IsExplicitlySelectable);
+            Assert.Equal(candidate, row.SelectionCheckBoxEnabled);
+            Assert.Equal(candidate, row.IsChecked);
+            Assert.Equal(address, row.Address);
+            Assert.Equal(speed, row.ReportedLinkSpeedText);
+            Assert.Equal(reason, row.ExclusionReason);
+            Assert.Equal(Ja(candidate ? "Nic.Candidate" : "Nic.Excluded"), row.StatusText);
+            Assert.Equal(reason.Length == 0 ? "" : string.Format(Ja("Nic.ExclusionReason"), reason), row.StatusDetailText);
+            Assert.False(vm.HasPendingSelectionChange);
+            foreach (var property in new[] { nameof(row.IsCandidate), nameof(row.IsExplicitlySelectable),
+                nameof(row.SelectionCheckBoxEnabled), nameof(row.IsChecked), nameof(row.Address), nameof(row.ReportedLinkSpeedText),
+                nameof(row.ExclusionReason), nameof(row.StatusText), nameof(row.StatusDetailText) })
+                Assert.Contains(property, changed);
+        }
+
+        Verify([excluded], false, "2001:db8::42", "link down", Ja("Value.Unknown"));
+        Verify([new IpcNicInfo
+        {
+            Name = NicA, Description = "wired", IsCandidate = true,
+            Address = "192.0.2.42", LinkSpeedBitsPerSecond = 1_000_000_000,
+        }], true, "192.0.2.42", "", "1 Gbps");
+        Verify([excluded], false, "2001:db8::42", "link down", Ja("Value.Unknown"));
+        Verify([new IpcNicInfo { Name = NicB, Description = "other", Address = "192.0.2.99", IsCandidate = true }],
+            true, "192.168.1.20", "", "2.5 Gbps");
+    }
+
+    [Fact]
     public async Task WiredDraft_DropsRejectedNicFromCheckboxCountAndApply()
     {
         var (vm, service) = Build();

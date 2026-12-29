@@ -43,6 +43,11 @@ public sealed class NicBenchmarkResult
     public required int InterfaceIndex { get; init; }
     public int ConnectionsPlanned { get; init; }
     public int ConnectionsEstablished { get; init; }
+
+    /// <summary>
+    /// True when at least one connection was established on this NIC in this direction and the OS
+    /// accepted *_UNICAST_IF on every one of them. This is not evidence of the packets' actual path.
+    /// </summary>
     public bool UnicastInterfaceApplied { get; init; }
 
     /// <summary>Application-level bytes written by this NIC (upload direction).</summary>
@@ -50,6 +55,13 @@ public sealed class NicBenchmarkResult
 
     /// <summary>Application-level bytes read by this NIC (download direction).</summary>
     public long BytesReceived { get; init; }
+
+    /// <summary>Sum of final local TCP sender byte counters on observed upload connections.
+    /// Null when none were observed. Each individual 32-bit counter can wrap.</summary>
+    public long? ObservedRetransmittedBytes { get; init; }
+
+    /// <summary>Number of established upload connections contributing a counter.</summary>
+    public int RetransmissionObservations { get; init; }
 
     /// <summary>Direction this result was measured in.</summary>
     public BenchmarkDirection Direction { get; init; } = BenchmarkDirection.Upload;
@@ -84,6 +96,13 @@ public sealed class BenchmarkResult
 
     public long TotalBytesSent => PerNic.Sum(n => n.BytesSent);
     public long TotalBytesReceived => PerNic.Sum(n => n.BytesReceived);
+
+    /// <summary>Sum over observed upload connections. Compare the observation count with
+    /// TotalConnectionsEstablished to determine coverage.</summary>
+    public long? ObservedRetransmittedBytes => RetransmissionObservations > 0
+        ? PerNic.Sum(n => n.ObservedRetransmittedBytes) : null;
+
+    public int RetransmissionObservations => PerNic.Sum(n => n.RetransmissionObservations);
 
     /// <summary>Total bytes transferred in the measured direction.</summary>
     public long TotalTransferredBytes => PerNic.Sum(n => n.TransferredBytes);

@@ -83,6 +83,40 @@ function Get-LongRunMedian {
     return [math]::Round(($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2, 3)
 }
 
+# 可用性の下限判定（VELO-142）。丸めた AvailabilityPercent ではなく件数で比べる。
+# 件数が欠ける・サンプル 0 件・成功数が全数を超える要約は充足と扱わない。
+function Test-LongRunAvailability {
+    param($OkCount, $SampleCount, [double]$MinPercent)
+    if ($null -eq $OkCount -or $null -eq $SampleCount) { return $false }
+    if ([long]$SampleCount -le 0 -or [long]$OkCount -gt [long]$SampleCount) { return $false }
+    return (100 * [decimal]$OkCount -ge [decimal]$MinPercent * [decimal]$SampleCount)
+}
+
+# 要約の観測時間を丸めずに 100 ns 単位で返す（VELO-142）。
+# ObservedDurationTicks がない既存 JSON は先頭・末尾時刻（ミリ秒精度）の差を使う。
+# どちらもなければ $null（丸めた ObservedDurationSec では代用しない）。
+function Get-LongRunObservedTicks {
+    param($Summary)
+    if ($Summary.ObservedDurationTicks -is [ValueType]) { return [long]$Summary.ObservedDurationTicks }
+    $utc = @()
+    foreach ($value in @($Summary.FirstObservedUtc, $Summary.LastObservedUtc)) {
+        # ConvertFrom-Json は pwsh 7 では DateTime、5.1 では文字列を返す。
+        if ($value -is [DateTime]) { $utc += $value.ToUniversalTime(); continue }
+        $dto = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind, [ref]$dto)) { return $null }
+        $utc += $dto.UtcDateTime
+    }
+    return ($utc[1] - $utc[0]).Ticks
+}
+
+# 観測時間の下限判定（VELO-142）。Ticks が $null（証拠なし）なら充足と扱わない。
+function Test-LongRunObservedDuration {
+    param($Ticks, [double]$MinSec)
+    if ($null -eq $Ticks) { return $false }
+    return ([decimal]$Ticks -ge [decimal]$MinSec * [TimeSpan]::TicksPerSecond)
+}
+
 function New-LongRunEvent {
     # 全イベント共通の形状（Export-Csv の列安定のため全プロパティを必ず持つ）
     param(
@@ -500,6 +534,8 @@ function Get-LongRunEvents {
 .DESCRIPTION
     すべての値は時点サンプルからの導出値であり、速率の合計は出さない
     （二重計上防止 — docs/BUILD_GUIDE.md セクション 11.5）。
+    AvailabilityPercent / ObservedDurationSec は表示用の丸め値で、下限判定には
+    使わない（VELO-142 — 判定は件数と ObservedDurationTicks で行う）。
     TotalBytesSentDelta は stats-reset が 0 件のときのみ算出
     （最初〜最後の IPC 成功サンプルのデルタ）。リセットがある場合は $null。
     サンプル 0 件のときはすべて ゼロ / $null（安全）。
@@ -522,6 +558,8 @@ function Get-LongRunSummary {
     $firstTs = if ($sampleCount -gt 0) { $all[0].TimestampUtc } else { $null }
     $lastTs = if ($sampleCount -gt 0) { $all[$sampleCount - 1].TimestampUtc } else { $null }
     $durationSec = if ($firstTs -and $lastTs) { [math]::Round(($lastTs - $firstTs).TotalSeconds, 1) } else { 0 }
+
+    $durationTicks = if ($firstTs -and $lastTs) { ($lastTs - $firstTs).Ticks } else { $null }
 
     $statesObserved = @()
     foreach ($s in $ok) {
@@ -606,6 +644,7 @@ function Get-LongRunSummary {
         FirstObservedUtc            = if ($firstTs) { Format-LongRunUtc $firstTs } else { $null }
         LastObservedUtc             = if ($lastTs) { Format-LongRunUtc $lastTs } else { $null }
         ObservedDurationSec         = $durationSec
+        ObservedDurationTicks       = $durationTicks
         StatesObserved              = ($statesObserved -join ',')
         FinalState                  = $finalState
         UptimeFirstSeconds          = $uptimeFirst
@@ -722,7 +761,8 @@ function Get-LongRunIntervalStats {
     FAIL 条件（いずれか）:
       - IPC 成功サンプルが 0 件（観測自体が成立していない — 他の証拠依存
         チェックも「未観測を充足」と扱わない: VELO-97）
-      - IPC 可用性 < MinAvailabilityPercent
+      - IPC 可用性 < MinAvailabilityPercent（丸めた表示値ではなく
+        OkSampleCount / SampleCount で比較 — VELO-142）
       - サービス Error 状態の観測
       - 予期しないサービス再起動（uptime-reset かつ ExpectRestart 未指定）
       - 再起動シナリオ（ExpectRestart 指定）で再起動の観測 0 件 —
@@ -744,8 +784,10 @@ function Get-LongRunIntervalStats {
       証明ではない（実機ゲートは別途 — docs/BUILD_GUIDE.md セクション 11）。
 .PARAMETER MinObservedDurationSec
     観測時間（秒）の下限（VELO-97・既定 0 = チェック追加しない）。
-    Summary.ObservedDurationSec（最初〜最後のサンプル間隔）この値未満なら
-    FAIL。observe-longrun.ps1 は
+    最初〜最後のサンプル間隔がこの値未満なら FAIL。丸めた
+    Summary.ObservedDurationSec ではなく ObservedDurationTicks（ない場合は
+    FirstObservedUtc / LastObservedUtc）で比較し、どちらもなければ FAIL
+    （VELO-142）。observe-longrun.ps1 は
     「max(要求時間 / 2, 要求時間 - max(2 x サンプリング間隔, 120 秒))」
     を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度。
     要求時間 / 2 の下限は VELO-97 レビュー修正 — 旧式は要求時間が 120 秒
@@ -785,8 +827,8 @@ function Get-LongRunVerdict {
     $gapSecText = if ($null -eq $Summary.LongestGapSec) { 'n/a' } else { "$($Summary.LongestGapSec) s" }
     $checks += [PSCustomObject]@{
         Item   = "IPC 可用性 >= $MinAvailabilityPercent %"
-        Pass   = ($Summary.AvailabilityPercent -ge $MinAvailabilityPercent)
-        Detail = "可用性 $($Summary.AvailabilityPercent) % / gap $($Summary.IpcGapCount) 件（最長 $gapSecText）"
+        Pass   = (Test-LongRunAvailability -OkCount $Summary.OkSampleCount -SampleCount $Summary.SampleCount -MinPercent $MinAvailabilityPercent)
+        Detail = "可用性 $($Summary.AvailabilityPercent) %（成功 $($Summary.OkSampleCount) / 全 $($Summary.SampleCount)）/ gap $($Summary.IpcGapCount) 件（最長 $gapSecText）"
     }
     $checks += [PSCustomObject]@{
         Item   = 'サービス Error 状態の未観測'
@@ -824,10 +866,13 @@ function Get-LongRunVerdict {
     }
     if ($MinObservedDurationSec -gt 0) {
         # VELO-97: 観測時間不足（大幅不足）を PASS にしない。
+        $observedTicks = Get-LongRunObservedTicks -Summary $Summary
+        $observedText = if ($null -eq $observedTicks) { '不明（先頭・末尾時刻なし — 未検証）' }
+                        else { "$([decimal]$observedTicks / [TimeSpan]::TicksPerSecond) s" }
         $checks += [PSCustomObject]@{
             Item   = "観測時間 >= $MinObservedDurationSec s（要求観測時間の下限）"
-            Pass   = ([double]$Summary.ObservedDurationSec -ge $MinObservedDurationSec)
-            Detail = "観測 $($Summary.ObservedDurationSec) s / 下限 $MinObservedDurationSec s"
+            Pass   = (Test-LongRunObservedDuration -Ticks $observedTicks -MinSec $MinObservedDurationSec)
+            Detail = "観測 $observedText / 下限 $MinObservedDurationSec s"
         }
     }
     if ($EarlyServiceExit) {

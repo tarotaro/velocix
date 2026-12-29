@@ -84,6 +84,34 @@
         </CreateFolder>
       </Component>
 
+      <!--
+        VELO-110: machine-wide settings directory (manifest service.configDirectory). Same grants as
+        the log directory. The extra OWNER RIGHTS entry (OW, read-control only) removes the implicit
+        right of an owner to rewrite the DACL, so a user who created the directory before the first
+        install cannot reopen it. The MSI authors no file here: repair and reinstall only re-create
+        the directory and its ACL, and uninstall removes it only when it is empty.
+      -->
+      <Component Id="VelocixConfigDirectory" Directory="VelocixConfigFolder" Bitness="always64"
+                 Guid="839A5B93-09D1-40E7-84DE-F6C9468AB6DE">
+        <CreateFolder>
+          <PermissionEx Id="VelocixConfigDirectoryAcl"
+                        Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;RC;;;OW)" />
+        </CreateFolder>
+      </Component>
+
+      <!--
+        VELO-110: the parent (manifest service.dataDirectory). Whoever controls it could rename
+        config and put another directory in its place, so it does not keep the ProgramData default
+        either. LocalService may list it, not write to it; that entry is not inherited.
+      -->
+      <Component Id="VelocixDataDirectory" Directory="VelocixDataFolder" Bitness="always64"
+                 Guid="0F3FAF2B-A227-4362-B732-E3E894B43DDC">
+        <CreateFolder>
+          <PermissionEx Id="VelocixDataDirectoryAcl"
+                        Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;LS)(A;OICI;RC;;;OW)" />
+        </CreateFolder>
+      </Component>
+
     </ComponentGroup>
   </Fragment>
 

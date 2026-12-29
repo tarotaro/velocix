@@ -235,7 +235,9 @@ function Get-EffectiveQuietThresholdMB {
     NIC カウンタ増分とアプリ転送量の整合を検証する（実送出 NIC 確認の中核）。
 .DESCRIPTION
     ratio = カウンタ増分 (bytes) / アプリ転送量 (bytes)。
-    Ok は (アプリ転送量 > 0) かつ (ratio >= MinRatio)。
+    Ok は (アプリ転送量 > 0) かつ (ratio >= MinRatio)。判定には丸め前の比を使う。
+    戻り値の Ratio は表示用に小数 3 桁へ丸めた値で、判定には使わない（VELO-143:
+    8996 / 10000 = 0.8996 が 0.9 に丸められ、閾値 0.9 を通過していた）。
     アプリ転送量 0・カウンタ増分負（カウンターリセット等）はすべて Ok=$false。
     ※ カウンタ増分には実行中の他トラフィック（Tailscale 等）のノイズが含まれ得る
       ため、しきい値 1.0 ではなく 0.9 等のマージンを既定にする。
@@ -248,12 +250,13 @@ function Test-CounterVerification {
     )
     $appMB = $AppBytes / 1MB
     $counterMB = $CounterDeltaBytes / 1MB
-    $ratio = if ($AppBytes -gt 0) { [math]::Round($CounterDeltaBytes / $AppBytes, 3) } else { 0 }
+    # VELO-140: 判定は未丸めの比で行う（Ratio は表示用の丸め値）
+    $ratio = if ($AppBytes -gt 0) { $CounterDeltaBytes / $AppBytes } else { 0 }
     $ok = ($AppBytes -gt 0) -and ($ratio -ge $MinRatio)
     return [PSCustomObject]@{
         AppMB      = [math]::Round($appMB, 2)
         CounterMB  = [math]::Round($counterMB, 2)
-        Ratio      = $ratio
+        Ratio      = [math]::Round($ratio, 3)
         Ok         = $ok
     }
 }
@@ -1044,7 +1047,7 @@ function Get-M1GateVerdict {
       - RunsSufficient = Count >= RequiredCount
         （VALIDATION_PLAN §3.2: T1/T2/T1d/T2d は 5 回反復 — 条件 6）。
     丸め: Mean/Median/Min/Max/StdDev は小数 3 桁、CoV は小数 4 桁
-    （Get-StatisticsSummary と同じ規約）。
+    （Get-StatisticsSummary と同じ規約）。CoVUnrounded は判定用の未丸め値（VELO-140）。
     純粋関数。
 #>
 function Get-IterationStats {
@@ -1055,7 +1058,7 @@ function Get-IterationStats {
     $v = @($Values)
     if ($v.Count -eq 0) {
         return [PSCustomObject]@{
-            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null
+            Count = 0; Mean = $null; Median = $null; StdDev = $null; Min = $null; Max = $null; CoV = $null; CoVUnrounded = $null
             RequiredCount = $RequiredCount; RunsSufficient = $false
         }
     }
@@ -1066,7 +1069,6 @@ function Get-IterationStats {
         $var = (($v | ForEach-Object { ($_ - $mean) * ($_ - $mean) } | Measure-Object -Sum).Sum) / ($v.Count - 1)
         $stdDev = [math]::Round([math]::Sqrt($var), 3)
         $cov = Get-Cov $v   # 平均 <= 0 → $null（Get-Cov 契約）
-        if ($null -ne $cov) { $cov = [math]::Round($cov, 4) }
     }
     return [PSCustomObject]@{
         Count  = $v.Count
@@ -1075,7 +1077,8 @@ function Get-IterationStats {
         StdDev = $stdDev
         Min    = [math]::Round(($v | Measure-Object -Minimum).Minimum, 3)
         Max    = [math]::Round(($v | Measure-Object -Maximum).Maximum, 3)
-        CoV    = $cov
+        CoV    = $(if ($null -ne $cov) { [math]::Round($cov, 4) } else { $null })
+        CoVUnrounded = $cov
         RequiredCount   = $RequiredCount
         RunsSufficient  = ($v.Count -ge $RequiredCount)
     }
@@ -1236,6 +1239,17 @@ function Get-Iperf3TransportMetrics {
         return $null
     }
     $retransmits = & $toNumber $End.sum_sent.retransmits
+    # Double rounds Int64.MaxValue up to 2^63. Use an exclusive bound for that type.
+    if ($retransmits -is [double]) {
+        if ($retransmits -ge 9223372036854775808.0 -or [math]::Truncate($retransmits) -ne $retransmits) {
+            $retransmits = $null
+        }
+    }
+    elseif ($retransmits -is [decimal]) {
+        if ($retransmits -gt [long]::MaxValue -or [decimal]::Truncate($retransmits) -ne $retransmits) {
+            $retransmits = $null
+        }
+    }
     $lostPercent = & $toNumber $End.sum_received.lost_percent
     return [PSCustomObject]@{
         Retransmits = $(if ($null -ne $retransmits) { [long]$retransmits } else { $null })
@@ -1460,13 +1474,15 @@ function Get-M1AcceptanceVerdict {
         $count = 0
         if ($g.PSObject.Properties['Count']) { $count = [int]$g.Count }
         if ($count -ge 2) {
-            $covProp = $g.PSObject.Properties['CoV']
+            # VELO-140: 未丸めの CoV があればそれで判定する（旧形式の入力は CoV のみ）
+            $covProp = $g.PSObject.Properties['CoVUnrounded']
+            if ($null -eq $covProp) { $covProp = $g.PSObject.Properties['CoV'] }
             if ($null -eq $covProp -or $null -eq $covProp.Value) {
                 $reasons.Add("${label}: CoV 未定義（平均<=0 またはデータ欠損）— 成功扱いしない")
                 $measuredFail = $true
             }
             elseif ([double]$covProp.Value -gt $MaxCoV) {
-                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 4)) > $MaxCoV")
+                $reasons.Add("${label}: CoV $([math]::Round([double]$covProp.Value, 6)) > $MaxCoV")
                 $measuredFail = $true
             }
         }
@@ -1699,4 +1715,84 @@ function Get-DefaultRouteRanking {
             Reason           = $reason
         }
     }
+}
+
+# ---------------------------------------------------------------------------
+# アダプター別 DNS サーバー（VELO-165）
+#   Get-DnsClientServerAddress は (InterfaceIndex, AddressFamily) ごとに 1 件を返し、
+#   ServerAddresses の並びが問い合わせの優先順になる（並べ替え・重複除去をしない）。
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    全インターフェースの DNS サーバー設定を読み取る（読み取り専用・DNS 問い合わせなし）。
+
+.OUTPUTS
+    Entries = 取得できた行 / QueryError = 失敗の内容（成功時は $null）。
+    途中で失敗した場合は、それまでに取得できた行も返す。
+#>
+function Get-DnsServerSnapshot {
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $queryErrors = @()
+    $queryError = $null
+    try {
+        # -AddressFamily で絞り込まない: 該当なしがエラーになり、取得失敗と区別できなくなる
+        Get-DnsClientServerAddress -ErrorAction SilentlyContinue -ErrorVariable queryErrors |
+            ForEach-Object { $entries.Add($_) }
+        if (@($queryErrors).Count -gt 0) {
+            $queryError = (@($queryErrors) | ForEach-Object { [string]$_ }) -join ' / '
+        }
+    }
+    catch {
+        $queryError = $_.Exception.Message
+    }
+    return [PSCustomObject]@{ Entries = $entries.ToArray(); QueryError = $queryError }
+}
+
+<#
+.SYNOPSIS
+    1 つの (InterfaceIndex, AddressFamily) の DNS サーバーと取得状態を返す。
+
+.OUTPUTS
+    Servers = アドレスの配列（取得順）。Status は次のいずれか:
+      Configured    — 1 つ以上のサーバーを取得
+      NotConfigured — 行はあるがサーバーが空（未設定）
+      QueryFailed   — 行がなく、取得がエラーになった（または行にアドレス欄がない）
+      NotReported   — 取得は成功したが、該当する行がない（プロトコル無効など）
+      Ambiguous     — 同じ組に内容の異なる行が複数ある（どれも採用しない）
+#>
+function Resolve-AdapterDnsServers {
+    param(
+        [Parameter(Mandatory)][int]$InterfaceIndex,
+        [Parameter(Mandatory)][ValidateSet('IPv4', 'IPv6')][string]$AddressFamily,
+        [Parameter(Mandatory)]$Snapshot
+    )
+
+    # AddressFamily は CIM の数値（2 / 23）で返る環境と名前で返る環境がある
+    $familyValues = if ($AddressFamily -eq 'IPv4') { @('IPv4', '2') } else { @('IPv6', '23') }
+    $entries = @($Snapshot.Entries | Where-Object {
+            $null -ne $_ -and [string]$_.InterfaceIndex -eq [string]$InterfaceIndex -and
+            $familyValues -contains [string]$_.AddressFamily
+        })
+
+    [string[]]$servers = @()
+    if ($entries.Count -eq 0) {
+        $status = if ($null -ne $Snapshot.QueryError) { 'QueryFailed' } else { 'NotReported' }
+    }
+    elseif (@($entries | Where-Object { -not $_.PSObject.Properties['ServerAddresses'] }).Count -gt 0) {
+        $status = 'QueryFailed'
+    }
+    else {
+        $lists = @($entries | ForEach-Object {
+                (@($_.ServerAddresses) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ', '
+            } | Select-Object -Unique)
+        if ($lists.Count -gt 1) {
+            $status = 'Ambiguous'
+        }
+        else {
+            $servers = @(@($entries[0].ServerAddresses) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $status = if ($servers.Count -gt 0) { 'Configured' } else { 'NotConfigured' }
+        }
+    }
+    return [PSCustomObject]@{ Servers = $servers; Status = $status }
 }

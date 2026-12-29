@@ -132,6 +132,45 @@ public class CliExitCodeTests
         Assert.Contains("mutually exclusive", stderr, StringComparison.Ordinal);
     }
 
+    public static TheoryData<string, string[]> InvalidNicOptions()
+    {
+        var cases = new TheoryData<string, string[]>();
+        foreach (string command in new[] { "benchmark", "transfer", "relay", "relay-udp", "proxy" })
+        {
+            cases.Add(command, ["--nic"]);
+            cases.Add(command, ["--nic", ""]);
+            cases.Add(command, ["--nic", "  "]);
+            cases.Add(command, ["--nic", "--include-wireless"]);
+            cases.Add(command, ["--nic", "--nic", "net"]);
+            cases.Add(command, ["--nic", "", "--nic", "net"]);
+            cases.Add(command, ["--NIC", "  ", "--nic", "net"]);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidNicOptions))]
+    public void InvalidPartialNic_ExitsBeforeCommandRuns(string command, string[] options)
+    {
+        // Missing destinations and an invalid proxy port keep regression paths offline.
+        (int exitCode, _, string stderr) = RunCli([command, "--port", "-1", .. options]);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("--nic requires a non-empty", stderr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("net")]
+    public void Transfer_AcceptsOmittedOrNonemptyPartialNic(string? filter)
+    {
+        string[] args = filter is null ? ["transfer"] : ["transfer", "--nic", filter];
+        (int exitCode, _, string stderr) = RunCli(args);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("transfer requires --host", stderr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Transfer_NicExactWithoutValue_Exits2()
     {

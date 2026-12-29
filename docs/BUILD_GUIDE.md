@@ -318,8 +318,19 @@ GUI 実接続の統合チェックリスト）は `docs/ACCEPTANCE_RUNBOOK.md` �
 # 管理者 PowerShell:
 dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
 sc.exe create MultiLAN binPath= "C:\tools\multilan-service\MultiLAN.Service.exe" start= auto
-# ログディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する（S-1-5-19 = LocalService）
+# データディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する
+#   （S-1-5-19 = LocalService、S-1-3-4 = OWNER RIGHTS — RELEASE_AND_INSTALL §3.3 / §4.1）
+# 既存ディレクトリの明示的な ACE が残らないよう、先に /reset で継承 ACL へ戻してから /inheritance:r で継承を外し、必要な SID だけ付与する
+# （/grant:r は指定 SID の許可を置き換えるだけで、他の SID の既存許可は消さないため）
+New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\config" | Out-Null
+icacls "$env:ProgramData\VELOCIX" /reset
+icacls "$env:ProgramData\VELOCIX" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:RX" "*S-1-3-4:(OI)(CI)(RC)"
+icacls "$env:ProgramData\VELOCIX\config" /reset
+icacls "$env:ProgramData\VELOCIX\config" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M" "*S-1-3-4:(OI)(CI)(RC)"
+# 確認: 次の SID 以外（Users など）が表示されないこと。表示されたらこの手順をやり直す
+icacls "$env:ProgramData\VELOCIX" ; icacls "$env:ProgramData\VELOCIX\config"
 New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\logs" | Out-Null
+icacls "$env:ProgramData\VELOCIX\logs" /reset
 icacls "$env:ProgramData\VELOCIX\logs" /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M"
 sc.exe start MultiLAN
 # 確認: サービス管理スナップイン / Get-Service MultiLAN
@@ -431,7 +442,9 @@ cd <リポジトリ ルート>
    - `RouteSnapshotBefore` / `RouteSnapshotAfter`: 取得状態と `InterfaceMetric` を含む詳細。
    - `RouteStatus` がない VELO-119 より前の成果物では、`RoutesUnchanged=true` かつ前後が空の場合、
      取得失敗と区別できない。インターフェースメトリックの変化も検出していない。
-9. 永続化: `artifacts\acceptance\` に
+9. 永続化: 起動ごとに `artifacts\acceptance\run_<stamp>_<GUID>\` を作成する（親は `-OutputDir` で指定可能）。
+   コンソールの「実行証跡」に表示されるディレクトリを単位に、同じ実行の JSON・CSV・生ログを参照する。
+   CLI ヘルプ、list、transfer と任意の Tailscale 観測は、標準出力と対応する `.err` が対になる。
    - `acceptance_<stamp>.json` — 実行パラメータ・候補・統計・チェック一覧・総合判定・run 一覧・注記
    - `acceptance_runs_<stamp>.csv` / `acceptance_pernic_<stamp>.csv` — run ごと / NIC ごとの
      カウンタ増分・比・Verified
@@ -735,7 +748,10 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
 | `longrun_events_<stamp>.csv` | イベント 1 行 = 1 イベント（Index + Type で一意）。11.5 の種別 |
 | `longrun_intervals_<stamp>.csv` | インターバルスループット（監査用）。無効行は Valid=false / Note 付きで残す |
 | `longrun_summary_<stamp>.json` | パラメータ・要約・判定（Checks/Notes）・ログエビデンス・注記 |
-| `service_log_<stamp>.log` / `_err` | サービスの stdout/stderr（managed モードのみ） |
+| `service_log_<stamp>.log` / `service_log_err_<stamp>.log` | サービスの stdout/stderr（managed モードのみ） |
+
+一式は観測の開始前に確保する。同じ `<stamp>` のファイルが 1 つでもあれば書き換えず、一式すべてを `<stamp>_2`,
+`<stamp>_3`, ... にする（VELO-156）。途中で中断した回には 0 バイトのファイルが残る（完了した観測ではない）。
 
 終了コード: **0 = 判定 PASS / 1 = 判定 FAIL**（チェック一覧と注記が画面と summary JSON に残る）。
 
@@ -809,7 +825,14 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   打ち切り観測は終了コード 0 でも完全な観測として PASS にしない。成果物検査も
   `EarlyServiceExit=true` と Verdict=PASS の同居を `INCONSISTENT_PASS` ERROR にする）/
   タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
-- 可用性は `round(100 × 成功サンプル数 / 全サンプル数, 2)`。`-ExpectRestart` を指定しても
+- 下限との比較は丸め前の値で行う（VELO-142）。可用性は `100 × OkSampleCount >= 下限 × SampleCount`、
+  観測時間は先頭〜末尾サンプルの時刻差（`Summary.ObservedDurationTicks`・100 ns 単位）を使う。
+  `AvailabilityPercent`（小数 2 桁）と `ObservedDurationSec`（小数 1 桁）は表示用。
+  `ObservedDurationTicks` がない既存 JSON は `FirstObservedUtc` / `LastObservedUtc` の差で判定する。
+  件数または時刻が欠ける場合、判定は該当チェックを FAIL にする。成果物検査も同じ比較を行い、
+  Verdict=PASS なのに件数・`Parameters.MinAvailabilityPercent`・丸め前の観測時間のどれかを
+  復元できなければ `MISSING_FIELD` ERROR にする。
+- 可用性の分母は全サンプル。`-ExpectRestart` を指定しても
   再起動中の失敗サンプルは除外されず、下限も自動では変わらない（B3 の値は runbook §6.1）。
 - IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
   「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。
