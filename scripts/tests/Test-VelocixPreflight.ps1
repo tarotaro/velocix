@@ -416,6 +416,25 @@ Assert-Equal 0 $outside.Count 'スコープ外（B/M1）のディレクトリ検
 $g2Dir = @($rDirG2.Checks | Where-Object { $_.Item -like '*成果物ディレクトリ*' })
 Assert-Equal 1 $g2Dir.Count 'スコープ内（G2）のディレクトリ検査は 1 件'
 
+# 固定名に既存成果物があってもバイト列を保持し、検査ファイルを残さない。
+$probeDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probeDir | Out-Null
+try {
+    $sentinel = Join-Path $probeDir '.velocix-preflight-probe.tmp'
+    $bytes = [byte[]](0, 255, 128, 13, 10)
+    [IO.File]::WriteAllBytes($sentinel, $bytes)
+    foreach ($skip in @($false, $true)) {
+        $result = Test-PreflightDirectoryWrite -Path $probeDir -SkipWriteProbe:$skip
+        if ($skip) { Assert-True ($null -eq $result) 'スキップ時は Writable が null' }
+        else { Assert-True ($true -eq $result) '作成・書き込み・削除が成功すると Writable が true' }
+        Assert-Equal ([Convert]::ToBase64String($bytes)) ([Convert]::ToBase64String([IO.File]::ReadAllBytes($sentinel))) '既存ファイルの全バイトを保持'
+        Assert-Equal 1 ([IO.Directory]::GetFileSystemEntries($probeDir).Length) '検査用ファイルの残留なし'
+    }
+    Assert-True ($false -eq (Test-PreflightDirectoryWrite -Path $sentinel)) '作成に失敗すると Writable が false'
+    Assert-True ($null -eq (Test-PreflightDirectoryWrite -Path $sentinel -SkipWriteProbe)) 'スキップ時は作成できない場所も未評価'
+}
+finally { Remove-Item -LiteralPath $probeDir -Recurse -Force }
+
 # ---------------------------------------------------------------------------
 # スコープ filter: G2 スコープでは M1 チェックを生成しない
 # ---------------------------------------------------------------------------

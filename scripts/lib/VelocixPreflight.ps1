@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    VELOCIX — 受入ゲート実行前 preflight の判定ロジック（純粋関数のみ・VELO-78）
+    VELOCIX — 受入ゲート実行前 preflight の判定ロジック（VELO-78）
 
 .DESCRIPTION
     docs/ACCEPTANCE_RUNBOOK.md の残存ゲート（M1 download / M1 iperf3 / G2 / B1〜B8）を
@@ -24,7 +24,7 @@
     入力（-Facts ハッシュテーブル）は呼び出し側（実行スクリプトまたはテスト）が
     収集した「事実」のみ。Windows 固有情報の取得（Get-NetAdapter 等）は
     scripts/preflight-acceptance.ps1 の役割であり、このライブラリは
-    収集済みの事実を分類するだけなので、macOS / Linux の pwsh でも
+    書き込み検査以外は収集済みの事実を分類するため、macOS / Linux の pwsh でも
     合成データによるテストが可能（scripts/tests/Test-VelocixPreflight.ps1）。
 
     Facts のキー（すべて省略可 — 省略 = 未知 = 該当チェックは BLOCKED 側へ）:
@@ -609,4 +609,25 @@ function New-PreflightReport {
         ExitCode    = $exitCode
         Verdict     = $verdict
     }
+}
+
+
+# 成果物ディレクトリの作成・書き込み・削除を検査する。
+function Test-PreflightDirectoryWrite {
+    param([string]$Path, [switch]$SkipWriteProbe)
+
+    if ($SkipWriteProbe) { return $null }
+    try {
+        $directory = (Get-Item -LiteralPath $Path -Force -ErrorAction Stop).FullName
+        $probePath = [IO.Path]::Combine($directory, [IO.Path]::GetRandomFileName())
+        $stream = [IO.FileStream]::new($probePath, [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+        try {
+            $stream.WriteByte(1)
+            $stream.Flush()
+        }
+        finally { $stream.Dispose() }
+        return $true
+    }
+    catch { return $false }
 }
