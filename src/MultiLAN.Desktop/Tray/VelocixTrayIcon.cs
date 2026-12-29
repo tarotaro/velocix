@@ -64,8 +64,8 @@ public sealed class VelocixTrayIcon : IDisposable
     private WinForms.ContextMenuStrip BuildMenu()
     {
         var menu = new WinForms.ContextMenuStrip();
-        menu.Items.Add(_loc.Get("Tray.Open"), image: null, (_, _) => ShowWindow());
-        menu.Items.Add(_loc.Get("Tray.StopAcceleration"), image: null, (_, _) => StopAcceleration());
+        var open = menu.Items.Add(null, image: null, (_, _) => ShowWindow());
+        var stop = menu.Items.Add(null, image: null, (_, _) => StopAcceleration());
         menu.Items.Add(new WinForms.ToolStripSeparator());
 
         // The way back from a click-through mini monitor, which the mouse cannot reach.
@@ -73,18 +73,21 @@ public sealed class VelocixTrayIcon : IDisposable
         var clickThrough = new WinForms.ToolStripMenuItem(null, null, (_, _) => _miniMonitor.ClickThrough = !_miniMonitor.ClickThrough);
         var restore = new WinForms.ToolStripMenuItem(null, null, (_, _) => _miniMonitor.RestoreCommand.Execute(null));
         menu.Items.AddRange(new WinForms.ToolStripItem[] { show, clickThrough, restore, new WinForms.ToolStripSeparator() });
-        void UpdateMiniMonitorItems()
+        var exit = menu.Items.Add(null, image: null, (_, _) => RequestExit());
+
+        void UpdateMenuItems()
         {
+            open.Text = _loc.Get("Tray.Open");
+            stop.Text = _loc.Get("Tray.StopAcceleration");
             show.Text = _loc.Get("Mini.Show");
             show.Checked = _miniMonitor.IsVisible;
             clickThrough.Text = _loc.Get("Mini.ClickThrough");
             clickThrough.Checked = _miniMonitor.ClickThrough;
             restore.Text = _loc.Get("Mini.Restore");
+            exit.Text = _loc.Get("Tray.Exit");
         }
-        UpdateMiniMonitorItems();
-        menu.Opening += (_, _) => UpdateMiniMonitorItems();
-
-        menu.Items.Add(_loc.Get("Tray.Exit"), image: null, (_, _) => RequestExit());
+        UpdateMenuItems();
+        menu.Opening += (_, _) => UpdateMenuItems();
         return menu;
     }
 
