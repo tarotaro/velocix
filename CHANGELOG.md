@@ -57,6 +57,8 @@ VELOCIX Network Accelerator の変更履歴。
   （VELO-127・Windows 実機では実装者による読み取り専用照合で非ゼロ・ゼロ・欠測を確認。独立の実機照合は未検証）。
 - **ベンチマークの CPU・メモリ**: `multilan benchmark` の表・JSON・CSV に、ベンチプロセス自身の CPU 時間・使用率と
   測定前後のワーキングセットを追加（VELO-121・Windows 実機では未検証）。
+- **ベンチマークの失敗接続数**: `multilan benchmark` の JSON・CSV に、NIC 別と方向別合計の失敗接続数を追加。単方向測定で
+  記録されていなかった接続タイムアウトも `Errors` に残す（VELO-157・Windows 実機では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
   名前パイプ IPC 読み取りメソッド（`status` / `nics` / `statistics`・`docs/adr/0004`）、
   同意必須の `proxy.start` / `proxy.stop` とサービス常駐ローカルプロキシ（`docs/adr/0011`）、

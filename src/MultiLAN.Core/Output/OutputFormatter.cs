@@ -104,6 +104,7 @@ public static class OutputFormatter
                 result.TotalConnectionsEstablished,
                 result.ObservedRetransmittedBytes,
                 result.RetransmissionObservations,
+                result.TotalConnectionsFailed,
             },
             PerNic = result.PerNic.Select(n => new
             {
@@ -121,6 +122,7 @@ public static class OutputFormatter
                 n.Errors,
                 n.ObservedRetransmittedBytes,
                 n.RetransmissionObservations,
+                n.ConnectionsFailed,
             }),
             // Process-wide, so it sits beside PerNic rather than inside it. null = not observed.
             ProcessUsage = result.ProcessUsage is { } u ? new
@@ -144,9 +146,10 @@ public static class OutputFormatter
         // consumers that read the leading columns by position are unaffected. The process
         // columns follow for the same reason; they are process-wide, so only TOTAL carries
         // them and NIC rows leave them empty (summing the column must not multiply them).
+        // ConnectionsFailed comes last, again to keep the earlier positions.
         if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
-                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations");
+                     "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -162,7 +165,8 @@ public static class OutputFormatter
                 Csv(n.Direction.ToString()),
                 "", "", "", "", "", "",
                 Optional(n.ObservedRetransmittedBytes),
-                n.RetransmissionObservations.ToString(CultureInfo.InvariantCulture)));
+                n.RetransmissionObservations.ToString(CultureInfo.InvariantCulture),
+                n.ConnectionsFailed.ToString(CultureInfo.InvariantCulture)));
         }
         ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
@@ -180,7 +184,8 @@ public static class OutputFormatter
             Optional(usage?.WorkingSetStartBytes),
             Optional(usage?.WorkingSetEndBytes),
             Optional(result.ObservedRetransmittedBytes),
-            result.RetransmissionObservations.ToString(CultureInfo.InvariantCulture)));
+            result.RetransmissionObservations.ToString(CultureInfo.InvariantCulture),
+            result.TotalConnectionsFailed.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
 

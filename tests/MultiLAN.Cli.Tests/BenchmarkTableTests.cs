@@ -51,14 +51,16 @@ public class BenchmarkTableTests
         Assert.EndsWith(cell, rows[^1]);
 
         var csv = OutputFormatter.BenchmarkToCsv(result).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Assert.EndsWith(",ObservedRetransmittedBytes,RetransmissionObservations", csv[0]);
+        // VELO-157 appends ConnectionsFailed after the retransmission columns, so they are no longer last.
+        Assert.EndsWith(",ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed", csv[0]);
         foreach (string row in csv.Skip(1))
         {
             var fields = row.Split(',');
             Assert.Equal("2", fields[4]);
             Assert.Equal(direction.ToString(), fields[10]);
-            Assert.Equal(bytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", fields[^2]);
-            Assert.Equal(observed.ToString(), fields[^1]);
+            Assert.Equal(bytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", fields[^3]);
+            Assert.Equal(observed.ToString(), fields[^2]);
+            Assert.Equal("0", fields[^1]);
         }
 
         using var json = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(result));
