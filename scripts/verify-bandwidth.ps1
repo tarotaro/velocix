@@ -754,6 +754,8 @@ if ($Mode -in @('Single', 'Both')) { $runModes += 'Single' }
 if ($Mode -in @('Aggregate', 'Both')) { $runModes += 'Aggregate' }
 if ($Mode -eq 'MultiConn') { $runModes += 'MultiConn' }
 
+$stamp = '{0}_{1}' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), [guid]::NewGuid().ToString('N')
+Write-Host "測定出力先: $((Get-Item -LiteralPath $OutputDir).FullName)  実行 ID: $stamp"
 $results = @()
 $direction = if ($Reverse) { 'Download (-R)' } else { 'Upload' }
 $counterDirection = if ($Reverse) { 'Download' } else { 'Upload' }
@@ -809,7 +811,7 @@ if ($runModes -contains 'Single') {
 
             $beforeAll = Get-CounterSnapshotMap -IfIndexes $candidateIfIndexes -Label "Single $($c.Name) run$r before"
 
-            $outFile = Join-Path $OutputDir "iperf3_single_if$($c.ifIndex)_run$r.json"
+            $outFile = Join-Path $OutputDir "iperf3_single_if$($c.ifIndex)_run${r}_$stamp.json"
             $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $ServerPort `
                 -BindIp $c.IPv4 -Streams $ParallelStreams -Duration $DurationSec -OutFile $outFile -Reverse:$Reverse
             if (-not (Wait-Iperf3Process -Process $proc -TimeoutSec $iperf3TimeoutSec)) {
@@ -919,7 +921,7 @@ if ($runModes -contains 'Aggregate') {
         for ($i = 0; $i -lt $candidates.Count; $i++) {
             $c = $candidates[$i]
             $port = $aggregatePorts[$i]
-            $outFile = Join-Path $OutputDir "iperf3_aggregate_if$($c.ifIndex)_run$r.json"
+            $outFile = Join-Path $OutputDir "iperf3_aggregate_if$($c.ifIndex)_run${r}_$stamp.json"
             $proc = Start-Iperf3Process -Exe $Iperf3Path -ServerIp $ServerIp -ServerPort $port `
                 -BindIp $c.IPv4 -Streams $ParallelStreams -Duration $DurationSec -OutFile $outFile -Reverse:$Reverse
             $procs += [PSCustomObject]@{
@@ -1577,7 +1579,6 @@ $acceptance = [PSCustomObject]@{
     Scope               = '単一成果物（単一実行）で判定できる範囲。M1 9 条件の完全充足は upload / download / MultiConn / T7 の成果物一式で構成 — docs/ACCEPTANCE_RUNBOOK.md §4.4 / 付録F.2'
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $jsonPath = Join-Path $OutputDir "velocix-verify_$stamp.json"
 $csvPath = Join-Path $OutputDir "velocix-verify_$stamp.csv"
 
