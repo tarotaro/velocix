@@ -867,21 +867,25 @@ __LAUNCHES__
     # -----------------------------------------------------------------------
     $mergePub = Join-Path $script:FixtureRoot 'mergepub'
     New-Item -ItemType Directory -Path $mergePub -Force | Out-Null
+    # 主 DLL はバージョンを読める実アセンブリにする（検査対象の外に生成してコピー）。
+    $goodDll = Join-Path $peDir 'good-assembly.dll'
+    $otherDll = Join-Path $peDir 'other-assembly.dll'
+    Add-Type -OutputAssembly $goodDll -TypeDefinition '[assembly: System.Reflection.AssemblyVersion("0.1.0.0")] public class VelocixPrereqGood { }'
+    Add-Type -OutputAssembly $otherDll -TypeDefinition '[assembly: System.Reflection.AssemblyVersion("99.0.0.0")] public class VelocixPrereqOther { }'
     New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Desktop.exe') 0x8664
-    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Desktop.dll') 0x8664
+    Copy-Item -LiteralPath $goodDll -Destination (Join-Path $mergePub 'Fixture.Desktop.dll')
     Set-Content -LiteralPath (Join-Path $mergePub 'Fixture.Desktop.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0-windows","framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' -NoNewline
     New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Service.exe') 0x8664
-    New-SyntheticPeFile (Join-Path $mergePub 'Fixture.Service.dll') 0x8664
+    Copy-Item -LiteralPath $goodDll -Destination (Join-Path $mergePub 'Fixture.Service.dll')
     Set-Content -LiteralPath (Join-Path $mergePub 'Fixture.Service.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
     Set-Content -LiteralPath (Join-Path $mergePub 'appsettings.json') -Value '{}' -NoNewline
     New-SyntheticPeFile (Join-Path $mergePub 'fixturecli.exe') 0x8664
-    New-SyntheticPeFile (Join-Path $mergePub 'fixturecli.dll') 0x8664
+    Copy-Item -LiteralPath $goodDll -Destination (Join-Path $mergePub 'fixturecli.dll')
     Set-Content -LiteralPath (Join-Path $mergePub 'fixturecli.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' -NoNewline
 
-    # 正常系: error 0（合成 PE は実アセンブリメタデータを持たないため
-    # prereq:assembly-version は warning のみになることを許容する）。
+    # 正常系: 指摘なし
     $preFindings = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir $mergePub)
-    Assert-NoErrorFindings $preFindings 'Prereq 正常系: error 0（合成 PE → アセンブリバージョンは warning 許容）'
+    Assert-Equal 0 $preFindings.Count 'Prereq 正常系: 指摘 0'
 
     # entryPoint 欠落
     $desktopExe = Join-Path $mergePub 'Fixture.Desktop.exe'
@@ -961,6 +965,61 @@ __LAUNCHES__
     # 出力ディレクトリ不在 → error（検査対象なし）
     $f = @(Test-ReleasePrerequisites -Manifest (New-FixtureManifest) -OutputDir (Join-Path $script:FixtureRoot 'no-pub'))
     Assert-HasErrorFinding $f 'prereq:output' 'Prereq 変異: 出力ディレクトリ不在'
+
+    # -----------------------------------------------------------------------
+    # VELO-145: 主 DLL のバージョン未確認を合格にしない
+    # （verify-release-prerequisites.ps1 本体を実行し、表示と終了コードを確認）
+    # -----------------------------------------------------------------------
+    $prereqScript = Join-Path $PSScriptRoot '../verify-release-prerequisites.ps1'
+    $prereqManifest = Join-Path $peDir 'prereq-manifest.json'
+    New-FixtureManifest | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $prereqManifest -Encoding UTF8
+
+    # ErrorPattern が空なら指摘なしの合格、そうでなければ該当する [NG] 1 行だけの不合格を期待する。
+    function Assert-PrereqScript {
+        param([string]$Name, [string]$ErrorPattern, [string]$OutputDir = $mergePub)
+        $global:LASTEXITCODE = -1
+        $text = (& $prereqScript -ManifestPath $prereqManifest -OutputDir $OutputDir 6>&1 | ForEach-Object { "$_" }) -join "`n"
+        $exitCode = $global:LASTEXITCODE
+        $ngLines = @($text -split "`n" | Where-Object { $_ -match '^  \[NG\] ' })
+        if ($ErrorPattern) {
+            Assert-Equal 1 $exitCode "${Name}: 終了コード 1"
+            Assert-True ($text.Contains('RESULT: FAIL（error 1 / warning 0）')) "${Name}: RESULT は error 1 / warning 0"
+            Assert-True ($ngLines.Count -eq 1 -and $ngLines[0] -match $ErrorPattern) "${Name}: 対象と原因を [NG] で表示（実際: $($ngLines -join ' | ')）"
+        }
+        else {
+            Assert-Equal 0 $exitCode "${Name}: 終了コード 0"
+            Assert-True ($text.Contains('RESULT: PASS（error 0 / warning 0）')) "${Name}: RESULT は PASS（実際: $($ngLines -join ' | ')）"
+        }
+    }
+
+    Assert-PrereqScript 'Prereq 本体 正常系'
+    foreach ($component in (New-FixtureManifest).components) {
+        $id = [string]$component.id
+        $dllName = [string]$component.assemblyName + '.dll'
+        $mainDll = Join-Path $mergePub $dllName
+        $check = '^  \[NG\] ' + [regex]::Escape("prereq:assembly-version:${id}: ")
+        try {
+            # PE ヘッダー・アーキテクチャは正常で、アセンブリ情報だけがない
+            New-SyntheticPeFile $mainDll 0x8664
+            Assert-PrereqScript "Prereq 本体 読取り不能 ($id)" ($check + 'アセンブリバージョンを読めませんでした: ' + [regex]::Escape($dllName))
+            Remove-Item -LiteralPath $mainDll -Force
+            Assert-PrereqScript "Prereq 本体 主 DLL なし ($id)" ($check + '主アセンブリが publish 成果物に存在せず.*' + [regex]::Escape($dllName))
+            Copy-Item -LiteralPath $otherDll -Destination $mainDll
+            Assert-PrereqScript "Prereq 本体 バージョン不一致 ($id)" ($check + 'アセンブリバージョン \(99\.0\.0\)')
+        }
+        finally { Copy-Item -LiteralPath $goodDll -Destination $mainDll -Force }
+    }
+
+    # 主 DLL 以外はアセンブリ情報を読めなくても合格（ネイティブ DLL など）
+    $nativeDll = Join-Path $mergePub 'Native.Lib.dll'
+    New-SyntheticPeFile $nativeDll 0x8664
+    try { Assert-PrereqScript 'Prereq 本体 アセンブリ情報のない任意 DLL' }
+    finally { Remove-Item -LiteralPath $nativeDll -Force }
+
+    # Push-Location は .NET のカレントディレクトリを変えない
+    Push-Location -LiteralPath $script:FixtureRoot
+    try { Assert-PrereqScript 'Prereq 本体 相対パスの出力先' -OutputDir 'mergepub' }
+    finally { Pop-Location }
 
     # -----------------------------------------------------------------------
     # VELO-94: G1 コード署名方針の検査（Get-CiUploadArtifactSteps /
