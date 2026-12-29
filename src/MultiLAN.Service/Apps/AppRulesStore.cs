@@ -168,11 +168,22 @@ public sealed class AppRulesStore : IAppRulesControl
     private void Save(IReadOnlyList<AppRouteRule> rules)
     {
         if (_path is null) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        string directory = Path.GetDirectoryName(_path)!;
+        Directory.CreateDirectory(directory);
         if (_backUpBeforeSave && File.Exists(_path)) File.Copy(_path, _path + ".bak", overwrite: true);
-        string temporary = _path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(new RulesFile(CurrentSchema, rules), Json));
-        File.Move(temporary, _path, overwrite: true);
+        string temporary = Path.Combine(directory, Path.GetRandomFileName());
+        var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (stream)
+                JsonSerializer.Serialize(stream, new RulesFile(CurrentSchema, rules), Json);
+            File.Move(temporary, _path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
         _backUpBeforeSave = false;
     }
 
