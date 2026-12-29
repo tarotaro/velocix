@@ -1,6 +1,8 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-29 / Codex-win（VELO-197: NIC 候補と送信元の選択で IPv4・IPv6 の未指定アドレスを除外。
+最終更新: 2026-12-29 / Codex-win（VELO-189: NIC の再試行倍率が 1 のとき連続障害で待ち時間の計算量が増える問題を修正 —
+コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-189 節参照。）
+前回更新: 2026-12-29 / Codex-win（VELO-197: NIC 候補と送信元の選択で IPv4・IPv6 の未指定アドレスを除外。
 スコープ ID 付き IPv6 を含む模擬列挙で検証。）
 前回更新: 2026-12-28 / Codex-win（VELO-179: GUI 設定保存時の一時ファイルを保存ごとに排他作成。
 既存の一時ファイルの保持と置換失敗時の後始末を含め、Windows で Presentation の Release 試験 210 件合格。）
@@ -3487,3 +3489,27 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証（macOS・pwsh 7）**: `Test-VelocixAcceptance.ps1` 331 合格 / 0 失敗。下限の直下・一致・直上、転送量 0、
   負の増分、欠測を追加した。旧実装に同じテストを適用すると 20 件失敗する。
 - **未検証**: Windows CI と実機。過去の実機結果は再判定していない。**実機ゲートの状態は変更なし。**
+
+## VELO-189: NIC の再試行倍率が 1 のとき連続障害で待ち時間の計算量が増える問題を修正（コード + テスト + 文書）
+
+- **不具合**: 正規の設定 `FlapBackoffFactor = 1` のとき、`NicHealthTracker.CooldownFor` は過去失敗回数
+  （`RejoinEscalation`）回ループするだけで、1 倍を掛け続けても待ち時間は基本値のまま不変。停止中の NIC に
+  失敗が記録されるたび、ロック内の計算量が失敗回数比例で増え続けた（待ち時間は一定なのに計算量だけ増加）。
+- **変更**: `CooldownFor` の先頭で `FlapBackoffFactor == 1.0` なら基本 `RejoinCooldown` を直接返す
+  （定数時間）。`NicHealthOptions.Validate` が `MaxRejoinCooldown >= RejoinCooldown` と
+  `FlapBackoffFactor >= 1`（有限）を強制するため、倍率 1 の帰結は旧ループの `min(基本, 上限) = 基本` と
+  同一で、待ち時間の意味は変わらない。通常倍率の段階的延長・上限・成功時リセット
+  （`RecordConnectSuccess` の `RejoinEscalation` / `EarliestProbeUtc` クリア）の既存契約は変更なし。
+- **検証（模擬時計・Codex-win）**: 停止中の NIC に 1 秒間隔で 4 回の失敗を与え、各失敗からの次回プローブ
+  時刻（`EarliestProbeUtc`）を確認。基本 10 秒・上限 45 秒で、倍率 1 は毎回 10 秒、倍率 2 は順に
+  20・40・45・45 秒。新規 `Theory` テスト
+  `Stopped_RepeatedFailures_RefreshProbeDeadlineFromLatestFailure`（2 ケース）として固定。
+- **検証（Windows Release・Codex-win）**: `MultiLAN.Core.Tests` 全件 493 合格 / 0 失敗 / 0 スキップ
+  （13 s・net10.0）。倍率 1・通常倍率・上限・成功時リセットの既存回帰テストを含む。試験ログは
+  VELO-189 Issue に添付（`VELO-189-release.txt`）。
+- **検証（macOS・独立レビュー）**: .NET 10 Release で `NicHealthTrackerTests` 24 合格 / 0 失敗
+  （新規 2 ケースを含む）。統合準備（Qwen4-mac）で承認済みパッチ（SHA-256 `a2421d90…614b39`、
+  基点 `9510c93` に適用確認・差分一致確認済み）を再適用し、.NET 11 ランタイム（roll-forward）で
+  同一テストを再実行して 24 合格を確認。
+- **未検証**: PR 統合と必須 Windows CI（windows-latest）。実機での連続障害下のロック競合・スループット
+  計測は未実施 — 定数時間はコード構造による保証であり、性能測定ではない。**実機ゲートの状態は変更なし。**
