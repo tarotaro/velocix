@@ -107,7 +107,7 @@
       下限式 DurationSec - max(2 x SampleIntervalSec, 120 秒) 未満 →
       INCONSISTENT_PASS ERROR）。下限式は observe-longrun.ps1 /
       Get-LongRunVerdict と同期（正本: BUILD_GUIDE §11.5・runbook §6）。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF（Windows PowerShell 5.1 対応）。
 #>
 
 # ---------------------------------------------------------------------------
@@ -176,6 +176,7 @@ function Get-ArtifactKind {
     if ($name -like 'longrun_intervals_*.csv') { return 'longrun-intervals' }
     if ($name -like 'longrun_samples_*.jsonl') { return 'longrun-samples' }
     if ($name -like 'verify-browser-proxy.json') { return 'verify-browser-proxy' }
+    if ($name -match '^acceptance_[0-9]{8}_[0-9]{6}\.json$') { return 'physical-nic-acceptance' }
     if ($name -like 'nic-inventory_*.json') { return 'nic-inventory' }
     if ($name -like 'nic-statistics-diagnosis_*.json') { return 'nic-statistics-diagnosis' }
     if ($name -like '*.json') { return 'candidate-json' }
@@ -1837,6 +1838,302 @@ function Test-BrowserProxyArtifact {
 # nic-inventory_<stamp>.json（nic-inventory.ps1）
 # ---------------------------------------------------------------------------
 
+# Read properties directly so empty and singleton arrays retain their JSON type.
+function Test-PhysicalNicAcceptanceArtifact {
+    param([AllowNull()][string]$Text)
+    $kind = 'physical-nic-acceptance'
+    $findings = [System.Collections.Generic.List[object]]::new()
+    $parsed = ConvertFrom-ArtifactJsonText -Text $Text
+    $doc = $parsed.Json
+    $extract = $null
+    function Add-PhysicalError($path, $message) {
+        $findings.Add((New-ArtifactFinding -Level ERROR -Code INVALID_ACCEPTANCE -Message "$path $message"))
+    }
+    function Test-PhysicalNumber($value) {
+        return ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal])
+    }
+    if ($parsed.Error -or $doc -isnot [pscustomobject] -or $Text.TrimStart()[0] -ne '{') {
+        Add-PhysicalError 'acceptance' 'expected a JSON object'
+    }
+    else {
+        foreach ($field in 'Parameters','Cli','StatisticsSource','CrossCheck','Statistics','SendVerification','Restore') {
+            if ($doc.$field -isnot [pscustomobject]) { Add-PhysicalError $field 'expected object' }
+        }
+        foreach ($field in 'Candidates','Checks','Runs','VerdictNotes','Caveats') {
+            if ($doc.$field -isnot [array]) { Add-PhysicalError $field 'expected array' }
+        }
+        if (-not $doc.GeneratedAt -or ($doc.GeneratedAt -isnot [string] -and $doc.GeneratedAt -isnot [datetime])) {
+            Add-PhysicalError 'GeneratedAt' 'expected timestamp'
+        }
+        if ($doc.Verdict -isnot [string] -or $doc.Verdict -cnotin 'PASS','PARTIAL','FAIL') {
+            Add-PhysicalError 'Verdict' 'invalid value'
+        }
+        foreach ($note in $doc.VerdictNotes) {
+            if ($note -isnot [string] -or !$note.Trim()) { Add-PhysicalError 'VerdictNotes' 'expected nonempty strings' }
+        }
+        if (($doc.Verdict -eq 'PASS') -ne ($doc.VerdictNotes.Count -eq 0)) {
+            Add-PhysicalError 'VerdictNotes' 'inconsistent with Verdict'
+        }
+        $restore = $doc.Restore
+        foreach ($field in 'Pass','TcpReconnectOk','DnsProbed') {
+            if ($restore.$field -isnot [bool]) { Add-PhysicalError "Restore.$field" 'expected boolean' }
+        }
+        if (!(Test-ArtifactJsonHasField $restore DnsOk) -or
+            ($restore.DnsProbed -and $restore.DnsOk -isnot [bool]) -or
+            (!$restore.DnsProbed -and $null -ne $restore.DnsOk) -or
+            ($restore.Pass -ne ($restore.TcpReconnectOk -and (!$restore.DnsProbed -or $restore.DnsOk)))) {
+            Add-PhysicalError 'Restore' 'inconsistent TCP/DNS result'
+        }
+        $ts = $doc.Parameters.CheckTailscale
+        if ($ts -isnot [bool] -or !(Test-ArtifactJsonHasField $doc Tailscale) -or
+            ($ts -and ($doc.Tailscale.Pass -isnot [bool] -or $doc.Tailscale.Enabled -isnot [bool] -or !$doc.Tailscale.Enabled)) -or
+            (!$ts -and $null -ne $doc.Tailscale)) { Add-PhysicalError 'Tailscale' 'inconsistent with CheckTailscale' }
+
+        foreach ($nic in $doc.Candidates) {
+            if ($nic.Name -isnot [string] -or !$nic.Name -or $nic.FilterAmbiguous -isnot [bool]) {
+                Add-PhysicalError 'Candidates' 'invalid name or ambiguity flag'
+            }
+        }
+        foreach ($row in $doc.Runs) {
+            foreach ($field in 'ElapsedSeconds','AppMB','TotalGbps') {
+                $value = $row.$field
+                if (!(Test-PhysicalNumber $value) -or [double]::IsNaN($value) -or
+                    [double]::IsInfinity($value) -or $value -lt 0) {
+                    Add-PhysicalError "Runs.$field" 'expected a finite nonnegative number'
+                }
+            }
+            foreach ($field in 'Connections','Established') {
+                $value = $row.$field
+                if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0) {
+                    Add-PhysicalError "Runs.$field" 'expected a nonnegative integer'
+                }
+            }
+            if ($row.Mode -isnot [string] -or $row.Mode -cnotin 'Single','Aggregate' -or
+                ($row.Run -isnot [int] -and $row.Run -isnot [long]) -or $row.Run -lt 0 -or
+                $row.SendCheck -isnot [string] -or $row.SendCheck -cnotin '','PASS','FAIL','NOT_OBSERVABLE' -or
+                $row.Verified -isnot [bool] -or $row.RealFailure -isnot [bool]) {
+                Add-PhysicalError 'Runs' 'invalid run or status fields'
+                continue
+            }
+            if (($row.Failed -isnot [int] -and $row.Failed -isnot [long]) -or $row.Failed -lt 0 -or
+                ($row.Failed -gt 0 -and !$row.RealFailure)) {
+                Add-PhysicalError 'Runs.Failed' 'expected nonnegative failure count consistent with RealFailure'
+            }
+            if (($row.Run -eq 0 -and ($row.Mode -ne 'Single' -or $row.SendCheck -or $row.RealFailure)) -or
+                ($row.Run -gt 0 -and !$row.RealFailure -and $row.SendCheck -in '','FAIL') -or
+                ($row.Verified -ne (!$row.RealFailure -and $row.SendCheck -eq 'PASS'))) {
+                Add-PhysicalError 'Runs' 'contradictory verification flags'
+            }
+        }
+        foreach ($mode in 'Single','Aggregate') {
+            $map = $doc.SendVerification.$mode
+            if ($map -isnot [pscustomobject]) {
+                Add-PhysicalError "SendVerification.$mode" 'expected a NIC map'
+                continue
+            }
+            # Only successfully parsed CLI output produces per-NIC rows. An
+            # aggregate records one row per candidate, with the worst status
+            # retained on the run. Duplicate display names share a map entry.
+            $observed = @($doc.Runs | Where-Object { $_.Mode -eq $mode -and $_.Run -gt 0 -and $_.SendCheck })
+            $failRuns = @($observed | Where-Object SendCheck -eq 'FAIL').Count
+            $unknownRuns = @($observed | Where-Object SendCheck -eq 'NOT_OBSERVABLE').Count
+            $totalFail = [decimal]0
+            $totalUnknown = [decimal]0
+            foreach ($group in @($doc.Candidates | Group-Object Name)) {
+                $rows = if ($mode -eq 'Single') { $observed | Where-Object Scope -eq $group.Name } else { $observed }
+                $rows = @($rows | Where-Object { $null -ne $_ })
+                $expectedRuns = $rows.Count
+                if ($mode -eq 'Aggregate') { $expectedRuns *= $group.Count }
+                if ([string]::IsNullOrEmpty($group.Name)) { continue } # invalid candidate already reported
+                $property = $map.PSObject.Properties[$group.Name]
+                if ($expectedRuns -eq 0) {
+                    if ($property) { Add-PhysicalError "SendVerification.$mode" "unexpected entry for $($group.Name)" }
+                    continue
+                }
+                $v = $property.Value
+                if ($null -eq $v -or $v.Runs -ne $expectedRuns) {
+                    Add-PhysicalError "SendVerification.$mode" "missing or incorrect run count for $($group.Name)"
+                    continue
+                }
+                if ($mode -eq 'Single') {
+                    if ($v.Pass -ne @($rows | Where-Object SendCheck -eq 'PASS').Count -or
+                        $v.Fail -ne @($rows | Where-Object SendCheck -eq 'FAIL').Count -or
+                        $v.NotObservable -ne @($rows | Where-Object SendCheck -eq 'NOT_OBSERVABLE').Count) {
+                        Add-PhysicalError 'SendVerification.Single' "status counts differ from $($group.Name) runs"
+                    }
+                } elseif (($v.Fail -is [int] -or $v.Fail -is [long]) -and
+                    ($v.NotObservable -is [int] -or $v.NotObservable -is [long])) {
+                    $totalFail += $v.Fail
+                    $totalUnknown += $v.NotObservable
+                    if ($v.Fail -gt $group.Count * $failRuns -or
+                        $v.Fail + $v.NotObservable -gt $group.Count * ($failRuns + $unknownRuns)) {
+                        Add-PhysicalError 'SendVerification.Aggregate' "statuses exceed non-PASS runs for $($group.Name)"
+                    }
+                }
+            }
+            if ($mode -eq 'Aggregate' -and ($totalFail -lt $failRuns -or $totalUnknown -lt $unknownRuns)) {
+                Add-PhysicalError 'SendVerification.Aggregate' 'missing per-NIC evidence for recorded run status'
+            }
+            foreach ($entry in $map.PSObject.Properties) {
+                if ($entry.Name -notin @($doc.Candidates | ForEach-Object { $_.Name })) {
+                    Add-PhysicalError "SendVerification.$mode" "unknown NIC $($entry.Name)"
+                }
+                $counts = $entry.Value
+                $total = [decimal]0
+                foreach ($field in 'Pass','Fail','NotObservable','Runs') {
+                    $n = $counts.$field
+                    if (($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0) {
+                        Add-PhysicalError "SendVerification.$mode.$($entry.Name).$field" 'expected nonnegative integer'
+                    } elseif ($field -ne 'Runs') { $total += $n }
+                }
+                if (($counts.Runs -is [int] -or $counts.Runs -is [long]) -and $total -ne $counts.Runs) { Add-PhysicalError "SendVerification.$mode" 'status counts differ from Runs' }
+            }
+        }
+        if ($doc.Statistics.SinglePerNic -isnot [pscustomobject] -or
+            !(Test-ArtifactJsonHasField $doc.Statistics Aggregate) -or
+            ($null -ne $doc.Statistics.Aggregate -and $doc.Statistics.Aggregate -isnot [pscustomobject]) -or
+            !(Test-ArtifactJsonHasField $doc.Statistics.Comparison AggregationRatioVsBest)) {
+            Add-PhysicalError 'Statistics' 'missing or invalid summary'
+        }
+        $count = $doc.Parameters.Runs
+        if (($count -isnot [int] -and $count -isnot [long]) -or $count -lt 1) {
+            Add-PhysicalError 'Parameters.Runs' 'expected positive integer'
+        }
+        $singles = @($doc.Runs | Where-Object { $_.Mode -eq 'Single' -and $_.Run -gt 0 })
+        $aggregate = @($doc.Runs | Where-Object Mode -eq 'Aggregate')
+        $blocked = @($doc.Candidates | Where-Object FilterAmbiguous)
+        $multi = $doc.Candidates.Count -ge 2
+        if ($count -is [int] -or $count -is [long]) {
+            if ($aggregate.Count -ne $(if ($multi) { $count } else { 0 }) -or
+                $singles.Count -ne (($doc.Candidates.Count - $blocked.Count) * $count) -or
+                $doc.Runs.Count -ne ($aggregate.Count + $singles.Count + $blocked.Count)) {
+                Add-PhysicalError 'Runs' 'row counts differ from candidates and repetitions'
+            }
+        }
+        # Match rows to each named candidate. Duplicate exact names can produce
+        # multiple blocked rows, so compare those as a group.
+        foreach ($group in @($doc.Candidates | Group-Object Name)) {
+            $named = @($singles | Where-Object Scope -eq $group.Name)
+            $zeros = @($doc.Runs | Where-Object { $_.Mode -eq 'Single' -and $_.Scope -eq $group.Name -and $_.Run -eq 0 })
+            $ambiguous = @($group.Group | Where-Object FilterAmbiguous).Count
+            if ($zeros.Count -ne $ambiguous -or
+                (($count -is [int] -or $count -is [long]) -and $named.Count -ne ($group.Count - $ambiguous) * $count)) {
+                Add-PhysicalError 'Runs.Scope' "incomplete baseline for $($group.Name)"
+            }
+        }
+        foreach ($group in @($doc.Runs | Where-Object { $_.Run -gt 0 } | Group-Object Mode,Scope,Run)) {
+            if ($group.Count -ne 1) { Add-PhysicalError 'Runs.Run' 'duplicate repetition' }
+        }
+        foreach ($row in $doc.Runs) {
+            if ($row.Scope -isnot [string] -or !$row.Scope -or
+                ($row.Mode -eq 'Single' -and $row.Scope -notin @($doc.Candidates | ForEach-Object { $_.Name })) -or
+                ($row.Mode -eq 'Aggregate' -and $row.Scope -ne 'ALL') -or
+                (($count -is [int] -or $count -is [long]) -and (Test-PhysicalNumber $row.Run) -and $row.Run -gt $count)) {
+                Add-PhysicalError 'Runs' 'invalid scope or repetition'
+            }
+        }
+        $singleOk = $singles.Count -gt 0 -and !@($singles | Where-Object RealFailure).Count
+        $aggOk = $aggregate.Count -gt 0 -and !@($aggregate | Where-Object RealFailure).Count
+        $expectedChecks = @($multi, $singleOk)
+        if ($multi) { $expectedChecks += $aggOk }
+        $comparison = $doc.Statistics.Comparison
+        foreach ($field in 'BestSingleMeanGbps','AggregateMeanGbps') {
+            $value = $comparison.$field
+            if (!(Test-ArtifactJsonHasField $comparison $field) -or
+                ($null -ne $value -and (!(Test-PhysicalNumber $value) -or [double]::IsNaN($value) -or
+                    [double]::IsInfinity($value) -or $value -lt 0))) {
+                Add-PhysicalError "Statistics.Comparison.$field" 'expected a nonnegative finite mean or null'
+            }
+        }
+        # The producer selects a fastest NIC only when there is also an
+        # aggregate summary. Any NIC tied for the maximum can be selected.
+        $singleStats = $doc.Statistics.SinglePerNic
+        $aggStats = $doc.Statistics.Aggregate
+        $fastest = $null
+        foreach ($entry in $singleStats.PSObject.Properties) {
+            $mean = $entry.Value.Mean
+            if (!(Test-PhysicalNumber $mean) -or [double]::IsNaN($mean) -or
+                [double]::IsInfinity($mean) -or $mean -lt 0) {
+                Add-PhysicalError "Statistics.SinglePerNic.$($entry.Name).Mean" 'expected a finite nonnegative mean'
+            } elseif ($null -eq $fastest -or $mean -gt $fastest) {
+                $fastest = $mean
+            }
+        }
+        $expectedBest = $null
+        if ($null -ne $aggStats) {
+            if (!(Test-PhysicalNumber $aggStats.Mean) -or [double]::IsNaN($aggStats.Mean) -or
+                [double]::IsInfinity($aggStats.Mean) -or $aggStats.Mean -lt 0) {
+                Add-PhysicalError 'Statistics.Aggregate.Mean' 'expected a finite nonnegative mean'
+            }
+            if ($null -ne $fastest) {
+                $expectedBest = [math]::Round([double]$fastest, 3)
+                if ($comparison.BestNic -isnot [string] -or !$comparison.BestNic -or
+                    $singleStats.PSObject.Properties[$comparison.BestNic].Value.Mean -ne $fastest) {
+                    Add-PhysicalError 'Statistics.Comparison.BestNic' 'expected a NIC with the highest single mean'
+                }
+            }
+        }
+        if (!(Test-ArtifactJsonHasField $comparison BestNic) -or
+            ($null -eq $expectedBest -and $null -ne $comparison.BestNic)) {
+            Add-PhysicalError 'Statistics.Comparison.BestNic' 'expected null without a comparison'
+        }
+        if ($expectedBest -ne $comparison.BestSingleMeanGbps) {
+            Add-PhysicalError 'Statistics.Comparison.BestSingleMeanGbps' 'does not match single NIC statistics'
+        }
+        if ($aggStats.Mean -ne $comparison.AggregateMeanGbps) {
+            Add-PhysicalError 'Statistics.Comparison.AggregateMeanGbps' 'does not match aggregate statistics'
+        }
+        $ratio = $comparison.AggregationRatioVsBest
+        $bestMean = $comparison.BestSingleMeanGbps
+        $aggMean = $comparison.AggregateMeanGbps
+        if ((Test-PhysicalNumber $bestMean) -and $bestMean -gt 0 -and (Test-PhysicalNumber $aggMean)) {
+            $expectedRatio = [math]::Round([double]$aggMean / [double]$bestMean, 3)
+            if (!(Test-PhysicalNumber $ratio) -or $ratio -ne $expectedRatio) {
+                Add-PhysicalError 'Statistics.Comparison.AggregationRatioVsBest' "expected $expectedRatio from recorded means"
+            }
+        } elseif ($null -ne $ratio) {
+            Add-PhysicalError 'Statistics.Comparison.AggregationRatioVsBest' 'expected null without both means and a positive baseline'
+        }
+        $cov = $doc.Statistics.Aggregate.CoV
+        $quantOk = $true
+        foreach ($metric in 'ratio','cov') {
+            if ($metric -eq 'ratio') {
+                $value = $ratio
+                $limit = $doc.Parameters.MinAggregationRatio
+            } else {
+                $value = $cov
+                $limit = $doc.Parameters.MaxCoV
+            }
+            if (!(Test-PhysicalNumber $limit) -or ($null -ne $value -and !(Test-PhysicalNumber $value))) {
+                Add-PhysicalError $metric 'invalid numeric value or limit'
+            } elseif ($null -ne $value) {
+                $ok = if ($metric -eq 'ratio') { $value -ge $limit } else { $value -le $limit }
+                if ($multi) { $expectedChecks += $ok }
+                if (!$ok) { $quantOk = $false }
+            }
+        }
+        if ($ts) { $expectedChecks += $doc.Tailscale.Pass }
+        $expectedChecks += $restore.Pass
+        if ($doc.Checks.Count -ne $expectedChecks.Count) { Add-PhysicalError 'Checks' 'unexpected check count' }
+        $i = 0
+        foreach ($check in $doc.Checks) {
+            if ($check.Item -isnot [string] -or !$check.Item -or $check.Detail -isnot [string] -or
+                $check.Pass -isnot [bool] -or $check.Pass -ne $expectedChecks[$i]) {
+                Add-PhysicalError "Checks[$i]" 'invalid or inconsistent check'
+            }
+            $i++
+        }
+        $expected = if (!$restore.Pass -or ($ts -and !$doc.Tailscale.Pass)) { 'FAIL' }
+            elseif (!$singles.Count) { 'PARTIAL' }
+            elseif (!$singleOk -or ($multi -and !$aggOk) -or !$quantOk) { 'FAIL' }
+            elseif (!$multi -or $blocked.Count -or @($doc.Runs | Where-Object SendCheck -eq 'NOT_OBSERVABLE').Count) { 'PARTIAL' }
+            else { 'PASS' }
+        if ($doc.Verdict -ne $expected) { Add-PhysicalError 'Verdict' "expected $expected from recorded evidence" }
+        $extract = [pscustomobject]@{ NicCount = $doc.Candidates.Count; ResultRows = $doc.Runs.Count; Basis = "Verdict=$($doc.Verdict)" }
+    }
+    return [pscustomobject]@{ Kind = $kind; Findings = $findings.ToArray(); Extract = $extract }
+}
+
 function Test-NicInventoryArtifact {
     param(
         [AllowNull()][AllowEmptyString()][string]$Text,
@@ -2037,6 +2334,7 @@ function Test-ArtifactText {
         'longrun-intervals' { return Test-LongRunIntervalsCsvArtifact -Text $Text -FileName $FileName }
         'longrun-samples' { return Test-LongRunSamplesJsonlArtifact -Text $Text -FileName $FileName }
         'verify-browser-proxy' { return Test-BrowserProxyArtifact -Text $Text -FileName $FileName }
+        'physical-nic-acceptance' { return Test-PhysicalNicAcceptanceArtifact -Text $Text }
         'nic-inventory' { return Test-NicInventoryArtifact -Text $Text -FileName $FileName }
         'nic-statistics-diagnosis' { return Test-NicStatisticsDiagnosisArtifact -Text $Text -FileName $FileName }
         'multilan-benchmark' { return Test-MultilanBenchmarkArtifact -Text $Text -FileName $FileName }
