@@ -39,3 +39,5 @@ VELOCIX runs on Windows 11 x64. You can set it up entirely from the desktop.
 **If VELOCIX reports that proxy auto-detection is enabled**
 
 VELOCIX stops before changing your existing proxy settings. On a personal PC that does not rely on automatic detection, open **Settings → Network & internet → Proxy** in Windows, turn off **Automatically detect settings**, and retry step 3. Leave the setup script and manual proxy settings as they are. After testing, confirm restoration succeeded in step 5, then turn automatic detection back on yourself. On a managed PC or a work VPN, check with your administrator before changing this setting.
+
+CLI の NIC 統計は [ネットワーク設計](docs/NETWORK_DESIGN.md) を参照してください。

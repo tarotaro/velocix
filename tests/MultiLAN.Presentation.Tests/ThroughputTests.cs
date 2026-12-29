@@ -191,6 +191,32 @@ public sealed class ThroughputTests
         Assert.NotNull(Feed(sampler, At(4, one))!.Total);
     }
 
+    [Theory]
+    [InlineData(false)] // no NIC rows at all
+    [InlineData(true)] // only a virtual NIC, with traffic
+    public void NoPhysicalNic_IsUnmeasured_NotZero_AndMeasuringResumesWhenOneReturns(bool withVpn)
+    {
+        var sampler = new ThroughputSampler();
+        var virtualNics = new HashSet<string> { Vpn };
+        ThroughputSample? Add(double t, params NicStatistics[] physical) => sampler.Add(
+            At(t, withVpn ? physical.Append(Nic(Vpn, (long)(t * 1_000))).ToArray() : physical), virtualNics);
+
+        AssertUnmeasured(Add(0));
+        for (int t = 1; t <= 3; t++)
+        {
+            ThroughputSample? empty = Add(t);
+            AssertUnmeasured(empty);
+            Assert.Equal(TimeSpan.Zero, empty!.Duration);
+        }
+
+        AssertUnmeasured(Add(4, Nic(NicA, 5_000_000))); // its earlier bytes are not this interval's
+        Assert.Equal(new ThroughputRate(8_000, 0), Add(5, Nic(NicA, 5_001_000))!.Total);
+        Assert.Equal(new ThroughputRate(0, 0), Add(6, Nic(NicA, 5_001_000))!.Total); // idle NIC: a real zero
+
+        AssertUnmeasured(Add(7)); // the NIC left
+        AssertUnmeasured(Add(8));
+    }
+
     [Fact]
     public void LongGapBetweenSnapshots_IsUnmeasured()
         => AssertUnmeasured(Feed(new ThroughputSampler(),
@@ -315,6 +341,33 @@ public sealed class ThroughputTests
         Assert.Equal("未実測", a.MeasuredThroughputText);
         Assert.Equal("未実測", vm.Throughput.TotalReceivedText);
         Assert.True(vm.Throughput.HasData); // the measured past stays on the chart
+    }
+
+    [Fact]
+    public void Dashboard_WithoutAnyPhysicalNic_ShowsNotMeasured_AndBreaksTheLine()
+    {
+        (DashboardViewModel vm, MockServiceConnection service, _) = Dashboard();
+        using var __ = vm;
+        string vpnName = vm.Nics.Single(n => n.Nic.IsVirtual).Name;
+
+        service.Push(At(0, new[] { Nic(vpnName, 0) }));
+        service.Push(At(1, new[] { Nic(vpnName, 1_000) }));
+        Assert.Equal("Not measured", vm.Throughput.TotalReceivedText); // also shown by the mini monitor
+        Assert.Equal("Not measured", vm.Throughput.TotalSentText);
+        Assert.False(vm.Throughput.HasData);
+
+        service.Push(At(2, new[] { Nic(NicA, 0) }));
+        service.Push(At(3, new[] { Nic(NicA, 0) }));
+        Assert.Equal("0 bps", vm.Throughput.TotalReceivedText);
+
+        service.Push(At(4, Array.Empty<NicStatistics>()));
+        service.Push(At(5, Array.Empty<NicStatistics>()));
+        Assert.Equal("Not measured", vm.Throughput.TotalReceivedText);
+
+        service.Push(At(6, new[] { Nic(NicA, 0) }));
+        service.Push(At(7, new[] { Nic(NicA, 125_000) }));
+        Assert.Equal("1.00 Mbps", vm.Throughput.TotalReceivedText);
+        Assert.Equal(2, vm.Throughput.ReceivedChart.Series.Single(s => s.Slot == ChartSeries.TotalSlot).Segments.Count);
     }
 
     [Fact]
@@ -471,7 +524,258 @@ public sealed class ThroughputTests
         Assert.Empty(vm.Throughput.ResolutionText);
     }
 
+    // ---- release of NICs that left the history (VELO-136) ---------------------------------------
+
+    private const int Minute = 60, Hour = 3600, Day = 24 * Hour;
+
+    /// <summary>A view model fed one snapshot per minute, on the 24-hour range.</summary>
+    private static ThroughputViewModel MinuteFed()
+    {
+        var vm = new ThroughputViewModel(new LocalizationManager(AppLanguage.English));
+        vm.SetUpdateInterval(TimeSpan.FromMinutes(1));
+        vm.SelectedRange = vm.Ranges[^1];
+        return vm;
+    }
+
+    /// <summary>Feeds the minutes from..to (inclusive); each NIC receives 8 and sends 4 kbps.</summary>
+    private static void Run(ThroughputViewModel vm, int from, int to, params string[] nics)
+    {
+        for (int t = from; t <= to; t += Minute)
+            vm.Update(At(t, nics.Select(n => Nic(n, t * 1_000L, t * 500L)).ToArray()), NoVirtual);
+    }
+
+    /// <summary>The color slot of each NIC shown, after checking that legend and both charts agree.</summary>
+    private static Dictionary<string, int> Slots(ThroughputViewModel vm)
+    {
+        ThroughputLegendItem[] nics = vm.Legend.Where(l => l.Slot != ChartSeries.TotalSlot).ToArray();
+        Assert.Equal(nics.Length, nics.Select(n => n.Slot).Distinct().Count());
+        foreach (ThroughputChart chart in new[] { vm.ReceivedChart, vm.SentChart })
+        {
+            ChartSeries[] lines = chart.Series.Where(s => s.Slot != ChartSeries.TotalSlot).ToArray();
+            Assert.Equal(nics.Select(n => n.Slot), lines.Select(s => s.Slot));
+            Assert.All(lines, s => Assert.NotEmpty(s.Segments));
+        }
+        return nics.ToDictionary(n => n.Name, n => n.Slot);
+    }
+
+    [Fact]
+    public void Nic_KeepsItsColorWhileInTheHistory_AndFreesItAfterTwentyFourHours()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Hour, NicA, NicB);
+        Run(vm, Hour + Minute, 2 * Hour, NicA);
+        Run(vm, 2 * Hour + Minute, Day, NicA, "C"); // B is gone but still on the chart
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1, ["C"] = 2 }, Slots(vm));
+
+        // B was last measured at 1 h, in the point that covers up to 1 h + 2 min.
+        Run(vm, Day + Minute, Day + Hour - Minute, NicA, "C");
+        Assert.Equal(1, Slots(vm)[NicB]);
+        Run(vm, Day + Hour, Day + Hour + 4 * Minute, NicA, "C");
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, ["C"] = 2 }, Slots(vm)); // C is not renumbered
+
+        // The freed color goes to the next new NIC, on both charts.
+        Run(vm, Day + Hour + 5 * Minute, Day + 2 * Hour, NicA, "C", "D");
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, ["D"] = 1, ["C"] = 2 }, Slots(vm));
+    }
+
+    [Fact]
+    public void NewlyMeasuredNics_ReuseSlotsExpiringInTheSameUpdate()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Minute, "Old A", "Old B", "Survivor");
+        vm.SelectedRange = vm.Ranges[0];
+        Run(vm, 2 * Minute, Day, "Survivor");
+        // Establish counters for both newcomers. The old bucket is exactly 24 h old.
+        Run(vm, Day + Minute, Day + Minute, "Survivor", "New A", "New B");
+        vm.SelectedRange = vm.Ranges[^1];
+        Assert.Equal(2, Slots(vm)["Survivor"]);
+
+        Run(vm, Day + 2 * Minute, Day + 2 * Minute, "Survivor", "New A", "New B");
+        var slots = Slots(vm);
+        Assert.Equal(3, slots.Count);
+        Assert.Equal(2, slots["Survivor"]);
+        Assert.Equal(new[] { 0, 1 }, new[] { slots["New A"], slots["New B"] }.Order());
+    }
+
+    [Fact]
+    public void ShortRange_HidesAnAbsentNic_ButDoesNotReleaseItsColor()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Hour, NicA, NicB);
+        vm.SelectedRange = vm.Ranges[3]; // 10 minutes
+        Run(vm, Hour + Minute, 3 * Hour, NicB);
+        Assert.Equal(new Dictionary<string, int> { [NicB] = 1 }, Slots(vm));
+
+        Run(vm, 3 * Hour + Minute, 4 * Hour, NicB, "C"); // must not get A's color
+        Assert.Equal(new Dictionary<string, int> { [NicB] = 1, ["C"] = 2 }, Slots(vm));
+        vm.SelectedRange = vm.Ranges[^1];
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1, ["C"] = 2 }, Slots(vm));
+    }
+
+    [Fact]
+    public void ReappearingNic_KeepsItsColorWithinTwentyFourHours_AndIsANewNicAfterwards()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Hour, NicA, NicB);
+        Run(vm, Hour + Minute, 20 * Hour, NicB);
+        Run(vm, 20 * Hour + Minute, 21 * Hour, NicA, NicB);
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1 }, Slots(vm));
+
+        // The return restarted A's 24 hours: they now end at 45 h.
+        Run(vm, 21 * Hour + Minute, 44 * Hour, NicB);
+        Assert.Equal(0, Slots(vm)[NicA]);
+        Run(vm, 44 * Hour + Minute, 46 * Hour, NicB);
+        Assert.Equal(new Dictionary<string, int> { [NicB] = 1 }, Slots(vm));
+
+        Run(vm, 46 * Hour + Minute, 47 * Hour, NicB, "C");
+        Run(vm, 47 * Hour + Minute, 48 * Hour, NicA, NicB, "C");
+        Assert.Equal(new Dictionary<string, int> { ["C"] = 0, [NicB] = 1, [NicA] = 2 }, Slots(vm));
+    }
+
+    [Fact]
+    public void Nics_AreReleased_WhileTheServiceIsDown()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Hour, NicA, NicB);
+        for (int t = Hour + Minute; t <= Day + 2 * Hour; t += Minute) vm.Update(Down(t), NoVirtual);
+        Assert.Empty(Slots(vm));
+
+        Run(vm, Day + 2 * Hour + Minute, Day + 3 * Hour, "C");
+        Assert.Equal(new Dictionary<string, int> { ["C"] = 0 }, Slots(vm));
+    }
+
+    [Fact]
+    public void ReplacingANicEveryHour_ForThirtyDays_KeepsOnlyTheLastDaysNics()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        for (int hour = 0; hour < 30 * 24; hour++)
+        {
+            vm.SelectedRange = vm.Ranges[0]; // only to keep the test fast: less to draw per update
+            Run(vm, hour * Hour, (hour + 1) * Hour - Minute, NicA, $"USB {hour}");
+            vm.SelectedRange = vm.Ranges[^1];
+            Dictionary<string, int> slots = Slots(vm);
+            Assert.Equal(0, slots[NicA]);
+            // One per hour, plus the one leaving; slots are reused rather than counted up.
+            Assert.InRange(slots.Count, 1, 1 + 25);
+            Assert.InRange(slots.Values.Max(), 0, 25);
+        }
+        Assert.DoesNotContain("USB 0", Slots(vm).Keys);
+    }
+
+    [Fact]
+    public void HistoryNicNames_CoverTheUnfinishedPoint_AndForgetAfterTwentyFourHours()
+    {
+        var history = new ThroughputHistory();
+        Assert.Empty(history.NicNames());
+        history.Add(Measured(1, 1, 1e6));
+        Assert.Equal(new[] { NicA }, history.NicNames());
+        history.Add(Measured(200, 1, null, 1e6));
+        Assert.Equal(new[] { NicA, NicB }.ToHashSet(), history.NicNames());
+
+        history.Add(Measured(1 + Day, 1, null, 1e6)); // A's point is exactly 24 hours old: still drawn
+        Assert.Contains(NicA, history.NicNames());
+        history.Add(Measured(2 + Day, 1, null, 1e6));
+        Assert.Equal(new[] { NicB }, history.NicNames());
+    }
+
     [Fact]
     public void DefaultPollInterval_IsOneSecond()
         => Assert.Equal(TimeSpan.FromSeconds(1), new IpcServiceConnectionOptions().PollInterval);
+
+    // ---- VELO-153 + VELO-136 integration: unmeasured spans and the 24-hour boundary ------------
+
+    /// <summary>The largest time gap between two consecutive segments of one line, as a range fraction.</summary>
+    private static double MaxSegmentGap(ChartSeries line)
+    {
+        double gap = 0;
+        for (int i = 1; i < line.Segments.Count; i++)
+            gap = Math.Max(gap, line.Segments[i][0].X - line.Segments[i - 1][^1].X);
+        return gap;
+    }
+
+    private static ChartSeries Line(ThroughputChart chart, int slot)
+        => chart.Series.Single(s => s.Slot == slot);
+
+    [Fact]
+    public void UnmeasuredSpanAcrossTheTwentyFourHourBoundary_ReleasesSlots_AndTheReturnedNicTakesAFreeOne()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Hour, NicA, NicB);
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1 }, Slots(vm));
+
+        // Every physical NIC row disappears — now and then only the virtual NIC, with
+        // traffic. The span is unmeasured (VELO-153), while the history still holds both
+        // NICs, so their colors are not released early (VELO-136).
+        var vpnOnly = new HashSet<string> { Vpn };
+        for (int t = Hour + Minute; t <= 12 * Hour; t += Minute)
+        {
+            bool onlyVpn = t % (5 * Minute) == 0;
+            vm.Update(onlyVpn ? At(t, new[] { Nic(Vpn, t * 1_000L) }) : At(t, Array.Empty<NicStatistics>()),
+                onlyVpn ? vpnOnly : NoVirtual);
+        }
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1 }, Slots(vm));
+        Assert.Equal("Not measured", vm.TotalReceivedText);
+        Assert.True(vm.HasData); // the measured past stays on the chart
+
+        // The span runs to the boundary: the last bucket holding A and B (up to Hour + 2 min)
+        // is exactly the last one the 24-hour history keeps at Day + Hour + 1 min.
+        for (int t = 12 * Hour + Minute; t <= Day + Hour + Minute; t += Minute)
+            vm.Update(At(t, Array.Empty<NicStatistics>()), NoVirtual);
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1 }, Slots(vm));
+        // The total line ends at the last measured bucket — no zero bridging the whole span —
+        // and that bucket still holds the undiluted total: the unmeasured sample at Hour + 1 min
+        // contributes no time, so the bucket average is the full 16 kbps, not half of it.
+        ChartSeries total = Line(vm.ReceivedChart, ChartSeries.TotalSlot);
+        Assert.True(total.Segments[^1][^1].X < 0.01);
+        Assert.InRange(total.Segments[^1][^1].Y * vm.ReceivedChart.MaxBitsPerSecond, 15_000, 17_000);
+
+        // One update past the boundary releases both slots. C's first snapshot only
+        // re-establishes its counters, so nothing is measurable yet.
+        vm.Update(At(Day + Hour + 2 * Minute, new[] { Nic("C", (long)(Day + Hour + 2 * Minute) * 1_000) }), NoVirtual);
+        Assert.Empty(Slots(vm));
+        vm.Update(At(Day + Hour + 3 * Minute, new[] { Nic("C", (long)(Day + Hour + 3 * Minute) * 1_000) }), NoVirtual);
+        Assert.Equal(new Dictionary<string, int> { ["C"] = 0 }, Slots(vm)); // the freed color goes to C
+
+        // A returns far beyond its 24 hours: a new NIC, so it takes the next free slot
+        // instead of its old one. The first interval back is unmeasured; the second is
+        // the real zero of unchanged counters, not missing data.
+        vm.Update(At(Day + Hour + 4 * Minute,
+            new[] { Nic("C", (long)(Day + Hour + 4 * Minute) * 1_000), Nic(NicA, 3_600_000) }), NoVirtual);
+        Assert.Equal(new Dictionary<string, int> { ["C"] = 0 }, Slots(vm));
+        vm.Update(At(Day + Hour + 5 * Minute,
+            new[] { Nic("C", (long)(Day + Hour + 5 * Minute) * 1_000), Nic(NicA, 3_600_000) }), NoVirtual);
+        Assert.Equal(new Dictionary<string, int> { ["C"] = 0, [NicA] = 1 }, Slots(vm));
+        Assert.Equal(new ThroughputRate(0, 0), vm.LatestRate(NicA));
+    }
+
+    [Fact]
+    public void NicReturningWithinTwentyFourHours_KeepsItsColor_AcrossAnUnmeasuredSpan_AndShowsARealZero()
+    {
+        using ThroughputViewModel vm = MinuteFed();
+        Run(vm, 0, Hour, NicA, NicB);
+
+        // The rows disappear for two hours — well inside the 24-hour history, so no
+        // color is released — and the span itself is unmeasured, not 0 bps.
+        for (int t = Hour + Minute; t <= 3 * Hour; t += Minute)
+            vm.Update(At(t, Array.Empty<NicStatistics>()), NoVirtual);
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1 }, Slots(vm));
+        Assert.Equal("Not measured", vm.TotalReceivedText);
+        Assert.Equal("Not measured", vm.Legend.Single(l => l.Name == NicB).RateText);
+
+        // A comes back with its counters unchanged: the first interval only re-establishes them.
+        vm.Update(At(3 * Hour + Minute, new[] { Nic(NicA, 3_600_000) }), NoVirtual);
+        Assert.Equal("Not measured", vm.TotalReceivedText);
+        vm.Update(At(3 * Hour + 2 * Minute, new[] { Nic(NicA, 3_600_000) }), NoVirtual);
+
+        // Same colors as before the span; the resumed zero is a measurement, not missing data.
+        Assert.Equal(new Dictionary<string, int> { [NicA] = 0, [NicB] = 1 }, Slots(vm));
+        Assert.Equal(new ThroughputRate(0, 0), vm.LatestRate(NicA));
+        Assert.Equal("0 bps", vm.TotalReceivedText);
+
+        // The line broke across the span and resumed at zero: the largest segment gap
+        // is the span itself (2 h of a 24 h range), not the per-bucket jitter.
+        ChartSeries aLine = Line(vm.ReceivedChart, 0);
+        Assert.True(MaxSegmentGap(aLine) > 0.05);
+        Assert.Equal(0.0, aLine.Segments[^1][^1].Y);
+    }
 }

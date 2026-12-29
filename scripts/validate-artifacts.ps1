@@ -27,7 +27,7 @@
 
     終了コード:
       0 = 検査対象の全ファイルに ERROR なし（WARN はあってもよい）
-      1 = ERROR が 1 件以上（成果物として信頼できない）
+      1 = ERROR が 1 件以上、または出力先が検査入力と衝突
 
     注意（誠実な報告）:
       - **このスクリプトの PASS は「成果物の整合性」であり、ゲート判定の PASS
@@ -80,6 +80,72 @@ if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 
 # --- 検査対象の解決（ディレクトリ = 既知パターン + 中身 sniff の候補を再帰収集） ---
 $targets = @()
+$reportFile = $null
+$reportExists = $false
+if ($ReportPath) {
+    $reportFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    $reportExists = Test-Path -LiteralPath $ReportPath -PathType Leaf
+}
+if ($reportExists -and [IO.Path]::DirectorySeparatorChar -eq '\') {
+    if (-not ('Velocix.ValidationFileId' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Velocix {
+    public static class ValidationFileId {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileInfo {
+            public uint Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
+        public static string Read(string path) {
+            using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                FileInfo info;
+                if (!GetFileInformationByHandle(stream.SafeFileHandle, out info))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                return String.Format("{0:X8}-{1:X8}{2:X8}", info.Volume, info.IndexHigh, info.IndexLow);
+            }
+        }
+    }
+}
+'@
+    }
+    $reportId = [Velocix.ValidationFileId]::Read($reportFile)
+}
+
+function Test-ReportDestination($file) {
+    if (-not $reportExists) { return $false }
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+        return [Velocix.ValidationFileId]::Read($file.FullName) -eq $reportId
+    }
+    # POSIX test compares device and inode, following directory and file aliases.
+    & /bin/test $file.FullName -ef $reportFile
+    if ($LASTEXITCODE -gt 1) { throw "Cannot compare report destination with $($file.FullName)" }
+    return $LASTEXITCODE -eq 0
+}
+
+# The runbook writes its report inside the scanned tree. Only skip an
+# auto-discovered destination with the validator's own report structure.
+function Test-PriorValidationReport($file) {
+    if ($file.Extension -ne '.json') { return $false }
+    $content = [IO.File]::ReadAllText($file.FullName)
+    if ((Resolve-ArtifactKind -FileName $file.Name -Text $content) -ne 'unknown') { return $false }
+    try { $prior = ConvertFrom-Json -InputObject $content -ErrorAction Stop }
+    catch { return $false }
+    if ($prior -isnot [pscustomobject]) { return $false }
+    $fields = @('GeneratedAt', 'Targets', 'Summary', 'M1AcceptanceComposition', 'Results')
+    if (Compare-Object $fields @($prior.PSObject.Properties.Name)) { return $false }
+    if ($prior.Summary -isnot [pscustomobject]) { return $false }
+    if (Compare-Object @('Files','PassFiles','FailFiles','Errors','Warns') @($prior.Summary.PSObject.Properties.Name)) { return $false }
+    return ($prior.Targets -is [array] -and $prior.Results -is [array] -and
+        $prior.Targets.Count -eq $prior.Summary.Files -and $prior.Results.Count -eq $prior.Targets.Count)
+}
 if ($null -eq $Path -or $Path.Count -eq 0) {
     $Path = @((Join-Path $RepoRoot 'artifacts'))
 }
@@ -97,14 +163,25 @@ foreach ($p in $Path) {
         if ($found.Count -eq 0) {
             Write-Host "INFO: ディレクトリに検査対象のファイルがない: $p"
         }
-        $targets += $found
+        $targets += @(foreach ($file in $found) {
+            if ((Test-ReportDestination $file) -and
+                (Test-PriorValidationReport $file)) { continue }
+            $file
+        })
     }
     else {
         $targets += $item
     }
 }
 
-# 重複パスの排除（同じファイルを二重に指定された場合）
+foreach ($file in $targets) {
+    if (Test-ReportDestination $file) {
+        Write-Host "REPORT_INPUT_COLLISION: -ReportPath が検査対象と一致します: $($file.FullName)" -ForegroundColor Red
+        exit 1
+    }
+}
+
+# Check every input before display-oriented sorting can fold case variants.
 $targets = @($targets | Sort-Object -Property FullName -Unique)
 
 Write-Host '=== VELOCIX 成果物静的バリデーション（読み取り専用・VELO-78） ===' -ForegroundColor Cyan

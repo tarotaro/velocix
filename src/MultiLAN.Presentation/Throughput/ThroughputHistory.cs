@@ -37,6 +37,12 @@ public sealed class ThroughputHistory
     /// <summary>Total number of samples currently held, over all resolutions.</summary>
     public int Count => _raw.Count + _tiers.Sum(t => t.Count);
 
+    /// <summary>
+    /// Names of every NIC still measured somewhere in the history. The longest tier alone decides:
+    /// it covers everything the individual samples and the shorter tiers hold.
+    /// </summary>
+    public IReadOnlySet<string> NicNames() => _tiers[^1].NicNames();
+
     /// <summary>Time covered by one point of <paramref name="range"/>; null = individual samples.</summary>
     public static TimeSpan? BucketLength(TimeSpan range)
         => range <= RawRetention ? null : range / BucketsPerRange;
@@ -85,6 +91,14 @@ public sealed class ThroughputHistory
             _finished.RemoveRange(0, FirstAtOrAfter(_finished, sample.Time - range));
         }
 
+        public HashSet<string> NicNames()
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ThroughputSample bucket in _finished) names.UnionWith(bucket.PerNic.Keys);
+            if (_open is not null) names.UnionWith(_open.NicNames);
+            return names;
+        }
+
         public IReadOnlyList<ThroughputSample> Snapshot()
             => _open is null ? _finished.ToArray() : _finished.Append(_open.ToSample()).ToArray();
     }
@@ -97,6 +111,7 @@ public sealed class ThroughputHistory
         private TimeSpan _time, _duration;
 
         public long Index => index;
+        public IEnumerable<string> NicNames => _nics.Keys;
 
         public void Add(ThroughputSample sample)
         {

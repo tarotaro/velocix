@@ -11,7 +11,9 @@ public readonly record struct ThroughputRate(double ReceivedBitsPerSecond, doubl
 /// <see cref="Total"/>, or a NIC missing from <see cref="PerNic"/>. It is never a zero.
 /// </summary>
 /// <param name="Time">Monotonic time at the end of the interval.</param>
-/// <param name="Total">Sum of the physical NICs, or null unless every one of them was measured.</param>
+/// <param name="Total">
+/// Sum of the physical NICs, or null unless there was at least one and every one was measured.
+/// </param>
 /// <param name="PerNic">Rates of the NICs that were measured, by NIC name.</param>
 public sealed record ThroughputSample(
     TimeSpan Time, ThroughputRate? Total, IReadOnlyDictionary<string, ThroughputRate> PerNic)
@@ -139,6 +141,9 @@ public sealed class ThroughputSampler
             received += rate.ReceivedBitsPerSecond;
             sent += rate.SentBitsPerSecond;
         }
+
+        // Nothing to measure (no NIC rows, or only virtual ones) is missing data, not 0 bps.
+        if (rates.Count == 0) return Unmeasured(now);
 
         // A partial sum would understate the total while looking like a measurement.
         bool complete = rates.Count == current.Count && old.Keys.All(current.ContainsKey);

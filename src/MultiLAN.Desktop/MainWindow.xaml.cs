@@ -2,9 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using MultiLAN.Desktop.Localization;
 using MultiLAN.Desktop.Theming;
-using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Windowing;
 
 namespace MultiLAN.Desktop;
@@ -75,15 +73,7 @@ public partial class MainWindow : Window
 
     private static PixelRect ToPixelRect(Native.Rect r) => new(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
 
-    // Theme and language are view-level concerns; toggling them here keeps the view model free
-    // of WPF/UI policy.
     private void OnToggleTheme(object sender, RoutedEventArgs e) => ThemeManager.Toggle();
-
-    private void OnToggleLanguage(object sender, RoutedEventArgs e)
-    {
-        LocalizationManager loc = LocalizationProvider.Current;
-        loc.Language = loc.Language == AppLanguage.Japanese ? AppLanguage.English : AppLanguage.Japanese;
-    }
 
     private static class Native
     {
