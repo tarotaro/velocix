@@ -63,8 +63,7 @@ public sealed class MultiNicBenchmark
         ArgumentNullException.ThrowIfNull(options);
         if (nics.Count == 0) throw new ArgumentException("At least one NIC binding required.", nameof(nics));
 
-        var speeds = new Dictionary<string, long>();
-        var planner = new ConnectionPlanner(nics, speeds);
+        var planner = ConnectionPlanner.ForBindings(nics, options.LinkSpeeds);
         IReadOnlyList<NicBinding> plan = planner.Plan(options.ConnectionCount, options.Strategy);
 
         IPAddress remoteAddr = await ResolveAsync(options.Host, cancellationToken).ConfigureAwait(false);
@@ -205,7 +204,7 @@ public sealed class MultiNicBenchmark
                 var errs = run.ErrorsByNic.TryGetValue(n.NicName, out var q) ? q.ToArray() : Array.Empty<string>();
                 // One entry per failed connection; count before the NIC-level note below is added.
                 int failed = errs.Length;
-                int planned = plan.Count(p => p.NicName == n.NicName);
+                int planned = plan.Count(p => p == n);
                 if (sourcePort.HasValue && run.EstablishedByNic.IsEmpty && planned > 0 && errs.Length == 0)
                     errs = new[] { "No connection established before the measurement ended." };
                 run.RetransmissionsByNic.TryGetValue(n.NicName, out var observed);

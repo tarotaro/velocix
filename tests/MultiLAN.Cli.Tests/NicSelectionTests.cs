@@ -16,7 +16,8 @@ internal static class TestData
         string? ipv4 = "192.168.1.10",
         string? ipv6 = null,
         bool isCandidate = true,
-        string exclusionReason = "")
+        string exclusionReason = "",
+        long speed = 2_500_000_000)
     {
         var unicast = new List<IpAddressInfo>();
         if (ipv4 is not null) unicast.Add(new IpAddressInfo(IPAddress.Parse(ipv4), 24));
@@ -30,7 +31,7 @@ internal static class TestData
             IPv6InterfaceIndex = ipv4Index + 100,
             InterfaceType = NetworkInterfaceType.Ethernet,
             OperationalStatus = OperationalStatus.Up,
-            SpeedBitsPerSecond = 2_500_000_000,
+            SpeedBitsPerSecond = speed,
             Mtu = 1500,
             MacAddress = "00:11:22:33:44:55",
             UnicastAddresses = unicast,

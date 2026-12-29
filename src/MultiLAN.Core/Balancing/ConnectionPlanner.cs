@@ -33,11 +33,19 @@ public sealed class ConnectionPlanner
     private readonly IReadOnlyList<NicWeight> _nics;
 
     public ConnectionPlanner(IEnumerable<NicBinding> nics, IReadOnlyDictionary<string, long>? linkSpeeds = null)
+        : this(nics, n => linkSpeeds?.GetValueOrDefault(n.NicName) ?? 0)
+    {
+    }
+
+    internal static ConnectionPlanner ForBindings(IEnumerable<NicBinding> nics, IReadOnlyDictionary<NicBinding, long>? speeds)
+        => new(nics, n => speeds?.GetValueOrDefault(n) ?? 0);
+
+    private ConnectionPlanner(IEnumerable<NicBinding> nics, Func<NicBinding, long> getSpeed)
     {
         var list = new List<NicWeight>();
         foreach (var n in nics)
         {
-            long speed = linkSpeeds is not null && linkSpeeds.TryGetValue(n.NicName, out long s) && s > 0 ? s : 1;
+            long speed = Math.Max(1, getSpeed(n));
             list.Add(new NicWeight(n, speed));
         }
         _nics = list;
