@@ -276,7 +276,7 @@ Remove-Item "$config\g2-keep.txt"
 #   Get-ChildItem $env:ProgramData\VELOCIX\config
 #   Set-Content $env:ProgramData\VELOCIX\config\x.txt x
 #   Rename-Item $env:ProgramData\VELOCIX\config config2
-# LocalService の書き込み: VELO-103 のマージ後、GUI でアプリ別ルールを保存し、app-rules.json の更新を確認する
+# LocalService の書き込み: GUI でアプリ別ルールを保存し、app-rules.json の更新を確認する
 ```
 
 ### 2.3 エビデンス保存先
