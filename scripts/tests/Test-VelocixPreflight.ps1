@@ -219,6 +219,57 @@ Assert-True ($r2.Counts.BLOCKED -ge 2) 'BLOCKED 2 件以上'
 Assert-Equal 2 $r2.ExitCode 'BLOCKED のみ → 終了コード 2'
 Assert-Equal 'PARTIALLY_EVALUATED' $r2.Verdict 'BLOCKED のみ → PARTIALLY_EVALUATED'
 
+# Round-trip producer reports through the same dispatcher and CLI as saved evidence.
+. (Join-Path $PSScriptRoot '../lib/VelocixArtifactCheck.ps1')
+$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+[void][IO.Directory]::CreateDirectory($root)
+$inputFile = Join-Path $root 'renamed.json'
+$outputFile = Join-Path $root 'validation.json'
+try {
+    $cases = [ordered]@{
+        Ready = $rAll
+        FailedAndBlocked = $r1
+        Blocked = $r2
+    }
+    $mutations = [ordered]@{
+        MissingChecks = { param($r) $r.PSObject.Properties.Remove('Checks') }
+        EmptyChecks = { param($r) $r.Checks = @() }
+        MissingCounts = { param($r) $r.PSObject.Properties.Remove('Counts') }
+        WrongCount = { param($r) $r.Counts.PASS++ }
+        StringCount = { param($r) $r.Counts.FAIL = '0' }
+        MissingGate = { param($r) $r.Checks[0].PSObject.Properties.Remove('Gate') }
+        InvalidResult = { param($r) $r.Checks[0].Result = 'READY' }
+        WrongVerdict = { param($r) $r.Verdict = 'NOT_READY' }
+        WrongExit = { param($r) $r.ExitCode = 2 }
+    }
+    foreach ($name in $mutations.Keys) {
+        $copy = $rAll | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+        & $mutations[$name] $copy
+        $cases[$name] = $copy
+    }
+    foreach ($name in $cases.Keys) {
+        $jsonText = $cases[$name] | ConvertTo-Json -Depth 8
+        $checked = Test-ArtifactText -FileName 'renamed.json' -Text $jsonText
+        $expectedVerdict = if ($mutations.Contains($name)) { 'FAIL' } else { 'PASS' }
+        Assert-Equal 'preflight' $checked.Kind "$name kind"
+        Assert-Equal $expectedVerdict (Get-ArtifactVerdict $checked.Findings) "$name integrity"
+        Set-Content -LiteralPath $inputFile -Value $jsonText -Encoding UTF8
+        & (Join-Path $PSScriptRoot '../validate-artifacts.ps1') -Path $inputFile -ReportPath $outputFile 6>$null
+        $expectedExit = [int]($expectedVerdict -eq 'FAIL')
+        Assert-Equal $expectedExit $LASTEXITCODE "$name validator exit"
+        $saved = Get-Content -LiteralPath $outputFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-Equal 'preflight' $saved.Results[0].Kind "$name CLI kind"
+        Assert-Equal $expectedVerdict $saved.Results[0].Verdict "$name CLI integrity"
+        Assert-True ($null -eq $saved.M1AcceptanceComposition) "$name excluded from M1 composition"
+    }
+    $unrelated = Test-ArtifactText -FileName 'preflight.json' -Text '{"Checks":[],"Verdict":"READY"}'
+    Assert-Equal 'unknown' $unrelated.Kind 'Unrelated JSON with a familiar filename'
+}
+finally {
+    Remove-Item -LiteralPath $inputFile,$outputFile -ErrorAction SilentlyContinue
+    [IO.Directory]::Delete($root)
+}
+
 # ---------------------------------------------------------------------------
 # 非 Windows（macOS / Linux での診断完走 — BLOCKED 側へ落ちるだけ）
 # ---------------------------------------------------------------------------

@@ -1337,6 +1337,9 @@ pwsh -File scripts/preflight-acceptance.ps1 -Scope All -ServerIp <受信側 IPv4
 
 ### 11.2 成果物静的バリデーション（`scripts/validate-artifacts.ps1`）
 
+事前診断 JSON は任意のファイル名で検査できる（例 `pwsh -File scripts/validate-artifacts.ps1 -Path preflight-h4-retest.json`）。
+種別 `preflight` は各チェックから件数・準備判定・終了コードを再計算する。整合した `NOT_READY` や `PARTIALLY_EVALUATED` も検査終了コードは 0、矛盾は 1。準備判定は M1 帯域実測の集計対象外。
+
 ゲート実施後に `artifacts\` へ保存した JSON / CSV / JSONL の**整合性**を
 読み取り専用で検査する（数値の再計算は独立レビュー §7.5 の役割 — ここでは行わない）:
 

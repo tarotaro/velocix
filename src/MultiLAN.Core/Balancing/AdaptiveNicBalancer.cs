@@ -36,7 +36,7 @@ public sealed class AdaptiveNicBalancer
     private readonly AdaptiveBalancerOptions _opt;
     private readonly double _weightSum;
 
-    private readonly double[] _linkWeight;    // static link-speed weight, >= 1
+    private readonly double[] _linkWeight;    // current link-speed weight, >= 1
     private readonly double[] _tputEwma;      // smoothed bytes/sec; NaN until first sample
     private readonly double[] _latEwmaMs;     // smoothed connect latency ms; NaN until first sample
     private readonly double[] _successEwma;   // smoothed success ratio [0,1]; NaN until first result
@@ -88,11 +88,19 @@ public sealed class AdaptiveNicBalancer
             // Names are the engine's per-NIC identity (unique per binding set); last wins
             // defensively if a caller passes duplicates.
             _indexByName[nics[i].NicName] = i;
-            long speed = linkSpeeds is not null && linkSpeeds.TryGetValue(nics[i].NicName, out long s) && s > 0 ? s : 1;
-            _linkWeight[i] = speed;
             _tputEwma[i] = double.NaN;
             _latEwmaMs[i] = double.NaN;
             _successEwma[i] = double.NaN;
+        }
+        UpdateLinkSpeeds(linkSpeeds);
+    }
+
+    internal void UpdateLinkSpeeds(IReadOnlyDictionary<string, long>? speeds)
+    {
+        lock (_lock)
+        {
+            for (int i = 0; i < _nics.Count; i++)
+                _linkWeight[i] = Math.Max(1, speeds?.GetValueOrDefault(_nics[i].NicName) ?? 1);
         }
     }
 

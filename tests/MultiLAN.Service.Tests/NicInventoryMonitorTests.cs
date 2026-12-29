@@ -46,6 +46,25 @@ public class NicInventoryMonitorTests
     }
 
     [Fact]
+    public void Refresh_IgnoresReorderingExcludedSpeedsAndEquivalentUnknownSpeeds()
+    {
+        var source = new MutableAdapterSource();
+        var monitor = new NicInventoryMonitor(source);
+        monitor.Refresh();
+        source.Remove("ether-a");
+        source.AddEthernet("ether-a", "Intel 2.5G Ethernet", "127.0.0.1", 0);
+        source.SetSpeed("Tailscale", 100_000_000);
+        Assert.False(monitor.Refresh().Changed);
+
+        source.SetSpeed("ether-a", -1);
+        Assert.True(monitor.Refresh().Changed);
+        source.SetSpeed("ether-a", 0);
+        Assert.False(monitor.Refresh().Changed);
+        source.SetSpeed("ether-a", 1_000_000_000);
+        Assert.True(monitor.Refresh().Changed);
+    }
+
+    [Fact]
     public void Bindings_CarryLinkSpeedsPerNic()
     {
         var monitor = new NicInventoryMonitor(new MutableAdapterSource());

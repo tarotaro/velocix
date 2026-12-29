@@ -160,6 +160,48 @@ public class MultiLANServiceHostTests
     }
 
     [Fact]
+    public async Task RefreshNow_RenegotiatedSpeedUpdatesNewConnectionsAndKeepsOpenSocket()
+    {
+        string pipeName = UniquePipeName();
+        var source = new MutableAdapterSource();
+        source.AddWireless("Wi-Fi", "Intel Wi-Fi", "127.0.0.1", 0);
+        ConnectionEngine? engine = null;
+        await using var host = new MultiLANServiceHost(
+            TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName),
+            engineFactory: (bindings, speeds, _) => engine = new ConnectionEngine(bindings,
+                new EngineOptions { Strategy = MultiLAN.Core.Balancing.LoadBalancingStrategy.WeightedByLinkSpeed },
+                linkSpeeds: speeds));
+        await host.StartAsync();
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+        var endpoint = new IPEndPoint(IPAddress.Loopback, sink.Port);
+        ConnectionEngine original = Assert.IsType<ConnectionEngine>(engine);
+        await using var held = await original.OpenAsync(endpoint);
+
+        async Task<int> CountEtherA(int count)
+        {
+            int onA = 0;
+            for (int i = 0; i < count; i++)
+            {
+                // Automatic selection excludes Wi-Fi. Neither its speed changes nor
+                // repeated observations may rewind the wired plan.
+                source.SetSpeed("Wi-Fi", 100_000_000 + i / 2);
+                host.RefreshNow();
+                await using var connection = await original.OpenAsync(endpoint);
+                if (connection.Binding.NicName == "ether-a") onA++;
+            }
+            return onA;
+        }
+
+        Assert.Equal(7, await CountEtherA(14));
+        source.SetSpeed("ether-b", 1_000_000_000);
+        host.RefreshNow();
+        Assert.Equal(10, await CountEtherA(14));
+        Assert.Same(original, engine);
+        Assert.Equal(1, await held.SendAsync(new byte[1]));
+    }
+
+    [Fact]
     public async Task DetectionFailure_KeepsServingPreviousInventory()
     {
         string pipeName = UniquePipeName();

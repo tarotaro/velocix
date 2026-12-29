@@ -656,6 +656,7 @@ if ($CheckTailscale) {
 
 # --- 既定ルート事前スナップショット（H4）---
 $routeSnapshotBefore = Get-DefaultRouteSnapshot
+$ipv6SnapshotBefore = Get-DefaultRouteSnapshot -AddressFamily IPv6
 
 # --- 実行計画の表示（安全: 送信先と予定転送量）---
 $unblockedNics = @($candidates | Where-Object { -not $_.FilterAmbiguous })
@@ -1167,8 +1168,19 @@ if ($CheckTailscale) {
 # 停止後復元: 既定ルート比較 + 受信側 TCP 再接続 + 任意 DNS
 # （VELO-119: 既定経路は 不変 / 変化 / 判定不能 の 3 値。H4 の Pass は従来どおり TCP と DNS だけで決まる）
 $routeSnapshotAfter = Get-DefaultRouteSnapshot
+$ipv6SnapshotAfter = Get-DefaultRouteSnapshot -AddressFamily IPv6
 $routeComparison = Compare-DefaultRouteSnapshot -Before $routeSnapshotBefore -After $routeSnapshotAfter
-$routeText = $routeComparison.Label + $(if ($routeComparison.Detail) { " [$($routeComparison.Detail)]" })
+$ipv6Comparison = Compare-DefaultRouteSnapshot -Before $ipv6SnapshotBefore -After $ipv6SnapshotAfter
+$routeText = 'IPv4 既定経路 ' + $routeComparison.Label + $(if ($routeComparison.Detail) { " [$($routeComparison.Detail)]" })
+$ipv6Label = $ipv6Comparison.Label
+if ($ipv6Comparison.Status -eq 'Unchanged' -and $ipv6SnapshotAfter.Routes.Count -eq 0) {
+    $ipv6Label = '既定経路なし（前後とも）'
+}
+$routeText += ' / IPv6 既定経路 ' + $ipv6Label
+if ($ipv6Comparison.Detail) { $routeText += " [$($ipv6Comparison.Detail)]" }
+if ($ipv6Comparison.Status -ne 'Unchanged') {
+    Write-Warning "IPv6 既定ルート (::/0) $ipv6Label [$($ipv6Comparison.Detail)]"
+}
 $restoreTcp = Test-RawTcpReceiver -Ip $ServerIp -Port $ServerPort
 $dnsOk = $null
 $dnsDetail = ''
@@ -1191,7 +1203,7 @@ elseif ($routeComparison.Status -eq 'Indeterminate') {
     Write-Warning '既定ルート (0.0.0.0/0) の前後比較に必要な値を取得できず、不変かどうかを判定できません。'
 }
 Write-Host ''
-Write-Host ("=== 停止後復元チェック (H4): [{0}] TCP 再接続 {1} / 既定経路 {2} / DNS {3} ===" -f `
+Write-Host ("=== 停止後復元チェック (H4): [{0}] TCP 再接続 {1} / {2} / DNS {3} ===" -f `
     $(if ($restorePass) { 'PASS' } else { 'FAIL' }),
     $(if ($restoreTcp.Ok) { 'OK' } else { "NG ($($restoreTcp.Detail))" }),
     $routeText,
@@ -1210,6 +1222,9 @@ $restoreCheck = [PSCustomObject]@{
     RouteDetail    = $routeComparison.Detail
     RouteSnapshotBefore = $routeSnapshotBefore
     RouteSnapshotAfter  = $routeSnapshotAfter
+    IPv6RouteComparison = $ipv6Comparison
+    IPv6RouteSnapshotBefore = $ipv6SnapshotBefore
+    IPv6RouteSnapshotAfter  = $ipv6SnapshotAfter
     DnsProbed      = ($null -ne $dnsOk)
     DnsOk          = $dnsOk
     DnsDetail      = $dnsDetail
@@ -1284,7 +1299,7 @@ if ($CheckTailscale) {
 $checks += [PSCustomObject]@{
     Item   = '停止後の正常復元（H4: TCP 再接続 + DNS。既定経路は記録のみ）'
     Pass   = $restorePass
-    Detail = "TCP $($restoreTcp.Ok) / 既定経路 $routeText / DNS $(if ($null -eq $dnsOk) { 'n/a' } else { $dnsOk })"
+    Detail = "TCP $($restoreTcp.Ok) / $routeText / DNS $(if ($null -eq $dnsOk) { 'n/a' } else { $dnsOk })"
 }
 
 Write-Host ''

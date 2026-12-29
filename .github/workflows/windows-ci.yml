@@ -183,6 +183,11 @@ jobs:
       - name: Bandwidth ratio precision tests (scripts/tests/Test-VerifyBandwidthRatio.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VerifyBandwidthRatio.ps1
+      # VELO-152: publish-components.ps1 が出力先の既存ファイルを消去しないことの回帰テスト。
+      #   dotnet publish を模擬関数に置き換え、一時ディレクトリだけを使う。
+      - name: Publish output protection tests (scripts/tests/Test-PublishComponents.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-PublishComponents.ps1
 
       # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
       #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
@@ -276,6 +281,18 @@ jobs:
       - name: Default route comparison tests (scripts/tests/Test-VelocixDefaultRoute.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixDefaultRoute.ps1
+
+      - name: Gateway neighbor tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/tests/Test-GatewayNeighbors.ps1
+
+      - name: Gateway neighbor tests (PowerShell 7)
+        shell: pwsh
+        run: ./scripts/tests/Test-GatewayNeighbors.ps1
+
+      - name: Destination route selection tests
+        shell: powershell
+        run: ./scripts/tests/Test-DestinationRoute.ps1
 
       # VELO-78: 受入ゲート成果物の静的バリデーション ロジック検証
       #   （docs/ACCEPTANCE_RUNBOOK.md §11.2）。
