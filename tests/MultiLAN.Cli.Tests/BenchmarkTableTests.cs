@@ -82,10 +82,13 @@ public class BenchmarkTableTests
     public void PeakValuesReachAllThreeFormats()
     {
         // VELO-245: the positive-peak format contract is asserted here from deterministic
-        // data instead of from a live loopback run. On a loaded CI runner the measurement
-        // window can be starved so far that no 250 ms peak observation records bytes and the
-        // peaks of a real run stay null (the old BidirectionalLoopbackPeaksReachAllThreeFormats
-        // failed intermittently on main for this reason), so the real run below keeps only
+        // data instead of from a live loopback run. The old
+        // BidirectionalLoopbackPeaksReachAllThreeFormats failed intermittently on main; the
+        // failure logs show only that at least one direction's TotalPeakMbitsPerSecond was
+        // null (the test stops at the first null assertion, so no direction is recorded and
+        // the JSON/CSV/table checks never run). Why the peak went null is an unverified
+        // hypothesis — plausibly a loaded runner starving the measurement window so no
+        // 250 ms observation records bytes — so the real run below keeps only
         // timing-independent invariants and this test keeps the full verification strength:
         // a per-leg peak is a positive double that renders identically in the object, JSON,
         // CSV (F3) and table (F1) formats.
@@ -207,11 +210,12 @@ public class BenchmarkTableTests
             new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 2 },
             source.Port);
 
-        // VELO-245 / VELO-23: on a loaded CI runner the connect and transfer tasks can be
-        // starved so far that no peak observation records bytes (peaks stay null) or a leg
-        // error tears the run down early, so this real run asserts only timing-independent
-        // invariants: both direction results come back with the planned shape. The positive
-        // peak + format contract is asserted deterministically in PeakValuesReachAllThreeFormats.
+        // VELO-245 / VELO-23: the old real-run test failed intermittently on main with a
+        // null total peak (the cause is unverified — plausibly a loaded runner starving the
+        // connect and transfer tasks, or a leg error tearing the run down early), so this
+        // real run asserts only timing-independent invariants: both direction results come
+        // back with the planned shape. The positive peak + format contract is asserted
+        // deterministically in PeakValuesReachAllThreeFormats.
         Assert.Equal(2, results.Count);
         Assert.Equal(BenchmarkDirection.Upload, results[0].Direction);
         Assert.Equal(BenchmarkDirection.Download, results[1].Direction);

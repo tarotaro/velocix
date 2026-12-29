@@ -3970,11 +3970,12 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 
 - **不具合（観測された事実）**: `BenchmarkTableTests.BidirectionalLoopbackPeaksReachAllThreeFormats`
   は main の Windows CI で断続的に失敗していた（main `ceefa1b` の run 52609836615、それ以前の
-  main `2d789d5` も）。失敗ログが示すのは両方向のピークが null だったこと
-  （`Assert.IsType<double>(null)`）のみで、同一ランの JSON/CSV/表はピークを欠損値として
-  レンダリングしていた。
+  main `2d789d5` も）。失敗ログが示すのは**少なくとも一方向の合計ピーク**が null だったこと
+  （`TotalPeakMbitsPerSecond` → `Assert.IsType<double>(null)`、`BenchmarkTableTests.cs:96`）のみ。
+  試験は最初の null アサーションで停止するため、ログには方向が記録されておらず、その方向の
+  JSON フィールドの検証や CSV・表の出力には達していない。
 - **仮説（未検証）**: 負荷のかかった CI ランナーではスレッドプールと接続の枯渇が深刻化し、
-  250 ms のピーク観測が一度もバイトを記録できずピークが null のまま残った、というメカニズム。
+  250 ms のピーク観測が一度もバイトを記録できず合計ピークが null のまま残った、というメカニズム。
   失敗ログにはスレッドプール/接続枯渇の直接エビデンス（カウンタ・接続失敗ログ等）がないため、
   メカニズムは仮説のままとする。ただしいずれのメカニズムで null になったとしても、時間依存の
   結合試験で正の実測ピークを要求することはもろい — 同じ種の Timing 依存アサーションは
