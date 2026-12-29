@@ -357,6 +357,30 @@ function Wait-TestIpcServer {
 }
 
 # ---------------------------------------------------------------------------
+. (Join-Path $PSScriptRoot '../lib/VelocixLongRun.ps1')
+$accepted = @()
+$index = 0
+foreach ($literal in @('-1e-400', '"-1e-400"', '0', '1.5', '" +2 "')) {
+    $index++
+    $pipeName = New-TestPipeName
+    $frame = New-FramedBytes ('{"ok":true,"result":{"state":"Running","uptimeSeconds":' + $literal + '}}')
+    $serverBody = $script:ReadRequestFragment + "`n" +
+        ('$frame = [Convert]::FromBase64String(''{0}'')' -f [Convert]::ToBase64String($frame)) +
+        "`n" + '$server.Write($frame, 0, $frame.Length)'
+    $server = Start-TestIpcServer -PipeName $pipeName -ScriptText (New-ServerScriptText -Body $serverBody)
+    try {
+        $status = (Invoke-VelocixIpcMethods -PipeName $pipeName -Methods status -ConnectTimeoutMs 5000 -PreserveStatusUptimeText).status
+        $running = Test-RestartedInstanceRunning -State $status.state -UptimeSeconds $status.uptimeSeconds -SecondsSinceOperation 2
+        if ($running) { $accepted += $index }
+        Write-Host "B3 response $index uptime=$literal accepted=$running"
+    }
+    finally {
+        $done = Wait-TestIpcServer $server
+        Assert-True ($done.Finished -and !$done.Error) "Recovery status fixture $index"
+    }
+}
+Assert-Equal '3,4,5' ($accepted -join ',') 'First valid B3 status is response 3'
+
 # Read-ExactStreamBytes: 正常系（フレーム再集約 — パイプ + 決定論的 chunk）
 # ---------------------------------------------------------------------------
 
