@@ -105,6 +105,7 @@ public static class OutputFormatter
                 result.ObservedRetransmittedBytes,
                 result.RetransmissionObservations,
                 result.TotalConnectionsFailed,
+                result.TotalPeakMbitsPerSecond,
             },
             PerNic = result.PerNic.Select(n => new
             {
@@ -123,6 +124,7 @@ public static class OutputFormatter
                 n.ObservedRetransmittedBytes,
                 n.RetransmissionObservations,
                 n.ConnectionsFailed,
+                n.PeakMbitsPerSecond,
             }),
             // Process-wide, so it sits beside PerNic rather than inside it. null = not observed.
             ProcessUsage = result.ProcessUsage is { } u ? new
@@ -149,7 +151,7 @@ public static class OutputFormatter
         // ConnectionsFailed comes last, again to keep the earlier positions.
         if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
-                     "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed");
+                     "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -166,7 +168,8 @@ public static class OutputFormatter
                 "", "", "", "", "", "",
                 Optional(n.ObservedRetransmittedBytes),
                 n.RetransmissionObservations.ToString(CultureInfo.InvariantCulture),
-                n.ConnectionsFailed.ToString(CultureInfo.InvariantCulture)));
+                n.ConnectionsFailed.ToString(CultureInfo.InvariantCulture),
+                Optional(n.PeakMbitsPerSecond, "F3")));
         }
         ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
@@ -185,7 +188,8 @@ public static class OutputFormatter
             Optional(usage?.WorkingSetEndBytes),
             Optional(result.ObservedRetransmittedBytes),
             result.RetransmissionObservations.ToString(CultureInfo.InvariantCulture),
-            result.TotalConnectionsFailed.ToString(CultureInfo.InvariantCulture)));
+            result.TotalConnectionsFailed.ToString(CultureInfo.InvariantCulture),
+            Optional(result.TotalPeakMbitsPerSecond, "F3")));
         return sb.ToString();
     }
 

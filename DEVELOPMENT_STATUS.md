@@ -3468,6 +3468,10 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   `list --all --json` と `Get-NetAdapterStatistics` を、Killer E3100G・Wi-Fi・Tailscale の 3 件で照合し、全値が一致した（すべて 0）。
 - **未検証**: Windows 実機での非ゼロ値と欠測。**実機ゲートの状態は変更なし。**
 
+## VELO-206: CLI TCP ベンチマークの区間最大速度
+
+CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測し、実経過時間から方向別・NIC 別と全 NIC 合計の区間最大 Mbps を出力する。全体ピークは同一区間の合計から求め、有効区間がなければ表は n/a、CSV は空欄、JSON は null とする。物理 NIC の帯域は別途検証する。
+
 ## VELO-121: CLI ベンチマークにプロセス CPU・メモリを記録（コード + テスト + 文書）
 
 - **追加**: `multilan benchmark` の表・JSON（`ProcessUsage`）・CSV（末尾 6 列）に、ベンチプロセス自身の CPU 時間・
@@ -3625,6 +3629,12 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   日本語「未実測」/英語 "Not measured" を表示することを検証）。
 - **未検証**: Windows 実機での WPF 描画での確認（Presentation 層はクロスプラットフォームの
   ユニットテストのみ。WPF シェルは Windows 以外ではビルドのみの扱い）。**実機ゲートの状態は変更なし。**
+
+### VELO-130 — Windows の NET_LUID 取得
+
+- Core の取得部品は、正のインターフェース index を Windows IP Helper API で 64 ビットの NET_LUID に変換する。変換失敗、非 Windows、0 以下の index は欠測とする。
+- Windows 11 の非昇格環境で、正の index を持つ 10 件すべての逆変換が元の index と一致した。独立レビューでは別経路の CIM と突き合わせた 8 件が一致した。
+- macOS では 49 インターフェースを列挙して 102 回呼び出し、すべて欠測で例外はなかった。NET_LUID の CLI 表示への接続は後続作業。
 
 ### VELO-127 / VELO-174 — CLI インベントリのパケット数と系統別 MTU
 
@@ -3896,3 +3906,13 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - 統合候補の Release 検証では、Windows・macOS ともに Presentation 試験 240 件すべてが合格した（境界集計の新規試験 11 件を含む）。Windows の STA 上で合成カウンターを実際の DashboardView に描画し、31 項目すべてが合格した。5 秒区間の受信／送信平均 14／7 Mbps、欠測中の合計線の途切れ、有効な NIC の線の連続、復帰後の合計 32／16 Mbps を確認した。
 - main の 0bad883 に移した候補で Windows の Desktop Release ビルドは警告・エラー 0 件、Presentation Release 試験は 307 件合格。
 - 物理 NIC の抜線・再接続、実トラフィック、対話操作による Windows 実機受入は未実施。
+
+## VELO-131: NIC 診断で USB・PCI 系の接続種別を識別（スクリプト + テスト + 文書）
+
+- **追加**: `scripts/diagnose-nic-bus.ps1`（読み取り専用）は NIC ごとに index、GUID、接続種別、判定根拠を JSON 配列で出力する。
+  種別は NIC 自身の PnP デバイスの列挙子名だけで決め、表示名は使わない。`PCI` は PCIe と断定しない（規格・速度は未判定）。
+  仮想 NIC は `NetAdapter.Virtual`（ドライバー申告）を優先。USB・PCI 以外の列挙子は Unknown とし、生の値を残す。
+  照会拒否・欠測は該当行だけ失敗扱いにし、他の行は出力を続ける。
+- **検証（Windows 11 Home build 26300・非昇格）**: `Test-NicBus.ps1` は pwsh 7 と Windows PowerShell 5.1 で合格。実機で USB 1、PCI 系 2、
+  Virtual 16、Unknown（ROOT）1 を観測し、USB・PCI 系・Unknown は `Win32_NetworkAdapter.PNPDeviceID` と GUID で一致。独立レビュー合格。
+- **未検証**: Windows CI。PCIe の世代・レーン幅。**実機ゲートの状態は変更なし。**
