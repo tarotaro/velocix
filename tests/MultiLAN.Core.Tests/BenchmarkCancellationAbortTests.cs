@@ -45,6 +45,14 @@ public class BenchmarkCancellationAbortTests
         /// <summary>Operations that ended with the synthetic abort instead of a cancellation.</summary>
         public int AbortCount => Volatile.Read(ref _aborts);
 
+        /// <summary>
+        /// Completes when the first transfer operation is entered — i.e. once the run has
+        /// established its connection and reached the transfer phase. Tests that must cancel
+        /// mid-transfer await this before cancelling, so the cancellation cannot land in the
+        /// connect phase instead, where no transfer operation — and no abort — ever happens.
+        /// </summary>
+        public TaskCompletionSource TransferStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
             => BlockThenAbortAsync(cancellationToken);
 
@@ -53,6 +61,7 @@ public class BenchmarkCancellationAbortTests
 
         private async ValueTask<int> BlockThenAbortAsync(CancellationToken cancellationToken)
         {
+            TransferStarted.TrySetResult();
             try
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
@@ -251,12 +260,23 @@ public class BenchmarkCancellationAbortTests
         var io = new DeadlineAbortIo();
 
         var benchmark = Benchmark(io);
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+        using var cts = new CancellationTokenSource(); // no timer: the cancel is synchronized with the transfer below
         var options = new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 60 };
 
+        var run = benchmark.RunAsync(new[] { LoopbackNic() }, options, cts.Token)
+            .WaitAsync(TimeSpan.FromSeconds(20));
+
+        // Cancel only once the transfer phase has actually begun (connection established and
+        // the transfer operation entered). A fixed timer instead could fire during the connect
+        // phase on a slow runner: the run would still throw OperationCanceledException, but no
+        // raw abort is ever injected and AbortCount stays 0 — the VELO-244 Windows CI flake.
+        // A cancel landing between this signal and the blocking delay is still safe: the
+        // Task.Delay over an already-cancelled token takes the same abort path.
+        await io.TransferStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        cts.Cancel();
+
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            async () => await benchmark.RunAsync(new[] { LoopbackNic() }, options, cts.Token)
-                .WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false));
+            async () => await run.ConfigureAwait(false));
 
         Assert.Equal(1, io.AbortCount); // the raw abort leaked and was not turned into a result
     }

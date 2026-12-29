@@ -3935,3 +3935,23 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - 全モードで curl の既定設定ファイルを読み込まず、direct は直接接続、proxy と proxy-1nic は指定した SOCKS エンドポイントに接続する。各モードで `NO_PROXY` の影響を除く。
 - 現行 main への適用時は VELO-151 の一時ディレクトリ分離と子プロセスの回収処理を維持した。
 - Windows の `Test-VerifyBrowserProxy.ps1` は PowerShell 7 で 601 件、Windows PowerShell 5.1 で 582 件合格した。実際の curl とループバックで経路を確認した。物理 NIC の帯域は未測定。
+
+## VELO-244: 呼び出し元キャンセル回帰試験の安定化 — キャンセルを転送開始と同期（テストのみ）
+
+- **不具合**: `CallerCancellation_WithRawAbortLeak_StillPropagatesOperationCanceledException` は
+  400 ms の固定タイマーで呼び出し元トークンをキャンセルしていたため、遅い CI ランナーでは
+  キャンセルが接続フェーズ（転送操作の開始前）に当たり得た。`OperationCanceledException` は
+  引き続き伝播するが（1 件目のアサーションは合格）、生の 995 アボートは注入されず `AbortCount` が
+  0 のまま 2 件目のアサーションが失敗した。Windows CI run 52592579418（PR #178）初回の実値 0・
+  期待値 1 の flake がこれであり、同じ head の再実行は合格していた。
+- **変更**: `DeadlineAbortIo` テストダブルに最初の転送操作への侵入を示す `TransferStarted`
+  （`TaskCompletionSource`、`RunContinuationsAsynchronously`）を追加。試験は実行を開始し、
+  シグナルを上限 20 秒付きで待ってから呼び出し元トークンをキャンセルする。400 ms タイマーは
+  削除した。検証内容（生の Winsock 995 注入に到達すること `AbortCount == 1` と
+  `OperationCanceledException` の伝播）とハング防止の上限はどちらも維持。シグナルと
+  ブロック待ちの間にキャンセルが当たっても、既にキャンセル済みトークンの `Task.Delay` は
+  同じアボート経路をたどるため `AbortCount == 1` は決定論的。
+- **検証（macOS・.NET 10 SDK 10.0.405・Release）**: 対象試験 30 回反復すべて合格。
+  `BenchmarkCancellationAbortTests` 全体 7 件を 5 周すべて合格。`MultiLAN.Core.Tests`
+  全体は 585 件合格・0 失敗・0 スキップ。ループバックのみの試験で、実機 NIC・管理者権限は
+  不要。最新 head の Windows CI と独立レビューは本記録の時点では未実施（PR で確認）。
