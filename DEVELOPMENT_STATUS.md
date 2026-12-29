@@ -3852,3 +3852,9 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   `-WarningAction Continue` だけを外すと「呼び出し元が元の起動例外を捕捉する」試験が 1 件だけ
   失敗する（486 合格 / 1 失敗）。後始末の走査は試験のあいだだけ TMPDIR/TMP/TEMP を実行ごとの専用
   ディレクトリへ向け、finally で戻す（同じマシンでの併行実行の影響を受けない）。
+
+## VELO-144: 配布マニフェスト検査で主 DLL のバージョン未確認を不合格にする
+
+- **不具合**: `verify-release-manifest.ps1 -CheckPublishOutput` は、主 DLL のバージョンを読めない場合に warning を出し、終了コード 0 を返していた。
+- **変更**: バージョンを読めない場合と、`requiredFiles` に宣言のない主 DLL が存在しない場合を error にした。VELO-138 が追加したコンポーネント別のエラー判定により、対象は `[NG]`、検査の終了コードは 1 になる。
+- **検証（Windows・PowerShell 7）**: 主 DLL バージョンの合成回帰テストは 88 件、VELO-138 の出力分離テストは 126 件が合格した。実際の `dotnet publish` を使った検査でも 3 コンポーネントがすべて合格した。新しい回帰テストを Windows CI に追加した。

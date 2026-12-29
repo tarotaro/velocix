@@ -235,7 +235,7 @@ if ($CheckPublishOutput) {
             $mainDll = Join-Path $outDir ([string]$component.assemblyName + '.dll')
             if (Test-Path -LiteralPath $mainDll -PathType Leaf) {
                 try {
-                    $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName($mainDll).Version
+                    $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $mainDll).ProviderPath).Version
                     $asmCore = ('{0}.{1}.{2}' -f $asmVer.Major, $asmVer.Minor, $asmVer.Build)
                     $expCore = (([string]$manifest.product.version) -split '[-+]')[0]
                     if ($asmCore -cne $expCore) {
@@ -247,9 +247,16 @@ if ($CheckPublishOutput) {
                 }
                 catch {
                     $publishFindings += [pscustomobject]@{
-                        Level = 'warning'; Check = "publish:$componentId"
+                        Level = 'error'; Check = "publish:$componentId"
                         Message = "アセンブリバージョンを読めませんでした: $mainDll ($($_.Exception.Message))"
                     }
+                }
+            }
+            elseif ($missing -notcontains ([string]$component.assemblyName + '.dll')) {
+                # requiredFiles に主 DLL の宣言がなくても、バージョン未確認のまま合格にしない。
+                $publishFindings += [pscustomobject]@{
+                    Level = 'error'; Check = "publish:$componentId"
+                    Message = "主 DLL が publish 成果物に存在せず、アセンブリバージョンを確認できません: $mainDll"
                 }
             }
 

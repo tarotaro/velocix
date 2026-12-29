@@ -318,6 +318,12 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixArtifactCheck.ps1
 
+      # VELO-144: -CheckPublishOutput が主 DLL のバージョン未確認・不一致や runtime 不一致を
+      #   合格にしないことの回帰テスト（dotnet を置き換えた合成出力）。
+      - name: Publish version check tests (scripts/tests/Test-ReleaseManifestPublishVersion.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ReleaseManifestPublishVersion.ps1
+
       # VELO-9: リリースマニフェスト検証（docs/RELEASE_AND_INSTALL.md セクション 9）。
       #   1. 検証ロジックの単体テスト（合成データ・実リポジトリ統合スモーク）。
       #   2. マニフェスト ↔ リポジトリ実物の静的整合（読み取り専用）。
