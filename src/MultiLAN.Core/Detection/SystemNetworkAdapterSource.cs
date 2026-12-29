@@ -14,6 +14,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
 {
     private readonly Func<IEnumerable<NetworkInterface>> _enumerate;
     private readonly Func<AddressFamily, int, uint?>? _readIpMtu;
+    private readonly Func<int, ulong?> _resolveLuid;
 
     public SystemNetworkAdapterSource() : this(NetworkInterface.GetAllNetworkInterfaces) { }
 
@@ -23,9 +24,14 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
 
     internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate,
         Func<AddressFamily, int, uint?>? readIpMtu)
+        : this(enumerate, readIpMtu, InterfaceLuidResolver.Resolve) { }
+
+    internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate,
+        Func<AddressFamily, int, uint?>? readIpMtu, Func<int, ulong?> resolveLuid)
     {
         _enumerate = enumerate;
         _readIpMtu = readIpMtu;
+        _resolveLuid = resolveLuid;
     }
 
     public IReadOnlyList<AdapterDescriptor> GetAdapters()
@@ -87,6 +93,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
                 Description = nic.Description,
                 IPv4InterfaceIndex = ipv4Index,
                 IPv6InterfaceIndex = ipv6Index,
+                NetLuid = ReadLuid(ipv4Index, ipv6Index),
                 InterfaceType = nic.NetworkInterfaceType,
                 OperationalStatus = nic.OperationalStatus,
                 SpeedBitsPerSecond = speed,
@@ -105,6 +112,13 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
         }
 
         return result;
+    }
+
+    private ulong? ReadLuid(int ipv4Index, int ipv6Index)
+    {
+        // Either family can identify the adapter. Avoid retrying the same index.
+        ulong? luid = ipv4Index > 0 ? _resolveLuid(ipv4Index) : null;
+        return luid ?? (ipv6Index > 0 && ipv6Index != ipv4Index ? _resolveLuid(ipv6Index) : null);
     }
 
     private uint? ReadFamilyMtu(AddressFamily family, int index, int? managedMtu)
