@@ -35,6 +35,9 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        var settings = new GuiSettingsSession(new JsonFileGuiSettingsStore(JsonFileGuiSettingsStore.DefaultPath()));
+        LocalizationProvider.Current.Language = settings.Current.Language;
+
         ThemeManager.Apply(AppTheme.Light);
 
         var inventory = new CoreNicInventory();
@@ -74,7 +77,7 @@ public partial class App : Application
             // VELO-31: enabling the service-hosted proxy always requires explicit consent.
             confirm: confirm,
             browserAcceleration: browserAcceleration,
-            settings: new GuiSettingsSession(new JsonFileGuiSettingsStore(JsonFileGuiSettingsStore.DefaultPath())),
+            settings: settings,
             applyUpdateInterval: interval => service.PollInterval = interval,
             pickExecutable: PickExecutable,
             defer: action => dispatcher.BeginInvoke(DispatcherPriority.Background, action));

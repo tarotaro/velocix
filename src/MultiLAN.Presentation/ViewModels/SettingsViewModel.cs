@@ -22,6 +22,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _applyInterval = applyInterval ?? throw new ArgumentNullException(nameof(applyInterval));
         _intervalText = Format(settings.Current.UpdateIntervalSeconds);
+        ToggleLanguageCommand = new RelayCommand(ToggleLanguage);
         ApplyIntervalCommand = new RelayCommand(ApplyInterval, () => CanApplyInterval);
 
         _locHandler = (_, _) => OnPropertyChanged(string.Empty);
@@ -63,6 +64,15 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         ? string.Format(CultureInfo.InvariantCulture,
             _loc.Get(problem.IsSaveFailure ? "Settings.SaveFailed" : "Settings.LoadFailed"), problem.Reason)
         : string.Empty;
+
+    public RelayCommand ToggleLanguageCommand { get; }
+
+    private void ToggleLanguage()
+    {
+        var language = _loc.Language == AppLanguage.Japanese ? AppLanguage.English : AppLanguage.Japanese;
+        _loc.Language = language;
+        _settings.Update(s => s with { Language = language });
+    }
 
     private void ApplyInterval()
     {
