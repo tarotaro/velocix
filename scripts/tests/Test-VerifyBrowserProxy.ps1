@@ -144,8 +144,16 @@ $ok = @{ Http = '200'; Size = 1000000; Exit = 0 }
 $partial = @{ Http = '200'; Size = 400000; Exit = 18 }
 
 function Invoke-Script {
-    <# Runs: 反復ごとの接続結果（全モードに同じ結果を返す）。 #>
-    param([string]$Name, [object[]]$Runs, [string]$Url = 'https://example.invalid/file', [int]$ProxyPort = 18080, [int]$SingleNicProxyPort = 18081)
+    <# Runs: 反復ごとの接続結果（全モードに同じ結果を返す）。
+       Finding: 成果物検査が全モードに 1 件ずつ出すべき診断（省略時は指摘なし — VELO-148）。 #>
+    param(
+        [string]$Name,
+        [object[]]$Runs,
+        [string]$Url = 'https://example.invalid/file',
+        [int]$ProxyPort = 18080,
+        [int]$SingleNicProxyPort = 18081,
+        [string]$Finding
+    )
     $fakeQueue.Clear()
     $fakeModes.Clear()
     if (-not $fakeUseRealCurl) { foreach ($run in $Runs) { foreach ($mode in 1..3) { foreach ($c in $run.Connections) { $fakeQueue.Enqueue($c) } } } }
@@ -155,7 +163,8 @@ function Invoke-Script {
     $text = Get-Content -LiteralPath (Join-Path $out 'verify-browser-proxy.json') -Raw -Encoding UTF8
     if ($canCheckArtifact) {
         $check = Test-BrowserProxyArtifact -Text $text -FileName 'verify-browser-proxy.json'
-        Assert-Equal 0 @($check.Findings).Count "${Name}: 既存の成果物検査で指摘なし"
+        $expected = if ($Finding) { @($Finding) * 3 -join ',' } else { '' }
+        Assert-Equal $expected (@($check.Findings | ForEach-Object { "$($_.Level) $($_.Code)" }) -join ',') "${Name}: 成果物検査の診断"
     }
     Assert-Equal 0 $fakeQueue.Count "${Name}: 全接続を起動した"
     $text | ConvertFrom-Json
@@ -287,7 +296,7 @@ try {
         @{ Name = 'zero-bytes'; Curl = @{ Http = '200'; Size = 0; Exit = 0 }; Reason = 'no bytes downloaded'; ExitCode = 0; Http = '200'; Bytes = 0 }
     )
     foreach ($case in $failures) {
-        $report = Invoke-Script $case.Name @(@{ Connections = @($ok, $case.Curl) }, @{ Connections = @($ok, $ok) })
+        $report = Invoke-Script $case.Name @(@{ Connections = @($ok, $case.Curl) }, @{ Connections = @($ok, $ok) }) -Finding 'WARN FAILED_RUNS'
         foreach ($mode in $modeNames) {
             $label = "$($case.Name) $mode"
             $rows = @($report.Results | Where-Object { $_.Mode -eq $mode })
@@ -491,7 +500,7 @@ try {
     }
 
     # --- 全反復失敗: JSON は出力され、速度は 0 ではなく null ----------------
-    $report = Invoke-Script 'all-failed' @(@{ Connections = @($partial, $partial) }, @{ Connections = @($partial, $ok) })
+    $report = Invoke-Script 'all-failed' @(@{ Connections = @($partial, $partial) }, @{ Connections = @($partial, $ok) }) -Finding 'ERROR NO_VALID_RUNS'
     Assert-Equal 6 @($report.Results).Count '全失敗: 全反復を記録'
     Assert-Equal 2 @(@($report.Results)[0].Failures).Count '全失敗: 接続ごとに理由を記録'
     foreach ($mode in $modeNames) {

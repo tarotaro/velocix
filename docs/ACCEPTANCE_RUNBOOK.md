@@ -1388,6 +1388,11 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
   Gate / Acceptance の PASS 主張のみを対象とする）。
   VELO-93 以前の成果物（`Acceptance` なし）は `ACCEPTANCE_MISSING`（WARN のみ —
   中核ゲートの証跡としては引き続き有効）。
+- **ブラウザプロキシの有効反復数**（VELO-148）— `verify-browser-proxy.json` の `Results.Valid` を
+  モード別に数え、`Summary` の `Runs` / `FailedRuns` と照合する。有効反復がゼロのモードは比較不能
+  （`NO_VALID_RUNS`）、件数の不一致は `RUN_COUNT_MISMATCH`、真偽値でない `Valid` は
+  `INVALID_VALID_FLAG`（いずれも ERROR）。一部だけ失敗したモードは失敗した反復を `FAILED_RUNS`
+  （WARN）で示し、有効反復は利用できる。`Valid` も `FailedRuns` もない旧形式は照合しない。
 - **M1 受入の構成チェック**（`Get-M1AcceptanceComposition`・VELO-93）— velocix-verify
   成果物から「中核 upload / 中核 download / T2b / T7」の項目別証跡有無を報告する
   （OK / GAP / UNKNOWN・runbook §4.4 / 付録F.2 の解除条件対応）。中核 OK は

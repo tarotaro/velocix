@@ -25,6 +25,7 @@
                                           再レビュー修正: OkSampleCount・Summary・Parameters 自体・
                                           ExpectRestart・EarlyServiceExit の Null・欠落）
       - Test-BrowserProxyArtifact       : SettingsUnchanged=false の安全境界違反検出
+                                          + 有効反復数のモード別照合（VELO-148）
       - Test-NicInventoryArtifact       : CandidateCount と実行数の整合
       - Test-NicStatisticsDiagnosisArtifact
       - Test-MultilanBenchmarkArtifact  : 測定方向・PerNic・命名ヒント（single/agg）の検査
@@ -1172,6 +1173,117 @@ $rPxSummary = @'
 '@
 $rPxSum = Test-BrowserProxyArtifact -Text $rPxSummary -FileName 'x.json'
 Assert-True (Test-HasFinding $rPxSum.Findings 'WARN' 'SUMMARY_MODE_MISMATCH') 'Summary/Results mode 不整合 → WARN'
+
+# VELO-148: 有効反復数（Results.Valid）と Summary.Runs / FailedRuns のモード別照合。
+# $Modes = 順序付き @{ モード = 各反復の Valid }。Summary は一致する値で作り、
+# 不整合は戻り値を書き換えて作る。JSON の形は verify-browser-proxy.ps1 の出力に合わせる。
+function New-ProxyRunArtifact {
+    param([System.Collections.Specialized.OrderedDictionary]$Modes)
+    $rows = @()
+    $summary = @()
+    foreach ($mode in $Modes.Keys) {
+        $flags = @($Modes[$mode])
+        for ($i = 0; $i -lt $flags.Count; $i++) {
+            $mbps = $null
+            $failures = @()
+            if ($flags[$i]) { $mbps = 40.0 }
+            else { $failures = @([PSCustomObject]@{ Connection = 1; ExitCode = 18; HttpStatus = '200'; Bytes = 10; Reason = 'curl exit code 18' }) }
+            $rows += [PSCustomObject]@{
+                Mode = $mode; Connections = 1; Seconds = 5.0; AppBytes = 25000000; Mbps = $mbps
+                PerNic = @(); Valid = $flags[$i]; Failures = $failures; Repeat = $i + 1
+            }
+        }
+        $ok = @($flags | Where-Object { $_ }).Count
+        $avg = $null
+        if ($ok -gt 0) { $avg = 40.0 }
+        $summary += [PSCustomObject]@{ Mode = $mode; Runs = $ok; AvgMbps = $avg; MedianMbps = $avg; StdDevMbps = $avg; FailedRuns = $flags.Count - $ok }
+    }
+    return [PSCustomObject]@{
+        Url = 'http://example.com/'; Connections = 1; Repeat = 3
+        Results = $rows; Summary = $summary; SettingsUnchanged = $true
+    }
+}
+function Get-FindingText { param($Findings) return (@($Findings | ForEach-Object { "$($_.Level) $($_.Code) $($_.Message)" }) -join "`n") }
+
+$pxOk = New-ProxyRunArtifact ([ordered]@{ 'direct' = @($true, $true, $true); 'proxy-1nic' = @($true, $true, $true); 'proxy' = @($true, $true, $true) })
+$pxPartial = New-ProxyRunArtifact ([ordered]@{ 'direct' = @($true, $true, $true); 'proxy' = @($true, $false, $true) })
+$pxNone = New-ProxyRunArtifact ([ordered]@{ 'direct' = @($true, $true, $true); 'proxy' = @($false, $false, $false) })
+$pxCount = New-ProxyRunArtifact ([ordered]@{ 'direct' = @($true, $true, $true); 'proxy' = @($true, $false, $true) })
+$pxCount.Summary[1].Runs = 3
+$pxCount.Summary[1].FailedRuns = 0
+# 値は正しいが 1 要素の配列になっている成果物（スカラーに展開して通さない）。
+$pxArray = @{}
+foreach ($field in @('Valid', 'Runs', 'FailedRuns')) {
+    $pxArray[$field] = New-ProxyRunArtifact ([ordered]@{ 'direct' = @($true) })
+    $target = if ($field -eq 'Valid') { $pxArray[$field].Results[0] } else { $pxArray[$field].Summary[0] }
+    $target.$field = @(, $target.$field)
+}
+
+# 通常の入口（validate-artifacts.ps1）を子プロセスで実行し、終了コードと診断を確認する。
+$pxDir = Join-Path ([System.IO.Path]::GetTempPath()) ("velo148-" + [guid]::NewGuid().ToString('N'))
+$pxShell = (Get-Process -Id $PID).Path
+$pxValidate = Join-Path $PSScriptRoot '../validate-artifacts.ps1'
+New-Item -ItemType Directory -Path $pxDir | Out-Null
+try {
+    $pxCases = @(
+        @{ Name = '全成功'; Json = ($pxOk | ConvertTo-Json -Depth 6); Exit = 0; Verdict = 'PASS'; Codes = '' }
+        @{ Name = '一部失敗'; Json = ($pxPartial | ConvertTo-Json -Depth 6); Exit = 0; Verdict = 'PASS'; Codes = 'WARN FAILED_RUNS' }
+        @{ Name = '全失敗'; Json = ($pxNone | ConvertTo-Json -Depth 6); Exit = 1; Verdict = 'FAIL'; Codes = 'ERROR NO_VALID_RUNS' }
+        @{ Name = '集計不一致'; Json = ($pxCount | ConvertTo-Json -Depth 6); Exit = 1; Verdict = 'FAIL'; Codes = 'WARN FAILED_RUNS,ERROR RUN_COUNT_MISMATCH,ERROR RUN_COUNT_MISMATCH' }
+        @{ Name = 'Valid が配列'; Json = ($pxArray['Valid'] | ConvertTo-Json -Depth 6); Exit = 1; Verdict = 'FAIL'; Codes = 'ERROR INVALID_VALID_FLAG,ERROR NO_VALID_RUNS' }
+        @{ Name = 'Runs が配列'; Json = ($pxArray['Runs'] | ConvertTo-Json -Depth 6); Exit = 1; Verdict = 'FAIL'; Codes = 'ERROR RUN_COUNT_MISMATCH' }
+        @{ Name = 'FailedRuns が配列'; Json = ($pxArray['FailedRuns'] | ConvertTo-Json -Depth 6); Exit = 1; Verdict = 'FAIL'; Codes = 'ERROR RUN_COUNT_MISMATCH' }
+        @{ Name = '旧形式'; Json = $proxyGood; Exit = 0; Verdict = 'PASS'; Codes = '' }
+    )
+    foreach ($case in $pxCases) {
+        $pxFile = Join-Path $pxDir 'verify-browser-proxy.json'
+        $pxReport = Join-Path $pxDir 'report.txt'
+        Remove-Item -LiteralPath $pxReport -ErrorAction SilentlyContinue
+        [System.IO.File]::WriteAllText($pxFile, $case.Json)
+        $null = & $pxShell -NoProfile -ExecutionPolicy Bypass -File $pxValidate -Path $pxFile -ReportPath $pxReport
+        Assert-Equal $case.Exit $LASTEXITCODE "validate-artifacts $($case.Name) → 終了コード"
+        $entry = ([System.IO.File]::ReadAllText($pxReport) | ConvertFrom-Json).Results[0]
+        Assert-Equal $case.Verdict $entry.Verdict "validate-artifacts $($case.Name) → 整合性"
+        Assert-Equal $case.Codes (@($entry.Findings | Where-Object { $_ } | ForEach-Object { "$($_.Level) $($_.Code)" }) -join ',') "validate-artifacts $($case.Name) → 診断"
+    }
+}
+finally { Remove-Item -LiteralPath $pxDir -Recurse -Force }
+
+$rPxPartial = Test-BrowserProxyArtifact -Text ($pxPartial | ConvertTo-Json -Depth 6)
+Assert-True ((Get-FindingText $rPxPartial.Findings) -like "*mode 'proxy' has 1 failed repeat(s): Results``[5``] (repeat 2); the 2 valid*") '一部失敗 → 失敗した反復と有効反復数を示す'
+Assert-True ($rPxPartial.Extract.Basis -like '*direct valid=3/failed=0, proxy valid=2/failed=1*') '一部失敗 → 根拠にモード別の件数'
+$rPxNone = Test-BrowserProxyArtifact -Text ($pxNone | ConvertTo-Json -Depth 6)
+Assert-True ((Get-FindingText $rPxNone.Findings) -like "*mode 'proxy' has no valid repeat (failed=3)*not comparable*") '全失敗 → 該当モードを比較不能と明示'
+Assert-True ((Get-FindingText $rPxNone.Findings) -notlike "*mode 'direct'*") '全失敗モード以外は指摘しない'
+Assert-True (-not $rPx.Extract.Basis.Contains('runs:')) '旧形式 → 件数を推測して報告しない'
+
+# 記録の破損: いずれも黙って通さない。
+$pxBad = $pxOk | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+$pxBad.Results[0].Valid = 'false'
+$rPxBad = Test-BrowserProxyArtifact -Text ($pxBad | ConvertTo-Json -Depth 6)
+Assert-True (Test-HasFinding $rPxBad.Findings 'ERROR' 'INVALID_VALID_FLAG') 'Valid が文字列 "false" → ERROR（true 扱いしない）'
+$pxBad = $pxOk | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+$pxBad.Results[0].PSObject.Properties.Remove('Valid')
+$rPxBad = Test-BrowserProxyArtifact -Text ($pxBad | ConvertTo-Json -Depth 6)
+Assert-True (Test-HasFinding $rPxBad.Findings 'ERROR' 'INVALID_VALID_FLAG') '現行形式で一部の Valid 欠落 → ERROR（旧形式扱いしない）'
+$pxBad = $pxOk | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+foreach ($row in $pxBad.Results) { $row.PSObject.Properties.Remove('Valid') }
+$rPxBad = Test-BrowserProxyArtifact -Text ($pxBad | ConvertTo-Json -Depth 6)
+Assert-True (Test-HasFinding $rPxBad.Findings 'ERROR' 'INVALID_VALID_FLAG') 'FailedRuns があり Valid が全行欠落 → ERROR'
+foreach ($field in @('Runs', 'FailedRuns')) {
+    $pxBad = $pxOk | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    $pxBad.Summary[0].PSObject.Properties.Remove($field)
+    $rPxBad = Test-BrowserProxyArtifact -Text ($pxBad | ConvertTo-Json -Depth 6)
+    Assert-True (Test-HasFinding $rPxBad.Findings 'ERROR' 'RUN_COUNT_MISMATCH') "Summary.$field 欠落 → RUN_COUNT_MISMATCH"
+}
+$pxBad = $pxOk | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+$pxBad.Summary = @($pxBad.Summary | Where-Object { $_.Mode -ne 'proxy' })
+$rPxBad = Test-BrowserProxyArtifact -Text ($pxBad | ConvertTo-Json -Depth 6)
+Assert-True (Test-HasFinding $rPxBad.Findings 'ERROR' 'RUN_COUNT_MISMATCH') 'Summary にモードがない → RUN_COUNT_MISMATCH'
+$pxBad = $pxOk | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+$pxBad.Results = @($pxBad.Results | Where-Object { $_.Mode -ne 'proxy' })
+$rPxBad = Test-BrowserProxyArtifact -Text ($pxBad | ConvertTo-Json -Depth 6)
+Assert-True (Test-HasFinding $rPxBad.Findings 'ERROR' 'NO_VALID_RUNS') 'Summary だけにあるモード → NO_VALID_RUNS'
 
 # ---------------------------------------------------------------------------
 # nic-inventory / nic-statistics-diagnosis
