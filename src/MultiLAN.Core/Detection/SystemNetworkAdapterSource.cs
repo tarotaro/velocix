@@ -93,7 +93,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
                 Mtu = managedMtu4 is not null and not 0 ? managedMtu4.Value : managedMtu6.GetValueOrDefault(),
                 IPv4Mtu = ReadFamilyMtu(AddressFamily.InterNetwork, ipv4Index, managedMtu4),
                 IPv6Mtu = ReadFamilyMtu(AddressFamily.InterNetworkV6, ipv6Index, managedMtu6),
-                MacAddress = FormatMac(nic.GetPhysicalAddress()),
+                MacAddress = ReadMac(nic),
                 IsReceiveOnly = false, // not derivable portably via NetworkInterface
                 ErrorCounters = errors,
                 ReceivePackets = received,
@@ -157,6 +157,13 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
         {
             return null;
         }
+    }
+
+    /// <summary>Never throws: an unreadable MAC is empty, like that of an adapter without one.</summary>
+    private static string ReadMac(NetworkInterface nic)
+    {
+        try { return FormatMac(nic.GetPhysicalAddress()); }
+        catch (Exception) { return string.Empty; }
     }
 
     private static string FormatMac(PhysicalAddress mac)
