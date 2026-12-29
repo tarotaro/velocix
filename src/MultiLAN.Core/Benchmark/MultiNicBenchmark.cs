@@ -98,7 +98,9 @@ public sealed class MultiNicBenchmark
                     .ConfigureAwait(false);
 
                 run.EstablishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
-                run.UnicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
+                // One connection without the setting makes the NIC's flag false, whatever the order.
+                bool applied = conn.UnicastInterfaceApplied;
+                run.UnicastByNic.AddOrUpdate(binding.NicName, applied, (_, all) => all && applied);
 
                 if (run.Direction == BenchmarkDirection.Download)
                 {

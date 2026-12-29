@@ -105,6 +105,8 @@ VELOCIX Network Accelerator の変更履歴。
   過去の実機結果の再判定は未実施
 - **M1 の合算比の判定精度（VELO-140）**: `verify-bandwidth.ps1` が、丸めた値で 1.8 倍に達した測定（例: 1.7996 倍）や、
   単独 NIC の平均が 0 の測定を合格にしていた不具合を修正。
+- **ベンチマークの NIC 指定フラグ（VELO-139）**: `UnicastInterfaceApplied` が最後に記録された接続の値になり、一部接続の
+  未適用を隠すことがあった不具合を修正。確立した全接続で適用された場合だけ true になる。Windows 実機では未検証
 - **帯域検証の再送回数・損失率（VELO-116）**: `verify-bandwidth.ps1` が、iperf3 の報告しない再送回数を 0 と
   記録していた不具合を修正（欠測は JSON の `null` / CSV の空欄）。結果 CSV と NIC 別 CSV に
   `Retransmits`・`LostPercent` 列を追加。実機の iperf3 では未検証
