@@ -48,6 +48,8 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
 - `Test-VerifyBandwidthRatio.ps1` — `verify-bandwidth.ps1` の最速単独 NIC 比を未丸めで判定すること（境界直下・一致・直上・基準ゼロ・欠測・VELO-140）。
 - `Test-VelocixIpc.ps1` — IPC クライアント ロジック + 読み取り/書き込みタイムアウト（VELO-74）。
 - `Test-NicInventoryStatistics.ps1` — `nic-inventory` の統計互換ロジック（VELO-18/20）。
+- `Test-NicInventoryDns.ps1` — `nic-inventory` のアダプター別 IPv4/IPv6 DNS サーバーの JSON/CSV 出力（模擬コマンドレット・VELO-165）。
+- `Test-NicInventoryIPv6.ps1` — IPv6 アドレス・プレフィックスと DNS の同時出力および IPv4 候補判定（模擬コマンドレット・VELO-128）。
 - `Test-VelocixDefaultRoute.ps1` — H4 の IPv4 既定経路・インターフェースメトリックの前後比較（不変 / 変化 / 判定不能）。
 
 ### 1.3 静的検証（読み取り専用・任意 OS / Windows）

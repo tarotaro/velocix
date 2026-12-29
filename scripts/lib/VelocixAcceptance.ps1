@@ -1716,3 +1716,83 @@ function Get-DefaultRouteRanking {
         }
     }
 }
+
+# ---------------------------------------------------------------------------
+# アダプター別 DNS サーバー（VELO-165）
+#   Get-DnsClientServerAddress は (InterfaceIndex, AddressFamily) ごとに 1 件を返し、
+#   ServerAddresses の並びが問い合わせの優先順になる（並べ替え・重複除去をしない）。
+# ---------------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    全インターフェースの DNS サーバー設定を読み取る（読み取り専用・DNS 問い合わせなし）。
+
+.OUTPUTS
+    Entries = 取得できた行 / QueryError = 失敗の内容（成功時は $null）。
+    途中で失敗した場合は、それまでに取得できた行も返す。
+#>
+function Get-DnsServerSnapshot {
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $queryErrors = @()
+    $queryError = $null
+    try {
+        # -AddressFamily で絞り込まない: 該当なしがエラーになり、取得失敗と区別できなくなる
+        Get-DnsClientServerAddress -ErrorAction SilentlyContinue -ErrorVariable queryErrors |
+            ForEach-Object { $entries.Add($_) }
+        if (@($queryErrors).Count -gt 0) {
+            $queryError = (@($queryErrors) | ForEach-Object { [string]$_ }) -join ' / '
+        }
+    }
+    catch {
+        $queryError = $_.Exception.Message
+    }
+    return [PSCustomObject]@{ Entries = $entries.ToArray(); QueryError = $queryError }
+}
+
+<#
+.SYNOPSIS
+    1 つの (InterfaceIndex, AddressFamily) の DNS サーバーと取得状態を返す。
+
+.OUTPUTS
+    Servers = アドレスの配列（取得順）。Status は次のいずれか:
+      Configured    — 1 つ以上のサーバーを取得
+      NotConfigured — 行はあるがサーバーが空（未設定）
+      QueryFailed   — 行がなく、取得がエラーになった（または行にアドレス欄がない）
+      NotReported   — 取得は成功したが、該当する行がない（プロトコル無効など）
+      Ambiguous     — 同じ組に内容の異なる行が複数ある（どれも採用しない）
+#>
+function Resolve-AdapterDnsServers {
+    param(
+        [Parameter(Mandatory)][int]$InterfaceIndex,
+        [Parameter(Mandatory)][ValidateSet('IPv4', 'IPv6')][string]$AddressFamily,
+        [Parameter(Mandatory)]$Snapshot
+    )
+
+    # AddressFamily は CIM の数値（2 / 23）で返る環境と名前で返る環境がある
+    $familyValues = if ($AddressFamily -eq 'IPv4') { @('IPv4', '2') } else { @('IPv6', '23') }
+    $entries = @($Snapshot.Entries | Where-Object {
+            $null -ne $_ -and [string]$_.InterfaceIndex -eq [string]$InterfaceIndex -and
+            $familyValues -contains [string]$_.AddressFamily
+        })
+
+    [string[]]$servers = @()
+    if ($entries.Count -eq 0) {
+        $status = if ($null -ne $Snapshot.QueryError) { 'QueryFailed' } else { 'NotReported' }
+    }
+    elseif (@($entries | Where-Object { -not $_.PSObject.Properties['ServerAddresses'] }).Count -gt 0) {
+        $status = 'QueryFailed'
+    }
+    else {
+        $lists = @($entries | ForEach-Object {
+                (@($_.ServerAddresses) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ', '
+            } | Select-Object -Unique)
+        if ($lists.Count -gt 1) {
+            $status = 'Ambiguous'
+        }
+        else {
+            $servers = @(@($entries[0].ServerAddresses) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $status = if ($servers.Count -gt 0) { 'Configured' } else { 'NotConfigured' }
+        }
+    }
+    return [PSCustomObject]@{ Servers = $servers; Status = $status }
+}

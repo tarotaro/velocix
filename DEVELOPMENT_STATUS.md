@@ -1,6 +1,9 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-29 / Codex-win（VELO-200: GUI の初期未接続・理由未指定時の詳細を現在の表示言語で表示。Windows Release ビルド成功、Presentation テスト 219 件合格。）
+VELO-128: NIC 診断で IPv6 アドレスとプレフィックス長を ifIndex ごとに記録。JSON は CIDR 配列、CSV はカンマ区切り。IPv6Status は未割当てと取得失敗を区別する。
+
+最終更新: 2026-12-29 / Codex-win（VELO-128・165・166: NIC 診断の IPv6・DNS 出力と Windows PowerShell 5.1 互換性を統合。下記 VELO-165 節参照。）
+前回更新: 2026-12-29 / Codex-win（VELO-200: GUI の初期未接続・理由未指定時の詳細を現在の表示言語で表示。Windows Release ビルド成功、Presentation テスト 219 件合格。）
 前回更新: 2026-12-29 / Codex-win（VELO-178: NIC 選択のある CLI 5 コマンドで、重複指定を含む値なしの `--nic` を通信前に拒否。Windows Release CLI テスト 107 件合格。）
 前回更新: 2026-12-29 / Codex-win（VELO-205: NIC 行のリンク速度と IP をサービス情報に追従。下記 VELO-205 節参照。）
 前回更新: 2026-12-29 / Codex-win（VELO-189: NIC の再試行倍率が 1 のとき連続障害で待ち時間の計算量が増える問題を修正 —
@@ -3406,6 +3409,21 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証（macOS・pwsh 7）**: `Test-LongRunOutputSet.ps1`（新規・CI の pwsh 7 と 5.1 に追加）は、修正前 38 項目中
   17 失敗（関数がなく、項目の一部を実行できない）、修正後 114 合格 / 0 失敗。
 - **未検証**: Windows（PowerShell 5.1 での実行を含む）と実機。**実機ゲートの状態は変更なし。**
+
+## VELO-165: NIC 診断にアダプター別の IPv4・IPv6 DNS サーバーを追加（スクリプト + テスト）
+
+- **変更**: `nic-inventory.ps1` が `Get-DnsClientServerAddress` の結果を InterfaceIndex とアドレスファミリで照合し、
+  JSON の各アダプターと CSV の末尾に `DnsIPv4`・`DnsIPv4Status`・`DnsIPv6`・`DnsIPv6Status` を追加する。
+  サーバーは取得順のまま、JSON は配列、CSV はカンマ区切り。既存の列・候補判定・終了条件は変更なし。
+- **状態**: `Configured` / `NotConfigured`（未設定）/ `QueryFailed`（取得失敗）/ `NotReported`（取得は成功したが
+  該当行なし）/ `Ambiguous`（同じ組の行が食い違う）。取得に失敗しても警告を出してインベントリは継続し、
+  失敗前に取得できた行は残す。読み取りのみで、DNS 設定の変更や DNS への問い合わせは行わない。
+- **検証（macOS・pwsh 7・合成データ）**: `Test-NicInventoryDns.ps1`（新規・CI に追加）217 合格 / 0 失敗。4 NIC・両ファミリ・
+  複数サーバー・空・途中失敗・全失敗で `nic-inventory.ps1` を実行し、保存した JSON と CSV を読み戻して照合した。
+- **統合検証**: Windows PowerShell 5.1 と pwsh 7 で、非昇格の Windows API と同一実行の JSON・CSV を照合。
+  7 NIC の IPv6 アドレスとプレフィックス全9組、DNS 全28件の順序と状態が一致した。
+- **VELO-166**: 日本語を含む `nic-inventory.ps1` を UTF-8 BOM 付きとし、互換性試験の対象に追加した。
+- **未検証**: GitHub Windows CI。
 
 ## VELO-154: B3 の復帰観測で不正な IPC 稼働時間を復帰の根拠から除外（スクリプト + テスト）
 
