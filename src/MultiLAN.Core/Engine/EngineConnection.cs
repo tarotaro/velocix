@@ -16,15 +16,23 @@ public sealed class EngineConnection : IAsyncDisposable
 {
     private readonly NicBoundConnection _connection;
     private readonly EngineOptions _options;
-    private readonly Action<EngineConnection> _onClosed;
+    private readonly Action<EngineConnection, ConnectionStatus, string?> _onClosed;
     private readonly ITcpRttSampler _rttSampler;
+    private readonly object _lifetimeLock = new();
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // The close path holds one reference until the socket is disposed. Each admitted
+    // transfer holds another through its byte-counter update, including exception paths.
+    private int _references = 1;
+    private ConnectionStatus _terminalStatus;
+    private string? _reason;
+    private readonly object _sampleLock = new();
     private int _finalized; // 0 = open, 1 = finalized (Interlocked)
 
     internal EngineConnection(
         NicBoundConnection connection,
         ConnectionStatistics statistics,
         EngineOptions options,
-        Action<EngineConnection> onClosed,
+        Action<EngineConnection, ConnectionStatus, string?> onClosed,
         ITcpRttSampler rttSampler)
     {
         _connection = connection;
@@ -52,7 +60,7 @@ public sealed class EngineConnection : IAsyncDisposable
     /// </summary>
     public async Task<int> SendAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        ThrowIfClosed();
+        using var operation = BeginTransfer();
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (_options.OperationTimeout is { } timeout && timeout > TimeSpan.Zero)
@@ -61,7 +69,7 @@ public sealed class EngineConnection : IAsyncDisposable
         int sent;
         try
         {
-            sent = await _connection.Socket.SendAsync(buffer, SocketFlags.None, cts.Token).ConfigureAwait(false);
+            sent = await _connection.Operations.SendAsync(_connection.Socket, buffer, cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException oce)
         {
@@ -94,7 +102,7 @@ public sealed class EngineConnection : IAsyncDisposable
     /// </summary>
     public async Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        ThrowIfClosed();
+        using var operation = BeginTransfer();
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (_options.OperationTimeout is { } timeout && timeout > TimeSpan.Zero)
@@ -103,7 +111,7 @@ public sealed class EngineConnection : IAsyncDisposable
         int received;
         try
         {
-            received = await _connection.Socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token).ConfigureAwait(false);
+            received = await _connection.Operations.ReceiveAsync(_connection.Socket, buffer, cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException oce)
         {
@@ -125,8 +133,7 @@ public sealed class EngineConnection : IAsyncDisposable
             throw;
         }
 
-        if (received > 0)
-            Interlocked.Add(ref Statistics._bytesReceived, received);
+        Interlocked.Add(ref Statistics._bytesReceived, received);
         return received;
     }
 
@@ -172,7 +179,7 @@ public sealed class EngineConnection : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         Close();
-        return ValueTask.CompletedTask;
+        return new ValueTask(_closed.Task);
     }
 
     /// <summary>
@@ -180,6 +187,13 @@ public sealed class EngineConnection : IAsyncDisposable
     /// measured value. Observability only, so no sampler failure may reach the traffic path.
     /// </summary>
     internal void RefreshTcpRtt()
+    {
+        if (IsClosed) return;
+        lock (_sampleLock)
+            if (!IsClosed) SampleTcpRtt();
+    }
+
+    private void SampleTcpRtt()
     {
         try
         {
@@ -192,20 +206,47 @@ public sealed class EngineConnection : IAsyncDisposable
     private void Finalize(ConnectionStatus status, string? reason)
     {
         if (Interlocked.Exchange(ref _finalized, 1) != 0) return;
-        RefreshTcpRtt(); // last chance: the socket is gone after this method
-        Statistics.Status = status;
-        Statistics.FailureReason = reason;
-        Statistics.EndedAtUtc = DateTimeOffset.UtcNow;
+        lock (_sampleLock) SampleTcpRtt();
         try { _connection.Socket.Shutdown(SocketShutdown.Both); }
         catch (Exception) { /* socket already broken or closed */ }
         _connection.Dispose();
-        _onClosed(this);
+        _terminalStatus = status;
+        _reason = reason;
+        ReleaseReference();
     }
 
-    private void ThrowIfClosed()
+    private Transfer BeginTransfer()
     {
-        if (Volatile.Read(ref _finalized) != 0)
-            throw new ObjectDisposedException(nameof(EngineConnection), "The connection is closed.");
+        lock (_lifetimeLock)
+        {
+            if (IsClosed) throw new ObjectDisposedException(nameof(EngineConnection));
+            _references++;
+            return new Transfer(this);
+        }
+    }
+
+    private void ReleaseReference()
+    {
+        lock (_lifetimeLock)
+        {
+            if (--_references != 0) return;
+        }
+
+        try
+        {
+            _onClosed(this, _terminalStatus, _reason);
+            _closed.SetResult();
+        }
+        catch (Exception ex)
+        {
+            _closed.SetException(ex);
+            throw;
+        }
+    }
+
+    private readonly struct Transfer(EngineConnection connection) : IDisposable
+    {
+        public void Dispose() => connection.ReleaseReference();
     }
 
     private string timeoutLabel() =>

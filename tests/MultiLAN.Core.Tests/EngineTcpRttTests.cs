@@ -89,6 +89,51 @@ public sealed class EngineTcpRttTests : IDisposable
     }
 
     [Fact]
+    public async Task Snapshot_DuringFinalSample_SeesOneConnectionBeforeAndAfterFold()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        await using ConnectionEngine engine = Engine();
+        _sampler.Rtt = _ => Ms(10);
+        EngineConnection connection = await engine.OpenAsync(Remote);
+        _sampler.Rtt = _ =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            return Ms(40);
+        };
+        Task closing = Task.Run(connection.Close);
+        var history = new EngineStatisticsAccumulator();
+        async Task CaptureAsync()
+        {
+            await engine.DisposeAsync();
+            history.Capture(engine.Snapshot());
+        }
+        Task capture;
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            capture = CaptureAsync();
+            Assert.False(capture.IsCompleted);
+            EngineStatistics live = engine.Snapshot();
+            Assert.Equal(1, live.Established);
+            Assert.Equal(0, live.Closed);
+            Assert.Equal(Ms(10), live.AverageTcpRtt);
+        }
+        finally { release.Set(); }
+        await Task.WhenAll(closing, capture);
+        connection.Close();
+        await using var next = Engine();
+        EngineStatistics final = history.Merge(next.Snapshot());
+        Assert.Equal(1, final.TotalConnections);
+        Assert.Equal(Ms(40), Assert.Single(final.PerNic).AverageTcpRtt);
+        Assert.Equal(1, final.Closed);
+        Assert.Equal(0, final.Established);
+        Assert.Equal(1, final.TcpRttSamples);
+        Assert.Equal(Ms(40), final.AverageTcpRtt);
+    }
+
+    [Fact]
     public async Task UnknownRtt_StaysNull_AndIsLeftOutOfTheAverage()
     {
         _sampler.Rtt = n => n == 1 ? null : Ms(40);

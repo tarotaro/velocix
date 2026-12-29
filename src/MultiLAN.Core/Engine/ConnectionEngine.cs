@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using MultiLAN.Core.Balancing;
@@ -23,6 +22,9 @@ namespace MultiLAN.Core.Engine;
 /// </summary>
 public sealed class ConnectionEngine : IAsyncDisposable
 {
+    /// <summary>Maximum failure details per engine, retaining the highest connection IDs in ascending order.</summary>
+    public const int MaxRecentFailures = EngineStatisticsAccumulator.MaxCarriedFailures;
+
     private readonly IReadOnlyList<NicBinding> _bindings;
     private readonly ConnectionPlanner _planner;
     private readonly AdaptiveNicBalancer? _adaptive;
@@ -37,8 +39,18 @@ public sealed class ConnectionEngine : IAsyncDisposable
 
     private readonly int[] _activeByBinding;
     private readonly object _statisticsLock = new();
-    private readonly List<ConnectionStatistics> _statistics = new();
-    private readonly ConcurrentDictionary<EngineConnection, byte> _openConnections = new();
+
+    private readonly SortedDictionary<int, ConnectionStatistics> _activeStatistics = new();
+    private readonly SortedDictionary<int, ConnectionFailureInfo> _recentFailures = new();
+    private readonly Dictionary<string, Rollup> _completed = new(StringComparer.Ordinal);
+    private Rollup _completedTotal;
+    private readonly Dictionary<string, NicBinding> _bindingByName;
+
+    internal int ActiveStatisticsCount
+    {
+        get { lock (_statisticsLock) return _activeStatistics.Count; }
+    }
+    private readonly SortedDictionary<int, EngineConnection> _openConnections = new();
     private int _nextConnectionId;
     private volatile bool _disposed;
 
@@ -75,6 +87,8 @@ public sealed class ConnectionEngine : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "OperationTimeout must be positive when set.");
 
         _bindings = bindings;
+        _bindingByName = bindings.DistinctBy(b => b.NicName)
+            .ToDictionary(b => b.NicName, StringComparer.Ordinal);
         _planner = new ConnectionPlanner(bindings, linkSpeeds);
         _adaptive = _options.Strategy == LoadBalancingStrategy.Adaptive
             ? new AdaptiveNicBalancer(bindings, _options.Adaptive, linkSpeeds)
@@ -111,7 +125,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
 
                 NicBinding binding = attempt == 1 ? first : SelectNicForAttempt(tried);
                 tried.Add(binding);
-                stats.ConnectAttempts = attempt;
+                lock (_statisticsLock) stats.ConnectAttempts = attempt;
 
                 Stopwatch sw = Stopwatch.StartNew();
                 try
@@ -121,19 +135,34 @@ public sealed class ConnectionEngine : IAsyncDisposable
                         .ConfigureAwait(false);
                     sw.Stop();
 
-                    stats.EstablishedNicName = binding.NicName;
-                    stats.ConnectLatency = sw.Elapsed;
-                    stats.UnicastInterfaceApplied = connection.UnicastInterfaceApplied;
-                    stats.Status = ConnectionStatus.Established;
+                    var engineConnection = new EngineConnection(connection, stats, _options, OnConnectionClosed, _rttSampler);
+                    lock (_statisticsLock)
+                    {
+                        // Publish an established connection together with the handle disposal
+                        // must drain. A connect still pending at disposal cannot join later.
+                        if (_disposed)
+                        {
+                            connection.Dispose();
+                            throw new ObjectDisposedException(nameof(ConnectionEngine));
+                        }
+                        _openConnections.Add(stats.Id, engineConnection);
+                        int index = IndexOf(binding);
+                        if (index >= 0) Interlocked.Increment(ref _activeByBinding[index]);
+                        stats.EstablishedNicName = binding.NicName;
+                        stats.ConnectLatency = sw.Elapsed;
+                        stats.UnicastInterfaceApplied = connection.UnicastInterfaceApplied;
+                        stats.Status = ConnectionStatus.Established;
+                    }
 
-                    int index = IndexOf(binding);
-                    if (index >= 0) Interlocked.Increment(ref _activeByBinding[index]);
                     _adaptive?.RecordConnectResult(binding, success: true, sw.Elapsed);
                     _health?.RecordConnectSuccess(binding.NicName);
 
-                    var engineConnection = new EngineConnection(connection, stats, _options, OnConnectionClosed, _rttSampler);
-                    _openConnections[engineConnection] = 0;
                     return engineConnection;
+                }
+                catch (ObjectDisposedException) when (_disposed)
+                {
+                    FinalizeStatistics(stats, ConnectionStatus.Cancelled, "engine disposed");
+                    throw;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -232,129 +261,88 @@ public sealed class ConnectionEngine : IAsyncDisposable
     /// </summary>
     public EngineStatistics Snapshot()
     {
-        foreach (KeyValuePair<EngineConnection, byte> open in _openConnections)
-            open.Key.RefreshTcpRtt();
+        foreach (EngineConnection open in OpenConnections())
+            open.RefreshTcpRtt();
 
-        ConnectionStatistics[] all;
-        lock (_statisticsLock) all = _statistics.ToArray();
-
-        var nicBindings = new Dictionary<string, NicBinding>(StringComparer.Ordinal);
-        foreach (NicBinding b in _bindings)
-            if (!nicBindings.ContainsKey(b.NicName)) nicBindings[b.NicName] = b;
-
-        var nicOrder = new List<string>();
-        var perNic = new Dictionary<string, NicRollup>(StringComparer.Ordinal);
-        var failures = new List<ConnectionFailureInfo>();
-        var latenciesMs = new List<double>();
-        var tcpRttsMs = new List<double>();
-
-        int established = 0, closed = 0, failed = 0, cancelled = 0, pending = 0;
-        long totalSent = 0, totalReceived = 0;
-
-        foreach (ConnectionStatistics s in all)
+        lock (_statisticsLock)
         {
-            string nic = s.EstablishedNicName ?? s.PlannedNicName;
-            if (!perNic.TryGetValue(nic, out NicRollup? rollup))
+            var perNic = new Dictionary<string, Rollup>(_completed, StringComparer.Ordinal);
+            Rollup total = _completedTotal;
+            foreach (ConnectionStatistics stats in _activeStatistics.Values)
             {
-                rollup = new NicRollup { NicName = nic };
-                perNic[nic] = rollup;
-                nicOrder.Add(nic);
+                string nic = stats.EstablishedNicName ?? stats.PlannedNicName;
+                perNic.TryGetValue(nic, out Rollup row);
+                TimeSpan? rtt = stats.TcpRtt;
+                row.Add(stats, rtt);
+                total.Add(stats, rtt);
+                perNic[nic] = row;
             }
 
-            switch (s.Status)
+            var rows = new List<NicStatistics>(perNic.Count);
+            long sent = 0, received = 0;
+            foreach (var (name, row) in perNic.OrderBy(pair => pair.Value.FirstId))
             {
-                case ConnectionStatus.Pending: pending++; break;
-                case ConnectionStatus.Established: established++; rollup.Established++; break;
-                case ConnectionStatus.Closed: closed++; rollup.Closed++; break;
-                case ConnectionStatus.Failed: failed++; rollup.Failed++; break;
-                case ConnectionStatus.Cancelled: cancelled++; rollup.Cancelled++; break;
-            }
-
-            long sent = s.BytesSent, received = s.BytesReceived;
-            rollup.BytesSent += sent;
-            rollup.BytesReceived += received;
-            totalSent += sent;
-            totalReceived += received;
-            rollup.Attempts += s.ConnectAttempts;
-
-            if (s.ConnectLatency is { } latency)
-            {
-                double ms = latency.TotalMilliseconds;
-                rollup.LatenciesMs.Add(ms);
-                latenciesMs.Add(ms);
-            }
-
-            if (s.TcpRtt is { } rtt)
-            {
-                rollup.TcpRttsMs.Add(rtt.TotalMilliseconds);
-                tcpRttsMs.Add(rtt.TotalMilliseconds);
-            }
-
-            if (s.Status is ConnectionStatus.Failed or ConnectionStatus.Cancelled)
-            {
-                failures.Add(new ConnectionFailureInfo
+                NicBinding binding = _bindingByName[name];
+                var nic = new NicStatistics
                 {
-                    ConnectionId = s.Id,
-                    NicName = nic,
-                    Reason = s.FailureReason ?? s.LastError ?? "unknown",
-                });
+                    NicName = name,
+                    LocalAddress = binding.LocalAddress.ToString(),
+                    InterfaceIndex = binding.InterfaceIndex,
+                    ConnectionsEstablished = row.Established,
+                    ConnectionsClosed = row.Closed,
+                    ConnectionsFailed = row.Failed,
+                    ConnectionsCancelled = row.Cancelled,
+                    ConnectAttempts = row.Attempts,
+                    BytesSent = row.BytesSent,
+                    BytesReceived = row.BytesReceived,
+                    AverageConnectLatency = row.Latencies.Average,
+                    MaxConnectLatency = row.Latencies.Maximum,
+                    ConnectLatencySamples = row.Latencies.Count,
+                    AverageTcpRtt = row.Rtts.Average,
+                    TcpRttSamples = row.Rtts.Count,
+                };
+                rows.Add(nic);
+                sent += nic.BytesSent;
+                received += nic.BytesReceived;
             }
-        }
 
-        var nicStats = new List<NicStatistics>(nicOrder.Count);
-        foreach (string nic in nicOrder)
-        {
-            NicRollup r = perNic[nic];
-            nicBindings.TryGetValue(nic, out NicBinding? binding);
-            nicStats.Add(new NicStatistics
+            return new EngineStatistics
             {
-                NicName = r.NicName,
-                LocalAddress = binding?.LocalAddress.ToString() ?? string.Empty,
-                InterfaceIndex = binding?.InterfaceIndex ?? 0,
-                ConnectionsEstablished = r.Established,
-                ConnectionsClosed = r.Closed,
-                ConnectionsFailed = r.Failed,
-                ConnectionsCancelled = r.Cancelled,
-                ConnectAttempts = r.Attempts,
-                BytesSent = r.BytesSent,
-                BytesReceived = r.BytesReceived,
-                AverageConnectLatency = Average(r.LatenciesMs),
-                MaxConnectLatency = r.LatenciesMs.Count > 0 ? TimeSpan.FromMilliseconds(r.LatenciesMs.Max()) : null,
-                ConnectLatencySamples = r.LatenciesMs.Count,
-                AverageTcpRtt = Average(r.TcpRttsMs),
-                TcpRttSamples = r.TcpRttsMs.Count,
-            });
+                GeneratedAtUtc = DateTimeOffset.UtcNow,
+                Strategy = _options.Strategy.ToString(),
+                PerNic = rows,
+                TotalConnections = total.Pending + total.Established + total.Closed + total.Failed + total.Cancelled,
+                Pending = total.Pending,
+                Established = total.Established,
+                Closed = total.Closed,
+                Failed = total.Failed,
+                Cancelled = total.Cancelled,
+                TotalBytesSent = sent,
+                TotalBytesReceived = received,
+                AverageConnectLatency = total.Latencies.Average,
+                MaxConnectLatency = total.Latencies.Maximum,
+                ConnectLatencySamples = total.Latencies.Count,
+                AverageTcpRtt = total.Rtts.Average,
+                TcpRttSamples = total.Rtts.Count,
+                Failures = _recentFailures.Values.ToArray(),
+            };
         }
-
-        return new EngineStatistics
-        {
-            GeneratedAtUtc = DateTimeOffset.UtcNow,
-            Strategy = _options.Strategy.ToString(),
-            PerNic = nicStats,
-            TotalConnections = all.Length,
-            Pending = pending,
-            Established = established,
-            Closed = closed,
-            Failed = failed,
-            Cancelled = cancelled,
-            TotalBytesSent = totalSent,
-            TotalBytesReceived = totalReceived,
-            AverageConnectLatency = Average(latenciesMs),
-            MaxConnectLatency = latenciesMs.Count > 0 ? TimeSpan.FromMilliseconds(latenciesMs.Max()) : null,
-            ConnectLatencySamples = latenciesMs.Count,
-            AverageTcpRtt = Average(tcpRttsMs),
-            TcpRttSamples = tcpRttsMs.Count,
-            Failures = failures,
-        };
     }
 
-    public ValueTask DisposeAsync()
+    private EngineConnection[] OpenConnections()
     {
-        if (_disposed) return ValueTask.CompletedTask;
-        _disposed = true;
-        foreach (EngineConnection connection in _openConnections.Keys.ToList())
-            connection.Close();
-        return ValueTask.CompletedTask;
+        lock (_statisticsLock) return _openConnections.Values.ToArray();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        EngineConnection[] open;
+        lock (_statisticsLock)
+        {
+            _disposed = true;
+            open = _openConnections.Values.ToArray();
+        }
+        await Task.WhenAll(open.Select(c => c.DisposeAsync().AsTask())).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -507,20 +495,44 @@ public sealed class ConnectionEngine : IAsyncDisposable
             StartedAtUtc = DateTimeOffset.UtcNow,
             Status = ConnectionStatus.Pending,
         };
-        lock (_statisticsLock) _statistics.Add(stats);
+        lock (_statisticsLock)
+        {
+            ThrowIfDisposed();
+            _activeStatistics.Add(stats.Id, stats);
+        }
         return stats;
     }
 
-    private static void FinalizeStatistics(ConnectionStatistics stats, ConnectionStatus status, string reason)
+    private void FinalizeStatistics(ConnectionStatistics stats, ConnectionStatus status, string? reason)
     {
-        stats.Status = status;
-        stats.FailureReason = reason;
-        stats.EndedAtUtc = DateTimeOffset.UtcNow;
+        lock (_statisticsLock)
+        {
+            _activeStatistics.Remove(stats.Id);
+            stats.Status = status;
+            stats.FailureReason = reason;
+            stats.EndedAtUtc = DateTimeOffset.UtcNow;
+            string nic = stats.EstablishedNicName ?? stats.PlannedNicName;
+            _completed.TryGetValue(nic, out Rollup row);
+            TimeSpan? rtt = stats.TcpRtt;
+            row.Add(stats, rtt);
+            _completed[nic] = row;
+            _completedTotal.Add(stats, rtt);
+            if (status is ConnectionStatus.Failed or ConnectionStatus.Cancelled)
+            {
+                _recentFailures.Add(stats.Id, new ConnectionFailureInfo
+                {
+                    ConnectionId = stats.Id, NicName = nic, Reason = reason ?? stats.LastError ?? "unknown",
+                });
+                if (_recentFailures.Count > MaxRecentFailures)
+                    _recentFailures.Remove(_recentFailures.First().Key);
+            }
+        }
     }
 
-    private void OnConnectionClosed(EngineConnection connection)
+    private void OnConnectionClosed(EngineConnection connection, ConnectionStatus status, string? reason)
     {
-        _openConnections.TryRemove(connection, out _);
+        FinalizeStatistics(connection.Statistics, status, reason);
+        lock (_statisticsLock) _openConnections.Remove(connection.Statistics.Id);
         int index = IndexOf(connection.Binding);
         if (index >= 0) Interlocked.Decrement(ref _activeByBinding[index]);
         FeedAdaptiveThroughput(connection);
@@ -562,20 +574,44 @@ public sealed class ConnectionEngine : IAsyncDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(ConnectionEngine));
     }
 
-    private static TimeSpan? Average(List<double> samplesMs) =>
-        samplesMs.Count > 0 ? TimeSpan.FromMilliseconds(samplesMs.Average()) : null;
-
-    private sealed class NicRollup
+    private struct Samples
     {
-        public required string NicName { get; init; }
-        public int Established;
-        public int Closed;
-        public int Failed;
-        public int Cancelled;
-        public int Attempts;
-        public long BytesSent;
-        public long BytesReceived;
-        public readonly List<double> LatenciesMs = new();
-        public readonly List<double> TcpRttsMs = new();
+        public int Count;
+        private double _sumTicks;
+        public TimeSpan? Maximum;
+        public readonly TimeSpan? Average => Count == 0 ? null : TimeSpan.FromTicks((long)(_sumTicks / Count));
+
+        public void Add(TimeSpan? sample)
+        {
+            if (sample is not { } value) return;
+            Count++;
+            _sumTicks += value.Ticks;
+            if (Maximum is null || value > Maximum) Maximum = value;
+        }
+    }
+
+    private struct Rollup
+    {
+        public int FirstId, Pending, Established, Closed, Failed, Cancelled, Attempts;
+        public Samples Latencies, Rtts;
+        public long BytesSent, BytesReceived;
+
+        public void Add(ConnectionStatistics stats, TimeSpan? rtt)
+        {
+            BytesSent += stats.BytesSent;
+            BytesReceived += stats.BytesReceived;
+            if (FirstId == 0 || stats.Id < FirstId) FirstId = stats.Id;
+            switch (stats.Status)
+            {
+                case ConnectionStatus.Pending: Pending++; break;
+                case ConnectionStatus.Established: Established++; break;
+                case ConnectionStatus.Closed: Closed++; break;
+                case ConnectionStatus.Failed: Failed++; break;
+                case ConnectionStatus.Cancelled: Cancelled++; break;
+            }
+            Attempts += stats.ConnectAttempts;
+            Latencies.Add(stats.ConnectLatency);
+            Rtts.Add(rtt);
+        }
     }
 }
