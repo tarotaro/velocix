@@ -1,0 +1,43 @@
+diff a/tests/MultiLAN.Presentation.Tests/GuiSettingsTests.cs b/tests/MultiLAN.Presentation.Tests/GuiSettingsTests.cs	(rejected hunks)
+@@ -55,6 +55,41 @@ public sealed class GuiSettingsTests : IDisposable
+         Assert.Equal(mini, loaded.MiniMonitor);
+     }
+ 
++    [Theory]
++    [InlineData("""{"updateIntervalSeconds":3,"miniMonitor":{"isVisible":true}}""")]
++    [InlineData("""{"language":"fr","updateIntervalSeconds":3,"miniMonitor":{"isVisible":true}}""")]
++    [InlineData("""{"language":{"code":"en"},"updateIntervalSeconds":3,"miniMonitor":{"isVisible":true}}""")]
++    public void LanguageToggle_RestoresBothLanguagesAndPreservesOtherSettings(string json)
++    {
++        WriteFile(json);
++        foreach (var expected in new[] { AppLanguage.English, AppLanguage.Japanese })
++        {
++            GuiSettingsSession session = Open();
++            Assert.Null(session.Problem);
++            _loc.Language = session.Current.Language;
++            Assert.NotEqual(expected, _loc.Language);
++
++            using DashboardViewModel vm = Dashboard(session);
++            vm.Settings.ToggleLanguageCommand.Execute(null);
++            Assert.Equal(expected, _loc.Language);
++            GuiSettings restored = Open().Current;
++            Assert.Equal(expected, restored.Language);
++            Assert.Equal(3, restored.UpdateIntervalSeconds);
++            Assert.True(restored.MiniMonitor.IsVisible);
++        }
++    }
++
++    [Fact]
++    public void LanguageSaveFailure_UsesSelectedLanguageAndReportsProblem()
++    {
++        File.WriteAllText(Path.Combine(_directory.FullName, "sub"), "blocked");
++        _loc.Language = AppLanguage.Japanese;
++        using DashboardViewModel vm = Dashboard(Open());
++        vm.Settings.ToggleLanguageCommand.Execute(null);
++        Assert.Equal(AppLanguage.English, _loc.Language);
++        Assert.StartsWith("The settings could not be saved", vm.Settings.ProblemText);
++    }
++
+     [Theory]
+     [InlineData("{ not json")]
+     [InlineData("null")]

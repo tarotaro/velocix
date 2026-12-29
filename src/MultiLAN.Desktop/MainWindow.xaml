@@ -33,7 +33,7 @@
           <Button x:Name="ThemeButton" Style="{StaticResource ToolbarButton}"
                   Content="{loc:Loc Toolbar.Theme}" Click="OnToggleTheme" />
           <Button x:Name="LanguageButton" Style="{StaticResource ToolbarButton}"
-                  Content="{loc:Loc Toolbar.Language}" Click="OnToggleLanguage" />
+                  Content="{loc:Loc Toolbar.Language}" Command="{Binding Settings.ToggleLanguageCommand}" />
         </StackPanel>
       </Grid>
     </Border>
