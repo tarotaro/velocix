@@ -23,7 +23,8 @@ internal static class Program
         if (args.Length == 0) { PrintUsage(); return 1; }
 
         string[] commandArgs = args.Skip(1).ToArray();
-        Func<ArgMap, Task<int>>? command = args[0].ToLowerInvariant() switch
+        string commandName = args[0].ToLowerInvariant();
+        Func<ArgMap, Task<int>>? command = commandName switch
         {
             "list" => o => Task.FromResult(CmdList(o)),
             "benchmark" => CmdBenchmark,
@@ -44,7 +45,7 @@ internal static class Program
 
         try
         {
-            return await command(new ArgMap(commandArgs)).ConfigureAwait(false);
+            return await command(new ArgMap(commandArgs, commandName)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -99,10 +100,14 @@ internal static class Program
         // Validate --direction up front too — before NIC discovery — so an invalid value is a
         // clear error with exit 2 even on a host with no candidate NICs (headless Windows CI),
         // rather than being masked by the later "No candidate NICs" failure.
+        bool both = string.Equals(o.Value("direction"), "both", StringComparison.OrdinalIgnoreCase);
+        int sourcePort = o.Int("source-port", 0);
+        if (both && (sourcePort is < 1 or > 65535 || sourcePort == port || port is < 1 or > 65535))
+            return Fail("--direction both requires distinct --port and --source-port values from 1 to 65535.");
         BenchmarkDirection direction;
         try
         {
-            direction = ParseDirection(o.Value("direction"));
+            direction = both ? BenchmarkDirection.Upload : ParseDirection(o.Value("direction"));
         }
         catch (ArgumentException ex)
         {
@@ -137,16 +142,61 @@ internal static class Program
             Direction = direction,
         };
 
+        if (both)
+        {
+            using var stop = new CancellationTokenSource();
+            ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; stop.Cancel(); };
+            Console.CancelKeyPress += cancel;
+            try
+            {
+                var results = await new MultiNicBenchmark().RunBidirectionalAsync(bindings, options, sourcePort, stop.Token);
+                if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(results));
+                else if (o.Has("csv"))
+                {
+                    for (int i = 0; i < results.Count; i++)
+                        Console.Write(OutputFormatter.BenchmarkToCsv(results[i], includeHeader: i == 0));
+                }
+                else foreach (var leg in results) PrintBenchmarkTable(leg);
+
+                foreach (var leg in results)
+                {
+                    if (leg.TotalTransferredBytes == 0) Console.Error.WriteLine($"{leg.Direction}: zero bytes transferred.");
+                    foreach (var nic in leg.PerNic)
+                        foreach (var error in nic.Errors)
+                            Console.Error.WriteLine($"{leg.Direction} {nic.NicName}: {error}");
+                }
+                return results.Any(leg => leg.TotalTransferredBytes == 0 || leg.PerNic.Any(n => n.Errors.Count > 0)) ? 1 : 0;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                Console.Error.WriteLine("Bidirectional benchmark cancelled.");
+                return 130;
+            }
+            finally { Console.CancelKeyPress -= cancel; }
+        }
+
         string peer = direction == BenchmarkDirection.Download ? "source" : "sink";
         Console.Error.WriteLine($"Benchmarking {bindings.Count} NIC(s) {(direction == BenchmarkDirection.Download ? "<-" : "->")} {host}:{port} ({peer}), " +
                                 $"{options.ConnectionCount} conns, {options.DurationSeconds}s, {options.Strategy}, {direction}...");
 
         var result = await new MultiNicBenchmark().RunAsync(bindings, options).ConfigureAwait(false);
 
-        if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(result));
-        else if (o.Has("csv")) Console.Write(OutputFormatter.BenchmarkToCsv(result));
-        else PrintBenchmarkTable(result);
-        return 0;
+        return WriteSingleDirectionResult(result, o, Console.Out, Console.Error);
+    }
+
+    internal static int WriteSingleDirectionResult(BenchmarkResult result, ArgMap o, TextWriter output, TextWriter error)
+    {
+        if (o.Has("json")) output.WriteLine(OutputFormatter.BenchmarkToJson(result));
+        else if (o.Has("csv")) output.Write(OutputFormatter.BenchmarkToCsv(result));
+        else PrintBenchmarkTable(result, output);
+
+        if (result.TotalTransferredBytes > 0) return 0;
+
+        error.WriteLine($"{result.Direction}: zero bytes transferred.");
+        foreach (var nic in result.PerNic)
+            foreach (var message in nic.Errors)
+                error.WriteLine($"{result.Direction} {nic.NicName}: {message}");
+        return 1;
     }
 
     private static async Task<int> CmdTransfer(ArgMap o)
@@ -931,7 +981,7 @@ Usage:
       List detected adapters. Default shows only physical candidates.
 
   multilan benchmark --host <ip|name> [--port N] [--connections N] [--duration S]
-                     [--direction up|down]
+                     [--direction up|down|both] [--source-port N]
                      [--strategy rr|weighted|leastconn] [--nic <substr>]
                      [--nic-exact <name|id|ifIndex>]
                      [--buffer BYTES] [--include-wireless] [--json|--csv]
@@ -942,6 +992,10 @@ Usage:
       remote and counts bytes received (requires a 'source' peer below, or an
       iperf3 reverse-mode server, iperf3 -R). Use --duration or a large enough
       transfer so connect/ramp overhead does not dominate the reported rate.
+      For simultaneous upload and download, start sink and source on distinct
+      ports of the same host. Use --direction both --port <sink> --source-port
+      <source>. Connections are per direction. Both reports share one interval
+      and process sample. JSON contains two reports, CSV one TOTAL per direction.
       Also reports this process's CPU time over the run (as a percentage of one
       logical processor and of all of them) and its working set before/after.
       These are process-wide: CSV carries them on the TOTAL row only, and a value
@@ -1051,12 +1105,31 @@ internal sealed class ArgMap
 {
     private readonly Dictionary<string, string?> _map = new(StringComparer.OrdinalIgnoreCase);
 
-    public ArgMap(string[] args)
+    public ArgMap(string[] args, string command)
     {
+        // Validate each occurrence before dispatch, including options consumed after DNS or bind.
+        string[] intOptions = command switch
+        {
+            "benchmark" => ["port", "source-port", "connections", "duration", "buffer"],
+            "transfer" => ["port", "connections", "connect-timeout", "attempts", "op-timeout", "proxy-port", "proxy-max-handshake"],
+            "relay" => ["listen-port", "upstream-port", "max-connections", "buffer", "connect-timeout", "idle-timeout", "attempts"],
+            "relay-udp" => ["listen-port", "upstream-port", "max-flows", "buffer", "idle-timeout", "stats-interval"],
+            "proxy" => ["port", "max-connections", "buffer", "idle-timeout", "connect-timeout", "attempts", "stats-interval"],
+            "sink" => ["port"],
+            "source" => ["port", "buffer"],
+            _ => [],
+        };
         for (int i = 0; i < args.Length; i++)
         {
             if (!args[i].StartsWith("--", StringComparison.Ordinal)) continue;
             string key = args[i][2..];
+            int equalsIndex = key.IndexOf('=');
+            string option = equalsIndex < 0 ? key : key[..equalsIndex];
+            bool isInt = intOptions.Contains(option, StringComparer.OrdinalIgnoreCase);
+            bool isLong = command == "transfer" && option.Equals("bytes", StringComparison.OrdinalIgnoreCase);
+            if (equalsIndex >= 0 && (isInt || isLong))
+                throw new ArgumentException($"--{option} requires a separate integer argument.");
+
             if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
             {
                 _map[key] = args[++i];
@@ -1065,11 +1138,20 @@ internal sealed class ArgMap
             {
                 _map[key] = null;
             }
+            if (isInt) Int(key, 0);
+            if (isLong) Long(key, 0);
         }
     }
 
     public bool Has(string key) => _map.ContainsKey(key);
     public string? Value(string key) => _map.TryGetValue(key, out var v) ? v : null;
-    public int Int(string key, int dflt) => Value(key) is { } v && int.TryParse(v, out int r) ? r : dflt;
-    public long Long(string key, long dflt) => Value(key) is { } v && long.TryParse(v, out long r) ? r : dflt;
+    public int Int(string key, int dflt) => Number(key, dflt);
+    public long Long(string key, long dflt) => Number(key, dflt);
+
+    private T Number<T>(string key, T dflt) where T : struct, IParsable<T>
+    {
+        if (!_map.TryGetValue(key, out var value)) return dflt;
+        if (T.TryParse(value, null, out T number)) return number;
+        throw new ArgumentException($"--{key} requires an integer in the {typeof(T).Name} range.");
+    }
 }

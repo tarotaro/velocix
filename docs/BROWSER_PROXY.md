@@ -96,6 +96,11 @@ Start-Process $cli "proxy --port 18081 --nic-exact <単一NICのifIndex> --log p
 結果は `artifacts/velo29/verify-browser-proxy.json`（各回の NIC 別カウンター増分と、Windows 設定の
 前後比較を含む）。
 
+各接続は、curl の終了コード 0・HTTP 2xx・受信 1 バイト以上をすべて満たしたときだけ成功とする。1 接続でも
+失敗した反復は `Valid=false`・`Mbps=null` とし、接続ごとの理由を `Failures` に残して速度統計から除外する。
+`Summary` の `Runs` は有効な反復数、`FailedRuns` は除外した反復数。有効な反復がないモードの平均・中央値・
+標準偏差は 0 ではなく null になる（VELO-147）。§3 の記録はこの判定を入れる前の測定値である。
+
 ## 5. VELO-30 フェーズ2 ハードニングと受入ギャップの扱い
 
 VELO-29 のレビューで残った実装・受入ギャップを、コードで解消できる項目と Windows 実機依存項目に

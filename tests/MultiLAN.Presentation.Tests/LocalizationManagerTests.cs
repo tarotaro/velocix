@@ -64,4 +64,14 @@ public sealed class LocalizationManagerTests
             Assert.NotEqual(key, LocalizationManager.Get(AppLanguage.English, key));
         }
     }
+
+    [Fact]
+    public void EveryKey_HasTheSamePlaceholdersInBothLanguages()
+    {
+        static string Placeholders(AppLanguage language, string key) => string.Join(",",
+            System.Text.RegularExpressions.Regex.Matches(LocalizationManager.Get(language, key), @"\{\d+\}")
+                .Select(m => m.Value).Distinct().Order());
+        foreach (string key in LocalizationManager.Keys)
+            Assert.Equal(key + Placeholders(AppLanguage.Japanese, key), key + Placeholders(AppLanguage.English, key));
+    }
 }

@@ -43,6 +43,9 @@ public static class DisplayFormat
         return string.Format(CultureInfo.InvariantCulture, unit == 0 ? "{0:0} {1}" : "{0:0.00} {1}", value, BitRateUnits[unit]);
     }
 
+    /// <summary>Formats a percentage with one fixed decimal, e.g. "3.0 %".</summary>
+    public static string Percent(double percent) => string.Format(CultureInfo.InvariantCulture, "{0:0.0} %", percent);
+
     /// <summary>
     /// Formats an average TCP RTT with its connection count, e.g. "1.25 ms (n=4)"; null when
     /// it was not measured, so callers substitute a localized label instead of a number.

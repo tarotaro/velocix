@@ -28,6 +28,8 @@ HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
 builder.Services.Configure<MultiLANServiceOptions>(
     builder.Configuration.GetSection("MultiLANService"));
+if (windowsServiceMode)
+    builder.Services.PostConfigure<MultiLANServiceOptions>(o => o.AppRulesFile ??= MultiLANServiceOptions.DefaultAppRulesFile);
 
 // Deterministic logging: one console provider everywhere; the Windows event log is added
 // only on Windows (AddEventLog throws PlatformNotSupportedException when registered on

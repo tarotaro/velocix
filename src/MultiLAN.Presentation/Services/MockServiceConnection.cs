@@ -1,3 +1,4 @@
+using MultiLAN.Core.AppRouting;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 
@@ -9,7 +10,7 @@ namespace MultiLAN.Presentation.Services;
 /// for manual demos, and by unit tests. The sample data is clearly synthetic and is never
 /// presented as a measured bandwidth result.
 /// </summary>
-public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection
+public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAppRulesConnection
 {
     private ServiceSnapshot _current;
 
@@ -62,6 +63,8 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
         ProxyControlSupported = true,
         NicSelection = _current.NicSelection,
         ServiceNics = _current.ServiceNics,
+        ProcessUsage = _current.ProcessUsage,
+        AppRules = _current.AppRules,
     };
 
     /// <summary>
@@ -92,9 +95,48 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
             ProxyControlSupported = _current.ProxyControlSupported,
             NicSelection = selection,
             ServiceNics = _current.ServiceNics,
+            ProcessUsage = _current.ProcessUsage,
+            AppRules = _current.AppRules,
         });
         return Task.FromResult(NicSelectionCommandResult.Ok(selection));
     }
+
+    /// <summary>When set, the next <see cref="SetAppRulesAsync"/> fails with this reason (test hook).</summary>
+    public string? FailAppRulesWith { get; set; }
+
+    /// <summary>Every <see cref="SetAppRulesAsync"/> call, including refused ones (test hook).</summary>
+    public List<(string BaseRevision, bool UserConsent)> AppRulesEdits { get; } = new();
+
+    /// <summary>In-memory rules (VELO-103): pushes a snapshot that reports them back.</summary>
+    public Task<AppRulesCommandResult> SetAppRulesAsync(
+        string baseRevision, IReadOnlyList<AppRouteRule> rules, bool userConsent, CancellationToken cancellationToken = default)
+    {
+        AppRulesEdits.Add((baseRevision, userConsent));
+        if (!userConsent)
+            return Task.FromResult(new AppRulesCommandResult(false, IpcErrorCode.ConsentRequired, "No user consent."));
+        if (FailAppRulesWith is { } reason)
+        {
+            FailAppRulesWith = null;
+            return Task.FromResult(new AppRulesCommandResult(false, IpcErrorCode.OperationFailed, reason));
+        }
+        Push(new ServiceSnapshot
+        {
+            Availability = _current.Availability,
+            IsAccelerationActive = _current.IsAccelerationActive,
+            Detail = _current.Detail,
+            Statistics = _current.Statistics,
+            Proxy = _current.Proxy,
+            ProxyControlSupported = _current.ProxyControlSupported,
+            NicSelection = _current.NicSelection,
+            ServiceNics = _current.ServiceNics,
+            ProcessUsage = _current.ProcessUsage,
+            AppRules = SampleAppRules(rules.ToArray()),
+        });
+        return Task.FromResult(new AppRulesCommandResult(true, null, null));
+    }
+
+    public static IpcAppRulesResult SampleAppRules(params AppRouteRule[] rules)
+        => new() { Rules = rules, Revision = AppRouteRevision.Of(rules), IsPersistent = true };
 
     /// <summary>A connected snapshot with synthetic per-NIC and total transfer statistics.</summary>
     public static ServiceSnapshot SampleConnected() => new()
@@ -116,6 +158,7 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
         },
         ProxyControlSupported = true,
         NicSelection = new IpcNicSelection { Mode = IpcNicSelectionMode.Auto },
+        AppRules = SampleAppRules(),
         ServiceNics = new[]
         {
             new IpcNicInfo { Name = "Ethernet (Killer E3100G 2.5G)", Description = "Sample NIC", IsCandidate = true, HealthState = MultiLAN.Core.Health.NicHealthState.Available },

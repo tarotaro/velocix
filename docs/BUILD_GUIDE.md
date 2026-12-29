@@ -12,6 +12,7 @@
 更新: Qwen4-mac (Multica) / 2026-12-21 (VELO-71 — §11.3 B8 行: VELO-69 の電源復帰信号によるイベント駆動補完への参照を追加（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 周期フォールバック観測はそのまま・状態は未実施のまま）。文書整合のみ)
 更新: Qwen4-mac (Multica) / 2026-12-22 (VELO-74/75 — §3/§8/§11.2: IPC クライアント `scripts/lib/VelocixIpc.ps1`（VELO-74 に抽出・有限読み取りタイムアウト）の行追加 + `Test-VelocixIpc.ps1`（36 項目）を Windows CI ステージに組み込み（VELO-75 レビュー修正: サーバー側フィクスチャ書き込みは WriteAsync 非ブロッキング）。文書 + テスト + CI のみ — 製品コード変更なし)
 更新: Qwen4-mac (Multica) / 2026-12-22 (VELO-74/75 2 回目レビュー — §3/§11.2: IPC クライアントの**書き込みパスもバウンド**（`Write-ExactStreamBytes`・Windows では相手 accept 時の同期 Write が無期限ブロック — Qwen4-win probe1/probe3 実測）+ `Test-VelocixIpc.ps1` F4 回帰 2 形状分割（42 項目）。ライブラリ + テストのみ — 製品コード変更なし)
+更新: Qwen4-macbook (Multica) / 2026-12-28 (VELO-185 — §10.1/§10.2/§10.3: G4 の残の記述をインストール時 .NET ランタイム存在検出の実装済み状態（VELO-48 実装 + VELO-68 フレームワーク単位検出への改修）と静的検査（`inspect-msi.ps1` 現行スコープ）に同期。実機での検出動作は G4 の残（G2）・署名付きインストーラーは G1 のまま。文書のみ — 製品コード変更なし)
 位置づけ: VELOCIX の成果物を Windows 11 x64 上で第三者が再現可能な形でビルド・テストする手順と CI の運用方針。
 関連: `docs/ROADMAP.md`（マイルストーン/ゲート）、`docs/VALIDATION_PLAN.md`（実機検証方針）、`scripts/verify-bandwidth.ps1`（実機検証スクリプト）、`scripts/nic-inventory.ps1` / `scripts/accept-physical-nics.ps1`（物理 NIC 受入ツール、セクション 9）、`docs/RELEASE_AND_INSTALL.md`（リリース/インストーラー設計 + MSI パッケージング、セクション 10）、`scripts/publish-components.ps1` / `scripts/inspect-msi.ps1`（MSI ペイロード/静的検査、セクション 10）、`scripts/observe-longrun.ps1`（長時間観測ハーネス、セクション 11）。
 
@@ -303,6 +304,8 @@ dotnet src/MultiLAN.Service/bin/Release/net10.0/MultiLAN.Service.dll --console
   同時接続数・再検出間隔など。既定値は同ファイル参照）。
 - コンソールモードは既定でファイルログを書かない。必要なら環境変数
   `MultiLANService__FileLog__Directory` に絶対パスを指定する（`docs/RELEASE_AND_INSTALL.md` §3.3）。
+- コンソールモードではアプリ別設定もファイルに保存しない。必要なら環境変数
+  `MultiLANService__AppRulesFile` に絶対パスを指定する（VELO-103）。
 
 ### 7.2 Windows サービス登録（**管理者権限必須・CI 対象外・実機未検証**）
 
@@ -432,7 +435,9 @@ cd <リポジトリ ルート>
    - `RouteSnapshotBefore` / `RouteSnapshotAfter`: 取得状態と `InterfaceMetric` を含む詳細。
    - `RouteStatus` がない VELO-119 より前の成果物では、`RoutesUnchanged=true` かつ前後が空の場合、
      取得失敗と区別できない。インターフェースメトリックの変化も検出していない。
-9. 永続化: `artifacts\acceptance\` に
+9. 永続化: 起動ごとに `artifacts\acceptance\run_<stamp>_<GUID>\` を作成する（親は `-OutputDir` で指定可能）。
+   コンソールの「実行証跡」に表示されるディレクトリを単位に、同じ実行の JSON・CSV・生ログを参照する。
+   CLI ヘルプ、list、transfer と任意の Tailscale 観測は、標準出力と対応する `.err` が対になる。
    - `acceptance_<stamp>.json` — 実行パラメータ・候補・統計・チェック一覧・総合判定・run 一覧・注記
    - `acceptance_runs_<stamp>.csv` / `acceptance_pernic_<stamp>.csv` — run ごと / NIC ごとの
      カウンタ増分・比・Verified
@@ -501,7 +506,9 @@ pwsh -File scripts/tests/Test-VelocixAcceptance.ps1   # 純粋関数 92 項目�
 バージョン同期）として実装した（セクション 10.2/10.3）。VELO-41 がリリース publish
 パイプライン（再現可能な共通入口 `scripts/build-release.ps1` + ランタイム前提 静的検査
 `scripts/verify-release-prerequisites.ps1` + CI 前提検査ステップ / ペイロード成果物保存）を
-実装した（セクション 10.1/10.2）。
+実装した（セクション 10.1/10.2）。インストール時 .NET ランタイム存在検出は VELO-48 が
+実装し、VELO-68 がレビュー P1/P2 のフレームワーク単位検出（`netfx:DotNetCompatibilityCheck`）
+へ改修した（セクション 10.1〜10.3）。
 
 ### 10.1 実行方法（読み取り専用・任意 OS）
 
@@ -547,8 +554,12 @@ framework-dependent / アセンブリバージョンを明示的な PASS/FAIL �
 配布前提（Windows 11 x64 / .NET 10 / framework-dependent）を正しく宣言しているか」の
 静的検査（PE ヘッダーとアセンブリメタデータのみを読み、実行しない）である。
 **ターゲットマシンに .NET ランタイムがインストール済みであること・MSI のインストールが
-成功すること・署名済みであることの証明ではない**（ゲート G1/G2 — セクション 10.3。
-インストーラー UX での実ランタイム存在検出は G4 の残項目）。
+成功すること・署名済みであることの証明ではない**（ゲート G1/G2 — セクション 10.3）。
+インストール時のランタイム存在検出は本スクリプトの役割ではなく、MSI 自体に実装済み
+（VELO-48 実装 + VELO-68 フレームワーク単位検出への改修 — `netfx:DotNetCompatibilityCheck`
++ `Launch` 条件・`docs/RELEASE_AND_INSTALL.md` §3.6）で、CI が静的検査する（セクション 10.2
+ステップ 5）。**MSI を実機で実行した際の検出/停止動作は未検証（G2 — G4 の残項目、
+`docs/ACCEPTANCE_RUNBOOK.md` §8）。**
 
 ### 10.2 CI での実行
 
@@ -567,17 +578,22 @@ framework-dependent / アセンブリバージョンを明示的な PASS/FAIL �
    実値が出る（原因特定可能なログ）。MSI ビルドより前に実行し fail fast する。
 4. `dotnet build installer/wix/MultiLAN.Installer.wixproj` — WiX v5 で
    `VELOCIX-<version>-x64.msi` をビルド（v5 固定 = v6/v7 の OSMF EULA ゲート回避）。
-5. `scripts/inspect-msi.ps1`（Windows 専用）— ビルド済み MSI の File / ServiceInstall /
-   ServiceControl / Property（ProductCode/UpgradeCode/ProductVersion）テーブルを
-   manifest と突き合わせる静的検査。**インストールしない。**
+5. `scripts/inspect-msi.ps1`（Windows 専用）— ビルド済み MSI を Windows Installer
+   データベースとして開き（読み取り専用）manifest と突き合わせる静的検査: Property /
+   File / ServiceInstall / ServiceControl（レイアウト・サービス登録）、ログディレクトリの
+   DACL（Directory / CreateFolder / MsiLockPermissionsEx — VELO-98）、インストール時
+   ランタイム検出の足場（`Wix4NetFxDotNetCheck` / CustomAction / Binary / シーケンス /
+   `LaunchCondition` — VELO-48/68）、Authenticode 署名状態 `NotSigned`（VELO-94 /
+   ADR 0017）。**インストールしない。**
 6. 未署名 MSI 成果物のアップロード（`velocix-msi-unsigned`）。
 7. マージ publish ペイロード成果物のアップロード（`velocix-publish-payload`・VELO-41 —
    独立レビューが MSI ペイロード自体を CI 成果物として確認できるようにする）。
 
 Windows CI runner で確認済み（VELO-22: run 50169494913 / commit `34f595a`）: MSI
 ビルド成功、`inspect-msi.ps1` PASS（File 46 ファイル・サービス登録/プロパティテーブルの
-manifest 整合・error 0 / warning 0）。VELO-41 の前提検査ステップ + ペイロード成果物の
-CI 実行結果は該当 PR の CI run を正本とする（macOS ローカルでは
+manifest 整合・error 0 / warning 0）。VELO-41 の前提検査ステップ + ペイロード成果物と
+VELO-48/68 の検出足場検査（ステップ 5）の CI 実行結果は該当 PR の CI run を正本とする
+（macOS ローカルでは
 `build-release.ps1` フェーズ 1–3 の PASS を確認済み — Windows 実機でのインストール
 成功ではない）。詳細は `docs/RELEASE_AND_INSTALL.md` セクション 9/10 と
 `DEVELOPMENT_STATUS.md` の VELO-22 セクション。
@@ -586,18 +602,21 @@ CI 実行結果は該当 PR の CI run を正本とする（macOS ローカル�
 
 MSI の**ビルド**と静的検査は実装済みで Windows CI で確認済み（VELO-22 — セクション 10.2）。
 リリース publish パイプライン（再現可能な共通入口 + 前提検査 + ペイロード成果物保存）は
-VELO-41 で実装済み（セクション 10.1/10.2）。
+VELO-41 で実装済み（セクション 10.1/10.2）。インストール時 .NET ランタイム存在検出は
+VELO-48/68 で実装済みで、CI が静的検査する（セクション 10.1/10.2）。
 **未実施（成功扱いにしない）**: MSI のインストール/アップグレード/アンインストールの
 **実行**と SCM でのサービス登録・開始/停止/復旧・イベントログ・実パイプ ACL 強制（G2 —
 実行 runbook は `docs/ACCEPTANCE_RUNBOOK.md` §2）、
 コード署名（G1 — **CI がビルドする MSI は未署名で、CI はインストールしない**）、
 WFP ドライバーの導入・署名と live WFP 登録・実トラフィック誘導（G3 — managed
 arm/teardown 結線は VELO-44 でコードレベル実装済みだが、live 検証は未実施）、
-インストーラー UX での実行時ランタイム存在検出（G4 の残 —
-VELO-41 の前提検査は生成時/検査時の静的検査であり、インストール時の実ランタイム
-存在検出ではない）、Windows 実機での GUI 実行。**CI の MSI の成功は「再現可能な
-ビルド + レイアウト/サービス登録表の静的整合 + 成果物の前提宣言の静的整合」であり、
-Windows インストールの成功ではない**（セクション 3 の境界原則と同じ）。
+インストーラー UX での実機ランタイム検出動作（G4 の残 —
+検出・停止条件は VELO-48/68 で WiX の `netfx:DotNetCompatibilityCheck` + `Launch` 条件として
+実装済みでセクション 10.2 ステップ 5 が静的検査するが、MSI を実機で実行する G2 は未実施 —
+`docs/ACCEPTANCE_RUNBOOK.md` §8）、Windows 実機での GUI 実行。**CI の MSI の成功は「再現可能な
+ビルド + レイアウト/サービス登録表/検出足場の静的整合 + 成果物の前提宣言の静的整合 +
+署名状態（`NotSigned`）の静的強制」であり、Windows インストールの成功ではない**
+（セクション 3 の境界原則と同じ）。
 
 ### 10.4 保守メモ
 
@@ -722,7 +741,10 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
 | `longrun_events_<stamp>.csv` | イベント 1 行 = 1 イベント（Index + Type で一意）。11.5 の種別 |
 | `longrun_intervals_<stamp>.csv` | インターバルスループット（監査用）。無効行は Valid=false / Note 付きで残す |
 | `longrun_summary_<stamp>.json` | パラメータ・要約・判定（Checks/Notes）・ログエビデンス・注記 |
-| `service_log_<stamp>.log` / `_err` | サービスの stdout/stderr（managed モードのみ） |
+| `service_log_<stamp>.log` / `service_log_err_<stamp>.log` | サービスの stdout/stderr（managed モードのみ） |
+
+一式は観測の開始前に確保する。同じ `<stamp>` のファイルが 1 つでもあれば書き換えず、一式すべてを `<stamp>_2`,
+`<stamp>_3`, ... にする（VELO-156）。途中で中断した回には 0 バイトのファイルが残る（完了した観測ではない）。
 
 終了コード: **0 = 判定 PASS / 1 = 判定 FAIL**（チェック一覧と注記が画面と summary JSON に残る）。
 
@@ -796,7 +818,14 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   打ち切り観測は終了コード 0 でも完全な観測として PASS にしない。成果物検査も
   `EarlyServiceExit=true` と Verdict=PASS の同居を `INCONSISTENT_PASS` ERROR にする）/
   タイムスタンプ逆行 / サンプル JSON パースエラー / managed モードでのサービス終了コード 0 以外。
-- 可用性は `round(100 × 成功サンプル数 / 全サンプル数, 2)`。`-ExpectRestart` を指定しても
+- 下限との比較は丸め前の値で行う（VELO-142）。可用性は `100 × OkSampleCount >= 下限 × SampleCount`、
+  観測時間は先頭〜末尾サンプルの時刻差（`Summary.ObservedDurationTicks`・100 ns 単位）を使う。
+  `AvailabilityPercent`（小数 2 桁）と `ObservedDurationSec`（小数 1 桁）は表示用。
+  `ObservedDurationTicks` がない既存 JSON は `FirstObservedUtc` / `LastObservedUtc` の差で判定する。
+  件数または時刻が欠ける場合、判定は該当チェックを FAIL にする。成果物検査も同じ比較を行い、
+  Verdict=PASS なのに件数・`Parameters.MinAvailabilityPercent`・丸め前の観測時間のどれかを
+  復元できなければ `MISSING_FIELD` ERROR にする。
+- 可用性の分母は全サンプル。`-ExpectRestart` を指定しても
   再起動中の失敗サンプルは除外されず、下限も自動では変わらない（B3 の値は runbook §6.1）。
 - IPC 成功サンプル 0 件のとき、Error 状態 / 再起動 / 時刻単調のチェックは
   「未観測」を充足と扱わない（VELO-97 — 証拠を要するチェックはすべて未達）。

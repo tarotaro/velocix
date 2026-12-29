@@ -46,8 +46,8 @@ public static class IpcProtocol
 
 /// <summary>
 /// The RPC methods of the IPC contract (exact, case-sensitive names): the Phase 4 read-only
-/// methods, the VELO-31 proxy-control methods (docs/adr/0011) and the VELO-56 NIC-selection
-/// method. The write methods are additive extensions of protocol version 1 — an older service
+/// methods, the VELO-31 proxy-control methods (docs/adr/0011), the VELO-56 NIC-selection
+/// method and the VELO-103 per-application rules. The write methods are additive extensions of protocol version 1 — an older service
 /// answers them with <see cref="IpcErrorCode.UnknownMethod"/>, which the GUI maps to "this
 /// service version does not support &lt;feature&gt;".
 /// </summary>
@@ -83,14 +83,23 @@ public static class IpcMethods
     /// </summary>
     public const string NicsSelect = "nics.select";
 
+    /// <summary>Read: the stored per-application routing rules (VELO-103).</summary>
+    public const string AppRules = "apps.rules";
+
+    /// <summary>
+    /// Write: replace the per-application routing rules (VELO-103). Requires
+    /// <see cref="IpcAppRulesSetParams.UserConsent"/>. Stores them only; no traffic is affected.
+    /// </summary>
+    public const string AppRulesSet = "apps.rules.set";
+
     private static readonly HashSet<string> KnownNames = new(StringComparer.Ordinal)
     {
-        Status, Nics, Statistics, ProxyStatus, ProxyStart, ProxyStop, NicsSelect,
+        Status, Nics, Statistics, ProxyStatus, ProxyStart, ProxyStop, NicsSelect, AppRules, AppRulesSet,
     };
 
     private static readonly HashSet<string> WriteNames = new(StringComparer.Ordinal)
     {
-        ProxyStart, ProxyStop, NicsSelect,
+        ProxyStart, ProxyStop, NicsSelect, AppRulesSet,
     };
 
     /// <summary>True when <paramref name="method"/> is a known method name (ordinal match).</summary>

@@ -38,6 +38,10 @@ public static class OutputFormatter
             a.Descriptor.ErrorCounters.ReceiveDiscards,
             a.Descriptor.ErrorCounters.TransmitErrors,
             a.Descriptor.ErrorCounters.TransmitDiscards,
+            a.Descriptor.ReceivePackets,
+            a.Descriptor.TransmitPackets,
+            a.Descriptor.IPv4Mtu,
+            a.Descriptor.IPv6Mtu,
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -47,7 +51,7 @@ public static class OutputFormatter
         var sb = new StringBuilder();
         // The counters are appended after the historical columns so consumers that read by position
         // are unaffected. An empty field means the counter could not be read.
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards");
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu");
         foreach (var a in adapters)
         {
             string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
@@ -64,7 +68,10 @@ public static class OutputFormatter
                 Counter(a.Descriptor.ErrorCounters.ReceiveErrors),
                 Counter(a.Descriptor.ErrorCounters.ReceiveDiscards),
                 Counter(a.Descriptor.ErrorCounters.TransmitErrors),
-                Counter(a.Descriptor.ErrorCounters.TransmitDiscards)));
+                Counter(a.Descriptor.ErrorCounters.TransmitDiscards),
+                Counter(a.Descriptor.ReceivePackets),
+                Counter(a.Descriptor.TransmitPackets),
+                Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu)));
         }
         return sb.ToString();
     }
@@ -72,8 +79,14 @@ public static class OutputFormatter
     private static string Counter(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
 
     public static string BenchmarkToJson(BenchmarkResult result)
+        => JsonSerializer.Serialize(BenchmarkDto(result), JsonOpts);
+
+    public static string BenchmarkToJson(IReadOnlyList<BenchmarkResult> directions)
+        => JsonSerializer.Serialize(directions.Select(BenchmarkDto), JsonOpts);
+
+    private static object BenchmarkDto(BenchmarkResult result)
     {
-        var dto = new
+        return new
         {
             result.StartedAtUtc,
             result.DurationSeconds,
@@ -118,17 +131,16 @@ public static class OutputFormatter
                 u.Errors,
             } : null,
         };
-        return JsonSerializer.Serialize(dto, JsonOpts);
     }
 
-    public static string BenchmarkToCsv(BenchmarkResult result)
+    public static string BenchmarkToCsv(BenchmarkResult result, bool includeHeader = true)
     {
         var sb = new StringBuilder();
         // BytesReceived and Direction are appended after the historical columns so existing
         // consumers that read the leading columns by position are unaffected. The process
         // columns follow for the same reason; they are process-wide, so only TOTAL carries
         // them and NIC rows leave them empty (summing the column must not multiply them).
-        sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
+        if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
                       "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes");
         foreach (var n in result.PerNic)

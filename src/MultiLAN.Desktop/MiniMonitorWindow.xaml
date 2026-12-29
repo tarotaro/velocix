@@ -1,0 +1,42 @@
+<Window x:Class="MultiLAN.Desktop.MiniMonitorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:MultiLAN.Desktop.Localization"
+        Title="{loc:Loc Mini.Title}"
+        Width="260" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="Manual"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" ShowActivated="False" UseLayoutRounding="True"
+        Topmost="{Binding MiniMonitor.AlwaysOnTop, Mode=OneWay}"
+        Opacity="{Binding MiniMonitor.Opacity, Mode=OneWay}">
+  <!-- Same figures and "not measured" texts as the dashboard; nothing is computed here. -->
+  <Border Background="{DynamicResource PanelBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
+          BorderThickness="1" CornerRadius="8" Padding="12,8" ToolTip="{loc:Loc Mini.WindowHelp}">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <TextBlock Text="VELOCIX" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" />
+      <TextBlock Grid.Column="1" Text="{Binding ServiceStatusText}" Style="{StaticResource SubtleText}" TextAlignment="Right" />
+      <TextBlock Grid.Row="1" Text="{loc:Loc Throughput.Received}" Style="{StaticResource BodyText}" Margin="0,4,12,0" />
+      <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Throughput.TotalReceivedText}" Style="{StaticResource BodyText}"
+                 FontWeight="Bold" TextAlignment="Right" Margin="0,4,0,0" />
+      <TextBlock Grid.Row="2" Text="{loc:Loc Throughput.Sent}" Style="{StaticResource BodyText}" Margin="0,2,12,0" />
+      <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Throughput.TotalSentText}" Style="{StaticResource BodyText}"
+                 FontWeight="Bold" TextAlignment="Right" Margin="0,2,0,0" />
+      <TextBlock Grid.Row="3" Text="{loc:Loc Dashboard.ServiceCpu}" Style="{StaticResource SubtleText}" Margin="0,4,12,0" />
+      <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding CpuUsageText}" Style="{StaticResource SubtleText}"
+                 TextAlignment="Right" Margin="0,4,0,0" />
+      <TextBlock Grid.Row="4" Text="{loc:Loc Dashboard.ServiceMemory}" Style="{StaticResource SubtleText}" Margin="0,2,12,0" />
+      <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding MemoryUsageText}" Style="{StaticResource SubtleText}"
+                 TextAlignment="Right" Margin="0,2,0,0" />
+    </Grid>
+  </Border>
+</Window>

@@ -97,6 +97,52 @@ public sealed class DashboardNicSelectionTests
         Assert.False(vm.CanApplyNicSelection); // nothing unapplied
     }
 
+    private static ServiceSnapshot WiredAutoSnapshot(bool? candidate) => new()
+    {
+        Availability = ServiceAvailability.Connected,
+        NicSelection = new IpcNicSelection { Mode = IpcNicSelectionMode.Auto },
+        ServiceNics = candidate.HasValue
+            ? new[] { new IpcNicInfo { Name = NicA, Description = "wired", IsCandidate = candidate.Value } }
+            : null,
+    };
+
+    [Fact]
+    public void WiredAutoSelection_FollowsServiceLossRecoveryAndInventoryFallback()
+    {
+        var (vm, service) = Build();
+        var row = vm.Nics.First(n => n.Name == NicA);
+        Assert.True(row.IsChecked);
+        foreach (bool? candidate in new bool?[] { false, true, false, null })
+        {
+            service.Push(WiredAutoSnapshot(candidate));
+            bool expected = candidate ?? true;
+            Assert.Equal(expected, row.SelectionCheckBoxEnabled);
+            Assert.Equal(expected, row.IsChecked);
+            Assert.Equal(Ja(expected ? "Nic.Candidate" : "Nic.Excluded"), row.StatusText);
+            Assert.Equal(expected ? 2 : 1, vm.CandidateNicCount);
+            Assert.False(vm.HasPendingSelectionChange);
+        }
+    }
+
+    [Fact]
+    public async Task WiredDraft_DropsRejectedNicFromCheckboxCountAndApply()
+    {
+        var (vm, service) = Build();
+        var a = vm.Nics.First(n => n.Name == NicA);
+        var b = vm.Nics.First(n => n.Name == NicB);
+        b.IsChecked = false;
+        Assert.True(vm.CanApplyNicSelection);
+        service.Push(WiredAutoSnapshot(false));
+        Assert.False(a.IsChecked);
+        Assert.False(b.IsChecked);
+        Assert.False(vm.CanApplyNicSelection);
+
+        b.IsChecked = true;
+        Assert.True(vm.CanApplyNicSelection);
+        await vm.ApplyNicSelectionAsync();
+        Assert.Equal(new[] { NicB }, service.LastSelectedNames);
+    }
+
     [Fact]
     public void ExplicitMode_OnlySelectedRowsChecked()
     {
@@ -179,6 +225,47 @@ public sealed class DashboardNicSelectionTests
     }
 
     // ---- Disconnect / recovery visibility ----------------------------------------------------
+
+    [Theory]
+    [InlineData(AppLanguage.Japanese)]
+    [InlineData(AppLanguage.English)]
+    public void ExclusionDetail_FollowsServiceChangesAndInventoryFallback(AppLanguage language)
+    {
+        var loc = new LocalizationManager(language);
+        var service = new MockServiceConnection(MockServiceConnection.SampleConnected());
+        using var vm = new DashboardViewModel(new WifiInventory(selectable: true), service, loc);
+        var row = vm.Nics.Single(n => n.Name == WifiName);
+        var changed = new List<string?>();
+        row.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        void Push(IpcNicInfo? nic, string expectedReason, string expectedDetail)
+        {
+            changed.Clear();
+            service.Push(new ServiceSnapshot
+            {
+                Availability = ServiceAvailability.Connected,
+                ServiceNics = nic is null ? null : new[] { nic },
+            });
+            Assert.Equal(expectedDetail, row.StatusDetailText);
+            Assert.Equal(expectedReason, row.ExclusionReason);
+            Assert.Contains(nameof(row.StatusDetailText), changed);
+            Assert.Contains(nameof(row.ExclusionReason), changed);
+        }
+
+        string Excluded(string reason) => string.Format(loc.Get("Nic.ExclusionReason"), reason);
+        foreach (string reason in new[] { "link down", "no address", string.Empty })
+        {
+            Push(new IpcNicInfo { Name = WifiName, Description = "wireless", IsCandidate = false, ExclusionReason = reason },
+                reason, reason.Length == 0 ? string.Empty : Excluded(reason));
+        }
+        Push(null, "wireless excluded by default", Excluded("wireless excluded by default"));
+        Push(new IpcNicInfo
+        {
+            Name = WifiName, Description = "wireless", IsCandidate = true,
+            HealthState = NicHealthState.Degraded, HealthReason = "connection failures",
+        }, string.Empty, string.Format(loc.Get("Nic.HealthReason"), "connection failures"));
+        Assert.Equal(loc.Get("Nic.Health.Degraded"), row.StatusText);
+    }
 
     [Fact]
     public void ServiceHealth_ShownPerRow_AndNeverFabricatedWhenUntracked()

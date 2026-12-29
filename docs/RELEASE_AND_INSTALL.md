@@ -399,12 +399,28 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 > イベントログ・パイプ ACL・GUI 実接続の統合チェックリストと PASS/PARTIAL/FAIL 判定は
 > `docs/ACCEPTANCE_RUNBOOK.md` §2（他の残存実機ゲート全体も同文書）。
 
+### 公開ベータの配布手順
+
+ベータ版は未署名の Windows MSI を GitHub Releases の Pre-release として配布する。初回は以下の設定を使う。
+
+- タグ `v0.1.1-beta.1`
+- タイトル **VELOCIX 0.1.1 Beta 1**
+- 添付ファイル `VELOCIX-0.1.1-x64.msi`
+
+対象コミットで Windows CI の MSI 検査が成功したことを確認し、同じコミットの `velocix-msi-unsigned` 成果物から MSI を取り出す。GitHub Releases の下書きでそのコミットをタグの対象に選び、MSI を添付する。**This is a pre-release** を選択し、次の日英の文をリリース説明の冒頭に記載してから公開する。
+
+> テスト用の未署名インストーラーです。Windows で発行元を確認できない旨の警告が表示される場合があります。
+>
+> This unsigned installer is intended for testing. Windows may warn that the publisher could not be verified.
+
+以降のベータでもバージョンとベータ番号を更新して同じ手順を使う。正式版の配布には §8.1 の署名要件が適用される。
+
 ### 8.1 G1 コード署名の方針（VELO-94 — 方針/CI 設計レベル。実署名は行っていない）
 
 G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-signing-policy-g1.md`**
 （機械可読の宣言は `installer/release-manifest.json` の `signing` セクション）。要点:
 
-- **対象（公開リリース前に必須）:** マージ publish ペイロード内の**すべての PE バイナリ**
+- **対象（正式版の公開前に必須）:** マージ publish ペイロード内の**すべての PE バイナリ**
   （`*.exe` / `*.dll`）+ **MSI**。ベンダー由来バイナリ（WiX Netfx 拡張の `netfxca.dll` 等）も
   同梱 PE という均一ルールで対象。例外なしの均一ルール = 機械検証可能。
 - **除外:** 将来のカーネルドライバー `*.sys` は G1 の Authenticode 経路**対象外** —
@@ -542,7 +558,7 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
   **対象外（明示）:** `upload-artifact` 以外の公開手段（`gh release` /
   `action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）と
   **フォーク版 action**（`someone/upload-artifact` 等）は検出しない —
-  公開リリースゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
+  正式版の公開ゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
   署名検証と一起で担う。実 MSI の実際の署名状態は `inspect-msi.ps1`（Windows 専用）が
   別途照合する。
 
