@@ -3624,6 +3624,12 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **未検証**: Windows 実機での WPF 描画での確認（Presentation 層はクロスプラットフォームの
   ユニットテストのみ。WPF シェルは Windows 以外ではビルドのみの扱い）。**実機ゲートの状態は変更なし。**
 
+### VELO-130 — Windows の NET_LUID 取得
+
+- Core の取得部品は、正のインターフェース index を Windows IP Helper API で 64 ビットの NET_LUID に変換する。変換失敗、非 Windows、0 以下の index は欠測とする。
+- Windows 11 の非昇格環境で、正の index を持つ 10 件すべての逆変換が元の index と一致した。独立レビューでは別経路の CIM と突き合わせた 8 件が一致した。
+- macOS では 49 インターフェースを列挙して 102 回呼び出し、すべて欠測で例外はなかった。NET_LUID の CLI 表示への接続は後続作業。
+
 ### VELO-127 / VELO-174 — CLI インベントリのパケット数と系統別 MTU
 
 - JSON と CSV の末尾に ReceivePackets、TransmitPackets、IPv4Mtu、IPv6Mtu を追加。欠測は JSON の null と CSV の空欄で表す。既存 Mtu は従来の取得経路と選択順を維持する。
