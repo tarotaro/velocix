@@ -27,16 +27,19 @@ public sealed class MultiNicBenchmark
 {
     private readonly INicBoundConnector _connector;
     private readonly IProcessResourceProbe _resourceProbe;
+    private readonly Func<Socket, uint?> _sampleRetransmittedBytes;
 
     public MultiNicBenchmark(INicBoundConnector? connector = null)
         : this(connector, new CurrentProcessResourceProbe())
     {
     }
 
-    internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe)
+    internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe,
+        Func<Socket, uint?>? sampleRetransmittedBytes = null)
     {
         _connector = connector ?? new NicBoundConnector();
         _resourceProbe = resourceProbe;
+        _sampleRetransmittedBytes = sampleRetransmittedBytes ?? new TcpInfoRetransmissionSampler().TrySample;
     }
 
     public async Task<BenchmarkResult> RunAsync(
@@ -95,7 +98,9 @@ public sealed class MultiNicBenchmark
                     .ConfigureAwait(false);
 
                 run.EstablishedByNic.AddOrUpdate(binding.NicName, 1, (_, v) => v + 1);
-                run.UnicastByNic[binding.NicName] = conn.UnicastInterfaceApplied;
+                // One connection without the setting makes the NIC's flag false, whatever the order.
+                bool applied = conn.UnicastInterfaceApplied;
+                run.UnicastByNic.AddOrUpdate(binding.NicName, applied, (_, all) => all && applied);
 
                 if (run.Direction == BenchmarkDirection.Download)
                 {
@@ -143,6 +148,9 @@ public sealed class MultiNicBenchmark
                         // bytes transferred so far instead of losing the whole accounting
                         // (fix: otherwise a deadline-hit send discarded the connection's stats).
                         run.SentByNic.AddOrUpdate(binding.NicName, sent, (_, v) => v + sent);
+                        if (_sampleRetransmittedBytes(conn.Socket) is uint bytes)
+                            run.RetransmissionsByNic.AddOrUpdate(binding.NicName, (bytes, 1),
+                                (_, previous) => (previous.Bytes + bytes, previous.Count + 1));
                     }
                 }
             }
@@ -176,6 +184,7 @@ public sealed class MultiNicBenchmark
                 int planned = plan.Count(p => p.NicName == n.NicName);
                 if (sourcePort.HasValue && run.EstablishedByNic.IsEmpty && planned > 0 && errs.Length == 0)
                     errs = new[] { "No connection established before the measurement ended." };
+                run.RetransmissionsByNic.TryGetValue(n.NicName, out var observed);
                 return new NicBenchmarkResult
                 {
                     NicName = n.NicName,
@@ -187,6 +196,8 @@ public sealed class MultiNicBenchmark
                     BytesSent = run.SentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
                     BytesReceived = run.ReceivedByNic.TryGetValue(n.NicName, out long r) ? r : 0,
                     Direction = run.Direction,
+                    ObservedRetransmittedBytes = observed.Count > 0 ? observed.Bytes : null,
+                    RetransmissionObservations = observed.Count,
                     Seconds = elapsed,
                     Errors = errs,
                 };
@@ -211,6 +222,7 @@ public sealed class MultiNicBenchmark
         public BenchmarkDirection Direction { get; } = direction;
         public IPEndPoint Remote { get; } = new(address, port);
         public ConcurrentDictionary<string, long> SentByNic { get; } = new();
+        public ConcurrentDictionary<string, (long Bytes, int Count)> RetransmissionsByNic { get; } = new();
         public ConcurrentDictionary<string, long> ReceivedByNic { get; } = new();
         public ConcurrentDictionary<string, int> EstablishedByNic { get; } = new();
         public ConcurrentDictionary<string, bool> UnicastByNic { get; } = new();

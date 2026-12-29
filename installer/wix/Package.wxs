@@ -144,7 +144,8 @@
     Install layout (design section 1.3):
       %ProgramFiles%\VELOCIX\   (64-bit)  — binaries + appsettings.json
       Start Menu\Programs\VELOCIX\ (all users) — shortcut
-      %ProgramData%\VELOCIX\logs\ — empty directory with a restricted ACL (Service.wxs, VELO-98)
+      %ProgramData%\VELOCIX\, logs\ and config\ — empty directories with restricted ACLs
+        (Service.wxs, VELO-98 / VELO-110)
     The MSI writes no files below %ProgramData%\VELOCIX and does not touch
     %LOCALAPPDATA%\VELOCIX (design section 4).
 
@@ -164,6 +165,7 @@
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="VelocixDataFolder" Name="VELOCIX">
         <Directory Id="VelocixLogsFolder" Name="logs" />
+        <Directory Id="VelocixConfigFolder" Name="config" />
       </Directory>
     </StandardDirectory>
   </Fragment>

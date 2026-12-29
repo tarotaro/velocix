@@ -24,9 +24,10 @@
             StartType=auto(2)、ServiceType=ownProcess(16)、StartName=NT AUTHORITY\LocalService
       - ServiceControl テーブル:
           * Name=manifest.service.serviceName の行が存在
-      - Directory / CreateFolder / MsiLockPermissionsEx テーブル（VELO-98）:
-          * manifest.service.logDirectory.path のディレクトリが作成され、その DACL が
-            manifest.service.logDirectory.sddl と一致すること
+      - Directory / CreateFolder / MsiLockPermissionsEx / File / RemoveFile テーブル（VELO-98 / VELO-110）:
+          * manifest.service の logDirectory / configDirectory / dataDirectory が作成され、
+            その DACL が各 sddl と一致すること
+          * %ProgramData%\VELOCIX 配下のファイルを配布も削除もしないこと（既存設定の保持）
       - Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition テーブル
         （インストール時 .NET ランタイム存在検出・VELO-48 / VELO-68 改修）:
           * Wix4NetFxDotNetCheck に manifest checks[] 各フレームワークの検査行が存在
@@ -309,41 +310,26 @@ try {
         }
     }
 
-    # --- ログディレクトリ（Directory / CreateFolder / MsiLockPermissionsEx）— VELO-98 ------
-    $logDir = $manifest.service.logDirectory
-    if ($null -eq $logDir -or [string]::IsNullOrWhiteSpace([string]$logDir.path) -or [string]::IsNullOrWhiteSpace([string]$logDir.sddl)) {
-        Add-Finding 'error' 'msi-log-directory' 'manifest.service.logDirectory（path / sddl）が未宣言'
+    # --- ProgramData ディレクトリ（作成 / ACL / データ保持）— VELO-98 / VELO-110 -----------
+    # 判定は lib の純粋関数。存在しないテーブルは空として渡す（宣言漏れは error になる）。
+    $dataTables = @{}
+    foreach ($q in @(
+            @('Directory', 'SELECT `Directory`,`Directory_Parent`,`DefaultDir` FROM `Directory`', 3),
+            @('CreateFolder', 'SELECT `Directory_` FROM `CreateFolder`', 1),
+            @('MsiLockPermissionsEx', 'SELECT `LockObject`,`Table`,`SDDLText` FROM `MsiLockPermissionsEx`', 3),
+            @('File', 'SELECT `File`.`File`,`Component`.`Directory_` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`', 2),
+            @('RemoveFile', 'SELECT `FileKey`,`DirProperty` FROM `RemoveFile`', 2))) {
+        $dataTables[$q[0]] = @()
+        if (Test-MsiTableExists -Database $db -Table $q[0]) {
+            $rows = Invoke-MsiQuery -Database $db -Query $q[1] -Columns $q[2]
+            $dataTables[$q[0]] = $rows
+        }
     }
-    elseif (-not (Test-MsiTableExists -Database $db -Table 'CreateFolder') -or
-        -not (Test-MsiTableExists -Database $db -Table 'MsiLockPermissionsEx')) {
-        Add-Finding 'error' 'msi-log-directory' 'CreateFolder / MsiLockPermissionsEx テーブルがありません（ログディレクトリの作成または ACL が宣言されていない）'
-    }
-    else {
-        # Directory 表を親へたどって %ProgramData%\... 形式のパスを組み立てる。
-        $dirById = @{}
-        $dirRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Directory`,`Directory_Parent`,`DefaultDir` FROM `Directory`' -Columns 3
-        foreach ($row in $dirRows) { $dirById[[string]$row[0]] = $row }
-        $folderRows = Invoke-MsiQuery -Database $db -Query 'SELECT `Directory_` FROM `CreateFolder`' -Columns 1
-        $logDirId = $null
-        foreach ($row in $folderRows) {
-            $id = [string]$row[0]
-            $path = ''
-            while ($dirById.ContainsKey($id) -and $id -cne 'CommonAppDataFolder') {
-                $path = '\' + (([string]$dirById[$id][2]) -split '\|')[-1] + $path
-                $id = [string]$dirById[$id][1]
-            }
-            if ($id -ceq 'CommonAppDataFolder' -and ('%ProgramData%' + $path) -ieq [string]$logDir.path) { $logDirId = [string]$row[0] }
-        }
-        if ($null -eq $logDirId) {
-            Add-Finding 'error' 'msi-log-directory' "CreateFolder に $($logDir.path) がありません（LocalService の書き込み先が作成されない）"
-        }
-        else {
-            $aclTable = Invoke-MsiQuery -Database $db -Query 'SELECT `LockObject`,`Table`,`SDDLText` FROM `MsiLockPermissionsEx`' -Columns 3
-            $aclRows = @($aclTable | Where-Object { $_[0] -ceq $logDirId -and $_[1] -ceq 'CreateFolder' })
-            if ($aclRows.Count -ne 1 -or [string]$aclRows[0][2] -cne [string]$logDir.sddl) {
-                Add-Finding 'error' 'msi-log-directory' "$($logDir.path) の ACL が manifest.service.logDirectory.sddl と一致しません（msi: '$(@($aclRows | ForEach-Object { $_[2] }) -join "', '")'）"
-            }
-        }
+    foreach ($f in @(Test-MsiDataDirectories -Service $manifest.service `
+                -DirectoryRows $dataTables['Directory'] -CreateFolderRows $dataTables['CreateFolder'] `
+                -AclRows $dataTables['MsiLockPermissionsEx'] -FileRows $dataTables['File'] `
+                -RemoveFileRows $dataTables['RemoveFile'])) {
+        Add-Finding $f.Level $f.Check $f.Message
     }
 
     # --- Wix4NetFxDotNetCheck / CustomAction / Binary / シーケンス / LaunchCondition -----

@@ -83,6 +83,24 @@ public sealed class FileLoggerTests : IDisposable
     }
 
     [Fact]
+    public void Restart_WithAFullUnterminatedFile_PreservesItAndRotates()
+    {
+        Directory.CreateDirectory(Logs);
+        string path = Path.Combine(Logs, "service-000007.jsonl");
+        byte[] original = Encoding.UTF8.GetBytes("{\"message\":\"partial");
+        byte[] next = Line("{\"message\":\"next\"}");
+        File.WriteAllBytes(path, original);
+        File.WriteAllBytes(Path.Combine(Logs, "service-000006.jsonl"), Line("{}"));
+
+        using (var file = new RollingLogFile(Logs, original.Length, 2)) file.Append(next);
+
+        Assert.Equal(["service-000007.jsonl", "service-000008.jsonl"], Files());
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(next, File.ReadAllBytes(Path.Combine(Logs, "service-000008.jsonl")));
+        Assert.All(Directory.GetFiles(Logs), p => Assert.InRange(new FileInfo(p).Length, 1, original.Length));
+    }
+
+    [Fact]
     public void Rotation_NeverTouchesOtherFiles()
     {
         Directory.CreateDirectory(Logs);

@@ -285,6 +285,31 @@ public class NicHealthTrackerTests
         Assert.False(tracker.IsSelectable("ether-a"));
     }
 
+    [Theory]
+    [InlineData(1.0, 10, 10, 10)]
+    [InlineData(2.0, 20, 40, 45)]
+    public void Stopped_RepeatedFailures_RefreshProbeDeadlineFromLatestFailure(
+        double factor, int firstDelay, int secondDelay, int thirdDelay)
+    {
+        (NicHealthTracker tracker, ManualTimeProvider time) = NewTracker(new NicHealthOptions
+        {
+            RejoinCooldown = TimeSpan.FromSeconds(10),
+            MaxRejoinCooldown = TimeSpan.FromSeconds(45),
+            FlapBackoffFactor = factor,
+        });
+        tracker.ObserveInventory(new[] { Candidate("ether-a") });
+        tracker.ObserveInventory(new[] { Excluded("ether-a") });
+
+        foreach (int delay in new[] { firstDelay, secondDelay, thirdDelay, thirdDelay })
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            tracker.RecordConnectFailure("ether-a");
+            NicHealthRecord record = Record(tracker, "ether-a");
+            Assert.Equal(NicHealthState.Stopped, record.State);
+            Assert.Equal(time.GetUtcNow() + TimeSpan.FromSeconds(delay), record.EarliestProbeUtc);
+        }
+    }
+
     [Fact]
     public void ProbeFailure_EscalatesCooldown_GeometricallyUpToTheCap()
     {

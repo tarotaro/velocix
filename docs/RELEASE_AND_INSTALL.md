@@ -132,7 +132,7 @@ manifest の `target.deployment = framework-dependent`。理由:
 %ProgramFiles%\VELOCIX\            ←  binaries + appsettings.json（プログラムの既定値。アップグレードで置換）
 %ProgramData%\Microsoft\Windows\Start Menu\Programs\VELOCIX\   ← ショートカット（全ユーザー）
 %ProgramData%\VELOCIX\logs\        ← サービスのログ（MSI が ACL 付きで作成 — セクション 3.3 / 4）
-%ProgramData%\VELOCIX\             ← （予定）マシン全体の設定（セクション 4）
+%ProgramData%\VELOCIX\config\      ← マシン全体の設定（MSI が ACL 付きで作成 — セクション 4.1）
 %LOCALAPPDATA%\VELOCIX\            ← （予定）ユーザー別 GUI 設定（セクション 4）
 ```
 
@@ -297,7 +297,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 |---|---|---|
 | `%ProgramFiles%\VELOCIX\` | バイナリ + `appsettings.json`（プログラムの既定値。ユーザー編集せず、アップグレードで置換） | レイアウト設計（G4） |
 | `%ProgramData%\VELOCIX\logs\` | サービスの構造化ログ（JSON Lines・5 MiB × 10 世代 — セクション 3.3） | **コード実装済み（VELO-98）**。SCM 配下の実出力と ACL は G2 |
-| `%ProgramData%\VELOCIX\` | （予定）マシン全体のユーザー設定（正本は Service・ARCHITECTURE §5: アトミック永続化 temp+rename、`schemaVersion` + 楽観的ロック） | **未作成** |
+| `%ProgramData%\VELOCIX\config\` | マシン全体のユーザー設定（正本は Service・ARCHITECTURE §5: アトミック永続化 temp+rename、`schemaVersion` + 楽観的ロック） | ディレクトリと ACL は **MSI に定義済み（VELO-110 — セクション 4.1）**。実機での適用は G2 |
 | `%LOCALAPPDATA%\VELOCIX\` | （予定）ユーザー別 GUI 設定（テーマ/言語） | **未作成** — 現状 GUI 設定は永続化しない |
 | Windows イベントログ | サービスの運用ログ（`AddEventLog`、Windows のみ） | コード実装済み。ソース登録 + 実出力は G2 |
 
@@ -307,6 +307,28 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 - 宣言されたルート（manifest `paths`）外のファイルは書かない・消さない。CI がパスの安全境界を強制
   （`%VAR%` ルート始まり・`..` 禁止・絶対パス禁止 — セクション 9）。
 - ネットワーク設定・レジストリ（G2 のイベントログソースを除く）には一切触れない。
+
+### 4.1 設定ディレクトリの ACL（VELO-110）
+
+正本は manifest `service.configDirectory` / `service.dataDirectory`。`inspect-msi.ps1` がビルド済み MSI と照合する。
+どちらも `ProgramData` の既定 ACL を継承しない。
+
+| 対象 | SYSTEM / Administrators | `LocalService` | 所有者（OWNER RIGHTS） | それ以外 |
+|---|---|---|---|---|
+| `%ProgramData%\VELOCIX` | フルコントロール | 一覧のみ（継承しない） | ACL の読み取りのみ | なし |
+| `%ProgramData%\VELOCIX\config` | フルコントロール | 変更（ACL と所有者の変更は不可） | ACL の読み取りのみ | なし |
+
+- **親も保護する理由:** 親を操作できるユーザーは、`config` の名前を変えて別のディレクトリに差し替えられる。
+- **所有者を制限する理由:** 所有者は通常、いつでも ACL を書き換えられる。インストール前に一般ユーザーが
+  ディレクトリを作っていた場合に、権限を取り戻せないようにする。
+- **修復・再インストール:** MSI はディレクトリと ACL だけを定義し、ファイルを配布も削除もしない。
+  そのため既存の設定は上書きされない設計である。アンインストールは空のディレクトリだけを削除する。
+- **障害時:** 設定を読めない、または書けない場合もサービスは止めず、通常の Windows 経路に戻す（fail-open）。
+- **残る制約:** 初回インストール前に一般ユーザーが置いたファイルも、既存設定として保持される。
+  `VELOCIX` があらかじめ別の場所へのジャンクションになっていた場合も、MSI 定義だけでは防げない。
+  設定を通信に適用する前（G3）に、サービス側の検証で扱う。
+- **未検証（G2）:** MSI による実際の適用、修復・再インストール・アップグレード、`LocalService` での読み書き、
+  既存ファイルへの ACL の反映。手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。
 
 ## 5. アンインストール（保持／削除範囲）
 
@@ -334,7 +356,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 - **統計リセットの明示:** サービス再起動時、エンジンセッションの統計はリセットされる
   （候補 NIC 集合変化時の挙動と共通 — ADR 0004 §10、`DEVELOPMENT_STATUS.md`）。
   アップグレードはライブ統計をクリアする。リリースノートに明記する。
-- **設定の保護:** MSI は `%ProgramData%\VELOCIX\logs` を作成して ACL を設定するだけで、`%ProgramData%\VELOCIX` / `%LOCALAPPDATA%` 配下のファイルは変更しない（ユーザーデータは不変）。
+- **設定の保護:** MSI は `%ProgramData%\VELOCIX` とその下の `logs` / `config` を作成して ACL を設定するだけで、`%ProgramData%\VELOCIX` / `%LOCALAPPDATA%` 配下のファイルの内容は変更しない（ユーザーデータは不変）。
   `appsettings.json` の既定値のみ置換される（既定値変更は manifest レビュー経由 = セクション 2.4）。
   将来のユーザー設定は `schemaVersion` ガード + 楽観的ロックでクロスバージョンの破損を防ぐ。
 - **バージョン乖離（新旧バージョンの混在）:** IPC は完全一致のみ受理 → 混在は
@@ -368,7 +390,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 | G1 | コード署名 | **G1-a（方針 / CI 設計）は VELO-94 で定義済み**: 署名方針・対象・CI 適用境界を `docs/adr/0017-code-signing-policy-g1.md`（SSOT への pointer は manifest `signing` セクション）で確定 — 対象 = publish ペイロード内の全 PE（`*.exe` / `*.dll`）+ MSI、将来の `*.sys` は除外（G3 の attestation/WHQL 経路）、RFC 3161 タイムスタンプ必須、開発/リリースビルド分離、未署名成果物の公開防止ゲート（静的検査 `Test-SigningPolicy` + `inspect-msi.ps1` の署名状態検査 — セクション 9）。**G1-b（実署名 + 署名済み成果物の実機検証）は未着手・BLOCKED**: 所有者決定（証明書種別 OV/EV・発行主体/署名サービス・鍵保管と CI 統合・TSA・署名頻度・SmartScreen レピュテーション受容 — manifest `signing.openDecisions`）+ 証明書調達 + 署名パイプライン実装が前提。**実署名は行っていない。CI は一切署名しない**（CI の MSI は未署名のまま・成果物名 `velocix-msi-unsigned`） | G1-b: 明示的承認 + 所有者決定 + 証明書調達（外部契約は本リポジトリの作業範囲外） |
 | G2 | 実機サービス登録 | Windows 11 実機での SCM 登録・開始/停止/復旧、イベントログソース、実パイプ ACL 強制（非対話ユーザー拒否）、GUI⇄サービス実接続、スリープ復帰時の NIC 再検出 | 管理者権限 + Windows 11 x64 実機。手順: `docs/BUILD_GUIDE.md` §7、`DEVELOPMENT_STATUS.md` 実機受入ゲート 8 |
 | G3 | WFP ドライバー（Phase 5） | トラフィック誘導用カーネルドライバー + ドライバー署名（WHQL/attestation）+ HVCI/メモリ整合性との互換性 + live WFP 登録・実トラフィック誘導。**テスト署名は開発 VM まで**。managed ポリシー seam / arm plan / FWPM ユーザーモード arm/teardown 結線はコードレベル実装済み（VELO-32/40/43/44・ADR 0012・クロスプラットフォーム ユニットテスト合格）だが、WFP オジェクト/フィルターを一切登録しておらず、live 検証は未実施 | **M1 ゲート（物理 NIC 帯域合算の実機実証）通過が前提**。明示的承認。本 manifest のいかなるパッケージにも含まれない |
-| G4 | MSI パッケージング | **一部実装済み（VELO-22 + VELO-41 + VELO-48/68）**: WiX v5 MSI（`ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、マージ publish、ビルド済み MSI のレイアウト/サービス登録表の静的検査、`product.version` ↔ アセンブリ/`.wixproj` 同期検証（`installer/wix/`・`scripts/inspect-msi.ps1`・`Directory.Build.props`）。**VELO-41 でリリース publish パイプラインを実装**: 再現可能な共通入口 `scripts/build-release.ps1`（同一のバージョン入力から publish 成果物 + MSI を生成）、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + ペイロード成果物保存。**インストール時 .NET 10 ランタイム存在検出（VELO-48 実装 + VELO-68 改修・レビュー P1/P2）**: 公式 WiX Netfx 拡張（`WixToolset.Netfx.wixext 5.0.2`）の `netfx:DotNetCompatibilityCheck` による**フレームワーク単位**存在検出（`Microsoft.WindowsDesktop.App` / `Microsoft.NETCore.App` を hostfxr ベースのバンドル済み NetCoreCheck.exe で個別検査・`Version 10.0.0` + `RollForward Minor` = 最小バージョン契約）+ `Launch` 条件（どちらか不足なら明確なエラーで停止・自動導入なし。メッセージは MSI 255 文字制限内。旧 VELO-48 の `sharedhost` レジストリマーカー方式は stale マーカー / フレームワーク欠落を検出できないため置換。ゲートプロパティは private 名 + CA の無条件上書きで msiexec コマンドライン偽装も遮断）、SSOT `packaging.runtimePrerequisite`、`Test-InstallerRuntimeCheck`（任意 OS）+ `inspect-msi.ps1` の `Wix4NetFxDotNetCheck`/`CustomAction`/`Binary`/シーケンス/`LaunchCondition` 検査（Windows）— セクション 3.6。**未実装（本ゲートに残る）**: 署名付きインストーラー（G1 前提）、実機インストール/登録検証 + **実機でのランタイム検出の実動作（検出 → 停止/許可、ならびにセクション 3.6 に明記した x-copy 導入・hostfxr 解決端数の実挙動）**（G2。VELO-41/48/68 の検査はいずれも静的であり実機動作の証明ではない）。CI がビルドする MSI は未署名でインストールもしない | G1–G3 のいずれも完了を待たないが、**公開リリースは M1–M8 全ゲート**（ROADMAP） |
+| G4 | MSI パッケージング | **一部実装済み（VELO-22 + VELO-41 + VELO-48/68）**: WiX v5 MSI（`ServiceInstall`/`ServiceControl`、メジャーアップグレード/ロールバック、Start Menu）、マージ publish、ビルド済み MSI のレイアウト/サービス登録表の静的検査、`product.version` ↔ アセンブリ/`.wixproj` 同期検証（`installer/wix/`・`scripts/inspect-msi.ps1`・`Directory.Build.props`）。**VELO-41 でリリース publish パイプラインを実装**: 再現可能な共通入口 `scripts/build-release.ps1`（同一のバージョン入力から publish 成果物 + MSI を生成）、成果物の .NET ランタイム / Windows x64 前提を明示的な PASS/FAIL で検査する `scripts/verify-release-prerequisites.ps1`（静的・任意 OS）、CI の前提検査ステップ + ペイロード成果物保存。**インストール時 .NET 10 ランタイム存在検出（VELO-48 実装 + VELO-68 改修・レビュー P1/P2）**: 公式 WiX Netfx 拡張（`WixToolset.Netfx.wixext 5.0.2`）の `netfx:DotNetCompatibilityCheck` による**フレームワーク単位**存在検出（`Microsoft.WindowsDesktop.App` / `Microsoft.NETCore.App` を hostfxr ベースのバンドル済み NetCoreCheck.exe で個別検査・`Version 10.0.0` + `RollForward Minor` = 最小バージョン契約）+ `Launch` 条件（どちらか不足なら明確なエラーで停止・自動導入なし。メッセージは MSI 255 文字制限内。旧 VELO-48 の `sharedhost` レジストリマーカー方式は stale マーカー / フレームワーク欠落を検出できないため置換。ゲートプロパティは private 名 + CA の無条件上書きで msiexec コマンドライン偽装も遮断）、SSOT `packaging.runtimePrerequisite`、`Test-InstallerRuntimeCheck`（任意 OS）+ `inspect-msi.ps1` の `Wix4NetFxDotNetCheck`/`CustomAction`/`Binary`/シーケンス/`LaunchCondition` 検査（Windows）— セクション 3.6。**未実装（本ゲートに残る）**: 署名付きインストーラー（G1 前提）、実機インストール/登録検証 + **実機でのランタイム検出の実動作（検出 → 停止/許可、ならびにセクション 3.6 に明記した x-copy 導入・hostfxr 解決端数の実挙動）**（G2。VELO-41/48/68 の検査はいずれも静的であり実機動作の証明ではない）。CI がビルドする MSI は未署名でインストールもしない | G1–G3 のいずれも完了を待たないが、**正式版の公開には M1–M8 全ゲート（ROADMAP）と §8.1 の署名要件が必須**。公開ベータは未署名 MSI の Pre-release 配布であり、ゲート通過を意味しない — 条件は下方「公開ベータの配布手順」参照 |
 
 **ゲートルール:** G1–G4 のいずれも未通過の間、本設計のいかなる部分も「インストール可能」「署名済み」
 「サービス登録済み」として報告してはならない。未検証の成功を完成と書かない（スクワッドルール）。
@@ -377,12 +399,40 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 > イベントログ・パイプ ACL・GUI 実接続の統合チェックリストと PASS/PARTIAL/FAIL 判定は
 > `docs/ACCEPTANCE_RUNBOOK.md` §2（他の残存実機ゲート全体も同文書）。
 
+### 公開ベータの配布手順
+
+ベータ版は未署名の Windows MSI を GitHub Releases の Pre-release として配布する。初回は以下の設定を使う。
+
+- タグ `v0.1.1-beta.1`
+- タイトル **VELOCIX 0.1.1 Beta 1**
+- 添付ファイル `VELOCIX-0.1.1-x64.msi`
+
+対象コミットで Windows CI の MSI 検査が成功したことを確認し、同じコミットの `velocix-msi-unsigned` 成果物から MSI を取り出す。GitHub Releases の下書きでそのコミットをタグの対象に選び、MSI を添付する。**This is a pre-release** を選択し、次の日英の文をリリース説明の冒頭に記載してから公開する。
+
+> テスト用の未署名インストーラーです。Windows で発行元を確認できない旨の警告が表示される場合があります。
+>
+> This unsigned installer is intended for testing. Windows may warn that the publisher could not be verified.
+
+以降のベータでもバージョンとベータ番号を更新して同じ手順を使う。
+
+**ベータと正式版の条件の境界:**
+
+- **公開ベータが満たす条件:** 対象コミットで Windows CI の MSI 検査が成功した**未署名 MSI**
+  のみ（成果物名 `velocix-msi-unsigned`）、ベータタグ、GitHub Releases の **Pre-release**
+  設定、上記の日英の未署名・発行元確認不可の警告文の記載。ベータの配布は M1–M8 ゲートや
+  G1 署名の通過を意味しない — 未通過ゲートの現状は `docs/ACCEPTANCE_RUNBOOK.md` §0.1 が正本。
+- **正式版にのみ適用される条件:** M1–M8 全ゲートの通過（ROADMAP M8「全ゲート通過」）に加え、
+  §8.1 / ADR 0017 の署名要件 — 同梱の全 EXE/DLL と MSI への有効な Authenticode 署名 +
+  RFC 3161 タイムスタンプ、公開前の署名検証と実機証跡。この全検証ゲートは G1-b の未実装項目
+  であり（ADR 0017 検査 3）、証明書種別などの未決定条件は manifest `signing.openDecisions`
+  の所有者判断として残る。
+
 ### 8.1 G1 コード署名の方針（VELO-94 — 方針/CI 設計レベル。実署名は行っていない）
 
 G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-signing-policy-g1.md`**
 （機械可読の宣言は `installer/release-manifest.json` の `signing` セクション）。要点:
 
-- **対象（公開リリース前に必須）:** マージ publish ペイロード内の**すべての PE バイナリ**
+- **対象（正式版の公開前に必須）:** マージ publish ペイロード内の**すべての PE バイナリ**
   （`*.exe` / `*.dll`）+ **MSI**。ベンダー由来バイナリ（WiX Netfx 拡張の `netfxca.dll` 等）も
   同梱 PE という均一ルールで対象。例外なしの均一ルール = 機械検証可能。
 - **除外:** 将来のカーネルドライバー `*.sys` は G1 の Authenticode 経路**対象外** —
@@ -520,7 +570,7 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
   **対象外（明示）:** `upload-artifact` 以外の公開手段（`gh release` /
   `action-gh-release` 等の GitHub Release 公開・ローカル composite action 内の upload）と
   **フォーク版 action**（`someone/upload-artifact` 等）は検出しない —
-  公開リリースゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
+  正式版の公開ゲートは検査 3（ADR 0017 決定 3・G1-b で実装）が全署名対象の
   署名検証と一起で担う。実 MSI の実際の署名状態は `inspect-msi.ps1`（Windows 専用）が
   別途照合する。
 

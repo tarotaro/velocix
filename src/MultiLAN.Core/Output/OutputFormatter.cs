@@ -40,6 +40,8 @@ public static class OutputFormatter
             a.Descriptor.ErrorCounters.TransmitDiscards,
             a.Descriptor.ReceivePackets,
             a.Descriptor.TransmitPackets,
+            a.Descriptor.IPv4Mtu,
+            a.Descriptor.IPv6Mtu,
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -49,7 +51,7 @@ public static class OutputFormatter
         var sb = new StringBuilder();
         // The counters are appended after the historical columns so consumers that read by position
         // are unaffected. An empty field means the counter could not be read.
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets");
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu");
         foreach (var a in adapters)
         {
             string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
@@ -68,7 +70,8 @@ public static class OutputFormatter
                 Counter(a.Descriptor.ErrorCounters.TransmitErrors),
                 Counter(a.Descriptor.ErrorCounters.TransmitDiscards),
                 Counter(a.Descriptor.ReceivePackets),
-                Counter(a.Descriptor.TransmitPackets)));
+                Counter(a.Descriptor.TransmitPackets),
+                Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu)));
         }
         return sb.ToString();
     }
@@ -99,6 +102,8 @@ public static class OutputFormatter
                 result.TotalTransferredBytes,
                 result.TotalMbitsPerSecond,
                 result.TotalConnectionsEstablished,
+                result.ObservedRetransmittedBytes,
+                result.RetransmissionObservations,
             },
             PerNic = result.PerNic.Select(n => new
             {
@@ -114,6 +119,8 @@ public static class OutputFormatter
                 Direction = n.Direction.ToString(),
                 n.MbitsPerSecond,
                 n.Errors,
+                n.ObservedRetransmittedBytes,
+                n.RetransmissionObservations,
             }),
             // Process-wide, so it sits beside PerNic rather than inside it. null = not observed.
             ProcessUsage = result.ProcessUsage is { } u ? new
@@ -139,7 +146,7 @@ public static class OutputFormatter
         // them and NIC rows leave them empty (summing the column must not multiply them).
         if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
-                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes");
+                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -153,7 +160,9 @@ public static class OutputFormatter
                 n.Seconds.ToString("F3", CultureInfo.InvariantCulture),
                 n.BytesReceived.ToString(CultureInfo.InvariantCulture),
                 Csv(n.Direction.ToString()),
-                "", "", "", "", "", ""));
+                "", "", "", "", "", "",
+                Optional(n.ObservedRetransmittedBytes),
+                n.RetransmissionObservations.ToString(CultureInfo.InvariantCulture)));
         }
         ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
@@ -169,7 +178,9 @@ public static class OutputFormatter
             Optional(usage?.CpuPercentOfAllLogicalProcessors, "F3"),
             Optional(usage?.LogicalProcessorCount),
             Optional(usage?.WorkingSetStartBytes),
-            Optional(usage?.WorkingSetEndBytes)));
+            Optional(usage?.WorkingSetEndBytes),
+            Optional(result.ObservedRetransmittedBytes),
+            result.RetransmissionObservations.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
 

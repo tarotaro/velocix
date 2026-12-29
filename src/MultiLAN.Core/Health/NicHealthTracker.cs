@@ -317,6 +317,8 @@ public sealed class NicHealthTracker
     /// <summary>Base cooldown escalated <see cref="NicHealthOptions.FlapBackoffFactor"/> per step, capped.</summary>
     private TimeSpan CooldownFor(int escalation)
     {
+        if (_opt.FlapBackoffFactor == 1.0) return _opt.RejoinCooldown;
+
         double cooldown = _opt.RejoinCooldown.TotalMilliseconds;
         double max = _opt.MaxRejoinCooldown.TotalMilliseconds;
         for (int i = 0; i < escalation; i++)

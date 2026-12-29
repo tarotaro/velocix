@@ -28,7 +28,13 @@ public sealed class AdapterDescriptor
     /// <summary>Link speed in bits per second (-1 when unknown).</summary>
     public long SpeedBitsPerSecond { get; init; }
 
+    /// <summary>Historical signed MTU: prefer nonzero IPv4, then IPv6, then zero.</summary>
     public int Mtu { get; init; }
+
+    // Windows NlMtu is unsigned, including the loopback value of uint.MaxValue.
+    public uint? IPv4Mtu { get; init; }
+    public uint? IPv6Mtu { get; init; }
+
     public string MacAddress { get; init; } = string.Empty;
     public bool IsReceiveOnly { get; init; }
 

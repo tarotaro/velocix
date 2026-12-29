@@ -1,4 +1,6 @@
+using System.Text.Json;
 using MultiLAN.Core.Benchmark;
+using MultiLAN.Core.Output;
 using Xunit;
 
 namespace MultiLAN.Cli.Tests;
@@ -21,6 +23,54 @@ public class BenchmarkTableTests
             ProcessUsage = usage,
         }, output);
         return output.ToString();
+    }
+
+    [Theory]
+    [InlineData(BenchmarkDirection.Upload, 5000000000L, 2, "5000000000 (2/2)")]
+    [InlineData(BenchmarkDirection.Upload, 17L, 1, "17 subtotal (1/2)")]
+    [InlineData(BenchmarkDirection.Upload, 0L, 2, "0 (2/2)")]
+    [InlineData(BenchmarkDirection.Upload, null, 0, "unavailable (0/2)")]
+    [InlineData(BenchmarkDirection.Download, null, 0, "not applicable")]
+    public void RetransmissionOutput(BenchmarkDirection direction, long? bytes, int observed, string cell)
+    {
+        var result = new BenchmarkResult
+        {
+            StartedAtUtc = DateTimeOffset.UnixEpoch, DurationSeconds = 1, Host = "localhost", Port = 5201,
+            Strategy = "RoundRobin", Direction = direction,
+            PerNic = new[] { new NicBenchmarkResult
+            {
+                NicName = "NIC-A", LocalAddress = "127.0.0.1", InterfaceIndex = 1, Direction = direction,
+                ConnectionsEstablished = 2, ObservedRetransmittedBytes = bytes, RetransmissionObservations = observed,
+            } },
+        };
+
+        var output = new StringWriter();
+        Program.PrintBenchmarkTable(result, output);
+        var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.EndsWith(cell, rows[^2]);
+        Assert.EndsWith(cell, rows[^1]);
+
+        var csv = OutputFormatter.BenchmarkToCsv(result).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.EndsWith(",ObservedRetransmittedBytes,RetransmissionObservations", csv[0]);
+        foreach (string row in csv.Skip(1))
+        {
+            var fields = row.Split(',');
+            Assert.Equal("2", fields[4]);
+            Assert.Equal(direction.ToString(), fields[10]);
+            Assert.Equal(bytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", fields[^2]);
+            Assert.Equal(observed.ToString(), fields[^1]);
+        }
+
+        using var json = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(result));
+        var root = json.RootElement;
+        Assert.Equal(direction.ToString(), root.GetProperty("Direction").GetString());
+        foreach (var record in new[] { root.GetProperty("PerNic")[0], root.GetProperty("Totals") })
+        {
+            Assert.Equal(bytes, record.GetProperty("ObservedRetransmittedBytes").Deserialize<long?>());
+            Assert.Equal(observed, record.GetProperty("RetransmissionObservations").GetInt32());
+        }
+        Assert.Equal(2, root.GetProperty("Totals").GetProperty("TotalConnectionsEstablished").GetInt32());
+        Assert.Equal(2, root.GetProperty("PerNic")[0].GetProperty("ConnectionsEstablished").GetInt32());
     }
 
     [Fact]

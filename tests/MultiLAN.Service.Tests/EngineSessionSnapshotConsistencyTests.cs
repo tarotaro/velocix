@@ -1,5 +1,5 @@
-using System.Collections;
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Engine;
@@ -13,9 +13,8 @@ namespace MultiLAN.Service.Tests;
 /// A NIC change landing in the middle of <see cref="EngineSession.Snapshot"/> must not count
 /// the replaced engine twice: once live, once as history (VELO-100).
 ///
-/// The interleaving is forced, not raced: the engine enumerates its binding list while it
-/// builds a snapshot, before it reads the byte counters, so a list that runs a callback on
-/// enumeration places the rebuild exactly there.
+/// The first engine's RTT sampler starts a rebuild while the session is taking its
+/// snapshot, before it reads the byte counters and merges the carried history.
 /// </summary>
 public class EngineSessionSnapshotConsistencyTests
 {
@@ -47,31 +46,23 @@ public class EngineSessionSnapshotConsistencyTests
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
         sink.Start();
 
-        CallbackList? firstBindings = null;
+        var sampler = new CallbackRttSampler();
         await using var session = new EngineSession(
             null,
             NullLogger<EngineSession>.Instance,
             (bindings, speeds, options) =>
-            {
-                // Only the first engine is observed; its replacements are ordinary engines.
-                if (firstBindings is not null) return new ConnectionEngine(bindings, options, linkSpeeds: speeds);
-                firstBindings = new CallbackList(bindings);
-                return new ConnectionEngine(firstBindings, options, linkSpeeds: speeds);
-            });
+                new ConnectionEngine(bindings, options, linkSpeeds: speeds, rttSampler: sampler));
 
         Apply(session, "NIC-A");
-        await using (EngineConnection connection = await session.Current.Engine!.OpenAsync(
-            new IPEndPoint(IPAddress.Loopback, sink.Port)))
-        {
-            Assert.Equal(Payload, await connection.SendAsync(new byte[Payload]));
-            connection.Close();
-        }
-        AssertCountedOnce(session.Snapshot());
+        EngineConnection connection = await session.Current.Engine!.OpenAsync(
+            new IPEndPoint(IPAddress.Loopback, sink.Port));
+        Assert.Equal(Payload, await connection.SendAsync(new byte[Payload]));
+        AssertCountedOnce(session.Snapshot(), expectedClosed: 0);
 
         Task? nicChange = null;
         bool finishedDuringSnapshot = false;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        firstBindings!.OnNextEnumeration(() =>
+        sampler.OnNextSample(() =>
         {
             nicChange = Task.Factory.StartNew(
                 () =>
@@ -93,16 +84,17 @@ public class EngineSessionSnapshotConsistencyTests
         Assert.Equal(1 + bindingSets.Count(set => set.Length > 0), session.CreatedEngineCount);
 
         // Equal readings on both sides of the change: no spike, and no drop after it.
-        AssertCountedOnce(during);
-        AssertCountedOnce(session.Snapshot());
+        AssertCountedOnce(during, expectedClosed: 0);
+        AssertCountedOnce(session.Snapshot(), expectedClosed: 1);
         Assert.False(finishedDuringSnapshot, $"the '{change}' NIC change completed inside a snapshot");
     }
 
-    private static void AssertCountedOnce(EngineStatistics stats)
+    private static void AssertCountedOnce(EngineStatistics stats, int expectedClosed)
     {
         Assert.Equal(Payload, stats.TotalBytesSent);
         Assert.Equal(1, stats.TotalConnections);
-        Assert.Equal(1, stats.Closed);
+        Assert.Equal(expectedClosed, stats.Closed);
+        Assert.Equal(1 - expectedClosed, stats.Established);
         NicStatistics nic = Assert.Single(stats.PerNic);
         Assert.Equal("NIC-A", nic.NicName);
         Assert.Equal(Payload, nic.BytesSent);
@@ -117,23 +109,16 @@ public class EngineSessionSnapshotConsistencyTests
             names.ToDictionary(name => name, _ => 2_500_000_000L, StringComparer.Ordinal));
     }
 
-    /// <summary>A binding list that runs a callback, once, the next time it is enumerated.</summary>
-    private sealed class CallbackList(IReadOnlyList<NicBinding> items) : IReadOnlyList<NicBinding>
+    private sealed class CallbackRttSampler : ITcpRttSampler
     {
         private Action? _callback;
 
-        public void OnNextEnumeration(Action callback) => Volatile.Write(ref _callback, callback);
+        public void OnNextSample(Action callback) => Volatile.Write(ref _callback, callback);
 
-        public NicBinding this[int index] => items[index];
-
-        public int Count => items.Count;
-
-        public IEnumerator<NicBinding> GetEnumerator()
+        public TimeSpan? TrySample(Socket socket)
         {
             Interlocked.Exchange(ref _callback, null)?.Invoke();
-            return items.GetEnumerator();
+            return null;
         }
-
-        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

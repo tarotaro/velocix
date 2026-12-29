@@ -79,7 +79,7 @@ public sealed class ServiceSnapshot
     /// <summary>True when live statistics are present and can be shown as real data.</summary>
     public bool HasLiveStatistics => Availability == ServiceAvailability.Connected && Statistics is not null;
 
-    /// <summary>The canonical "service not implemented yet" snapshot used as the GUI default.</summary>
+    /// <summary>An unavailable snapshot with an optional diagnostic reason.</summary>
     public static ServiceSnapshot Unavailable(string? detail = null) => new()
     {
         Availability = ServiceAvailability.Unavailable,

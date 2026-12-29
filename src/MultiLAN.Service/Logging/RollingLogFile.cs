@@ -57,7 +57,7 @@ internal sealed class RollingLogFile(string directory, long maxFileBytes, int ma
             {
                 // A crash or a full disk can leave half a line behind; keep it from swallowing the next one.
                 stream.Seek(-1, SeekOrigin.End);
-                if (stream.ReadByte() != '\n') stream.WriteByte((byte)'\n');
+                if (stream.ReadByte() != '\n' && stream.Length < maxFileBytes) stream.WriteByte((byte)'\n');
             }
             return stream;
         }
