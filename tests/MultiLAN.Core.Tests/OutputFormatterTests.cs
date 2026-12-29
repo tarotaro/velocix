@@ -163,15 +163,15 @@ public class OutputFormatterTests
 
         string[][] rows = (OutputFormatter.BenchmarkToCsv(legs[0]) + OutputFormatter.BenchmarkToCsv(legs[1], includeHeader: false))
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r').Split(',')).ToArray();
-        // The whole header is the contract: the new column is last and every earlier position is unchanged.
+        // The whole header is the contract: failure counts retain their position before the appended peak.
         Assert.Equal("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied," +
             "BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction,ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor," +
             "ProcessCpuPercentOfAllLogicalProcessors,LogicalProcessorCount,ProcessWorkingSetStartBytes," +
-            "ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed",
+            "ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond",
             string.Join(",", rows[0]));
         Assert.All(rows, r => Assert.Equal(rows[0].Length, r.Length));
         Assert.Equal(new[] { "A Upload 0", "B Upload 1", "TOTAL Upload 1", "A Download 2", "B Download 3", "TOTAL Download 5" },
-            rows.Skip(1).Select(r => $"{r[0]} {r[10]} {r[^1]}"));
+            rows.Skip(1).Select(r => $"{r[0]} {r[10]} {r[^2]}"));
     }
 
     private static EngineStatistics SampleEngineStatistics() => new()

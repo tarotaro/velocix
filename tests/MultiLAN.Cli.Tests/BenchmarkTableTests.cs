@@ -1,6 +1,9 @@
 using System.Text.Json;
 using MultiLAN.Core.Benchmark;
+using MultiLAN.Core.Net;
 using MultiLAN.Core.Output;
+using System.Globalization;
+using System.Net;
 using Xunit;
 
 namespace MultiLAN.Cli.Tests;
@@ -52,15 +55,15 @@ public class BenchmarkTableTests
 
         var csv = OutputFormatter.BenchmarkToCsv(result).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
         // VELO-157 appends ConnectionsFailed after the retransmission columns, so they are no longer last.
-        Assert.EndsWith(",ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed", csv[0]);
+        Assert.EndsWith(",ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond", csv[0]);
         foreach (string row in csv.Skip(1))
         {
             var fields = row.Split(',');
             Assert.Equal("2", fields[4]);
             Assert.Equal(direction.ToString(), fields[10]);
-            Assert.Equal(bytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", fields[^3]);
-            Assert.Equal(observed.ToString(), fields[^2]);
-            Assert.Equal("0", fields[^1]);
+            Assert.Equal(bytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", fields[^4]);
+            Assert.Equal(observed.ToString(), fields[^3]);
+            Assert.Equal("0", fields[^2]);
         }
 
         using var json = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(result));
@@ -73,6 +76,37 @@ public class BenchmarkTableTests
         }
         Assert.Equal(2, root.GetProperty("Totals").GetProperty("TotalConnectionsEstablished").GetInt32());
         Assert.Equal(2, root.GetProperty("PerNic")[0].GetProperty("ConnectionsEstablished").GetInt32());
+    }
+
+    [Fact]
+    public async Task BidirectionalLoopbackPeaksReachAllThreeFormats()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+        var results = await new MultiNicBenchmark(new NicBoundConnector(false)).RunBidirectionalAsync(
+            [new NicBinding("loopback", IPAddress.Loopback, 0)],
+            new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 2 },
+            source.Port);
+        using var json = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(results));
+        for (int i = 0; i < results.Count; i++)
+        {
+            var leg = results[i];
+            var peak = Assert.IsType<double>(leg.TotalPeakMbitsPerSecond);
+            Assert.True(peak > 0);
+            Assert.Equal(peak, Assert.Single(leg.PerNic).PeakMbitsPerSecond);
+            var report = json.RootElement[i];
+            Assert.Equal(peak, report.GetProperty("Totals").GetProperty("TotalPeakMbitsPerSecond").GetDouble());
+            Assert.Equal(peak, report.GetProperty("PerNic")[0].GetProperty("PeakMbitsPerSecond").GetDouble());
+            var csv = OutputFormatter.BenchmarkToCsv(leg).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+            Assert.EndsWith(",PeakMbitsPerSecond", csv[0]);
+            Assert.All(csv.Skip(1), line => Assert.EndsWith("," + peak.ToString("F3", CultureInfo.InvariantCulture), line));
+            var table = new StringWriter();
+            Program.PrintBenchmarkTable(leg, table);
+            Assert.Contains("Peak Mbps", table.ToString());
+            Assert.Contains(peak.ToString("F1"), table.ToString());
+        }
     }
 
     [Fact]

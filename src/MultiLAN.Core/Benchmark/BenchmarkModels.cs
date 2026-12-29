@@ -79,6 +79,7 @@ public sealed class NicBenchmarkResult
     /// <summary>Bytes transferred in the measured direction (sent for upload, received for download).</summary>
     public long TransferredBytes => Direction == BenchmarkDirection.Download ? BytesReceived : BytesSent;
 
+    public double? PeakMbitsPerSecond { get; init; }
     public double MbitsPerSecond => Seconds > 0 ? TransferredBytes * 8.0 / 1_000_000.0 / Seconds : 0;
     public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
 }
@@ -115,6 +116,7 @@ public sealed class BenchmarkResult
     /// <summary>Total bytes transferred in the measured direction.</summary>
     public long TotalTransferredBytes => PerNic.Sum(n => n.TransferredBytes);
 
+    public double? TotalPeakMbitsPerSecond { get; init; }
     public double TotalMbitsPerSecond => PerNic.Sum(n => n.MbitsPerSecond);
     public int TotalConnectionsEstablished => PerNic.Sum(n => n.ConnectionsEstablished);
 
