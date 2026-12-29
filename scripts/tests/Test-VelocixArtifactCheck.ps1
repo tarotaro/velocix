@@ -1287,6 +1287,183 @@ Assert-Equal 'velocix-verify' $rDispatchVerify.Kind 'ディスパッチ: velocix
 $rDispatchLr = Test-ArtifactText -FileName 'longrun_summary_20261222.json' -Text $longrunGood
 Assert-Equal 'longrun-summary' $rDispatchLr.Kind 'ディスパッチ: longrun-summary'
 
+# Exercise discovery, exit code and per-file results through the public CLI.
+$fixtureDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+[void][IO.Directory]::CreateDirectory($fixtureDir)
+function Write-PhysicalFixture($name, $record) {
+    $record | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $fixtureDir $name) -Encoding utf8
+}
+try {
+    $rows = foreach ($scope in 'A','B','ALL') {
+        @{ Mode = $(if ($scope -eq 'ALL') { 'Aggregate' } else { 'Single' })
+           Timestamp = '2026-12-28T12:00:00'; ElapsedSeconds = 1; Connections = $(if ($scope -eq 'ALL') { 2 } else { 1 })
+           AppMB = 10; TotalGbps = 0.08; Established = 0; Failed = 0; Note = ''
+           Scope = $scope; Run = 1; Verified = $true; RealFailure = $false; SendCheck = 'PASS' }
+    }
+    $report = @{
+        GeneratedAt = '2026-12-28T12:00:00'; Verdict = 'PASS'; VerdictNotes = @()
+        Parameters = @{ Runs = 1; MinAggregationRatio = 1.8; MaxCoV = 0.1; CheckTailscale = $false }
+        Candidates = @(@{ Name = 'A'; IfIndex = 10; FilterAmbiguous = $false }, @{ Name = 'B'; IfIndex = 11; FilterAmbiguous = $false })
+        Cli = @{}; StatisticsSource = @{}; CrossCheck = @{}; Tailscale = $null; Caveats = @()
+        Statistics = @{
+            SinglePerNic = @{ A = @{ Mean = 0.08 }; B = @{ Mean = 0.08 } }
+            Aggregate = @{ Mean = 0.16; CoV = $null }
+            Comparison = @{ BestNic = 'A'; BestSingleMeanGbps = 0.08; AggregateMeanGbps = 0.16; AggregationRatioVsBest = 2 }
+        }
+        SendVerification = @{ Single = @{}; Aggregate = @{} }
+        Restore = @{ Pass = $true; TcpReconnectOk = $true; DnsProbed = $false; DnsOk = $null }
+        Runs = $rows; Checks = @(1..5 | ForEach-Object { @{ Item = "check $_"; Pass = $true; Detail = '' } })
+    }
+    $rows[2].TotalGbps = 0.16
+    $rows[2].AppMB = 20
+    foreach ($mode in 'Single','Aggregate') {
+        foreach ($nic in $report.Candidates) {
+            $report.SendVerification[$mode][$nic.Name] = @{
+                IfIndex = $nic.IfIndex; Runs = 1; Pass = 1; Fail = 0; NotObservable = 0
+                CounterSources = @('Get-NetAdapterStatistics')
+            }
+        }
+    }
+    Write-PhysicalFixture 'acceptance_20261228_120001.json' $report
+    # Change one fact in a fresh copy each time, and check the public CLI
+    # exit code for that file alone.
+    $validator = Join-Path $PSScriptRoot '../validate-artifacts.ps1'
+    $baseline = $report | ConvertTo-Json -Depth 10
+    foreach ($defect in 'SingleCounts','FailedConnections','UnknownScope','MissingSpeed','TextSpeed','InflatedRatio','SuppressedRatio','DifferentAggregate') {
+        $broken = $baseline | ConvertFrom-Json
+        switch ($defect) {
+            'MissingSpeed' { $broken.Runs[0].PSObject.Properties.Remove('TotalGbps') }
+            'TextSpeed' { $broken.Runs[0].TotalGbps = 'broken' }
+            'SuppressedRatio' {
+                $broken.Statistics.Comparison.BestSingleMeanGbps = $null
+                $broken.Statistics.Comparison.AggregationRatioVsBest = $null
+                $broken.Checks = @($broken.Checks[0,1,2,4])
+            }
+            'DifferentAggregate' {
+                $broken.Statistics.Comparison.AggregateMeanGbps = 0.32
+                $broken.Statistics.Comparison.AggregationRatioVsBest = 4
+            }
+            'InflatedRatio' { $broken.Statistics.Comparison.AggregationRatioVsBest = 1000 }
+            'SingleCounts' { $broken.SendVerification.Single.A.Pass = 0; $broken.SendVerification.Single.A.Fail = 1 }
+            'FailedConnections' { $broken.Runs[0].Failed = 2 }
+            'UnknownScope' { $broken.Runs[0].Scope = 'ghost' }
+        }
+        $caseName = 'acceptance_20261228_120008.json'
+        Write-PhysicalFixture $caseName $broken
+        & $validator -Path (Join-Path $fixtureDir $caseName)
+        Assert-Equal 1 $LASTEXITCODE "$defect alone exits 1"
+        Remove-Item -LiteralPath (Join-Path $fixtureDir $caseName)
+    }
+    foreach ($scenario in 'NoAggregate','ZeroBaseline') {
+        $valid = $baseline | ConvertFrom-Json
+        $cmp = $valid.Statistics.Comparison
+        $cmp.AggregationRatioVsBest = $null
+        if ($scenario -eq 'NoAggregate') {
+            $valid.Candidates = @($valid.Candidates[0])
+            $valid.Runs = @($valid.Runs[0])
+            $valid.Statistics.SinglePerNic.PSObject.Properties.Remove('B')
+            $valid.SendVerification.Single.PSObject.Properties.Remove('B')
+            $valid.SendVerification.Aggregate = [pscustomobject]@{}
+            $valid.Statistics.Aggregate = $null
+            $cmp.AggregateMeanGbps = $null
+            $cmp.BestSingleMeanGbps = $null
+            $cmp.BestNic = $null
+            $valid.Checks = @($valid.Checks[0,1,4])
+            $valid.Checks[0].Pass = $false
+            $valid.Verdict = 'PARTIAL'
+            $valid.VerdictNotes = @('one candidate')
+        } else {
+            $valid.Statistics.SinglePerNic.A.Mean = 0
+            $valid.Statistics.SinglePerNic.B.Mean = 0
+            $valid.Runs[0].TotalGbps = 0
+            $valid.Runs[1].TotalGbps = 0
+            $cmp.BestSingleMeanGbps = 0
+            $valid.Checks = @($valid.Checks[0,1,2,4])
+        }
+        Write-PhysicalFixture $caseName $valid
+        & $validator -Path (Join-Path $fixtureDir $caseName)
+        Assert-Equal 0 $LASTEXITCODE "$scenario with null ratio exits 0"
+        Remove-Item -LiteralPath (Join-Path $fixtureDir $caseName)
+    }
+    $report.SendVerification.Single.A.Pass = 0
+    $report.SendVerification.Single.A.NotObservable = 1
+    $report.SendVerification.Single.A.CounterSources = @()
+    $rows[0].Verified = $false
+    $rows[0].SendCheck = 'NOT_OBSERVABLE'
+    $report.Verdict = 'PARTIAL'
+    $report.VerdictNotes = @('unobservable')
+    Write-PhysicalFixture 'acceptance_20261228_120002.json' $report
+    $report.Statistics.SinglePerNic.Remove('A')
+    $report.Statistics.Comparison.BestNic = 'B'
+    $report.SendVerification.Single.Remove('A')
+    $rows[0].AppMB = 0
+    $rows[0].TotalGbps = 0
+    $rows[0].Note = 'CLI failure'
+    $rows[0].RealFailure = $true
+    $rows[0].SendCheck = ''
+    $report.Checks[1].Pass = $false
+    $report.Verdict = 'FAIL'
+    $report.VerdictNotes = @('CLI failure')
+    Write-PhysicalFixture 'acceptance_20261228_120003.json' $report
+    Write-PhysicalFixture 'list_20261228_120000.json' @{ Adapters = @() }
+    Write-PhysicalFixture 'transfer_20261228_120000.json' @{ PerNic = @() }
+    $validator = Join-Path $PSScriptRoot '../validate-artifacts.ps1'
+    & $validator -Path $fixtureDir
+    Assert-Equal 0 $LASTEXITCODE 'consistent PASS/PARTIAL/FAIL reports exit 0'
+    $report.Verdict = 'PASS'
+    $report.VerdictNotes = @()
+    Write-PhysicalFixture 'acceptance_20261228_120004.json' $report
+    Write-PhysicalFixture 'acceptance_20261228_120005.json' @{ Verdict = 'PARTIAL' }
+    $report.Verdict = 'FAIL'
+    $report.VerdictNotes = @('CLI failure')
+    $report.Checks[1].Pass = 'false'
+    Write-PhysicalFixture 'acceptance_20261228_120006.json' $report
+    # With every single baseline blocked, even a failed aggregate follows
+    # the producer's earlier no-single-run PARTIAL branch.
+    foreach ($i in 0,1) {
+        $report.Candidates[$i].FilterAmbiguous = $true
+        $rows[$i].Run = 0
+        $rows[$i].Verified = $false
+        $rows[$i].RealFailure = $false
+        $rows[$i].SendCheck = ''
+    }
+    $report.SendVerification.Single.Clear()
+    $report.SendVerification.Aggregate.A.Pass = 0
+    $report.SendVerification.Aggregate.A.Fail = 1
+    foreach ($row in $rows[0,1]) {
+        $row.ElapsedSeconds = 0
+        $row.Connections = 0
+        $row.AppMB = 0
+        $row.TotalGbps = 0
+        $row.Note = 'BLOCKED'
+    }
+    $rows[2].RealFailure = $true
+    $rows[2].Verified = $false
+    $rows[2].SendCheck = 'FAIL'
+    $report.Checks[1].Pass = $false
+    $report.Checks[2].Pass = $false
+    $report.Statistics.Comparison.BestNic = $null
+    $report.Statistics.SinglePerNic.Clear()
+    $report.Statistics.Comparison.BestSingleMeanGbps = $null
+    $report.Statistics.Comparison.AggregationRatioVsBest = $null
+    $report.Checks = @($report.Checks[0,1,2,4])
+    $report.Verdict = 'PARTIAL'
+    $report.VerdictNotes = @('all baselines blocked')
+    Write-PhysicalFixture 'acceptance_20261228_120007.json' $report
+    & $validator -Path (Join-Path $fixtureDir 'acceptance_20261228_120007.json')
+    Assert-Equal 0 $LASTEXITCODE 'all single baselines blocked with null ratio exits 0'
+    $resultsPath = Join-Path $fixtureDir 'results.json'
+    & $validator -Path $fixtureDir -ReportPath $resultsPath
+    Assert-Equal 1 $LASTEXITCODE 'corrupt reports exit 1'
+    $files = (Get-Content -Raw $resultsPath | ConvertFrom-Json).Results
+    $physical = @($files | Where-Object Kind -eq 'physical-nic-acceptance' | Sort-Object File)
+    Assert-Equal 7 $physical.Count 'recognized physical summaries'
+    Assert-Equal 'PASS,PASS,PASS,FAIL,FAIL,FAIL,PASS' ($physical.Verdict -join ',') 'file integrity by fixture'
+    Assert-Equal 2 @($files | Where-Object Kind -eq 'unknown').Count 'raw list and transfer stay out of scope'
+} finally {
+    [IO.Directory]::Delete($fixtureDir, $true)
+}
+
 # Get-ArtifactVerdict の判定
 Assert-Equal 'PASS' (Get-ArtifactVerdict -Findings @()) 'finding 0 → PASS'
 $warnOnly = @(New-ArtifactFinding -Level 'WARN' -Code 'X' -Message 'w')
