@@ -84,6 +84,9 @@ $targets = @(
     'tests/Test-LongRunConcurrentThreshold.ps1'
     'nic-inventory.ps1'
     'lib/VelocixAcceptance.ps1'
+    # VELO-160: 長時間観測ではないが、同じ読み込み規則で検査する
+    'export-iperf3-rtt.ps1'
+    'tests/Test-ExportIperf3Rtt.ps1'
 )
 
 $cp932 = Get-Ps51SourceEncoding

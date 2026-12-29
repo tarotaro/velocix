@@ -138,6 +138,17 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VerifyBandwidthTransport.ps1
 
+      # VELO-160: 保存済み iperf3 JSON から RTT を出力するスクリプトのテスト。
+      #   合成 JSON を使う（ネットワーク通信なし）。JSON / CSV の変換は PowerShell の版で
+      #   挙動が異なるため Windows PowerShell 5.1 でも実行する。実機の RTT の検証ではない。
+      - name: iperf3 RTT export tests (scripts/tests/Test-ExportIperf3Rtt.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ExportIperf3Rtt.ps1
+
+      - name: iperf3 RTT export tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-ExportIperf3Rtt.ps1
+
       # VELO-147: verify-browser-proxy.ps1 の接続失敗の判定と速度統計の回帰テスト。
       #   curl を模擬の子プロセスに置き換える（ネットワーク通信なし）。終了コードの取得方法が
       #   異なるため Windows PowerShell 5.1 でも実行する。実機の性能値の検証ではない。
