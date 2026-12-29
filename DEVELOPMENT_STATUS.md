@@ -3965,3 +3965,30 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **修正の検証（macOS・.NET 10 SDK 10.0.405・Release）**: 対象試験 30 回反復すべて合格。
   `BenchmarkCancellationAbortTests` 全体 5 周すべて合格。`MultiLAN.Core.Tests` 全体は
   585 件合格・0 失敗。
+
+## VELO-245: 双方向ループバックのピーク回帰試験の安定化 — 決定論的フォーマット契約と時間非依存不変条件（テストのみ）
+
+- **不具合**: `BenchmarkTableTests.BidirectionalLoopbackPeaksReachAllThreeFormats` は main の
+  Windows CI で断続的に失敗していた（main `ceefa1b` の run 52609836615、それ以前の main
+  `2d789d5` も）。実測ループバックランの各方向ピークは正の double 期望だったが、負荷のかかった
+  CI ランナーではスレッドプールと接続の枯渇が深刻化し、250 ms のピーク観測が一度もバイトを
+  記録できず `TotalPeakMbitsPerSecond` が null のまま残り `Assert.IsType<double>(null)` が
+  失敗した。製品ロジックの不具合ではなく試験の不安定性であり、期限・サンプラー・部分結果の
+  挙動はいずれも設計通り。同じ種の Timing 依存アサーションは `LoopbackBenchmarkTests` と
+  windows-ci.yml でも既に断続失敗として認識済みだった。
+- **変更（テストのみ）**: 検証強度は維持したまま試験を 2 つに分割。
+  1. `PeakValuesReachAllThreeFormats`（新規）: 合成の `BenchmarkResult`（Upload/Download
+     双方、ピーク = 1234.5678）で、正の double ピークがオブジェクト、JSON
+     （`Totals.TotalPeakMbitsPerSecond` と `PerNic[0].PeakMbitsPerSecond`）、CSV（F3・
+     InvariantCulture）、表（F1・CurrentCulture）で同一にレンダリングされることを検証する
+     決定論的テストデータ。
+  2. `BidirectionalLoopbackRunReportsBothDirectionLegs`（実測ラン）: 時間非依存の不変条件のみ
+     検証 — 完了、結果 2 件、方向順 [Upload, Download]、各 leg の `Single(PerNic)`（NicName
+     "loopback"、LocalAddress "127.0.0.1"、InterfaceIndex 0、ConnectionsPlanned 1）、JSON 配列長
+     2。ピーク・期間・確立数のアサーションは削除（VELO-23 の慣習に従う）。
+- **検証（macOS・.NET 10 SDK 10.0.405・Release）**: 対象試験 10/10 回反復すべて合格。
+  `MultiLAN.Cli.Tests` 全体 124 件合格、`MultiLAN.Core.Tests` 全体 585 件合格・0 失敗・
+  0 スキップ。元の flake は macOS では再現しなかった（CI ランナー負荷が前提のため、実検証は
+  PR head の Windows CI）。最新 head の Windows CI と独立レビューは本記録の時点では未実施
+  （PR で確認）。**実機受入ゲートの状態は不変** — テストのみの変更で、実機 NIC・管理者権限は
+  不要。
