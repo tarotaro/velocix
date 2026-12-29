@@ -102,6 +102,8 @@ public static class OutputFormatter
                 result.TotalTransferredBytes,
                 result.TotalMbitsPerSecond,
                 result.TotalConnectionsEstablished,
+                result.ObservedRetransmittedBytes,
+                result.RetransmissionObservations,
             },
             PerNic = result.PerNic.Select(n => new
             {
@@ -117,6 +119,8 @@ public static class OutputFormatter
                 Direction = n.Direction.ToString(),
                 n.MbitsPerSecond,
                 n.Errors,
+                n.ObservedRetransmittedBytes,
+                n.RetransmissionObservations,
             }),
             // Process-wide, so it sits beside PerNic rather than inside it. null = not observed.
             ProcessUsage = result.ProcessUsage is { } u ? new
@@ -142,7 +146,7 @@ public static class OutputFormatter
         // them and NIC rows leave them empty (summing the column must not multiply them).
         if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
-                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes");
+                      "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -156,7 +160,9 @@ public static class OutputFormatter
                 n.Seconds.ToString("F3", CultureInfo.InvariantCulture),
                 n.BytesReceived.ToString(CultureInfo.InvariantCulture),
                 Csv(n.Direction.ToString()),
-                "", "", "", "", "", ""));
+                "", "", "", "", "", "",
+                Optional(n.ObservedRetransmittedBytes),
+                n.RetransmissionObservations.ToString(CultureInfo.InvariantCulture)));
         }
         ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
@@ -172,7 +178,9 @@ public static class OutputFormatter
             Optional(usage?.CpuPercentOfAllLogicalProcessors, "F3"),
             Optional(usage?.LogicalProcessorCount),
             Optional(usage?.WorkingSetStartBytes),
-            Optional(usage?.WorkingSetEndBytes)));
+            Optional(usage?.WorkingSetEndBytes),
+            Optional(result.ObservedRetransmittedBytes),
+            result.RetransmissionObservations.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
 
