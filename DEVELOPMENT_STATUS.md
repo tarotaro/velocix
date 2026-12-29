@@ -3774,3 +3774,11 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証（Windows 11・非昇格）**: Windows PowerShell 5.1 と pwsh 7 で固定入力テスト合格。既存の IPv4 経路と IPv6 ループバックで
   `Find-NetRoute` の結果と一致。**Windows CI は PR で確認。**
 - **制約**: ルート選択の観測に限る。実パケットの通過や帯域の証明にはならない。**実機ゲートの状態は変更なし。**
+
+## VELO-137 事前診断 JSON の静的検査
+
+- `validate-artifacts.ps1` は事前診断 JSON を内容から識別し、各チェックの結果から件数・準備判定・終了コードを照合する。
+  整合した準備不足の記録も検査に合格し、M1 の帯域実測集計には含めない。
+- Windows の PowerShell 7 で事前診断テスト 178 件と成果物検査テスト 288 件が通過した。
+  VELO-91 付録 H.4 の既存 JSON は `NOT_READY` のまま整合性 PASS（ERROR 0 / WARN 0）。
+- Claude-mac がパッチを独立レビュー済み。Windows CI は PR で確認する。実機測定の再実行はなく、受入ゲートの状態は従来どおり。
