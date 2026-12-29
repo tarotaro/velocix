@@ -1,12 +1,12 @@
 ﻿<#
 .SYNOPSIS
-    VELOCIX — H4（停止後復元）用の IPv4 既定経路スナップショットと前後比較（VELO-119）
+    VELOCIX — H4（停止後復元）用の IPv4 / IPv6 既定経路スナップショットと前後比較（VELO-119）
 
 .DESCRIPTION
     accept-physical-nics.ps1 から dot-source して使用する。
 
-      - Get-DefaultRouteSnapshot     : IPv4 既定経路 (0.0.0.0/0) と、その経路が使う
-                                       インターフェースの IPv4 InterfaceMetric を採取する
+      - Get-DefaultRouteSnapshot     : 指定系統の既定経路 と、その経路が使う
+                                       インターフェースの InterfaceMetric を採取する
       - Compare-DefaultRouteSnapshot : 前後を 不変 / 変化 / 判定不能 の 3 値で比較する
 
     読み取り専用（ネットワーク設定の変更・トラフィックなし）。
@@ -40,7 +40,7 @@ function Test-IsRouteNotFoundError {
 
 <#
 .SYNOPSIS
-    IPv4 既定経路のスナップショットを採取する（例外は投げない）。
+    指定系統の既定経路のスナップショットを採取する（例外は投げない）。
 .DESCRIPTION
     戻り値:
       Status : 'Ok'      — 必要な値をすべて取得（既定経路 0 件の正常な空集合を含む）
@@ -52,10 +52,12 @@ function Test-IsRouteNotFoundError {
 #>
 function Get-DefaultRouteSnapshot {
     [CmdletBinding()]
-    param()
+    param([ValidateSet('IPv4', 'IPv6')][string]$AddressFamily = 'IPv4')
+
+    $prefix = if ($AddressFamily -eq 'IPv6') { '::/0' } else { '0.0.0.0/0' }
 
     try {
-        $rawRoutes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object { $null -ne $_ })
+        $rawRoutes = @(Get-NetRoute -DestinationPrefix $prefix -ErrorAction Stop | Where-Object { $null -ne $_ })
     }
     catch {
         if (Test-IsRouteNotFoundError -ErrorRecord $_) {
@@ -74,10 +76,10 @@ function Get-DefaultRouteSnapshot {
     $interfaces = @()
     if ($rawRoutes.Count -gt 0) {
         try {
-            $interfaces = @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $null -ne $_ })
+            $interfaces = @(Get-NetIPInterface -AddressFamily $AddressFamily -ErrorAction Stop | Where-Object { $null -ne $_ })
         }
         catch {
-            $problems += "IPv4 インターフェースの取得失敗: $($_.Exception.Message)"
+            $problems += "$AddressFamily インターフェースの取得失敗: $($_.Exception.Message)"
         }
     }
 
