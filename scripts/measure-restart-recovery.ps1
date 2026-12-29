@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — B3 の復帰時間（再起動操作 → 最初の Running 復帰）を測定・判定する（VELO-101）
 
@@ -42,6 +42,7 @@
 .NOTES
     終了コード: 0 = 期限内に復帰 / 1 = 期限超過または復帰未確認。
     成果物: <OutputDir>/restart_recovery_<シナリオ>_<stamp>.json
+            （同名のファイルがあれば書き換えず、<stamp> の後に _2, _3, ... を付けて保存する）
     Windows 実機では未実行（macOS のコンソールモードのみ。SCM の経路は未検証）。
 #>
 
@@ -93,7 +94,7 @@ while (([DateTime]::UtcNow - $operated).TotalSeconds -lt $GiveUpSec) {
     if ($null -eq $ipcRunningAt) {
         try {
             $status = (Invoke-VelocixIpcMethods -PipeName $PipeName -Methods @('status') `
-                    -ConnectTimeoutMs 500 -ReadTimeoutMs 2000)['status']
+                    -ConnectTimeoutMs 500 -ReadTimeoutMs 2000 -PreserveStatusUptimeText)['status']
             $now = [DateTime]::UtcNow
             if (Test-RestartedInstanceRunning -State $status.state -UptimeSeconds $status.uptimeSeconds `
                     -SecondsSinceOperation ($now - $operated).TotalSeconds) {
@@ -137,8 +138,8 @@ $report = [PSCustomObject]@{
 }
 
 if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
-$path = Join-Path $OutputDir ("restart_recovery_{0}_{1}.json" -f $Scenario, (Get-Date -Format 'yyyyMMdd-HHmmss'))
-$report | ConvertTo-Json | Set-Content -Path $path -Encoding UTF8
+$path = Save-RestartRecoveryReport -Json ($report | ConvertTo-Json) -OutputDir $OutputDir `
+    -Scenario $Scenario -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss')
 
 Write-Host "[$($result.Verdict)] $Scenario — $($result.Detail)"
 Write-Host "JSON: $path"
