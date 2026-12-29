@@ -40,7 +40,8 @@ public sealed class G2MockGuiStateTests
         await connection.RefreshAsync();
 
         Assert.Equal(japanese, dashboard.ServiceStatusText);
-        Assert.Contains(reason, dashboard.ServiceDetail);
+        string diagnostic = dashboard.ServiceDetail;
+        Assert.Contains(reason, diagnostic);
         Assert.Equal("不明", dashboard.ProxyStateText);
         Assert.Equal("—", dashboard.ProxyEndpointText);
         Assert.False(dashboard.IsAccelerationActive);
@@ -49,6 +50,7 @@ public sealed class G2MockGuiStateTests
         Assert.Equal(localizer.Get("Stats.Unavailable"), dashboard.TotalSentText);
         localizer.Language = AppLanguage.English;
         Assert.Equal(english, dashboard.ServiceStatusText);
+        Assert.Equal(diagnostic, dashboard.ServiceDetail);
 
         transport.Fault = Fault.None;
         await connection.RefreshAsync();

@@ -110,6 +110,11 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-NicInventoryStatistics.ps1
           if ($LASTEXITCODE -ne 0) { throw "Test-NicInventoryStatistics failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
 
+      # VELO-128: 模擬コマンドレットで IPv6 と DNS の同時出力を確認する。
+      - name: NIC inventory IPv6 JSON and CSV (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/tests/Test-NicInventoryIPv6.ps1
+
       # VELO-20: 受入ゲートヘルパーのロジック検証（docs/BUILD_GUIDE.md セクション 9）。
       #   scripts/lib/VelocixAcceptance.ps1 の純粋関数を合成データで検証する
       #   （OS 中立・読み取り専用・ネットワーク/トラフィックなし）。VELO-20 で
@@ -130,6 +135,11 @@ jobs:
       - name: Physical NIC aggregation ratio tests (scripts/tests/Test-AcceptPhysicalNicsRatio.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-AcceptPhysicalNicsRatio.ps1
+
+      # VELO-165: アダプター別 DNS サーバーの JSON / CSV 出力（模擬コマンドレット・実機の DNS は読まない）。
+      - name: NIC inventory DNS JSON and CSV tests (scripts/tests/Test-NicInventoryDns.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-NicInventoryDns.ps1
 
       # VELO-116: verify-bandwidth.ps1 の再送回数・損失率の回帰テスト。
       #   NIC 検出と iperf3 起動を置き換え、合成 iperf3 JSON の解析から JSON/CSV 出力までを

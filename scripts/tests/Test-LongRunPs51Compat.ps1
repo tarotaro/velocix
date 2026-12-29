@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    VELOCIX — 長時間観測スクリプト一式の Windows PowerShell 5.1 読み込み互換性検査（VELO-123）
+    VELOCIX — 長時間観測・NIC 診断スクリプトの Windows PowerShell 5.1 読み込み互換性検査（VELO-123 / VELO-166）
 
 .DESCRIPTION
     scripts/observe-longrun.ps1 は PowerShell 5.1 以上を掲げているが、日本語
@@ -19,6 +19,8 @@
 
     対象: observe-longrun.ps1 と、それが直接 dot-source するライブラリ
     （lib/VelocixLongRun.ps1・lib/VelocixLongRunOutput.ps1・lib/VelocixIpc.ps1）、およびその専用テスト。
+    VELO-166 で nic-inventory.ps1（BOM なしでは CP932 で構文エラー 32 件）と、
+    それが dot-source する lib/VelocixAcceptance.ps1 を追加。
 
     注意（誠実な報告）: これは「読み込み（構文解析）互換性」の静的検査であり、
     5.1 上での実行時挙動は Test-VelocixLongRun.ps1 / Test-VelocixIpc.ps1 を
@@ -80,6 +82,8 @@ $targets = @(
     'lib/VelocixLongRunOutput.ps1'
     'tests/Test-LongRunOutputSet.ps1'
     'tests/Test-LongRunConcurrentThreshold.ps1'
+    'nic-inventory.ps1'
+    'lib/VelocixAcceptance.ps1'
 )
 
 $cp932 = Get-Ps51SourceEncoding
@@ -114,20 +118,22 @@ foreach ($rel in $targets) {
 }
 
 # 自己検査: 検査が空振り（常に合格）していないことの確認。実ファイル
-# observe-longrun.ps1 の BOM を外したバイト列（= 修正前の main と同じ状態）を
+# （observe-longrun.ps1 / nic-inventory.ps1）の BOM を外したバイト列（= 修正前の main と同じ状態）を
 # 5.1 規則（CP932）で読むと構文エラーになること — VELO-123 で日本語 Windows
-# 5.1 実機に観測した失敗そのものをメモリ上で再現する。
-$probePath = Join-Path $repoScripts 'observe-longrun.ps1'
-if (Test-Path -LiteralPath $probePath) {
-    $probeBytes = [System.IO.File]::ReadAllBytes($probePath)
-    $probeStart = 0
-    if ($probeBytes.Length -ge 3 -and $probeBytes[0] -eq 0xEF -and $probeBytes[1] -eq 0xBB -and $probeBytes[2] -eq 0xBF) { $probeStart = 3 }
-    $probeText = $cp932.GetString($probeBytes, $probeStart, $probeBytes.Length - $probeStart)
-    $probeTokens = $null
-    $probeErrors = $null
-    [void][System.Management.Automation.Language.Parser]::ParseInput($probeText, [ref]$probeTokens, [ref]$probeErrors)
-    $probeCount = @($probeErrors).Count
-    Assert-True ($probeCount -gt 0) "自己検査: BOM なしの observe-longrun.ps1 を CP932 で読むと構文エラーになる（検出経路が有効・実際: $probeCount 件）"
+# 5.1 実機に観測した失敗（observe-longrun.ps1）と同じ条件をメモリ上で再現する。
+foreach ($probeRel in 'observe-longrun.ps1', 'nic-inventory.ps1') {
+    $probePath = Join-Path $repoScripts $probeRel
+    if (Test-Path -LiteralPath $probePath) {
+        $probeBytes = [System.IO.File]::ReadAllBytes($probePath)
+        $probeStart = 0
+        if ($probeBytes.Length -ge 3 -and $probeBytes[0] -eq 0xEF -and $probeBytes[1] -eq 0xBB -and $probeBytes[2] -eq 0xBF) { $probeStart = 3 }
+        $probeText = $cp932.GetString($probeBytes, $probeStart, $probeBytes.Length - $probeStart)
+        $probeTokens = $null
+        $probeErrors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($probeText, [ref]$probeTokens, [ref]$probeErrors)
+        $probeCount = @($probeErrors).Count
+        Assert-True ($probeCount -gt 0) "自己検査: BOM なしの $probeRel を CP932 で読むと構文エラーになる（検出経路が有効・実際: $probeCount 件）"
+    }
 }
 
 Write-Host ''
