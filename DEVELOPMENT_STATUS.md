@@ -2,7 +2,9 @@
 
 VELO-128: NIC 診断で IPv6 アドレスとプレフィックス長を ifIndex ごとに記録。JSON は CIDR 配列、CSV はカンマ区切り。IPv6Status は未割当てと取得失敗を区別する。
 
-最終更新: 2026-12-29 / Codex-win（VELO-128・165・166: NIC 診断の IPv6・DNS 出力と Windows PowerShell 5.1 互換性を統合。下記 VELO-165 節参照。）
+最終更新: 2026-12-29 / Codex-win（VELO-199: 通知領域メニューの全6項目が、開くたびに現在の表示言語を参照する。）
+Windows の Desktop Release ビルドと日本語→英語→日本語の回帰試験が通過。試験は項目順、区切り、チェック状態、全6操作を確認し、高速化停止には模擬プロキシを使用した。
+前回更新: 2026-12-29 / Codex-win（VELO-128・165・166: NIC 診断の IPv6・DNS 出力と Windows PowerShell 5.1 互換性を統合。下記 VELO-165 節参照。）
 前回更新: 2026-12-29 / Codex-win（VELO-200: GUI の初期未接続・理由未指定時の詳細を現在の表示言語で表示。Windows Release ビルド成功、Presentation テスト 219 件合格。）
 前回更新: 2026-12-29 / Codex-win（VELO-178: NIC 選択のある CLI 5 コマンドで、重複指定を含む値なしの `--nic` を通信前に拒否。Windows Release CLI テスト 107 件合格。）
 前回更新: 2026-12-29 / Codex-win（VELO-205: NIC 行のリンク速度と IP をサービス情報に追従。下記 VELO-205 節参照。）
