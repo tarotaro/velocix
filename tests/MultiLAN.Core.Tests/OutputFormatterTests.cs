@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Text.Json;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Detection;
@@ -37,6 +39,73 @@ public class OutputFormatterTests
     }
 
     [Fact]
+    public void AdaptersCsv_AppendsPerAddressPrefixesAndPreservesLegacyFields()
+    {
+        var adapter = new AdapterInfo
+        {
+            Descriptor = new AdapterDescriptor
+            {
+                Id = "dual",
+                Name = "Dual, NIC",
+                Description = "Dual stack",
+                IPv4InterfaceIndex = 10,
+                IPv6InterfaceIndex = 110,
+                InterfaceType = NetworkInterfaceType.Ethernet,
+                OperationalStatus = OperationalStatus.Up,
+                SpeedBitsPerSecond = 2_500_000_000,
+                Mtu = 1500,
+                MacAddress = "00:11:22:33:44:55",
+                NetLuid = 42,
+                UnicastAddresses =
+                [
+                    new(IPAddress.Parse("fe80::1234%110"), 64),
+                    new(IPAddress.Parse("192.0.2.1"), 24),
+                    new(IPAddress.Parse("2001:db8::1"), 128),
+                    new(IPAddress.Parse("198.51.100.2"), 27),
+                ],
+            },
+            IsCandidate = true,
+        };
+
+        string[] lines = OutputFormatter.AdaptersToCsv([adapter])
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
+
+        Assert.Equal(
+            "Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4," +
+            "ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets," +
+            "TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes", lines[0]);
+        Assert.Equal(
+            "\"Dual, NIC\",Dual stack,10,110,Ethernet,Up,2500000000,1500,00:11:22:33:44:55,true,false," +
+            "192.0.2.1|198.51.100.2,,,,,,,,,,42,192.0.2.1/24|198.51.100.2/27,fe80::1234%110/64|2001:db8::1/128",
+            lines[1]);
+    }
+
+    [Theory]
+    [InlineData("192.0.2.1", 32, "192.0.2.1/32", "")]
+    [InlineData("fe80::1%7", 64, "", "fe80::1%7/64")]
+    [InlineData(null, 0, "", "")]
+    public void AdaptersCsv_LeavesMissingAddressFamiliesEmpty(
+        string? address, int length, string expectedIPv4, string expectedIPv6)
+    {
+        var adapter = new AdapterInfo
+        {
+            Descriptor = new AdapterDescriptor
+            {
+                Id = "test",
+                Name = "Test",
+                Description = "Synthetic",
+                UnicastAddresses = address is null ? [] : [new(IPAddress.Parse(address), length)],
+            },
+            IsCandidate = false,
+        };
+
+        string[] cells = OutputFormatter.AdaptersToCsv([adapter]).TrimEnd('\r', '\n').Split('\n')[1].Split(',');
+        Assert.Equal(24, cells.Length);
+        Assert.Equal(expectedIPv4, cells[^2]);
+        Assert.Equal(expectedIPv6, cells[^1]);
+    }
+
+    [Fact]
     public void AdapterNetLuid_UsesFullDecimalPrecisionAndPreservesMissingValues()
     {
         var adapters = AdapterFilter.Classify(
@@ -58,9 +127,9 @@ public class OutputFormatterTests
 
         string[] lines = OutputFormatter.AdaptersToCsv(adapters)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Assert.Equal("NetLuid", lines[0].Split(',')[^1]);
-        Assert.Equal(maximum, lines[1].Split(',')[^1]);
-        Assert.Equal(string.Empty, lines[2].Split(',')[^1]);
+        Assert.Equal("NetLuid", lines[0].Split(',')[21]);
+        Assert.Equal(maximum, lines[1].Split(',')[21]);
+        Assert.Equal(string.Empty, lines[2].Split(',')[21]);
     }
 
     [Fact]
