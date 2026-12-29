@@ -58,6 +58,72 @@ public sealed class DashboardViewModelTests
     }
 
     [Fact]
+    public void NicRow_AddressTracksServiceSnapshotsAndNotifiesBindings()
+    {
+        var service = new MockServiceConnection(ServiceSnapshot.Unavailable());
+        using var vm = Build(service);
+        var row = Assert.Single(vm.Nics, n => n.Name == "Ethernet (Killer E3100G 2.5G)");
+        Assert.Equal("192.168.1.20", row.Address);
+
+        var notifiedAddresses = new List<string>();
+        row.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(row.Address))
+                notifiedAddresses.Add(row.Address);
+        };
+
+        void PushAddress(string name, string address, string expected)
+        {
+            notifiedAddresses.Clear();
+            service.Push(new ServiceSnapshot
+            {
+                Availability = ServiceAvailability.Connected,
+                ServiceNics = [new IpcNicInfo { Name = name, Description = "test", IsCandidate = true, Address = address }],
+            });
+            Assert.Equal(expected, row.Address);
+            Assert.Equal(expected, Assert.Single(notifiedAddresses));
+        }
+
+        PushAddress(row.Name, "192.0.2.42", "192.0.2.42");
+        PushAddress(row.Name, "2001:db8::42", "2001:db8::42");
+        PushAddress(row.Name, "", "—");
+        PushAddress("Other NIC", "192.0.2.99", "192.168.1.20");
+    }
+
+    [Fact]
+    public void NicRow_ReportedLinkSpeed_FollowsServiceUntilNicIsMissing()
+    {
+        var loc = new LocalizationManager();
+        using var vm = Build(new UnavailableServiceConnection(), loc: loc);
+        var row = vm.Nics.First(n => n.IsCandidate);
+        var localSpeed = row.ReportedLinkSpeedText;
+        row.UpdateMeasuredRate(new(8_000_000, 4_000_000));
+        var measured = row.MeasuredThroughputText;
+        var changes = new List<string?>();
+        row.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+
+        IpcNicInfo Report(long speed) => new()
+        {
+            Name = row.Name, Description = row.Description, IsCandidate = true,
+            LinkSpeedBitsPerSecond = speed,
+        };
+
+        void CheckUpdate(IpcNicInfo? report, string expected)
+        {
+            changes.Clear();
+            row.UpdateServiceNic(report);
+            Assert.Equal(expected, row.ReportedLinkSpeedText);
+            Assert.Contains(nameof(row.ReportedLinkSpeedText), changes);
+            Assert.Equal(measured, row.MeasuredThroughputText);
+        }
+
+        CheckUpdate(Report(1_000_000_000), "1 Gbps");
+        CheckUpdate(Report(100_000_000), "100 Mbps");
+        CheckUpdate(Report(-1), loc.Get("Value.Unknown"));
+        CheckUpdate(null, localSpeed);
+    }
+
+    [Fact]
     public void MockConnectedService_PopulatesLiveStats()
     {
         using var vm = Build(new MockServiceConnection());
