@@ -128,6 +128,73 @@ public class BenchmarkTableTests
         }
     }
 
+    /// <summary>VELO-245: the array overload keeps each direction's own peak end to end.</summary>
+    [Fact]
+    public void ArrayOverloadPreservesPerDirectionPeaksAndCsvRows()
+    {
+        // Deterministic legs with a different peak per direction: a formatter that swaps,
+        // drops, or collapses direction data must fail here on any runner — not only on a
+        // loaded one where the real-run test is timing-sensitive.
+        const double uploadPeak = 1234.5678;
+        const double downloadPeak = 567.8912;
+        var results = new[]
+        {
+            SyntheticLeg(BenchmarkDirection.Upload, uploadPeak),
+            SyntheticLeg(BenchmarkDirection.Download, downloadPeak),
+        };
+
+        using var doc = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(results));
+        var array = doc.RootElement;
+        Assert.Equal(JsonValueKind.Array, array.ValueKind);
+        Assert.Equal(2, array.GetArrayLength());
+        // Direction order is part of the contract: [Upload, Download].
+        Assert.Equal("Upload", array[0].GetProperty("Direction").GetString());
+        Assert.Equal("Download", array[1].GetProperty("Direction").GetString());
+        // Each element keeps its own total and per-Nic peak — no cross-direction mixing.
+        Assert.Equal(uploadPeak, array[0].GetProperty("Totals").GetProperty("TotalPeakMbitsPerSecond").GetDouble());
+        Assert.Equal(downloadPeak, array[1].GetProperty("Totals").GetProperty("TotalPeakMbitsPerSecond").GetDouble());
+        Assert.Equal(uploadPeak, array[0].GetProperty("PerNic")[0].GetProperty("PeakMbitsPerSecond").GetDouble());
+        Assert.Equal(downloadPeak, array[1].GetProperty("PerNic")[0].GetProperty("PeakMbitsPerSecond").GetDouble());
+
+        // CSV per direction, as the CLI writes it for --csv bidirectional: each leg must
+        // carry its NIC row and its TOTAL row, both with this direction's peak (F3, invariant).
+        foreach (var (leg, direction, peak) in new[]
+                 {
+                     (results[0], BenchmarkDirection.Upload, uploadPeak),
+                     (results[1], BenchmarkDirection.Download, downloadPeak),
+                 })
+        {
+            var lines = OutputFormatter.BenchmarkToCsv(leg)
+                .Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).ToArray();
+            Assert.StartsWith("NicName,", lines[0]);
+            // Exactly one NIC row and one TOTAL row: a formatter that drops a data row fails here.
+            var nicLine = Assert.Single(lines, l => !l.StartsWith("NicName,") && !l.StartsWith("TOTAL,"));
+            var totalLine = Assert.Single(lines, l => l.StartsWith("TOTAL,"));
+            var nicFields = nicLine.Split(',');
+            Assert.Equal("loopback", nicFields[0]);
+            Assert.Equal(direction.ToString(), nicFields[10]); // Direction column.
+            var expectedPeak = peak.ToString("F3", CultureInfo.InvariantCulture);
+            Assert.Equal(expectedPeak, nicFields[^1]);
+            Assert.Equal(expectedPeak, totalLine.Split(',')[^1]);
+        }
+    }
+
+    private static BenchmarkResult SyntheticLeg(BenchmarkDirection direction, double peakMbitsPerSecond) => new()
+    {
+        StartedAtUtc = DateTimeOffset.UnixEpoch, DurationSeconds = 2, Host = "127.0.0.1", Port = 5201,
+        Strategy = "RoundRobin", Direction = direction, TotalPeakMbitsPerSecond = peakMbitsPerSecond,
+        PerNic = new[]
+        {
+            new NicBenchmarkResult
+            {
+                NicName = "loopback", LocalAddress = "127.0.0.1", InterfaceIndex = 0,
+                Seconds = 2, Direction = direction, BytesSent = 1234, BytesReceived = 5678,
+                ConnectionsPlanned = 1, ConnectionsEstablished = 1,
+                PeakMbitsPerSecond = peakMbitsPerSecond,
+            },
+        },
+    };
+
     [Fact]
     public async Task BidirectionalLoopbackRunReportsBothDirectionLegs()
     {
