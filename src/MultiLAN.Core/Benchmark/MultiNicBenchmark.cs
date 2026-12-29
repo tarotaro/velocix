@@ -63,8 +63,7 @@ public sealed class MultiNicBenchmark
         ArgumentNullException.ThrowIfNull(options);
         if (nics.Count == 0) throw new ArgumentException("At least one NIC binding required.", nameof(nics));
 
-        var speeds = new Dictionary<string, long>();
-        var planner = new ConnectionPlanner(nics, speeds);
+        var planner = ConnectionPlanner.ForBindings(nics, options.LinkSpeeds);
         IReadOnlyList<NicBinding> plan = planner.Plan(options.ConnectionCount, options.Strategy);
 
         IPAddress remoteAddr = await ResolveAsync(options.Host, cancellationToken).ConfigureAwait(false);
@@ -160,9 +159,11 @@ public sealed class MultiNicBenchmark
             {
                 throw; // Caller cancellation is not a completed measurement: propagate it.
             }
-            catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested || !sourcePort.HasValue)
+            catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested)
             {
-                /* Duration deadline reached: normal partial result, already accounted. */
+                // Duration deadline reached: normal partial result, already accounted. A connect
+                // timeout is an OperationCanceledException too, but one raised before the deadline;
+                // the handler below records it as a failure.
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.OperationAborted
                                              && deadlineToken.IsCancellationRequested)
@@ -201,7 +202,9 @@ public sealed class MultiNicBenchmark
             var perNic = nics.Select(n =>
             {
                 var errs = run.ErrorsByNic.TryGetValue(n.NicName, out var q) ? q.ToArray() : Array.Empty<string>();
-                int planned = plan.Count(p => p.NicName == n.NicName);
+                // One entry per failed connection; count before the NIC-level note below is added.
+                int failed = errs.Length;
+                int planned = plan.Count(p => p == n);
                 if (sourcePort.HasValue && run.EstablishedByNic.IsEmpty && planned > 0 && errs.Length == 0)
                     errs = new[] { "No connection established before the measurement ended." };
                 run.RetransmissionsByNic.TryGetValue(n.NicName, out var observed);
@@ -212,6 +215,7 @@ public sealed class MultiNicBenchmark
                     InterfaceIndex = n.InterfaceIndex,
                     ConnectionsPlanned = planned,
                     ConnectionsEstablished = run.EstablishedByNic.TryGetValue(n.NicName, out int c) ? c : 0,
+                    ConnectionsFailed = failed,
                     UnicastInterfaceApplied = run.UnicastByNic.TryGetValue(n.NicName, out bool u) && u,
                     BytesSent = run.SentByNic.TryGetValue(n.NicName, out long b) ? b : 0,
                     BytesReceived = run.ReceivedByNic.TryGetValue(n.NicName, out long r) ? r : 0,

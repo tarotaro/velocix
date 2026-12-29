@@ -15,6 +15,37 @@ namespace MultiLAN.Core.Tests;
 /// </summary>
 public class LoopbackBenchmarkTests
 {
+    [Fact]
+    public async Task WeightedBidirectionalRun_RecordsUploadRetransmissionsPerSelectedNic()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+        var slow = new NicBinding("slow", IPAddress.Loopback, 0);
+        var fast = new NicBinding("fast", IPAddress.Loopback, 0);
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false),
+            new CurrentProcessResourceProbe(), sampleRetransmittedBytes: _ => 17u);
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1", Port = sink.Port, DurationSeconds = 2, ConnectionCount = 8,
+            Strategy = MultiLAN.Core.Balancing.LoadBalancingStrategy.WeightedByLinkSpeed,
+            LinkSpeeds = new Dictionary<NicBinding, long> { [slow] = 1_000_000_000, [fast] = 3_000_000_000 },
+        };
+
+        var legs = await benchmark.RunBidirectionalAsync([slow, fast], options, source.Port);
+        foreach (var leg in legs)
+        {
+            Assert.Equal(new[] { 2, 6 }, leg.PerNic.Select(n => n.ConnectionsPlanned));
+            Assert.Equal(new[] { 2, 6 }, leg.PerNic.Select(n => n.ConnectionsEstablished));
+            Assert.All(leg.PerNic, n => Assert.Empty(n.Errors));
+        }
+        var upload = legs.Single(l => l.Direction == BenchmarkDirection.Upload);
+        Assert.Equal(new long?[] { 34, 102 }, upload.PerNic.Select(n => n.ObservedRetransmittedBytes));
+        Assert.Equal(136L, upload.ObservedRetransmittedBytes);
+        var download = legs.Single(l => l.Direction == BenchmarkDirection.Download);
+        Assert.Null(download.ObservedRetransmittedBytes);
+    }
     [Theory]
     [InlineData(null, null, null, 0)]
     [InlineData(0L, 0L, 0L, 2)]
@@ -90,6 +121,7 @@ public class LoopbackBenchmarkTests
                 Assert.Equal(0, nic.ConnectionsEstablished);
                 Assert.Equal(0, result.TotalTransferredBytes);
                 Assert.Contains("No connection established", Assert.Single(nic.Errors));
+                Assert.Equal(0, nic.ConnectionsFailed); // stopped by the deadline, not by an error
             }
             else
             {
@@ -139,6 +171,7 @@ public class LoopbackBenchmarkTests
         Assert.Equal(0, up.TotalBytesReceived);
         Assert.Equal(0, down.TotalBytesSent);
         Assert.All(results, r => Assert.Empty(Assert.Single(r.PerNic).Errors));
+        Assert.All(results, r => Assert.Equal(0, r.TotalConnectionsFailed));
     }
 
     [Theory]
@@ -172,6 +205,10 @@ public class LoopbackBenchmarkTests
             var results = await run.WaitAsync(timeout.Token);
             var failed = results.Single(r => r.Direction == BenchmarkDirection.Download);
             Assert.Contains(Assert.Single(failed.PerNic).Errors, e => e.Contains("closed before the deadline"));
+            // Established and still failed; the upload it stopped is not a failure of its own.
+            Assert.Equal(1, failed.TotalConnectionsEstablished);
+            Assert.Equal(1, failed.TotalConnectionsFailed);
+            Assert.Equal(0, results.Single(r => r.Direction == BenchmarkDirection.Upload).TotalConnectionsFailed);
         }
         await drain;
         Assert.Equal(0, await downloadStream.ReadAsync(new byte[1], timeout.Token));
@@ -394,6 +431,104 @@ public class LoopbackBenchmarkTests
         {
             Assert.Equal(0, nic.ConnectionsEstablished);
             Assert.Empty(nic.Errors);
+            Assert.Equal(0, nic.ConnectionsFailed);
         });
+    }
+
+    private static readonly NicBinding[] TwoNics =
+    {
+        new("A", IPAddress.Loopback, 1),
+        new("B", IPAddress.Loopback, 2),
+    };
+
+    [Fact]
+    public async Task Benchmark_CountsFailedConnectionsPerNic()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+        // Round robin plans A,B,A,B,A,B: A loses two of its three connections, B none.
+        var connector = new ScriptedConnector
+        {
+            Script = (nic, attempt, _) => nic.NicName == "A" && attempt <= 2 ? ScriptedConnector.Refused() : null,
+        };
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 6, DurationSeconds = 2 };
+
+        BenchmarkResult result = await new MultiNicBenchmark(connector).RunAsync(TwoNics, options);
+
+        Assert.Equal(new[] { 3, 3 }, result.PerNic.Select(n => n.ConnectionsPlanned));
+        Assert.Equal(new[] { 2, 0 }, result.PerNic.Select(n => n.ConnectionsFailed));
+        Assert.Equal(new[] { 2, 0 }, result.PerNic.Select(n => n.Errors.Count));
+        Assert.Equal(2, result.TotalConnectionsFailed);
+    }
+
+    [Fact]
+    public async Task Benchmark_ConnectTimeoutBeforeTheDeadline_IsAFailure()
+    {
+        // NicBoundConnector reports its own timeout as OperationCanceledException too.
+        using var connectTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        var connector = new ScriptedConnector { Script = (_, _, _) => ScriptedConnector.HangAsync(connectTimeout.Token) };
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = 9, ConnectionCount = 2, DurationSeconds = 60 };
+
+        BenchmarkResult result = await new MultiNicBenchmark(connector).RunAsync(TwoNics, options)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(new[] { 1, 1 }, result.PerNic.Select(n => n.ConnectionsFailed));
+        Assert.Equal(0, result.TotalConnectionsEstablished);
+    }
+
+    [Fact]
+    public async Task Benchmark_ResetAfterEstablishment_IsAFailure()
+    {
+        using var peer = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        peer.Start();
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = ((IPEndPoint)peer.LocalEndpoint).Port,
+            ConnectionCount = 1, DurationSeconds = 60, Direction = BenchmarkDirection.Download };
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector { OnRealConnectEstablished = _ => connected.TrySetResult() };
+        Task<BenchmarkResult> run = new MultiNicBenchmark(connector).RunAsync(
+            new[] { new NicBinding("loopback", IPAddress.Loopback, 0) }, options);
+
+        using (var accepted = await peer.AcceptSocketAsync().WaitAsync(TimeSpan.FromSeconds(30)))
+        {
+            await connected.Task.WaitAsync(TimeSpan.FromSeconds(30)); // reset the transfer, not the connect
+            accepted.LingerState = new System.Net.Sockets.LingerOption(true, 0); // close with RST
+        }
+
+        BenchmarkResult result = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, result.TotalConnectionsEstablished); // planned - established would say 0
+        Assert.Equal(1, result.TotalConnectionsFailed);
+    }
+
+    [Fact]
+    public async Task Bidirectional_CountsFailuresInTheirOwnDirectionAndNic()
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+        var connector = new RefuseOn("B", source.Port);
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 2, DurationSeconds = 60 };
+
+        var results = await new MultiNicBenchmark(connector).RunBidirectionalAsync(TwoNics, options, source.Port)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        var up = results.Single(r => r.Direction == BenchmarkDirection.Upload);
+        var down = results.Single(r => r.Direction == BenchmarkDirection.Download);
+        Assert.Equal(new[] { 0, 0 }, up.PerNic.Select(n => n.ConnectionsFailed));
+        Assert.Equal(new[] { 0, 1 }, down.PerNic.Select(n => n.ConnectionsFailed));
+        Assert.Equal(0, up.TotalConnectionsFailed);
+        Assert.Equal(1, down.TotalConnectionsFailed);
+    }
+
+    /// <summary>Refuses one NIC on one remote port; everything else really connects.</summary>
+    private sealed class RefuseOn(string nicName, int port) : INicBoundConnector
+    {
+        private readonly NicBoundConnector _loopback = new(false);
+
+        public Task<NicBoundConnection> ConnectAsync(NicBinding binding, IPEndPoint remote,
+            TimeSpan timeout, CancellationToken cancellationToken) =>
+            binding.NicName == nicName && remote.Port == port
+                ? ScriptedConnector.Refused()
+                : _loopback.ConnectAsync(binding, remote, timeout, cancellationToken);
     }
 }

@@ -68,6 +68,17 @@ Rev 3: PR #1 コードレビュー (Claude, 2026-12-16) の B1（MultiConn の C
 
   プロセス全体の値なので NIC には割り当てず、CSV では `TOTAL` 行だけに入れて NIC 行は空欄にする。取得できない値は
   JSON が null、CSV が空欄、表が `n/a`（0 は実測の 0）。理由は `ProcessUsage.Errors` に入り、転送結果には影響しない。
+- **失敗した接続数（VELO-157）**: JSON は `PerNic[].ConnectionsFailed` と `Totals.TotalConnectionsFailed`、CSV は末尾の
+  `ConnectionsFailed` 列（NIC 行は NIC 別、`TOTAL` 行はその方向の合計）。`--direction both` では方向ごとに独立して数える。
+  - **単位は接続（本）**。計画した接続のうち、確立時または確立後の転送中にエラーで終わったものを、1 本につき最大 1 と数える。
+    確立後の失敗は `ConnectionsEstablished` にも含まれるため、計画数 − 確立数とは一致しない。
+  - **数えるもの**: 接続拒否、接続タイムアウト（既定 5 秒・測定期限より前）、転送中の切断（RST など）、双方向測定で
+    source が期限前に閉じた場合。
+  - **数えないもの**: 測定期限で打ち切られた接続（確立待ちを含む）、双方向測定で他の接続の失敗により止められた接続、
+    単方向 download で相手が正常に閉じた場合（従来どおり終了扱い）。
+  - 双方向測定で、ある方向が 1 本も確立せずに終わると、NIC 単位の注記 `No connection established before the measurement ended.`
+    が `Errors` に入り終了コードは 1 になる。接続ごとの失敗ではないので `ConnectionsFailed` には数えない。
+    測定の成否は `ConnectionsFailed` だけでなく、`Errors` と終了コードも合わせて判断する。
 
 **再現可能な測定手順（起動オーバーヘッドを帯域判定に含めない）**: 短時間測定では接続確立とランプ
 アップが実効レートを押し下げるため、`--duration` を十分長く（実機では 30 秒、ループバック回帰では

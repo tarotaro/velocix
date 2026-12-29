@@ -1,4 +1,5 @@
 using MultiLAN.Core.Balancing;
+using MultiLAN.Core.Net;
 
 namespace MultiLAN.Core.Benchmark;
 
@@ -24,6 +25,8 @@ public sealed class BenchmarkOptions
     public int ConnectionCount { get; init; } = 4;
     public int DurationSeconds { get; init; } = 10;
     public LoadBalancingStrategy Strategy { get; init; } = LoadBalancingStrategy.RoundRobin;
+    /// <summary>Link speeds in bits per second by binding. Missing or nonpositive speeds use weight one.</summary>
+    public IReadOnlyDictionary<NicBinding, long>? LinkSpeeds { get; init; }
     public int BufferSizeBytes { get; init; } = 64 * 1024;
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
@@ -43,6 +46,14 @@ public sealed class NicBenchmarkResult
     public required int InterfaceIndex { get; init; }
     public int ConnectionsPlanned { get; init; }
     public int ConnectionsEstablished { get; init; }
+
+    /// <summary>
+    /// Planned connections that ended in an error, while connecting or after being
+    /// established; each counts at most once. A connection stopped by the measurement
+    /// deadline is not a failure, so this is not planned minus established. The NIC-level
+    /// "no connection established" note in <see cref="Errors"/> is not counted either.
+    /// </summary>
+    public int ConnectionsFailed { get; init; }
 
     /// <summary>
     /// True when at least one connection was established on this NIC in this direction and the OS
@@ -109,6 +120,9 @@ public sealed class BenchmarkResult
 
     public double TotalMbitsPerSecond => PerNic.Sum(n => n.MbitsPerSecond);
     public int TotalConnectionsEstablished => PerNic.Sum(n => n.ConnectionsEstablished);
+
+    /// <summary>Failed connections in this direction; see <see cref="NicBenchmarkResult.ConnectionsFailed"/>.</summary>
+    public int TotalConnectionsFailed => PerNic.Sum(n => n.ConnectionsFailed);
 
     /// <summary>
     /// Application-level throughput only. NOT verified against NIC counters or packet capture,

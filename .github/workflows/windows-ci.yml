@@ -189,6 +189,17 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-PublishComponents.ps1
 
+      # VELO-159: diagnose-nic-statistics.ps1 のサンプリング増分の回帰テスト。
+      #   NIC 検出とスナップショットを合成値に置き換えて本体を実行する（ネットワーク通信なし）。
+      #   Windows PowerShell 5.1 でも実行する。実機カウンターの検証ではない。
+      - name: NIC statistics diagnosis tests (scripts/tests/Test-DiagnoseNicStatistics.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-DiagnoseNicStatistics.ps1
+
+      - name: NIC statistics diagnosis tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-DiagnoseNicStatistics.ps1
+
       # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
       #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
       #   読み取り専用・ネットワーク/プロセス起動なし）。
@@ -306,6 +317,12 @@ jobs:
       - name: Artifact validation logic tests (scripts/tests/Test-VelocixArtifactCheck.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixArtifactCheck.ps1
+
+      # VELO-144: -CheckPublishOutput が主 DLL のバージョン未確認・不一致や runtime 不一致を
+      #   合格にしないことの回帰テスト（dotnet を置き換えた合成出力）。
+      - name: Publish version check tests (scripts/tests/Test-ReleaseManifestPublishVersion.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ReleaseManifestPublishVersion.ps1
 
       # VELO-9: リリースマニフェスト検証（docs/RELEASE_AND_INSTALL.md セクション 9）。
       #   1. 検証ロジックの単体テスト（合成データ・実リポジトリ統合スモーク）。

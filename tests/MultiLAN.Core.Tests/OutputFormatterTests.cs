@@ -133,6 +133,47 @@ public class OutputFormatterTests
         Assert.Contains("Download", lines[2]);
     }
 
+    [Fact]
+    public void BenchmarkOutput_ReportsFailedConnectionsPerNicAndPerDirection()
+    {
+        static BenchmarkResult Leg(BenchmarkDirection direction, int failedA, int failedB) => new()
+        {
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            DurationSeconds = 10,
+            Host = "192.168.1.50",
+            Port = 5201,
+            Strategy = "RoundRobin",
+            Direction = direction,
+            PerNic = new[]
+            {
+                new NicBenchmarkResult { NicName = "A", LocalAddress = "192.168.1.10", InterfaceIndex = 10, Direction = direction,
+                    ConnectionsPlanned = 4, ConnectionsEstablished = 4, ConnectionsFailed = failedA, Seconds = 10 },
+                new NicBenchmarkResult { NicName = "B", LocalAddress = "192.168.1.11", InterfaceIndex = 11, Direction = direction,
+                    ConnectionsPlanned = 4, ConnectionsEstablished = 3, ConnectionsFailed = failedB, Seconds = 10 },
+            },
+        };
+        var legs = new[] { Leg(BenchmarkDirection.Upload, 0, 1), Leg(BenchmarkDirection.Download, 2, 3) };
+
+        using var doc = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(legs));
+        Assert.Equal(new[] { 1, 5 }, doc.RootElement.EnumerateArray()
+            .Select(l => l.GetProperty("Totals").GetProperty("TotalConnectionsFailed").GetInt32()));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, doc.RootElement.EnumerateArray()
+            .SelectMany(l => l.GetProperty("PerNic").EnumerateArray())
+            .Select(n => n.GetProperty("ConnectionsFailed").GetInt32()));
+
+        string[][] rows = (OutputFormatter.BenchmarkToCsv(legs[0]) + OutputFormatter.BenchmarkToCsv(legs[1], includeHeader: false))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r').Split(',')).ToArray();
+        // The whole header is the contract: the new column is last and every earlier position is unchanged.
+        Assert.Equal("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied," +
+            "BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction,ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor," +
+            "ProcessCpuPercentOfAllLogicalProcessors,LogicalProcessorCount,ProcessWorkingSetStartBytes," +
+            "ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed",
+            string.Join(",", rows[0]));
+        Assert.All(rows, r => Assert.Equal(rows[0].Length, r.Length));
+        Assert.Equal(new[] { "A Upload 0", "B Upload 1", "TOTAL Upload 1", "A Download 2", "B Download 3", "TOTAL Download 5" },
+            rows.Skip(1).Select(r => $"{r[0]} {r[10]} {r[^1]}"));
+    }
+
     private static EngineStatistics SampleEngineStatistics() => new()
     {
         GeneratedAtUtc = DateTimeOffset.UtcNow,

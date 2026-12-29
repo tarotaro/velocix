@@ -25,7 +25,9 @@
          Invoke-AdapterStatisticsSnapshot に注入して採取し、Source と値が
          直接 probe と一致するか確認する。-SampleIntervalSec 指定時は 2 回
          サンプリングして増分（背景トラフィックのみ — このスクリプトは
-         トラフィックを生成しない）も記録する。
+         トラフィックを生成しない）も記録する。増分を求められない区間は 0 や
+         負値にせず null とし、DeltaReason に理由を残す（カウンターの減少は
+         送受信別に判定する）。
 
     位置づけ:
       - 読み取り専用。ネットワーク設定の変更・ドライバー導入・管理者権限・
@@ -253,6 +255,59 @@ foreach ($vp in $viaPerf) {
 # ---------------------------------------------------------------------------
 # [4] 配布経路の検証（同梱ガッター + Invoke-AdapterStatisticsSnapshot）
 # ---------------------------------------------------------------------------
+function Get-SnapshotDelta {
+    <# 1 アダプターの前後スナップショットから送受信別の増分を求める。求められない方向は
+       null とし、理由を DeltaReason に残す（両方向とも有効なら DeltaReason は null）。 #>
+    param(
+        [Parameter(Mandatory)][object]$Adapter,
+        [AllowNull()][object]$Before,
+        [AllowNull()][object]$After
+    )
+    $source = "$($Before.Source) → $($After.Source)"
+    $sentDelta = $null
+    $receivedDelta = $null
+    $reasons = @()
+
+    foreach ($side in @(@{ Label = '測定前'; Record = $Before }, @{ Label = '測定後'; Record = $After })) {
+        if ($null -eq $side.Record) {
+            $reasons += "$($side.Label)のスナップショットなし"
+        }
+        elseif (-not $side.Record.Ok) {
+            $reasons += "$($side.Label)の取得失敗 ($($side.Record.Failure): $($side.Record.Detail))"
+        }
+    }
+
+    if ($reasons.Count -eq 0) {
+        if ($Before.Source -ne $After.Source) {
+            $reasons += "カウンター取得元が変更 ($source) — 増分を比較不能"
+        }
+        else {
+            $source = $Before.Source
+            # 累積カウンターの減少はリセット等を示し、区間の転送量は分からない
+            if ($After.SentBytes -lt $Before.SentBytes) {
+                $reasons += "送信カウンターが減少 ($($Before.SentBytes) → $($After.SentBytes)) — リセットの疑い"
+            }
+            else { $sentDelta = $After.SentBytes - $Before.SentBytes }
+            if ($After.ReceivedBytes -lt $Before.ReceivedBytes) {
+                $reasons += "受信カウンターが減少 ($($Before.ReceivedBytes) → $($After.ReceivedBytes)) — リセットの疑い"
+            }
+            else { $receivedDelta = $After.ReceivedBytes - $Before.ReceivedBytes }
+        }
+    }
+
+    # 値なしの if 式を代入すると 5.1 の JSON で null ではなく {} になるため、明示的に null を使う
+    $deltaReason = $null
+    if ($reasons.Count -gt 0) { $deltaReason = $reasons -join ' / ' }
+    return [PSCustomObject]@{
+        Name                = $Adapter.Name
+        IfIndex             = $Adapter.ifIndex
+        Source              = $source
+        SentDeltaBytes      = $sentDelta
+        ReceivedDeltaBytes  = $receivedDelta
+        DeltaReason         = $deltaReason
+    }
+}
+
 $snapshotBefore = @()
 $snapshotAfter = @()
 $deltas = @()
@@ -283,30 +338,18 @@ if ($plan.Available) {
         Start-Sleep -Seconds $SampleIntervalSec
         $snapshotAfter = @(Invoke-AdapterStatisticsSnapshot -Adapters $annotated `
                 -StatisticsGetterText $getterText -SelectorName $plan.Selector -TimeoutSec 10)
-        foreach ($b in $snapshotBefore) {
-            $a = @($snapshotAfter | Where-Object { $_.IfIndex -eq $b.IfIndex }) | Select-Object -First 1
-            if ($b.Ok -and $a.Ok -and $b.Source -eq $a.Source) {
-                $deltas += [PSCustomObject]@{
-                    Name                = $b.Name
-                    IfIndex             = $b.IfIndex
-                    Source              = $b.Source
-                    SentDeltaBytes      = $a.SentBytes - $b.SentBytes
-                    ReceivedDeltaBytes  = $a.ReceivedBytes - $b.ReceivedBytes
-                }
-            }
-            else {
-                $deltas += [PSCustomObject]@{
-                    Name                = $b.Name
-                    IfIndex             = $b.IfIndex
-                    Source              = "$($b.Source) → $($a.Source)"
-                    SentDeltaBytes      = $null
-                    ReceivedDeltaBytes  = $null
-                }
-            }
+        foreach ($adapter in $annotated) {
+            $before = $snapshotBefore | Where-Object { $_.IfIndex -eq $adapter.ifIndex } | Select-Object -First 1
+            $after = $snapshotAfter | Where-Object { $_.IfIndex -eq $adapter.ifIndex } | Select-Object -First 1
+            $deltas += Get-SnapshotDelta -Adapter $adapter -Before $before -After $after
         }
         Write-Host ''
         Write-Host '--- サンプリング増分（背景トラフィック）---'
-        $deltas | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+        $deltas | Format-Table Name, IfIndex, Source, SentDeltaBytes, ReceivedDeltaBytes -AutoSize |
+            Out-String -Width 200 | Write-Host
+        foreach ($d in @($deltas | Where-Object { $null -ne $_.DeltaReason })) {
+            Write-Host ("  [欠測理由] {0} (ifIndex {1}): {2}" -f $d.Name, $d.IfIndex, $d.DeltaReason) -ForegroundColor Yellow
+        }
     }
 }
 else {
