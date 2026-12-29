@@ -294,6 +294,12 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixReleaseManifest.ps1
 
+      # VELO-138: -CheckPublishOutput が過去の publish 出力を根拠に PASS しないことの回帰テスト
+      #   （dotnet を置き換えた合成出力。実際の publish は次のステップ）。
+      - name: Publish output isolation tests (scripts/tests/Test-ReleaseManifestPublishOutput.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ReleaseManifestPublishOutput.ps1
+
       - name: Verify release manifest + package layout (scripts/verify-release-manifest.ps1)
         shell: pwsh
         run: ./scripts/verify-release-manifest.ps1 -CheckPublishOutput
