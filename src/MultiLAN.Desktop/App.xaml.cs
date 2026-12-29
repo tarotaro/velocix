@@ -6,6 +6,7 @@ using MultiLAN.Desktop.Localization;
 using MultiLAN.Desktop.SystemProxy;
 using MultiLAN.Desktop.Theming;
 using MultiLAN.Desktop.Tray;
+using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
@@ -154,7 +155,8 @@ public partial class App : Application
 
     private static string? PickExecutable()
     {
-        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "*.exe|*.exe", CheckFileExists = true };
+        ExecutableDialogText text = ExecutableDialogText.For(LocalizationProvider.Current);
+        var dialog = new Microsoft.Win32.OpenFileDialog { Title = text.Title, Filter = text.Filter, CheckFileExists = true };
         return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 
