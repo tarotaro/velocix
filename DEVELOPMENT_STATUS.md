@@ -3877,3 +3877,13 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **不具合**: `verify-release-manifest.ps1 -CheckPublishOutput` は、主 DLL のバージョンを読めない場合に warning を出し、終了コード 0 を返していた。
 - **変更**: バージョンを読めない場合と、`requiredFiles` に宣言のない主 DLL が存在しない場合を error にした。VELO-138 が追加したコンポーネント別のエラー判定により、対象は `[NG]`、検査の終了コードは 1 になる。
 - **検証（Windows・PowerShell 7）**: 主 DLL バージョンの合成回帰テストは 88 件、VELO-138 の出力分離テストは 126 件が合格した。実際の `dotnet publish` を使った検査でも 3 コンポーネントがすべて合格した。新しい回帰テストを Windows CI に追加した。
+
+## VELO-131: NIC 診断で USB・PCI 系の接続種別を識別（スクリプト + テスト + 文書）
+
+- **追加**: `scripts/diagnose-nic-bus.ps1`（読み取り専用）は NIC ごとに index、GUID、接続種別、判定根拠を JSON 配列で出力する。
+  種別は NIC 自身の PnP デバイスの列挙子名だけで決め、表示名は使わない。`PCI` は PCIe と断定しない（規格・速度は未判定）。
+  仮想 NIC は `NetAdapter.Virtual`（ドライバー申告）を優先。USB・PCI 以外の列挙子は Unknown とし、生の値を残す。
+  照会拒否・欠測は該当行だけ失敗扱いにし、他の行は出力を続ける。
+- **検証（Windows 11 Home build 26300・非昇格）**: `Test-NicBus.ps1` は pwsh 7 と Windows PowerShell 5.1 で合格。実機で USB 1、PCI 系 2、
+  Virtual 16、Unknown（ROOT）1 を観測し、USB・PCI 系・Unknown は `Win32_NetworkAdapter.PNPDeviceID` と GUID で一致。独立レビュー合格。
+- **未検証**: Windows CI。PCIe の世代・レーン幅。**実機ゲートの状態は変更なし。**
