@@ -3519,6 +3519,12 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
   ローカルサーバーでも、正常・途中切断（終了コード 18）・HTTP 429・接続拒否を確認した。
 - **未検証**: Windows 実機での実行と性能値。**実機ゲートの状態は変更なし。**
 
+## VELO-148: ブラウザプロキシ成果物の有効反復数をモード別に照合（成果物検査 + テスト + 文書）
+
+- **不具合**: `Test-BrowserProxyArtifact` は `Results.Valid` を見ず、全反復が失敗したモードを含む成果物も整合 PASS にしていた。
+- **変更**: 有効・失敗の反復数をモード別に数え、`Summary.Runs` / `FailedRuns` と照合する。旧形式も引き続き受け付ける。
+  診断コードは `docs/ACCEPTANCE_RUNBOOK.md` §11.2 を参照。
+
 ## VELO-127: CLI の NIC 一覧に送受信パケット数を追加（コード + テスト + 文書）
 
 - **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceivePackets` / `TransmitPackets`

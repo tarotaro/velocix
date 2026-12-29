@@ -1830,13 +1830,90 @@ function Test-BrowserProxyArtifact {
         }
     }
 
+    # VELO-148: 有効反復数の照合。Valid / FailedRuns のどちらも無い成果物は
+    # VELO-147 以前の旧形式なので照合しない（有効性の記録自体が無い）。
+    $runCounts = ''
+    $hasValidity = @($results | Where-Object { Test-ArtifactJsonHasField -Object $_ -Name 'Valid' }).Count -gt 0 -or
+        @($summaryRows | Where-Object { Test-ArtifactJsonHasField -Object $_ -Name 'FailedRuns' }).Count -gt 0
+    if ($hasValidity) {
+        $tally = @{}
+        foreach ($s in $summaryRows) {
+            $m = [string](Get-ArtifactJsonField -Object $s -Name 'Mode')
+            if (-not $m) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'MISSING_FIELD' `
+                        -Message "verify-browser-proxy Summary: required field 'Mode' missing"))
+                continue
+            }
+            if (-not $tally.ContainsKey($m)) { $tally[$m] = @{ Valid = 0; Failed = @(); Unknown = 0; Summary = @() } }
+            $tally[$m].Summary += $s
+        }
+        $rowIndex = 0
+        foreach ($row in $results) {
+            $rowIndex++
+            $m = [string](Get-ArtifactJsonField -Object $row -Name 'Mode')
+            if (-not $m) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'MISSING_FIELD' `
+                        -Message "verify-browser-proxy Results[$rowIndex]: required field 'Mode' missing"))
+                continue
+            }
+            if (-not $tally.ContainsKey($m)) { $tally[$m] = @{ Valid = 0; Failed = @(); Unknown = 0; Summary = @() } }
+            # Get-ArtifactJsonField は 1 要素の配列をスカラーに展開し [true] を true と
+            # 区別できないため、型を検査するフィールドはプロパティから直接読む。
+            $valid = $row.PSObject.Properties['Valid'].Value
+            if ($valid -isnot [bool]) {
+                # [bool]"false" は true になるため、真偽値以外は有効とも失敗とも数えない。
+                $tally[$m].Unknown++
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INVALID_VALID_FLAG' `
+                        -Message "verify-browser-proxy Results[$rowIndex]: Valid is missing or not true/false (mode '$m')"))
+            }
+            elseif ($valid) { $tally[$m].Valid++ }
+            else {
+                $repeat = Get-ArtifactJsonField -Object $row -Name 'Repeat'
+                $tally[$m].Failed += $(if ($null -ne $repeat) { "Results[$rowIndex] (repeat $repeat)" } else { "Results[$rowIndex]" })
+            }
+        }
+
+        $countBits = @()
+        foreach ($m in @($tally.Keys | Sort-Object)) {
+            $t = $tally[$m]
+            $failedCount = $t.Failed.Count
+            $countBits += "$m valid=$($t.Valid)/failed=$failedCount"
+
+            if ($t.Valid -eq 0) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'NO_VALID_RUNS' `
+                        -Message "verify-browser-proxy: mode '$m' has no valid repeat (failed=$failedCount) — not comparable, not evidence of a successful measurement"))
+            }
+            elseif ($failedCount -gt 0) {
+                $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'FAILED_RUNS' `
+                        -Message "verify-browser-proxy: mode '$m' has $failedCount failed repeat(s): $($t.Failed -join ', '); the $($t.Valid) valid repeat(s) remain usable"))
+            }
+
+            # Valid を読めない行があるモードは件数が確定しない（上で ERROR 済み）。
+            if ($t.Unknown -gt 0) { continue }
+            if ($t.Summary.Count -ne 1) {
+                $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RUN_COUNT_MISMATCH' `
+                        -Message "verify-browser-proxy: mode '$m' has $($t.Summary.Count) Summary rows (expected 1) — run counts cannot be confirmed"))
+                continue
+            }
+            foreach ($check in @(@('Runs', $t.Valid), @('FailedRuns', $failedCount))) {
+                $recorded = $t.Summary[0].PSObject.Properties[$check[0]].Value
+                if (-not (($recorded -is [int] -or $recorded -is [long]) -and $recorded -eq $check[1])) {
+                    $shown = if ($null -eq $recorded) { 'missing/null' } else { ConvertTo-Json -InputObject $recorded -Compress }
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'RUN_COUNT_MISMATCH' `
+                            -Message "verify-browser-proxy: mode '$m' Summary.$($check[0])=$shown but Results contain $($check[1])"))
+                }
+            }
+        }
+        $runCounts = "; runs: $($countBits -join ', ')"
+    }
+
     $extract = [PSCustomObject]@{
         Verdict   = $null
         Direction = 'Download'
         Mode      = ($resultModes.Keys | Sort-Object) -join ','
         NicCount  = $null
         ResultRows = $results.Count
-        Basis     = "SettingsUnchanged=$unchanged; modes=$($resultModes.Keys -join ','); results=$($results.Count)"
+        Basis     = "SettingsUnchanged=$unchanged; modes=$($resultModes.Keys -join ','); results=$($results.Count)$runCounts"
     }
     return [PSCustomObject]@{ Kind = 'verify-browser-proxy'; Findings = @($findings); Extract = $extract }
 }
