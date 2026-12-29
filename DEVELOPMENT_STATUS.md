@@ -1,6 +1,7 @@
 # DEVELOPMENT_STATUS
 
-最終更新: 2026-12-29 / Codex-win（VELO-178: NIC 選択のある CLI 5 コマンドで、重複指定を含む値なしの `--nic` を通信前に拒否。Windows Release CLI テスト 107 件合格。）
+最終更新: 2026-12-29 / Codex-win（VELO-200: GUI の初期未接続・理由未指定時の詳細を現在の表示言語で表示。Windows Release ビルド成功、Presentation テスト 219 件合格。）
+前回更新: 2026-12-29 / Codex-win（VELO-178: NIC 選択のある CLI 5 コマンドで、重複指定を含む値なしの `--nic` を通信前に拒否。Windows Release CLI テスト 107 件合格。）
 前回更新: 2026-12-29 / Codex-win（VELO-205: NIC 行のリンク速度と IP をサービス情報に追従。下記 VELO-205 節参照。）
 前回更新: 2026-12-29 / Codex-win（VELO-189: NIC の再試行倍率が 1 のとき連続障害で待ち時間の計算量が増える問題を修正 —
 コード + テスト + 文書。**実機ゲートの状態は不変**。下記 VELO-189 節参照。）
