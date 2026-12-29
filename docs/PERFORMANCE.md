@@ -66,13 +66,13 @@
 
 ### 3.1 TCP 再送の読み方（要求仕様 §3）
 
-**main（`5ad7c6a`）** の CLI ベンチマークは転送バイト数を出力する。TCP 再送バイト数と観測接続数の列は §3.2 の統合候補で追加される。[要求仕様 §3](REQUIREMENTS.md)・[CLI の JSON/CSV 出力](../src/MultiLAN.Core/Output/OutputFormatter.cs)
+CLI ベンチマークは転送バイト数を出力する。§3.2 の TCP 再送バイト数と観測接続数は [VELO-217（PR #139）](https://github.com/tarotaro/velocix/pull/139) で追加され、2026-12-29 に main に統合された。統合前の基点 `5ad7c6a` の出力には両項目がない。[要求仕様 §3](REQUIREMENTS.md)・[CLI の JSON/CSV 出力](../src/MultiLAN.Core/Output/OutputFormatter.cs)
 
 main の iperf3 経路では、`verify-bandwidth.ps1` が送信側の `end.sum_sent.retransmits` を **再送回数（回）** として `Retransmits` に記録する。たとえば `12` は送信側が報告した 12 回の再送を表す。1 回あたりのバイト数はこの値から分からない。`LostPercent` は別の指標で、受信側の `end.sum_received.lost_percent` に由来する損失率（%）。[iperf3 指標の抽出](../scripts/lib/VelocixAcceptance.ps1)
 
 Single は run の行、Aggregate は NIC 別 CSV（`velocix-verify_pernic_*.csv`）の各行を読む。Aggregate の合計行では再送回数を集計しない。報告値が 0 なら数値の `0`、取得できなければ画面は `n/a`、CSV は空欄、JSON は `null` になる。[測定スクリプト](../scripts/verify-bandwidth.ps1)・[出力例を検査する回帰テスト](../scripts/tests/Test-VerifyBandwidthTransport.ps1)
 
-### 3.2 VELO-217 統合候補の CLI 出力
+### 3.2 CLI ベンチマークの TCP 再送量と観測範囲
 
 表の `TCP retrans B (observed/established)` は、Upload で観測できた送信側の **TCP 再送バイト数（B）** を示す。括弧の左は再送量を取得できた接続数、右は確立した接続数。NIC 行はその NIC の接続、`TOTAL` 行は全 NIC の接続が対象になる。
 
