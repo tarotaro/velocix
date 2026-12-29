@@ -63,6 +63,54 @@ public sealed class ProcessUsageTests
         => Assert.Null(Cpu(At(0, 0), At(clock, cpu, processors: processors)));
 
     [Fact]
+    public void Cpu_FromANegativeClock_IsNotMeasured()
+        => Assert.Null(Cpu(At(-1000, 0, processors: 1), At(0, 500, processors: 1)));
+
+    [Theory]
+    [InlineData(-1000, 1)]
+    [InlineData(-0.5, 1)]
+    [InlineData(double.NaN, 1)]
+    [InlineData(2000, 0)]
+    [InlineData(2000, -1)]
+    public void Cpu_InvalidClockOrProcessId_DropsTheBaseline_UntilTwoValidReadings(double clock, int pid)
+    {
+        var sampler = new ProcessUsageSampler();
+        sampler.Add(At(0, 0));
+        sampler.Add(At(1000, 1000));
+        Assert.Equal(25, sampler.CpuPercent);
+
+        sampler.Add(At(clock, 2000, pid));
+        Assert.Null(sampler.CpuPercent);
+        Assert.Equal(50 << 20, sampler.WorkingSetBytes); // memory needs no baseline
+
+        sampler.Add(At(3000, 3000));
+        Assert.Null(sampler.CpuPercent);
+
+        sampler.Add(At(4000, 5000));
+        Assert.Equal(50, sampler.CpuPercent);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Cpu_SameInvalidProcessIdTwice_IsNotMeasured(int pid)
+        => Assert.Null(Cpu(At(1000, 0, pid), At(2000, 500, pid)));
+
+    [Theory]
+    [InlineData(4, 8, 2000)]
+    [InlineData(8, 4, 2000)]
+    [InlineData(4, 8, 1010)] // even within the short-refresh window
+    public void Cpu_ProcessorCountChange_StartsANewBaseline(int before, int after, double changedAt)
+    {
+        ServiceSnapshot[] changed =
+        [
+            At(0, 0, processors: before), At(1000, 1000, processors: before), At(changedAt, 2000, processors: after),
+        ];
+        Assert.Null(Cpu(changed));
+        Assert.Equal(100.0 / after, Cpu([.. changed, At(changedAt + 1000, 3000, processors: after)]));
+    }
+
+    [Fact]
     public void RefreshRacingThePoll_KeepsTheValue_AndTheNextReadingCoversTheWholeSpan()
     {
         Assert.Equal(25, Cpu(At(0, 0), At(1000, 1000), At(1010, 1040)));

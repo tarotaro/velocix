@@ -5,7 +5,8 @@ namespace MultiLAN.Presentation.Services;
 /// <summary>
 /// Derives the service process's CPU percentage from its cumulative CPU time in consecutive
 /// snapshots. Like the throughput sampler it reports "not measured" (null) instead of a guess:
-/// on the first reading, after a disconnect or a service restart, and for implausible counters.
+/// on the first reading, after a disconnect or a service restart, when the processor count changes,
+/// and for implausible readings.
 /// </summary>
 public sealed class ProcessUsageSampler
 {
@@ -35,6 +36,7 @@ public sealed class ProcessUsageSampler
         }
 
         if (_baseline is not { } before || before.ProcessId != usage.ProcessId
+            || before.ProcessorCount != usage.ProcessorCount
             || usage.CpuTimeMilliseconds < before.CpuTimeMilliseconds
             || usage.ClockMilliseconds < before.ClockMilliseconds)
         {
@@ -52,7 +54,8 @@ public sealed class ProcessUsageSampler
     }
 
     private static bool IsPlausible(IpcProcessUsage usage)
-        => usage.ProcessorCount > 0
+        => usage.ProcessId > 0
+           && usage.ProcessorCount > 0
            && double.IsFinite(usage.CpuTimeMilliseconds) && usage.CpuTimeMilliseconds >= 0
-           && double.IsFinite(usage.ClockMilliseconds);
+           && double.IsFinite(usage.ClockMilliseconds) && usage.ClockMilliseconds >= 0;
 }
