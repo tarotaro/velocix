@@ -133,6 +133,11 @@ dotnet build installer/wix/MultiLAN.Installer.wixproj -c Release `
 pwsh -File scripts/inspect-msi.ps1
 ```
 
+`publish-components.ps1` が消去するのは、前回自分で生成し、その後変更されていないファイルだけ
+（出力先の隣の `<OutputDir>.velocix-publish.json` に記録したハッシュで確認する）。それ以外の
+内容やリンクがあれば、何も消去せずに失敗する。この記録を持たない以前の版の出力が残っている
+場合は、初回だけ `installer/wix/publish` を手動で削除する（VELO-152）。
+
 `MultiLAN.sln` には **意図的に含めていない**（WiX は Windows 専用ビルドのため、クロス
 プラットフォームのソリューション restore/build を壊さないため）。CI では専用ステップで
 ビルドする（`.github/workflows/windows-ci.yml`）。

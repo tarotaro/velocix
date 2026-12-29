@@ -26,7 +26,11 @@
 
 .PARAMETER OutputDir
     マージ publish の出力先。既定は <RepoRoot>/installer/wix/publish。
-    既存の内容は実行前にクリアされる（決定的なレイアウトにするため）。
+    存在しない・空・または前回このスクリプトが生成した内容のままのディレクトリだけを使う。
+    前回の生成物は実行前に消去する（決定的なレイアウトにするため）。それ以外の内容が
+    1 つでもあれば、何も消去せずに失敗する（VELO-152）。
+    生成したファイルの一覧とハッシュは、出力先の隣の <OutputDir>.velocix-publish.json に
+    記録する（MSI に同梱されないよう、出力先の中には置かない）。
 
 .PARAMETER Configuration
     ビルド構成。既定 Release。
@@ -82,47 +86,175 @@ Write-Host "  Runtime      : $Runtime (framework-dependent)"
 
 $manifest = Read-ReleaseManifestJson -ManifestPath $ManifestPath
 
-# 決定的なレイアウトのため、出力先を作り直す。
-if (Test-Path -LiteralPath $OutputDir) {
-    Remove-Item -LiteralPath $OutputDir -Recurse -Force
+# ---------------------------------------------------------------------------
+# 出力先の保護（VELO-152）— 自分が生成したと確認できる内容だけを消去する
+# ---------------------------------------------------------------------------
+$recordSchema = 'velocix-publish-output/1'
+
+function Stop-UnsafeOutput {
+    param([string]$Reason)
+    throw "出力先を安全に使用できないため中止しました（既存の内容は消去していません）: $Reason 別の -OutputDir を指定するか、内容を確認して手動で移動・削除してください。"
 }
-New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+
+function Get-ExistingItem {
+    # リンク先が無いリンクも検出する（Test-Path はリンク先の有無を返すため使わない）。
+    # 「存在しない」以外のエラー（アクセス拒否など）は、存在しない扱いにせず失敗させる。
+    param([string]$Path)
+    try { Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { $null }
+}
+
+function Test-IsLink {
+    param($Item)
+    [bool]($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+}
+
+function Get-OutputInventory {
+    # 出力先の全ファイルとディレクトリの相対パス（親が先）。リンクは辿らずに中止する。
+    param([string]$Root)
+    $files = New-Object System.Collections.Generic.List[string]
+    $directories = New-Object System.Collections.Generic.List[string]
+    $pending = New-Object System.Collections.Generic.Queue[string]
+    $pending.Enqueue('')
+    while ($pending.Count -gt 0) {
+        $parent = $pending.Dequeue()
+        $parentPath = if ($parent) { Join-Path $Root $parent } else { $Root }
+        foreach ($item in @(Get-ChildItem -LiteralPath $parentPath -Force)) {
+            $relative = if ($parent) { "$parent/$($item.Name)" } else { $item.Name }
+            if (Test-IsLink $item) { Stop-UnsafeOutput "リンクが含まれています: $($item.FullName)。" }
+            if ($item.PSIsContainer) { $directories.Add($relative); $pending.Enqueue($relative) }
+            else { $files.Add($relative) }
+        }
+    }
+    [pscustomobject]@{ files = $files.ToArray(); directories = $directories.ToArray() }
+}
+
+function Get-OutputFileHash {
+    param([string]$Root, [string]$RelativePath)
+    (Get-FileHash -LiteralPath (Join-Path $Root $RelativePath) -Algorithm SHA256).Hash
+}
+
+function Write-OutputRecord {
+    param([string]$Root, [string]$Path)
+    $inventory = Get-OutputInventory $Root
+    $json = [pscustomobject]@{
+        schema      = $recordSchema
+        files       = @($inventory.files | ForEach-Object { [pscustomobject]@{ path = $_; sha256 = Get-OutputFileHash $Root $_ } })
+        directories = $inventory.directories
+    } | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Read-OutputRecord {
+    # 記録が無ければ $null。同名の別ファイルは上書きせずに中止する。
+    param([string]$Path)
+    $item = Get-ExistingItem $Path
+    if ($null -eq $item) { return $null }
+    $record = $null
+    if (-not $item.PSIsContainer -and -not (Test-IsLink $item)) {
+        try { $record = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json } catch { $record = $null }
+    }
+    if ($null -eq $record -or $record.schema -cne $recordSchema) {
+        Stop-UnsafeOutput "生成記録と同名の、このスクリプトのものではない項目があります: $Path。"
+    }
+    return $record
+}
+
+function Clear-OwnedOutput {
+    param([string]$Root, $Record)
+
+    if (@(Get-ChildItem -LiteralPath $Root -Force | Select-Object -First 1).Count -eq 0) { return }
+    if ($null -eq $Record) { Stop-UnsafeOutput "このスクリプトの生成記録が無い内容があります: $Root。" }
+    $current = Get-OutputInventory $Root
+
+    $knownFiles = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+    foreach ($file in @($Record.files)) { $knownFiles[[string]$file.path] = [string]$file.sha256 }
+
+    $unknown = @(
+        foreach ($file in $current.files) {
+            if (-not $knownFiles.ContainsKey($file)) { "$file（追加）" }
+            elseif ($knownFiles[$file] -ne (Get-OutputFileHash $Root $file)) { "$file（変更）" }
+        }
+        foreach ($directory in $current.directories) {
+            if (@($Record.directories) -cnotcontains $directory) { "$directory/（追加）" }
+        }
+    )
+    if ($unknown.Count -gt 0) {
+        $shown = ($unknown | Select-Object -First 10) -join ', '
+        Stop-UnsafeOutput "前回の生成後に追加・変更された内容が $($unknown.Count) 件あります: $shown（$Root）。"
+    }
+
+    # 確認した項目だけを個別に消す。確認後に追加されたファイルは残り、下のディレクトリ削除か
+    # 空の確認で失敗する。
+    foreach ($file in $current.files) { Remove-Item -LiteralPath (Join-Path $Root $file) -Force }
+    for ($i = $current.directories.Count - 1; $i -ge 0; $i--) {
+        [System.IO.Directory]::Delete((Join-Path $Root $current.directories[$i]), $false)
+    }
+    if (@(Get-ChildItem -LiteralPath $Root -Force).Count -gt 0) {
+        throw "前回の生成物の消去中に、出力先へ別の内容が追加されました: $Root"
+    }
+}
+
+# 以降は絶対パスで扱う（相対パスは PowerShell の現在位置を基準に解決する）。
+$provider = $null
+$drive = $null
+$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { Stop-UnsafeOutput "ファイルシステムのパスではありません: $OutputDir。" }
+$OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
+if ($OutputDir -eq [System.IO.Path]::GetPathRoot($OutputDir)) { Stop-UnsafeOutput "ドライブのルートは指定できません: $OutputDir。" }
+$OutputDir = $OutputDir.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+$recordPath = "$OutputDir.velocix-publish.json"
+
+$outputItem = Get-ExistingItem $OutputDir
+if ($null -ne $outputItem) {
+    if (Test-IsLink $outputItem) { Stop-UnsafeOutput "出力先がリンクです: $OutputDir。" }
+    if (-not $outputItem.PSIsContainer) { Stop-UnsafeOutput "出力先がファイルです: $OutputDir。" }
+}
+$record = Read-OutputRecord $recordPath
+if ($null -ne $outputItem) { Clear-OwnedOutput -Root $OutputDir -Record $record }
+[void][System.IO.Directory]::CreateDirectory($OutputDir)
 
 $failed = $false
-foreach ($component in @($manifest.components)) {
-    $componentId = [string]$component.id
-    if ([string]::IsNullOrWhiteSpace($component.project)) {
-        Write-Host "  [NG] $componentId — project 未宣言（manifest 検証を参照）" -ForegroundColor Red
-        $failed = $true
-        continue
-    }
-    $projectPath = Join-Path $RepoRoot ($component.project.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+try {
+    foreach ($component in @($manifest.components)) {
+        $componentId = [string]$component.id
+        if ([string]::IsNullOrWhiteSpace($component.project)) {
+            Write-Host "  [NG] $componentId — project 未宣言（manifest 検証を参照）" -ForegroundColor Red
+            $failed = $true
+            continue
+        }
+        $projectPath = Join-Path $RepoRoot ($component.project.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
 
-    Write-Host ''
-    Write-Host "  [..] publish $componentId ($Runtime, framework-dependent) → $OutputDir" -ForegroundColor Cyan
-    # 配布形状 = manifest target（Windows x64 / framework-dependent）。*.pdb は配布しない。
-    dotnet publish $projectPath `
-        -c $Configuration `
-        -r $Runtime `
-        --self-contained false `
-        -o $OutputDir `
-        --nologo `
-        -p:DebugType=none `
-        -p:DebugSymbols=false
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "  [NG] $componentId — publish 失敗 (exit $LASTEXITCODE)" -ForegroundColor Red
-        $failed = $true
-        continue
-    }
+        Write-Host ''
+        Write-Host "  [..] publish $componentId ($Runtime, framework-dependent) → $OutputDir" -ForegroundColor Cyan
+        # 配布形状 = manifest target（Windows x64 / framework-dependent）。*.pdb は配布しない。
+        dotnet publish $projectPath `
+            -c $Configuration `
+            -r $Runtime `
+            --self-contained false `
+            -o $OutputDir `
+            --nologo `
+            -p:DebugType=none `
+            -p:DebugSymbols=false
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  [NG] $componentId — publish 失敗 (exit $LASTEXITCODE)" -ForegroundColor Red
+            $failed = $true
+            continue
+        }
 
-    $missing = @(Get-MissingPublishFiles -RequiredFiles @($component.requiredFiles) -OutputDir $OutputDir)
-    if ($missing.Count -gt 0) {
-        Write-Host "  [NG] $componentId — 必須ファイル不足: $($missing -join ', ')" -ForegroundColor Red
-        $failed = $true
+        $missing = @(Get-MissingPublishFiles -RequiredFiles @($component.requiredFiles) -OutputDir $OutputDir)
+        if ($missing.Count -gt 0) {
+            Write-Host "  [NG] $componentId — 必須ファイル不足: $($missing -join ', ')" -ForegroundColor Red
+            $failed = $true
+        }
+        else {
+            Write-Host "  [OK] $componentId — requiredFiles $($component.requiredFiles.Count) ファイル確認" -ForegroundColor Green
+        }
     }
-    else {
-        Write-Host "  [OK] $componentId — requiredFiles $($component.requiredFiles.Count) ファイル確認" -ForegroundColor Green
-    }
+}
+finally {
+    # 失敗や中断でも記録し、次回の実行で途中の生成物を消去できるようにする。
+    Write-OutputRecord -Root $OutputDir -Path $recordPath
 }
 
 # pdb が紛れ込んでいないこと（-p:DebugType=none の二重確認）。
