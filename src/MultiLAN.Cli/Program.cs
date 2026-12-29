@@ -911,16 +911,18 @@ internal static class Program
         output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
         output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}  TCP retrans B (observed/established)");
         foreach (var n in r.PerNic)
         {
             output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
-                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}");
+                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}  " +
+                              RetransmissionCell(r.Direction, n.ObservedRetransmittedBytes, n.RetransmissionObservations, n.ConnectionsEstablished));
             foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
         output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
-                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}");
+                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}  " +
+                          RetransmissionCell(r.Direction, r.ObservedRetransmittedBytes, r.RetransmissionObservations, r.TotalConnectionsEstablished));
         if (r.ProcessUsage is not { } u) return;
         // Whole-process values, hence below TOTAL and not in the NIC rows.
         output.WriteLine($"Process CPU: {OrNotMeasured(u.CpuTime?.TotalMilliseconds, "F0")} ms = " +
@@ -929,6 +931,14 @@ internal static class Program
         output.WriteLine($"Process working set: before={OrNotMeasured(u.WorkingSetStartBytes / 1_000_000.0, "F1")} MB " +
                          $"after={OrNotMeasured(u.WorkingSetEndBytes / 1_000_000.0, "F1")} MB");
         foreach (string e in u.Errors) output.WriteLine($"    ! process: {e}");
+    }
+
+    private static string RetransmissionCell(BenchmarkDirection direction, long? bytes, int observed, int established)
+    {
+        if (direction == BenchmarkDirection.Download) return "not applicable";
+        string coverage = $"({observed}/{established})";
+        if (bytes is null) return $"unavailable {coverage}";
+        return observed < established ? $"{bytes} subtotal {coverage}" : $"{bytes} {coverage}";
     }
 
     internal static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors, TextWriter? output = null)
@@ -1005,6 +1015,9 @@ Usage:
       logical processor and of all of them) and its working set before/after.
       These are process-wide: CSV carries them on the TOTAL row only, and a value
       that could not be read is null (JSON) / empty (CSV) / n/a, never 0.
+      Upload TCP retransmission bytes sum final local sender counters on observed
+      connections. Compare observations with established connections for coverage.
+      Missing bytes are null in JSON and empty in CSV. Download is outside scope.
 
   multilan transfer --host <ip|name> [--port N] [--connections N] [--bytes N]
                     [--strategy rr|weighted|leastconn|adaptive] [--nic <substr>]
