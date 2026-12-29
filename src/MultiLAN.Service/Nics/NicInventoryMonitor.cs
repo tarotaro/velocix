@@ -68,7 +68,7 @@ public sealed class NicInventoryMonitor
     /// keeps the previous inventory).
     /// </summary>
     /// <returns>The refreshed state; <see cref="RefreshResult.Changed"/> is true when the
-    /// binding set differs from the previous one (the engine session should be rebuilt).</returns>
+    /// bindings or effective link speeds differ from the previous snapshot.</returns>
     public RefreshResult Refresh()
     {
         IReadOnlyList<AdapterInfo> all = _discovery.GetAll();
@@ -95,12 +95,15 @@ public sealed class NicInventoryMonitor
         NicSet previous;
         NicSet previousSelectable;
         bool changed;
+        bool bindingsChanged;
         lock (_lock)
         {
             previous = _bindings;
             previousSelectable = _selectableBindings;
-            changed = !_started || !NicSet.SameSet(previous, candidateBindings) ||
-                !NicSet.SameSet(previousSelectable, selectableBindings);
+            bindingsChanged = !_started || !NicSet.SameBindings(previous.Bindings, candidateBindings.Bindings) ||
+                !NicSet.SameBindings(previousSelectable.Bindings, selectableBindings.Bindings);
+            changed = bindingsChanged || !previous.SameSpeeds(candidateBindings) ||
+                !previousSelectable.SameSpeeds(selectableBindings);
             _all = all;
             _candidates = candidates;
             _bindings = candidateBindings;
@@ -108,7 +111,7 @@ public sealed class NicInventoryMonitor
             _started = true;
         }
 
-        return new RefreshResult(all, candidates, _bindings, changed);
+        return new RefreshResult(all, candidates, candidateBindings, changed) { BindingsChanged = bindingsChanged };
     }
 
     /// <summary>One refreshed inventory snapshot produced by <see cref="Refresh"/>.</summary>
@@ -116,13 +119,16 @@ public sealed class NicInventoryMonitor
         IReadOnlyList<AdapterInfo> All,
         IReadOnlyList<AdapterInfo> Candidates,
         NicSet Bindings,
-        bool Changed);
+        bool Changed)
+    {
+        public bool BindingsChanged { get; init; }
+    }
 }
 
 /// <summary>
 /// The engine-facing projection of the candidate inventory: one <see cref="NicBinding"/>
 /// per candidate plus per-NIC link speeds. Two sets are equal when they contain the same
-/// (name, address, index) tuples — order-insensitive, because the engine re-plans anyway.
+/// (name, address, index, effective speed) tuples — order-insensitive, because the engine re-plans anyway.
 /// </summary>
 public sealed record NicSet(IReadOnlyList<NicBinding> Bindings, IReadOnlyDictionary<string, long> LinkSpeeds)
 {
@@ -132,11 +138,32 @@ public sealed record NicSet(IReadOnlyList<NicBinding> Bindings, IReadOnlyDiction
 
     public static bool SameSet(NicSet a, NicSet b)
     {
-        if (a.Count != b.Count) return false;
-        var left = a.Bindings.Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        var right = b.Bindings.Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        return left.AsSpan().SequenceEqual(right);
+        return SameBindings(a.Bindings, b.Bindings) && a.SameSpeeds(b);
+    }
 
-        static string Key(NicBinding binding) => $"{binding.NicName}|{binding.LocalAddress}|{binding.InterfaceIndex}";
+    internal bool SameSpeeds(NicSet other) => Bindings.All(binding =>
+        Math.Max(0, LinkSpeeds.GetValueOrDefault(binding.NicName)) ==
+        Math.Max(0, other.LinkSpeeds.GetValueOrDefault(binding.NicName)));
+
+    // Carry a positive sample only for a binding still present in the applied set.
+    // Missing initial samples use the planner's normal default weight.
+    internal NicSet WithLastKnownSpeeds(NicSet applied)
+    {
+        Dictionary<string, long>? resolved = null;
+        foreach (NicBinding binding in Bindings)
+        {
+            if (LinkSpeeds.GetValueOrDefault(binding.NicName) > 0) continue;
+            long last = applied.LinkSpeeds.GetValueOrDefault(binding.NicName);
+            if (last <= 0 || !applied.Bindings.Contains(binding)) continue;
+            resolved ??= new Dictionary<string, long>(LinkSpeeds, StringComparer.Ordinal);
+            resolved[binding.NicName] = last;
+        }
+        return resolved is null ? this : this with { LinkSpeeds = resolved };
+    }
+
+    internal static bool SameBindings(IReadOnlyList<NicBinding> a, IReadOnlyList<NicBinding> b)
+    {
+        return a.Count == b.Count && a.OrderBy(n => n.NicName, StringComparer.Ordinal)
+            .SequenceEqual(b.OrderBy(n => n.NicName, StringComparer.Ordinal));
     }
 }

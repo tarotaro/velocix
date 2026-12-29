@@ -97,6 +97,14 @@ internal sealed class MutableAdapterSource : INetworkAdapterSource
         _adapters[i] = Copy(old, unicastAddresses: new List<IpAddressInfo> { new(IPAddress.Parse(ipv4), 24) });
     }
 
+    public void SetSpeed(string name, long speed)
+    {
+        int i = IndexOf(name);
+        _adapters[i] = Copy(_adapters[i], speed: speed);
+    }
+
+    public void ReverseOrder() => _adapters.Reverse();
+
     private int IndexOf(string name)
     {
         int i = _adapters.FindIndex(a => a.Name == name);
@@ -108,6 +116,7 @@ internal sealed class MutableAdapterSource : INetworkAdapterSource
     private static AdapterDescriptor Copy(
         AdapterDescriptor source,
         OperationalStatus? operationalStatus = null,
+        long? speed = null,
         IReadOnlyList<IpAddressInfo>? unicastAddresses = null)
         => new()
         {
@@ -118,7 +127,7 @@ internal sealed class MutableAdapterSource : INetworkAdapterSource
             IPv6InterfaceIndex = source.IPv6InterfaceIndex,
             InterfaceType = source.InterfaceType,
             OperationalStatus = operationalStatus ?? source.OperationalStatus,
-            SpeedBitsPerSecond = source.SpeedBitsPerSecond,
+            SpeedBitsPerSecond = speed ?? source.SpeedBitsPerSecond,
             Mtu = source.Mtu,
             MacAddress = source.MacAddress,
             IsReceiveOnly = source.IsReceiveOnly,

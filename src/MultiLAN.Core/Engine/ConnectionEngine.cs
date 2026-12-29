@@ -26,7 +26,7 @@ public sealed class ConnectionEngine : IAsyncDisposable
     public const int MaxRecentFailures = EngineStatisticsAccumulator.MaxCarriedFailures;
 
     private readonly IReadOnlyList<NicBinding> _bindings;
-    private readonly ConnectionPlanner _planner;
+    private ConnectionPlanner _planner;
     private readonly AdaptiveNicBalancer? _adaptive;
     private readonly INicBoundConnector _connector;
     private readonly EngineOptions _options;
@@ -97,6 +97,21 @@ public sealed class ConnectionEngine : IAsyncDisposable
         _health = health;
         _rttSampler = rttSampler ?? new TcpInfoRttSampler();
         _activeByBinding = new int[bindings.Count];
+    }
+
+    /// <summary>Applies renegotiated link weights to future selections on the existing bindings.</summary>
+    public void UpdateLinkSpeeds(IReadOnlyDictionary<string, long> speeds)
+    {
+        ArgumentNullException.ThrowIfNull(speeds);
+        _adaptive?.UpdateLinkSpeeds(speeds);
+        if (_options.Strategy != LoadBalancingStrategy.WeightedByLinkSpeed) return;
+        lock (_planLock)
+        {
+            _planner = new ConnectionPlanner(_bindings, speeds);
+            // Keep the consumed slot count across renegotiations so a fluctuating
+            // speed cannot repeatedly assign the first slot to the faster NIC.
+            _plan = Array.Empty<NicBinding>();
+        }
     }
 
     /// <summary>

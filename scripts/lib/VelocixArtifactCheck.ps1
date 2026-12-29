@@ -218,6 +218,13 @@ function Resolve-ArtifactKind {
     if (($names -contains 'StartedAtUtc') -and ($names -contains 'PerNic') -and ($names -contains 'Direction')) {
         return 'multilan-benchmark'
     }
+    # Match the producer's envelope even when one required field is missing.
+    if ($Text.TrimStart().StartsWith('{') -and
+        ($names -contains 'Checks' -or $names -contains 'Counts') -and
+        ($names -contains 'Scope' -or ($names -contains 'Mode' -and $names -contains 'Reverse')) -and
+        ($names -contains 'Verdict' -or $names -contains 'ExitCode')) {
+        return 'preflight'
+    }
     return 'unknown'
 }
 
@@ -2312,6 +2319,71 @@ function Test-MultilanBenchmarkArtifact {
 # ディスパッチ
 # ---------------------------------------------------------------------------
 
+function Test-PreflightArtifact {
+    param([string]$Text)
+    $report = (ConvertFrom-ArtifactJsonText -Text $Text).Json
+    $findings = [System.Collections.Generic.List[object]]::new()
+    Add-MissingFieldFindings $report @('Scope','Mode','Reverse','GeneratedAt','Checks','Counts','ExitCode','Verdict') 'preflight' $findings
+    if ($report.Scope -isnot [string] -or $report.Scope -notin @('All','M1','M1-download','M1-iperf3','G2','B')) {
+        $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE 'Invalid preflight Scope'))
+    }
+    if ($report.Mode -isnot [string] -or $report.Mode -notin @('Single','Aggregate','MultiConn','Both') -or $report.Reverse -isnot [bool]) {
+        $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE 'Invalid preflight Mode or Reverse'))
+    }
+    # ConvertFrom-Json can materialize an ISO timestamp as DateTime on newer hosts.
+    $timestamp = [datetime]::MinValue
+    if ($report.GeneratedAt -isnot [datetime] -and
+        ($report.GeneratedAt -isnot [string] -or -not [datetime]::TryParseExact($report.GeneratedAt, 's', [cultureinfo]::InvariantCulture, 'None', [ref]$timestamp))) {
+        $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE 'Invalid preflight GeneratedAt'))
+    }
+
+    $totals = @{ PASS = 0; FAIL = 0; BLOCKED = 0 }
+    if ($report.Checks -isnot [array] -or $report.Checks.Count -eq 0) {
+        $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE 'Checks must be a non-empty array'))
+    }
+    else {
+        for ($i = 0; $i -lt $report.Checks.Count; $i++) {
+            $row = $report.Checks[$i]
+            if ($row -isnot [pscustomobject]) {
+                $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE "Checks[$i] must be an object"))
+                continue
+            }
+            foreach ($key in @('Gate','Item','Detail','Remediation')) {
+                if ($row.$key -isnot [string] -or
+                    ($key -in @('Gate','Item') -and [string]::IsNullOrWhiteSpace($row.$key))) {
+                    $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE "Invalid Checks[$i].$key"))
+                }
+            }
+            if ($row.Result -is [string] -and $row.Result -cin @('PASS','FAIL','BLOCKED')) {
+                $totals[$row.Result]++
+            }
+            else {
+                $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE "Invalid Checks[$i].Result"))
+            }
+        }
+    }
+    if ($report.Counts -isnot [pscustomobject]) {
+        $findings.Add((New-ArtifactFinding ERROR INVALID_VALUE 'Counts must be an object'))
+    }
+    foreach ($key in $totals.Keys) {
+        $value = $report.Counts.$key
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -ne $totals[$key]) {
+            $findings.Add((New-ArtifactFinding ERROR COUNT_MISMATCH "Counts.$key must equal $($totals[$key])"))
+        }
+    }
+    $exitCode = if ($totals.FAIL) { 1 } elseif ($totals.BLOCKED) { 2 } else { 0 }
+    $expected = @('READY','NOT_READY','PARTIALLY_EVALUATED')[$exitCode]
+    if (($report.ExitCode -isnot [int] -and $report.ExitCode -isnot [long]) -or $report.ExitCode -ne $exitCode -or
+        $report.Verdict -isnot [string] -or $report.Verdict -cne $expected) {
+        $findings.Add((New-ArtifactFinding ERROR INCONSISTENT_VERDICT "Checks require Verdict=$expected and ExitCode=$exitCode"))
+    }
+    return [pscustomobject]@{
+        Kind = 'preflight'
+        Findings = $findings.ToArray()
+        Extract = [pscustomobject]@{ Verdict = $report.Verdict; Basis = "Preflight readiness: $($report.Verdict)" }
+    }
+}
+
 function Test-ArtifactText {
     <#
     .SYNOPSIS
@@ -2327,6 +2399,7 @@ function Test-ArtifactText {
 
     $kind = Resolve-ArtifactKind -FileName $FileName -Text $Text
     switch ($kind) {
+        'preflight' { return Test-PreflightArtifact -Text $Text }
         'velocix-verify' { return Test-VelocixVerifyArtifact -Text $Text -FileName $FileName }
         'velocix-verify-pernic' { return Test-VelocixPernicCsvArtifact -Text $Text -FileName $FileName }
         'longrun-summary' { return Test-LongRunSummaryArtifact -Text $Text -FileName $FileName }

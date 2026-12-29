@@ -30,10 +30,18 @@ public partial class App : Application
     private ISystemProxyControl? _systemProxyControl;
     private VelocixTrayIcon? _trayIcon;
     private MiniMonitorController? _miniMonitor;
+    private DispatcherTimer? _proxyWatchdog;
+    private int _proxyDownTicks;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // Safety nets: restore the user's WinINET proxy on crash, logoff and shutdown.
+        DispatcherUnhandledException += (_, _) => RestoreSystemProxyBestEffort();
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => RestoreSystemProxyBestEffort();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RestoreSystemProxyBestEffort();
+        SessionEnding += (_, _) => RestoreSystemProxyBestEffort();
 
         var settings = new GuiSettingsSession(new JsonFileGuiSettingsStore(JsonFileGuiSettingsStore.DefaultPath()));
         LocalizationProvider.Current.Language = settings.Current.Language;
@@ -82,6 +90,12 @@ public partial class App : Application
             pickExecutable: PickExecutable,
             defer: action => dispatcher.BeginInvoke(DispatcherPriority.Background, action));
 
+        // VELO-241 crash recovery: a previous run that crashed (or was killed / lost power) may
+        // have left the Windows proxy pointing at a loopback proxy nobody listens on, which cuts
+        // off the internet. The service proxy is always disabled after a start, so any persisted
+        // backup at this point is stale: restore the original configuration immediately.
+        RestoreSystemProxyBestEffort();
+
         var window = new MainWindow { DataContext = viewModel };
         // The mini monitor must not keep the process alive after the main window has closed.
         MainWindow = window;
@@ -92,6 +106,33 @@ public partial class App : Application
         // active while the window is closed; "Exit" from the tray is the only real shutdown path.
         _trayIcon = new VelocixTrayIcon(window, systemProxyControl, LocalizationProvider.Current, viewModel.MiniMonitor);
         _miniMonitor = new MiniMonitorController(viewModel, _trayIcon.ShowWindow);
+
+        // Watchdog: if VELOCIX manages the Windows proxy but the loopback proxy is no longer
+        // running (service crashed/stopped/proxy disabled) for ~15 s, restore the original
+        // settings so the browser is never left pointing at a dead endpoint.
+        _proxyWatchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _proxyWatchdog.Tick += (_, _) =>
+        {
+            try
+            {
+                bool running = service.Current.Proxy is { State: MultiLAN.Core.Ipc.IpcProxyState.Running };
+                if (running || !systemProxyControl.GetStatus().ManagedByVelocix)
+                {
+                    _proxyDownTicks = 0;
+                    return;
+                }
+                if (++_proxyDownTicks >= 3)
+                {
+                    _proxyDownTicks = 0;
+                    systemProxyControl.Disable();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MultiLAN] proxy watchdog failed: {ex.Message}");
+            }
+        };
+        _proxyWatchdog.Start();
 
         // Connect + keep refreshing in the background. IpcServiceConnection maps every
         // service-side failure onto an explicit snapshot (Unavailable/Error), so this
@@ -117,13 +158,13 @@ public partial class App : Application
         return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 
-    protected override void OnExit(ExitEventArgs e)
+    /// <summary>
+    /// Restores the original WinINET proxy if VELOCIX is managing it. Synchronous, best-effort,
+    /// never throws (the manager reports outcomes rather than raising). On a failed restore the
+    /// backup is kept so the next start retries.
+    /// </summary>
+    private void RestoreSystemProxyBestEffort()
     {
-        // VELO-56 restore hook: if browser acceleration is still managing the Windows proxy when
-        // the app exits, restore the user's original configuration so a stopped VELOCIX never
-        // leaves the browser pointed at a loopback proxy that is no longer listening. This is a
-        // synchronous, best-effort WinINET call (never throws; outcome is reported, not raised)
-        // and must complete before exit, so it runs inline rather than on a background thread.
         try
         {
             if (_systemProxyControl is { } control && control.GetStatus().ManagedByVelocix)
@@ -131,8 +172,14 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[MultiLAN] system-proxy restore on exit failed: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[MultiLAN] system-proxy restore failed: {ex.Message}");
         }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _proxyWatchdog?.Stop();
+        RestoreSystemProxyBestEffort();
 
         _miniMonitor?.Dispose();
         _trayIcon?.Dispose();

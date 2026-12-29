@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    VELOCIX — H4 の IPv4 既定経路スナップショット・前後比較の検証（VELO-119）
+    VELOCIX — H4 の IPv4 / IPv6 既定経路スナップショット・前後比較の検証（VELO-119）
 
 .DESCRIPTION
     1. scripts/lib/VelocixDefaultRoute.ps1 を、Get-NetRoute / Get-NetIPInterface を
@@ -62,6 +62,11 @@ $script:InterfaceError = $false
 function Get-NetRoute {
     [CmdletBinding()]
     param([string]$DestinationPrefix)
+    if ($DestinationPrefix -eq '::/0') {
+        if ($script:IPv6Data.RouteError) { throw 'IPv6 route access denied' }
+        return $script:IPv6Data.Routes
+    }
+    if ($DestinationPrefix -ne '0.0.0.0/0') { throw "Unexpected prefix $DestinationPrefix" }
     if ($script:RouteError -eq 'NotFound') {
         Write-Error -Message 'No MSFT_NetRoute objects found' -Category ObjectNotFound -ErrorId 'CmdletizationQuery_NotFound_DestinationPrefix'
         return
@@ -76,6 +81,7 @@ function Get-NetRoute {
 function Get-NetIPInterface {
     [CmdletBinding()]
     param([string]$AddressFamily)
+    if ($AddressFamily -eq 'IPv6') { return $script:IPv6Data.Interfaces }
     if ($AddressFamily -ne 'IPv4') { throw "IPv4 以外を照会: '$AddressFamily'" }
     if ($script:InterfaceError) {
         Write-Error -Message 'interface access denied' -Category PermissionDenied -ErrorId 'Windows System Error 5'
@@ -95,7 +101,8 @@ function New-Interface {
 }
 
 function Set-Scenario {
-    param([object[]]$Routes = @(), [object[]]$Interfaces = @(), [string]$RouteError, [switch]$InterfaceError)
+    param([object[]]$Routes = @(), [object[]]$Interfaces = @(), [string]$RouteError, [switch]$InterfaceError, [hashtable]$IPv6 = @{})
+    $script:IPv6Data = $IPv6
     $script:RouteData = $Routes
     $script:InterfaceData = $Interfaces
     $script:RouteError = $RouteError
@@ -242,13 +249,16 @@ function Find-Statement {
     return $hits[0]
 }
 $beforeAt = Find-Statement '$routeSnapshotBefore = *'
+$ipv6BeforeAt = Find-Statement '$ipv6SnapshotBefore = *'
 $first = Find-Statement '$routeSnapshotAfter = *'
 $last = Find-Statement '$restoreCheck = *'
 $checkAt = Find-Statement '$checks += *H4*'
 Assert-True ($beforeAt -lt $first) 'H4: 測定前の採取が測定後より先'
 
 $h4 = [scriptblock]::Create(
-    'param($ServerIp, $ServerPort, $RestoreProbeDomain, $routeSnapshotBefore) $checks = @(); ' +
+    'param($ServerIp, $ServerPort, $RestoreProbeDomain, $Before, $After) $checks = @(); ' +
+    'Set-Scenario @Before; ' + $statements[$beforeAt].Extent.Text + '; ' +
+    $statements[$ipv6BeforeAt].Extent.Text + '; Set-Scenario @After; ' +
     ((@($first..$last) + $checkAt | ForEach-Object { $statements[$_].Extent.Text }) -join "`n") +
     "`n" + '[PSCustomObject]@{ Restore = $restoreCheck; Check = $checks[0] }')
 
@@ -258,9 +268,7 @@ function Test-RawTcpReceiver { param($Ip, $Port) [PSCustomObject]@{ Ok = $script
 function Invoke-H4 {
     param([hashtable]$Before, [hashtable]$After, [bool]$TcpOk = $true, [string]$Domain = '')
     $script:TcpOk = $TcpOk
-    $snapshot = Get-Scenario $Before
-    Set-Scenario @After
-    $all = @(& $h4 '192.0.2.10' 5201 $Domain $snapshot 3>&1 6>&1)
+    $all = @(& $h4 '192.0.2.10' 5201 $Domain $Before $After 3>&1 6>&1)
     $result = $all | Where-Object { $_.PSObject.Properties['Restore'] } | Select-Object -First 1
     return [PSCustomObject]@{
         Json    = ($result.Restore | ConvertTo-Json -Depth 10 | ConvertFrom-Json)
@@ -288,6 +296,34 @@ foreach ($c in $h4Cases) {
     Assert-Equal $true $o.Check.Pass "H4 $($c.Name): TCP OK → チェック一覧も Pass"
 }
 
+$v6a = [pscustomobject]@{ DestinationPrefix = '::/0'; NextHop = 'fe80::1'; InterfaceIndex = 5; RouteMetric = 1 }
+$v6b = [pscustomobject]@{ DestinationPrefix = '::/0'; NextHop = 'fe80::2'; InterfaceIndex = 7; RouteMetric = 2 }
+$v6ifs = @((New-Interface 5 81), (New-Interface 7 82))
+$v6 = @{ Routes = @($v6a, $v6b); Interfaces = $v6ifs }
+$v6Denied = @{ RouteError = 'Denied' }
+$v6RouteChanged = $v6a.PSObject.Copy()
+$v6RouteChanged.RouteMetric = 9
+foreach ($c in @(
+    @{ B = @{}; A = @{}; Status = 'Unchanged'; Label = '既定経路なし' }
+    @{ B = $v6; A = @{ Routes = @($v6b, $v6a); Interfaces = @($v6ifs[1], $v6ifs[0]) }; Status = 'Unchanged'; Label = '不変' }
+    @{ B = @{}; A = $v6; Status = 'Changed'; Label = '変化あり' }
+    @{ B = $v6; A = @{}; Status = 'Changed'; Label = '変化あり' }
+    @{ B = $v6; A = @{ Routes = @($v6RouteChanged, $v6b); Interfaces = $v6ifs }; Status = 'Changed'; Label = '変化あり' }
+    @{ B = $v6; A = @{ Routes = $v6.Routes; Interfaces = @((New-Interface 5 21), $v6ifs[1]) }; Status = 'Changed'; Label = '変化あり' }
+    @{ B = $v6; A = @{ Routes = $v6.Routes }; Status = 'Indeterminate'; Label = '判定不能' }
+    @{ B = $v6Denied; A = @{}; Status = 'Indeterminate'; Label = '判定不能' }
+    @{ B = $v6; A = $v6Denied; Status = 'Indeterminate'; Label = '判定不能' }
+)) {
+    $o = Invoke-H4 ($scBase + @{ IPv6 = $c.B }) ($scBase + @{ IPv6 = $c.A })
+    Assert-Equal $c.Status $o.Json.IPv6RouteComparison.Status 'H4 IPv6: JSON 判定'
+    Assert-Equal 'Unchanged' $o.Json.RouteStatus 'H4 IPv6: IPv4 判定を保持'
+    Assert-True ($o.Console.Contains("IPv6 既定経路 $($c.Label)")) 'H4 IPv6: コンソール表示'
+    Assert-True ($o.Check.Detail.Contains("IPv6 既定経路 $($c.Label)")) 'H4 IPv6: チェック一覧'
+    Assert-Equal $true $o.Json.Pass 'H4 IPv6: TCP OK'
+}
+Assert-Equal 81 $o.Json.IPv6RouteSnapshotBefore.Routes[0].InterfaceMetric 'H4: IPv6 専用 IF メトリック'
+Assert-Equal 'Failed' $o.Json.IPv6RouteSnapshotAfter.Status 'H4: IPv6 の取得失敗を記録'
+
 $o = Invoke-H4 $scEmpty $scDenied
 Assert-True ($null -ne $o.Json.RoutesBefore -and @($o.Json.RoutesBefore).Count -eq 0) 'H4: 正常な空集合 → JSON は空配列'
 Assert-Equal $null $o.Json.RoutesAfter 'H4: 取得失敗 → JSON は null'
@@ -311,6 +347,9 @@ if (Get-Command Get-NetRoute -ErrorAction SilentlyContinue) {
     if ($realError) {
         Assert-True (Test-IsRouteNotFoundError $realError) "実 API: 該当なしを識別 ($($realError.FullyQualifiedErrorId))"
     }
+    $real6 = Get-DefaultRouteSnapshot -AddressFamily IPv6
+    Assert-Equal 'Ok' $real6.Status "実 API: IPv6 ($($real6.Detail))"
+    Write-Host "実 API の確認: IPv6 既定経路 $($real6.Routes.Count) 件"
     $real = Get-DefaultRouteSnapshot
     Assert-Equal 'Ok' $real.Status "実 API: スナップショット採取 ($($real.Detail))"
     Write-Host "実 API の確認: 実施（既定経路 $($real.Routes.Count) 件）"

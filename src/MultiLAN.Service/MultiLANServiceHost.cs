@@ -582,39 +582,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 
                 if (result.Changed)
                 {
-                    // The proxy stops using the old engine before it is disposed and resumes on
-                    // the same port with the new one (VELO-31). Refresh runs on the start path,
-                    // the refresh-loop thread or the change-signal drain (no synchronization
-                    // context), so blocking is safe.
-                    //
-                    // VELO-56: the engine is rebuilt from the NIC-selection-filtered binding set,
-                    // so a disconnected/removed NIC drops out of new-connection candidates and a
-                    // returning selected NIC rejoins automatically (automatic mode is unaffected —
-                    // the filter is the identity there).
-                    //
-                    // VELO-60: the disposed engine generation's cumulative statistics are
-                    // captured by the session, so the rebuild does not reset the reported
-                    // totals (docs/adr/0015).
-                    NicSet effective = _selection.Apply(SelectionInventoryBindings());
-                    var (_, currentBindings) = _engineSession.Current;
-                    if (!EffectiveSetUnchanged(currentBindings, effective))
-                    {
-                        _proxy.RunEngineRebuildAsync(() =>
-                        {
-                            // Recompute inside the gate (as SelectAsync does): a selection change
-                            // that won the gate first must not be overwritten by a stale set —
-                            // it could put Wi-Fi back into automatic mode (VELO-89).
-                            effective = _selection.Apply(SelectionInventoryBindings());
-                            _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds);
-                        }).GetAwaiter().GetResult();
-                    }
-                    else
-                    {
-                        _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
-                    }
-                    _logger.LogInformation(
-                        "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode})",
-                        trigger, result.Candidates.Count, effective.Count, _selection.Mode);
+                    ApplyEffectiveInventoryAsync().GetAwaiter().GetResult();
+                    if (result.BindingsChanged)
+                        _logger.LogInformation(
+                            "NIC inventory changed ({Trigger}): {CandidateCount} candidate(s), {EffectiveCount} usable for new connections ({Mode})",
+                            trigger, result.Candidates.Count, _engineSession.Current.Bindings.Count, _selection.Mode);
                 }
                 else
                 {
@@ -727,10 +699,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     {
         ArgumentNullException.ThrowIfNull(parameters);
 
+        Action applySelection;
         IReadOnlyList<string>? requested = parameters.NicNames;
         if (requested is null || requested.Count == 0)
         {
-            _selection.SetAuto();
+            applySelection = _selection.SetAuto;
             _logger.LogInformation("NIC selection set to automatic (every candidate NIC is usable for new connections)");
         }
         else
@@ -772,40 +745,43 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                     "Virtual/VPN adapters and unavailable Wi-Fi stay excluded.");
             }
 
-            _selection.SetExplicit(canonical);
+            applySelection = () => _selection.SetExplicit(canonical);
             _logger.LogInformation("NIC selection set to explicit: {Names}", string.Join(", ", canonical));
         }
 
-        await _proxy.RunEngineRebuildAsync(() =>
-        {
-            // Recompute inside the gate: the refresh loop may have changed the inventory
-            // between validation and here, and the engine must always be built from one
-            // consistent (selection, inventory) pair.
-            NicSet effective = _selection.Apply(SelectionInventoryBindings());
-            var (_, currentBindings) = _engineSession.Current;
-            if (!EffectiveSetUnchanged(currentBindings, effective))
-            {
-                _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds);
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "NIC selection applied without an engine rebuild ({Count} NIC(s) unchanged); established connections and statistics are kept",
-                    effective.Count);
-            }
-        }).ConfigureAwait(false);
+        await ApplyEffectiveInventoryAsync(applySelection).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
         return GetSelection();
     }
 
-    /// <summary>
-    /// True when rebuilding would change nothing: the same (name, address, index) binding
-    /// tuples. This is the same order-insensitive comparison the inventory monitor uses for
-    /// its Changed flag, so a link-speed-only change never triggered a rebuild before VELO-56
-    /// and still doesn't. Skipping the no-op rebuild keeps the current engine (and its
-    /// statistics/health history) instead of churning it on a repeated selection.
-    /// </summary>
-    private static bool EffectiveSetUnchanged(IReadOnlyList<NicBinding> current, NicSet effective)
-        => NicSet.SameSet(new NicSet(current, NicSet.Empty.LinkSpeeds), effective);
+    // Accessed only inside the proxy gate, along with every engine update.
+    private NicSet _appliedInventory = NicSet.Empty;
+
+    private Task ApplyEffectiveInventoryAsync(Action? applySelection = null) => _proxy.RunConditionalEngineRebuildAsync(() =>
+    {
+        applySelection?.Invoke();
+        // Resolve selection inside the gate so a concurrent refresh cannot restore a stale
+        // Wi-Fi selection (VELO-56/89). Speed-only changes leave the proxy listener live.
+        NicSet effective = _selection.Apply(SelectionInventoryBindings()).WithLastKnownSpeeds(_appliedInventory);
+        var (engine, bindings) = _engineSession.Current;
+        if (NicSet.SameBindings(bindings, effective.Bindings))
+        {
+            if (engine is not null && !_appliedInventory.SameSpeeds(effective))
+            {
+                engine.UpdateLinkSpeeds(effective.LinkSpeeds);
+                _logger.LogInformation("NIC link speed changed for the active selection ({Mode})", _selection.Mode);
+            }
+            _appliedInventory = effective;
+            return null;
+        }
+
+        // Topology changes stop the proxy before replacing the engine (VELO-31).
+        // Rebuild carries forward cumulative statistics across generations (VELO-60).
+        return () =>
+        {
+            _engineSession.Rebuild(effective.Bindings, effective.LinkSpeeds);
+            _appliedInventory = effective;
+        };
+    });
 }
