@@ -165,7 +165,7 @@ public class ProcessResourceUsageTests
             doc.RootElement.EnumerateObject().Select(x => x.Name));
         Assert.Equal(
             new[] { "NicName", "LocalAddress", "InterfaceIndex", "ConnectionsPlanned", "ConnectionsEstablished", "UnicastInterfaceApplied",
-                    "BytesSent", "BytesReceived", "TransferredBytes", "Direction", "MbitsPerSecond", "Errors", "ObservedRetransmittedBytes", "RetransmissionObservations", "ConnectionsFailed" },
+                    "BytesSent", "BytesReceived", "TransferredBytes", "Direction", "MbitsPerSecond", "Errors", "ObservedRetransmittedBytes", "RetransmissionObservations", "ConnectionsFailed", "PeakMbitsPerSecond" },
             doc.RootElement.GetProperty("PerNic")[0].EnumerateObject().Select(x => x.Name));
     }
 
@@ -177,10 +177,10 @@ public class ProcessResourceUsageTests
         ProcessResourceUsage usage = ProcessResourceObserver.Start(FakeProbe.Of(20, 35)).Stop(10);
         string[] lines = CsvLines(ResultWith(usage, direction));
 
-        Assert.Equal(HistoricalCsvHeader + "," + ProcessCsvHeader + ",ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed", lines[0]);
-        Assert.Equal("A,192.168.1.10,10,2,2,false," + nicValues + ",,,,,,,,0,0", lines[1]);
-        Assert.Equal("B,192.168.1.11,11,2,2,false," + nicValues + ",,,,,,,,0,0", lines[2]);
-        Assert.Equal("TOTAL,,,,4,," + totalValues + ",15000.000,150.000,18.750,8,100,200,,0,0", lines[3]);
+        Assert.Equal(HistoricalCsvHeader + "," + ProcessCsvHeader + ",ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond", lines[0]);
+        Assert.Equal("A,192.168.1.10,10,2,2,false," + nicValues + ",,,,,,,,0,0,", lines[1]);
+        Assert.Equal("B,192.168.1.11,11,2,2,false," + nicValues + ",,,,,,,,0,0,", lines[2]);
+        Assert.Equal("TOTAL,,,,4,," + totalValues + ",15000.000,150.000,18.750,8,100,200,,0,0,", lines[3]);
     }
 
     [Fact]
@@ -196,7 +196,7 @@ public class ProcessResourceUsageTests
             Assert.Equal(JsonValueKind.Null, p.GetProperty(name).ValueKind);
         Assert.Equal(5, p.GetProperty("Errors").GetArrayLength());
 
-        Assert.EndsWith(",Upload,,,,,,,,0,0", CsvLines(result)[3]);
+        Assert.EndsWith(",Upload,,,,,,,,0,0,", CsvLines(result)[3]);
     }
 
     [Fact]
@@ -205,7 +205,7 @@ public class ProcessResourceUsageTests
         BenchmarkResult result = ResultWith(usage: null);
         using var doc = JsonDocument.Parse(OutputFormatter.BenchmarkToJson(result));
         Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("ProcessUsage").ValueKind);
-        Assert.EndsWith(",Upload,,,,,,,,0,0", CsvLines(result)[3]);
+        Assert.EndsWith(",Upload,,,,,,,,0,0,", CsvLines(result)[3]);
     }
 
     private static async Task<BenchmarkResult> RunLoopbackAsync(BenchmarkDirection direction, IProcessResourceProbe? probe = null)

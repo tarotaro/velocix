@@ -924,17 +924,17 @@ internal static class Program
         output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
         output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10}  TCP retrans B (observed/established)");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10} {"Peak Mbps",10}  TCP retrans B (observed/established)");
         foreach (var n in r.PerNic)
         {
             output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
-                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1}  " +
+                              $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1} {OrNotMeasured(n.PeakMbitsPerSecond, "F1"),10}  " +
                               RetransmissionCell(r.Direction, n.ObservedRetransmittedBytes, n.RetransmissionObservations, n.ConnectionsEstablished));
             foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
         output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
-                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1}  " +
+                          $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1} {OrNotMeasured(r.TotalPeakMbitsPerSecond, "F1"),10}  " +
                           RetransmissionCell(r.Direction, r.ObservedRetransmittedBytes, r.RetransmissionObservations, r.TotalConnectionsEstablished));
         if (r.ProcessUsage is not { } u) return;
         // Whole-process values, hence below TOTAL and not in the NIC rows.
@@ -1024,6 +1024,11 @@ Usage:
       ports of the same host. Use --direction both --port <sink> --source-port
       <source>. Connections are per direction. Both reports share one interval
       and process sample. JSON contains two reports, CSV one TOTAL per direction.
+      Peak Mbps samples completed application bytes every 250 ms using actual
+      elapsed time (1 Mbps = 1,000,000 bits/s). Short final intervals are omitted.
+      TOTAL peaks use all NICs in the same interval, separately per direction.
+      Without a full interval containing an established connection, the peak is
+      n/a in the table, null in JSON and empty in CSV.
       Also reports this process's CPU time over the run (as a percentage of one
       logical processor and of all of them) and its working set before/after.
       These are process-wide: CSV carries them on the TOTAL row only, and a value

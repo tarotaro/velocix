@@ -3466,6 +3466,10 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   `list --all --json` と `Get-NetAdapterStatistics` を、Killer E3100G・Wi-Fi・Tailscale の 3 件で照合し、全値が一致した（すべて 0）。
 - **未検証**: Windows 実機での非ゼロ値と欠測。**実機ゲートの状態は変更なし。**
 
+## VELO-206: CLI TCP ベンチマークの区間最大速度
+
+CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測し、実経過時間から方向別・NIC 別と全 NIC 合計の区間最大 Mbps を出力する。全体ピークは同一区間の合計から求め、有効区間がなければ表は n/a、CSV は空欄、JSON は null とする。物理 NIC の帯域は別途検証する。
+
 ## VELO-121: CLI ベンチマークにプロセス CPU・メモリを記録（コード + テスト + 文書）
 
 - **追加**: `multilan benchmark` の表・JSON（`ProcessUsage`）・CSV（末尾 6 列）に、ベンチプロセス自身の CPU 時間・
