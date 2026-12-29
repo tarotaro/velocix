@@ -45,7 +45,12 @@ internal static class Program
 
         try
         {
-            return await command(new ArgMap(commandArgs, commandName)).ConfigureAwait(false);
+            var options = new ArgMap(commandArgs, commandName);
+            if (commandName is ("benchmark" or "transfer" or "relay" or "relay-udp" or "proxy")
+                && options.HasBlankValue("nic"))
+                return Fail("--nic requires a non-empty <substr> value.");
+
+            return await command(options).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1104,6 +1109,7 @@ Notes:
 internal sealed class ArgMap
 {
     private readonly Dictionary<string, string?> _map = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _keysWithBlankValues = new(StringComparer.OrdinalIgnoreCase);
 
     public ArgMap(string[] args, string command)
     {
@@ -1130,20 +1136,19 @@ internal sealed class ArgMap
             if (equalsIndex >= 0 && (isInt || isLong))
                 throw new ArgumentException($"--{option} requires a separate integer argument.");
 
+            string? value = null;
             if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
-            {
-                _map[key] = args[++i];
-            }
-            else
-            {
-                _map[key] = null;
-            }
+                value = args[++i];
+            _map[key] = value;
+            if (string.IsNullOrWhiteSpace(value))
+                _keysWithBlankValues.Add(key);
             if (isInt) Int(key, 0);
             if (isLong) Long(key, 0);
         }
     }
 
     public bool Has(string key) => _map.ContainsKey(key);
+    public bool HasBlankValue(string key) => _keysWithBlankValues.Contains(key);
     public string? Value(string key) => _map.TryGetValue(key, out var v) ? v : null;
     public int Int(string key, int dflt) => Number(key, dflt);
     public long Long(string key, long dflt) => Number(key, dflt);
