@@ -39,7 +39,7 @@ public sealed class LocalizationManager : ILocalizer
         ["Service.Connecting"] = "接続中",
         ["Service.Connected"] = "接続済み",
         ["Service.Error"] = "エラー",
-        ["Service.NotImplementedDetail"] = "Windows サービスは未実装です（Phase 4）。実測統計は表示できません。",
+        ["Service.DisconnectedDetail"] = "サービスに接続していません。",
 
         ["Nic.Name"] = "名前",
         ["Nic.LinkSpeed"] = "リンク速度（OS 報告値）",
@@ -239,7 +239,7 @@ public sealed class LocalizationManager : ILocalizer
         ["Service.Connecting"] = "Connecting",
         ["Service.Connected"] = "Connected",
         ["Service.Error"] = "Error",
-        ["Service.NotImplementedDetail"] = "The Windows service is not implemented yet (Phase 4). Measured statistics are not available.",
+        ["Service.DisconnectedDetail"] = "The service is not connected.",
 
         ["Nic.Name"] = "Name",
         ["Nic.LinkSpeed"] = "Link speed (OS-reported)",

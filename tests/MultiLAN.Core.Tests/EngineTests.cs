@@ -344,6 +344,135 @@ public class EngineTests : IDisposable
     }
 
     [Fact]
+    public async Task Snapshot_BoundsDetailsAndCountsOutOfOrderCompletionsOnce()
+    {
+        var firstAttempt = new TaskCompletionSource<NicBoundConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector
+        {
+            Script = (binding, attempt, _) => binding == A && attempt == 1 ? firstAttempt.Task :
+                binding == A ? ScriptedConnector.Refused() : Task.FromResult(new NicBoundConnection
+                {
+                    Binding = binding,
+                    Socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp),
+                    UnicastInterfaceApplied = false,
+                }),
+        };
+        await using var engine = new ConnectionEngine(new[] { A, B },
+            new EngineOptions { MaxConnectAttempts = 1, Strategy = LoadBalancingStrategy.RoundRobin }, connector);
+        Task<EngineConnection> oldest = engine.OpenAsync(_remote);
+        int count = ConnectionEngine.MaxRecentFailures + 12;
+        for (int i = 0; i < count; i++)
+        {
+            (await engine.OpenAsync(_remote)).Close();
+            await Assert.ThrowsAsync<ConnectionOpenFailedException>(() => engine.OpenAsync(_remote));
+        }
+
+        Assert.Equal(1, engine.ActiveStatisticsCount);
+        Assert.Equal(1, engine.Snapshot().Pending);
+        firstAttempt.SetException(new IOException("late failure"));
+        await Assert.ThrowsAsync<ConnectionOpenFailedException>(() => oldest);
+        Assert.Equal(0, engine.ActiveStatisticsCount);
+        for (int i = 0; i < 2; i++)
+        {
+            EngineStatistics snapshot = engine.Snapshot();
+            Assert.Equal(2 * count + 1, snapshot.TotalConnections);
+            Assert.Equal(count + 1, snapshot.Failed);
+            Assert.Equal(count, snapshot.Closed);
+            Assert.Equal(count, snapshot.ConnectLatencySamples);
+            Assert.Equal(count + 1, snapshot.PerNic.Single(n => n.NicName == A.NicName).ConnectAttempts);
+            Assert.Equal(Enumerable.Range(count - ConnectionEngine.MaxRecentFailures + 1,
+                ConnectionEngine.MaxRecentFailures).Select(n => 2 * n + 1),
+                snapshot.Failures.Select(f => f.ConnectionId));
+        }
+    }
+
+    // Hold a genuine successful socket result just before the engine accounts for it.
+    private sealed class PausedSocketOperations : SocketOperations
+    {
+        public TaskCompletionSource Transferred { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal override async ValueTask<int> SendAsync(Socket socket, ReadOnlyMemory<byte> buffer, CancellationToken token)
+            => await PauseAsync(await base.SendAsync(socket, buffer, token));
+
+        internal override async ValueTask<int> ReceiveAsync(Socket socket, Memory<byte> buffer, CancellationToken token)
+            => await PauseAsync(await base.ReceiveAsync(socket, buffer, token));
+
+        private async Task<int> PauseAsync(int transferred)
+        {
+            Transferred.SetResult();
+            await Resume.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            return transferred;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rebuild_CarriesSuccessfulTransferCompletingDuringDispose(bool send)
+    {
+        var io = new PausedSocketOperations();
+        var connector = new ScriptedConnector
+        {
+            Script = async (binding, _, token) =>
+            {
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                await socket.ConnectAsync(_remote, token);
+                return new NicBoundConnection { Binding = binding, Socket = socket, Operations = io, UnicastInterfaceApplied = false };
+            },
+        };
+        await using var engine = new ConnectionEngine(new[] { A }, connector: connector);
+        EngineConnection connection = await engine.OpenAsync(_remote);
+        using Socket peer = await _listener.AcceptSocketAsync();
+        byte[] data = { 42 };
+        if (!send) Assert.Equal(1, await peer.SendAsync(data));
+        Task<int> operation = send ? connection.SendAsync(data) : connection.ReceiveAsync(data);
+        await io.Transferred.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var history = new EngineStatisticsAccumulator();
+        async Task CaptureAsync()
+        {
+            await engine.DisposeAsync();
+            history.Capture(engine.Snapshot());
+        }
+
+        Task capture = CaptureAsync();
+        try
+        {
+            Assert.True(connection.IsClosed);
+            Assert.False(capture.IsCompleted);
+        }
+        finally { io.Resume.SetResult(); }
+
+        Assert.Equal(1, await operation);
+        await capture;
+        await using var next = new ConnectionEngine(new[] { B });
+        EngineStatistics merged = history.Merge(next.Snapshot());
+        NicStatistics row = Assert.Single(merged.PerNic);
+        Assert.Equal(A.NicName, row.NicName);
+        Assert.Equal(1, merged.Closed);
+        Assert.Equal(send ? 1 : 0, merged.TotalBytesSent);
+        Assert.Equal(send ? 0 : 1, merged.TotalBytesReceived);
+        Assert.Equal(merged.TotalBytesSent, row.BytesSent);
+        Assert.Equal(merged.TotalBytesReceived, row.BytesReceived);
+    }
+
+    [Fact]
+    public async Task Dispose_DuringPendingConnect_CannotPublishALateSocket()
+    {
+        var connected = new TaskCompletionSource<NicBoundConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector { Script = (_, _, _) => connected.Task };
+        await using var engine = new ConnectionEngine(new[] { A }, connector: connector);
+        Task<EngineConnection> opening = engine.OpenAsync(_remote);
+        await engine.DisposeAsync();
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        connected.SetResult(new NicBoundConnection { Socket = socket, Binding = A, UnicastInterfaceApplied = false });
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => opening);
+        Assert.True(socket.SafeHandle.IsClosed);
+        Assert.Equal(0, engine.ActiveStatisticsCount);
+        Assert.Equal(1, engine.Snapshot().Cancelled);
+    }
+
+    [Fact]
     public async Task Dispose_ClosesOpenConnectionsAndRejectsNewOpens()
     {
         var connector = new ScriptedConnector();

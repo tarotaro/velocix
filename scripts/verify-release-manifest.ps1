@@ -56,7 +56,12 @@
 
 .PARAMETER PublishOutputRoot
     publish 成果物の出力ルート。既定はシステム一時目录下の一意ディレクトリ
-    （実行後に削除）。
+    （実行後に削除）。明示した場合は <root>/<component.id> へ出力し、実行後も残す。
+    いずれかの <component.id> に既存の内容があるとき、または別の実行が同じ <root> を
+    使用中のときは、他の出力を検査対象に混ぜないよう、全コンポーネントを新しい <root>/run-<日時>-<乱数>/<component.id> へ
+    出力する。既存のファイルは変更も削除もしない。
+    使用中の印は <root>/.velocix-publish.lock（終了時に削除）。強制終了で残った場合も
+    run-… へ出力するだけで、検査は続けられる。
 
 .EXAMPLE
     .\scripts\verify-release-manifest.ps1
@@ -127,16 +132,58 @@ $findings += @(Test-SigningPolicy -Manifest $manifest -RepoRoot $RepoRoot)
 # ---------------------------------------------------------------------------
 $publishFindings = @()
 $publishRootCreated = $false
+$publishRootLock = $null
 if ($CheckPublishOutput) {
-    if (-not $PublishOutputRoot) {
-        $PublishOutputRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('velocix-pkgcheck-' + $PID)
-        $publishRootCreated = $true
-    }
-
-    Write-Host ''
-    Write-Host '--- publish パッケージ構成検査（dotnet publish → requiredFiles 照合）---' -ForegroundColor Cyan
-
+    # 使用権の取得から検査終了までのどこで例外が起きても、finally で解放する。
     try {
+        if (-not $PublishOutputRoot) {
+            $PublishOutputRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('velocix-pkgcheck-' + [guid]::NewGuid().ToString('N'))
+            $publishRootCreated = $true
+        }
+        else {
+            # requiredFiles は今回の publish が生成したファイルだけで判定する（VELO-138）。
+            # 既存の出力に重ねると、過去にしか生成されなかったファイルが欠落を隠す。
+            # .NET API はカレントディレクトリが PowerShell と異なるため、絶対パスにする。
+            $PublishOutputRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PublishOutputRoot)
+            New-Item -ItemType Directory -Path $PublishOutputRoot -Force | Out-Null
+
+            # 空き判定の前に <root> の使用権を取り、検査終了まで保持する。CreateNew は
+            # 「存在しなければ作成」が不可分なので、同時に取得できるのは 1 実行だけ。
+            # 取得できない理由が何であっても、共有しない専用ディレクトリへ切り替える。
+            $lockPath = Join-Path $PublishOutputRoot '.velocix-publish.lock'
+            try {
+                $publishRootLock = New-Object System.IO.FileStream($lockPath, [System.IO.FileMode]::CreateNew,
+                    [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)
+            }
+            catch {
+                Write-Verbose "出力先の使用権を取得できません: $($_.Exception.Message)"
+            }
+
+            # 使用権がない場合は必ず切り替えるため、既存の出力は調べない。
+            $occupied = @()
+            if ($null -ne $publishRootLock) {
+                $occupied = @(@($manifest.components) | ForEach-Object { [string]$_.id } |
+                    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                    Where-Object {
+                        $existing = Join-Path $PublishOutputRoot $_
+                        (Test-Path -LiteralPath $existing) -and
+                            (-not (Test-Path -LiteralPath $existing -PathType Container) -or
+                                @(Get-ChildItem -LiteralPath $existing -Force).Count -gt 0)
+                    })
+            }
+            if ($null -eq $publishRootLock -or $occupied.Count -gt 0) {
+                $reason = if ($null -eq $publishRootLock) { "出力先を使用中の実行があるか、$lockPath が残っています" }
+                else { "既存の出力があります（$($occupied -join ', ')）" }
+                $runName = 'run-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0, 8)
+                $PublishOutputRoot = Join-Path $PublishOutputRoot $runName
+                Write-Host ''
+                Write-Host "  [!!] $reason。既存ファイルは変更せず、新しいディレクトリへ出力します: $PublishOutputRoot" -ForegroundColor Yellow
+            }
+        }
+
+        Write-Host ''
+        Write-Host '--- publish パッケージ構成検査（dotnet publish → requiredFiles 照合）---' -ForegroundColor Cyan
+
         foreach ($component in @($manifest.components)) {
             $componentId = [string]$component.id
             if ([string]::IsNullOrWhiteSpace($component.project)) {
@@ -185,7 +232,6 @@ if ($CheckPublishOutput) {
 
             # publish 成果物のアセンブリバージョン ↔ manifest.product.version（VELO-22 / G4）。
             # <assemblyName>.dll のメタデータをリフレクションで読む（ロード/実行はしない）。
-            $asmVersionOk = $true
             $mainDll = Join-Path $outDir ([string]$component.assemblyName + '.dll')
             if (Test-Path -LiteralPath $mainDll -PathType Leaf) {
                 try {
@@ -193,7 +239,6 @@ if ($CheckPublishOutput) {
                     $asmCore = ('{0}.{1}.{2}' -f $asmVer.Major, $asmVer.Minor, $asmVer.Build)
                     $expCore = (([string]$manifest.product.version) -split '[-+]')[0]
                     if ($asmCore -cne $expCore) {
-                        $asmVersionOk = $false
                         $publishFindings += [pscustomobject]@{
                             Level = 'error'; Check = "publish:$componentId"
                             Message = "アセンブリバージョン ($asmCore) が manifest.product.version ($expCore) と不一致 — Directory.Build.props の同期を確認"
@@ -208,15 +253,18 @@ if ($CheckPublishOutput) {
                 }
             }
 
-            if ($missing.Count -eq 0 -and $frameworks.Count -gt 0 -and $asmVersionOk) {
+            # 表示は、このコンポーネントに記録した error の有無と必ず一致させる。
+            $componentErrors = @($publishFindings | Where-Object { $_.Level -eq 'error' -and $_.Check -eq "publish:$componentId" })
+            if ($componentErrors.Count -eq 0) {
                 Write-Host "  [OK] $componentId — requiredFiles $($component.requiredFiles.Count) ファイル + runtime '$($component.runtime)' + version $($manifest.product.version)" -ForegroundColor Green
             }
             else {
-                Write-Host "  [NG] $componentId — 不足あり（上記指摘参照）" -ForegroundColor Red
+                Write-Host "  [NG] $componentId — error $($componentErrors.Count) 件（末尾の指摘一覧を参照）" -ForegroundColor Red
             }
         }
     }
     finally {
+        if ($null -ne $publishRootLock) { $publishRootLock.Dispose() }
         if ($publishRootCreated -and (Test-Path -LiteralPath $PublishOutputRoot)) {
             Remove-Item -LiteralPath $PublishOutputRoot -Recurse -Force -ErrorAction SilentlyContinue
         }

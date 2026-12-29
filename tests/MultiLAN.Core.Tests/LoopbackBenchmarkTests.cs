@@ -1,4 +1,6 @@
 using System.Net;
+using System.Collections.Concurrent;
+using System.Net.Sockets;
 using MultiLAN.Core.Balancing;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Net;
@@ -13,6 +15,41 @@ namespace MultiLAN.Core.Tests;
 /// </summary>
 public class LoopbackBenchmarkTests
 {
+    [Theory]
+    [InlineData(null, null, null, 0)]
+    [InlineData(0L, 0L, 0L, 2)]
+    [InlineData(4294967295L, 7L, 4294967302L, 2)]
+    [InlineData(null, 11L, 11L, 1)]
+    public async Task FinalUploadSamples_CountEachOpenSocketOnce(long? first, long? second,
+        long? expectedBytes, int expectedCount)
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+        var samples = new ConcurrentQueue<long?>(new[] { first, second });
+        var seen = new ConcurrentDictionary<Socket, bool>();
+        uint? Sample(Socket socket)
+        {
+            Assert.False(socket.SafeHandle.IsClosed);
+            Assert.True(seen.TryAdd(socket, true));
+            Assert.True(samples.TryDequeue(out var value));
+            return (uint?)value;
+        }
+
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(false), new CurrentProcessResourceProbe(), Sample);
+        // A zero-length send finishes each upload immediately, independently of the deadline.
+        var options = new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port,
+            DurationSeconds = 30, ConnectionCount = 2, BufferSizeBytes = 0 };
+        var result = await benchmark.RunAsync(new[] { new NicBinding("loopback", IPAddress.Loopback, 0) }, options);
+        var nic = Assert.Single(result.PerNic);
+        Assert.Empty(nic.Errors);
+        Assert.Equal(2, nic.ConnectionsEstablished);
+        Assert.Equal(2, seen.Count);
+        Assert.Equal(expectedCount, nic.RetransmissionObservations);
+        Assert.Equal(expectedBytes, nic.ObservedRetransmittedBytes);
+        Assert.Equal(expectedCount, result.RetransmissionObservations);
+        Assert.Equal(expectedBytes, result.ObservedRetransmittedBytes);
+    }
+
     private sealed class SlowConnect(int uploadPort, bool holdUpload, bool holdDownload) : INicBoundConnector
     {
         private readonly NicBoundConnector _loopback = new(false);
@@ -245,9 +282,14 @@ public class LoopbackBenchmarkTests
             Direction = BenchmarkDirection.Download,
         };
 
-        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
+        int sampleCalls = 0;
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(false), new CurrentProcessResourceProbe(),
+            _ => (uint)Interlocked.Increment(ref sampleCalls));
         BenchmarkResult result = await benchmark.RunAsync(nics, options);
 
+        Assert.Equal(0, sampleCalls);
+        Assert.Null(result.ObservedRetransmittedBytes);
+        Assert.Equal(0, result.RetransmissionObservations);
         Assert.Single(result.PerNic);
         var nic = result.PerNic[0];
 

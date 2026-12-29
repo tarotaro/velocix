@@ -55,6 +55,37 @@ public sealed class GuiSettingsTests : IDisposable
         Assert.Equal(mini, loaded.MiniMonitor);
     }
 
+    [Fact]
+    public void Save_PreservesExistingTemporaryFile_AndReplacesSettings()
+    {
+        WriteFile("{}");
+        string existing = FilePath + ".tmp";
+        File.WriteAllText(existing, "keep me");
+
+        var store = new JsonFileGuiSettingsStore(FilePath);
+        var settings = new GuiSettings { UpdateIntervalSeconds = 3 };
+        store.Save(settings);
+
+        Assert.Equal(settings, store.Load());
+        Assert.Equal("keep me", File.ReadAllText(existing));
+    }
+
+    [Fact]
+    public void FailedReplacement_RemovesOnlyTheTemporaryFileCreatedBySave()
+    {
+        Directory.CreateDirectory(FilePath); // A file cannot replace this directory.
+        string existing = FilePath + ".tmp";
+        File.WriteAllText(existing, "keep me");
+
+        GuiSettingsSession session = Open();
+        session.Update(s => s with { UpdateIntervalSeconds = 3 });
+
+        Assert.True(session.Problem?.IsSaveFailure);
+        Assert.True(Directory.Exists(FilePath));
+        Assert.Equal(existing, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(FilePath)!)));
+        Assert.Equal("keep me", File.ReadAllText(existing));
+    }
+
     [Theory]
     [InlineData("{ not json")]
     [InlineData("null")]

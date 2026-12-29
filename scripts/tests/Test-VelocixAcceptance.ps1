@@ -228,6 +228,12 @@ Assert-True ($ver.Ratio -eq 0.999) 'Ratio = 0.999'
 $ver = Test-CounterVerification -AppBytes (1000MB) -CounterDeltaBytes (500MB)
 Assert-True (-not $ver.Ok) 'カウンタ 500MB / アプリ 1000MB (比 0.5) → NG'
 
+# VELO-140: 表示は 0.9 でも、未丸めの比 0.8996 は不合格
+$ver = Test-CounterVerification -AppBytes 1000000 -CounterDeltaBytes 899600
+Assert-Equal 0.9 $ver.Ratio '送出検証: 比 0.8996 の表示値は 0.9'
+Assert-Equal $false $ver.Ok '送出検証: 比 0.8996 は丸めで 0.9 に達しても不合格'
+Assert-Equal $true (Test-CounterVerification -AppBytes 1000000 -CounterDeltaBytes 900000).Ok '送出検証: 比 0.9 ちょうどは合格'
+
 $ver = Test-CounterVerification -AppBytes 0 -CounterDeltaBytes 500MB
 Assert-True (-not $ver.Ok) 'アプリ転送 0 → NG（無意味な整合）'
 
@@ -271,6 +277,52 @@ $out = Get-SendVerificationOutcome -CounterDeltaBytes (950MB) -AppBytes (1000MB)
 Assert-Equal 'FAIL' $out.Outcome '比 0.95 < 閾値 0.99 → FAIL（MinRatio 委譲）'
 $out = Get-SendVerificationOutcome -CounterDeltaBytes (950MB) -AppBytes (1000MB) -MinRatio 0.9
 Assert-Equal 'PASS' $out.Outcome '比 0.95 >= 閾値 0.9 → PASS'
+
+# --- VELO-143 回帰: 閾値判定は丸め前の比で行う（Ratio の 3 桁丸めは表示専用）---
+#   旧実装は 0.8996 を 0.9 に丸めてから比較し、下限未満を PASS にしていた。
+#   Get-DirectionalCounterOutcome（verify-bandwidth.ps1）と
+#   Get-SendVerificationOutcome（accept-physical-nics.ps1）の両経路で確認する。
+$boundaryCases = @(
+    @{ Delta = 8996;       App = 10000;       Min = 0.9;   Ratio = 0.9;   Outcome = 'FAIL'; Name = '下限未満（丸めると 0.9）' }
+    @{ Delta = 8999;       App = 10000;       Min = 0.9;   Ratio = 0.9;   Outcome = 'FAIL'; Name = '下限の 1 byte 下' }
+    @{ Delta = 9000;       App = 10000;       Min = 0.9;   Ratio = 0.9;   Outcome = 'PASS'; Name = '下限と一致' }
+    @{ Delta = 9001;       App = 10000;       Min = 0.9;   Ratio = 0.9;   Outcome = 'PASS'; Name = '下限の 1 byte 上' }
+    @{ Delta = 8999999999; App = 10000000000; Min = 0.9;   Ratio = 0.9;   Outcome = 'FAIL'; Name = '10 GB で下限の 1 byte 下' }
+    @{ Delta = 9000000000; App = 10000000000; Min = 0.9;   Ratio = 0.9;   Outcome = 'PASS'; Name = '10 GB で下限と一致' }
+    @{ Delta = 9000000001; App = 10000000000; Min = 0.9;   Ratio = 0.9;   Outcome = 'PASS'; Name = '10 GB で下限の 1 byte 上' }
+    # 逆向き: 丸めで比が下がっても、閾値を満たす増分を FAIL にしない
+    @{ Delta = 90040;      App = 100000;      Min = 0.9004; Ratio = 0.9;  Outcome = 'PASS'; Name = '4 桁の閾値と一致' }
+    @{ Delta = 0;          App = 0;           Min = 0.9;   Ratio = 0;     Outcome = 'FAIL'; Name = '転送量・増分とも 0' }
+    @{ Delta = 9000;       App = 0;           Min = 0.9;   Ratio = 0;     Outcome = 'FAIL'; Name = '転送量 0' }
+    @{ Delta = -1;         App = 10000;       Min = 0.9;   Ratio = 0;     Outcome = 'FAIL'; Name = '負の増分（カウンターリセット）' }
+    @{ Delta = -1;         App = 10000;       Min = 0;     Ratio = 0;     Outcome = 'FAIL'; Name = '負の増分は閾値 0 でも通さない' }
+)
+foreach ($case in $boundaryCases) {
+    $label = "VELO-143 $($case.Name)（$($case.Delta) / $($case.App), 閾値 $($case.Min)）"
+
+    $ver = Test-CounterVerification -AppBytes $case.App -CounterDeltaBytes $case.Delta -MinRatio $case.Min
+    Assert-Equal ($case.Outcome -eq 'PASS') $ver.Ok "${label}: Ok"
+    Assert-Equal $case.Ratio $ver.Ratio "${label}: Ratio の表示は小数 3 桁のまま"
+
+    $out = Get-SendVerificationOutcome -CounterDeltaBytes $case.Delta -AppBytes $case.App -MinRatio $case.Min
+    Assert-Equal $case.Outcome $out.Outcome "${label}: 送出検証"
+
+    # 検証対象でない方向は常に逆の結果になる増分にし、方向の取り違えも検出する
+    $other = if ($case.Outcome -eq 'PASS') { 0 } else { 20000000000 }
+    foreach ($direction in @('Upload', 'Download')) {
+        $sent = if ($direction -eq 'Upload') { $case.Delta } else { $other }
+        $received = if ($direction -eq 'Upload') { $other } else { $case.Delta }
+        $before = [PSCustomObject]@{ SentBytes = [long]1000; ReceivedBytes = [long]1000; Source = 'Synthetic' }
+        $after = [PSCustomObject]@{ SentBytes = [long](1000 + $sent); ReceivedBytes = [long](1000 + $received); Source = 'Synthetic' }
+        $o = Get-DirectionalCounterOutcome -Before $before -After $after -Direction $direction -AppBytes $case.App -MinRatio $case.Min
+        Assert-Equal $case.Outcome $o.Outcome "${label}: $direction"
+    }
+}
+# 欠測は、増分 0 の FAIL と区別したまま
+$out = Get-SendVerificationOutcome -CounterDeltaBytes $null -AppBytes 10000 -MinRatio 0.9
+Assert-Equal 'NOT_OBSERVABLE' $out.Outcome 'VELO-143 欠測 → NOT_OBSERVABLE（送出検証）'
+$o = Get-DirectionalCounterOutcome -Before $null -After $null -Direction Upload -AppBytes 10000 -MinRatio 0.9
+Assert-Equal 'NOT_OBSERVABLE' $o.Outcome 'VELO-143 欠測 → NOT_OBSERVABLE（方向別）'
 
 # ---------------------------------------------------------------------------
 # Resolve-AdapterPerfCounterInstance（パフォーマンスカウンターインスタンス解決 — VELO-20）
@@ -624,6 +676,14 @@ Assert-Equal $false $s.RunsSufficient '反復統計: 0 回 → RunsSufficient=fa
 $s = Get-IterationStats -Values @(0.0, 0.0) -RequiredCount 2
 Assert-Equal $null $s.CoV '反復統計: 平均<=0 → CoV=null（Get-Cov 契約 — 成功扱いしない）'
 Assert-Equal $true $s.RunsSufficient '反復統計: 2/2 → RunsSufficient（統計は充足でも CoV は null）'
+
+# VELO-140: 表示は 0.1 でも、未丸めの CoV 0.10004 は不合格
+$s = Get-IterationStats -Values @(0.929261, 1.070739) -RequiredCount 2
+Assert-Equal 0.1 $s.CoV '反復統計: CoV 0.10004 の表示値は 0.1'
+Assert-Equal $true ($s.CoVUnrounded -gt 0.10) '反復統計: 未丸めの CoV は 0.10 超'
+$s | Add-Member -NotePropertyName Group -NotePropertyValue 'Single/nic-a'
+$a = Get-M1AcceptanceVerdict -CoreVerdict 'PASS' -Iterations @($s) -T2bVerdict 'PASS' -T7Verdict 'PASS'
+Assert-Equal 'FAIL' $a.Verdict 'M1 受入: CoV 0.10004 は丸めで 0.1 になっても不合格'
 
 # ---------------------------------------------------------------------------
 # Get-T2bDistributionStats（T2b 接続単位分散統計 — VELO-93）

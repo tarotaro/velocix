@@ -131,6 +131,24 @@ public sealed class ThroughputTests
             At(0, new[] { Nic(NicA, 1_000) }, uptime: 1), At(4.5, new[] { Nic(NicA, 50_000) }, uptime: 2)));
 
     [Fact]
+    public void NegativeUptime_LeavesGapsUntilTwoValidSnapshots()
+    {
+        var sampler = new ThroughputSampler();
+        ThroughputSample? Next(int t, long uptime) => sampler.Add(
+            At(t, new[] { Nic(NicA, t * 100, t * 10) }, uptime), NoVirtual);
+
+        Next(0, 10);
+        AssertUnmeasured(Next(1, -2));
+        AssertUnmeasured(Next(2, -1));
+        AssertUnmeasured(Next(3, 0));
+
+        var recovered = Next(4, 1)!;
+        var expected = new ThroughputRate(800, 80);
+        Assert.Equal(expected, recovered.Total);
+        Assert.Equal(expected, recovered.PerNic[NicA]);
+    }
+
+    [Fact]
     public void UnknownUptime_StillMeasures()
     {
         ServiceSnapshot Old(double t, long bytes)

@@ -59,9 +59,21 @@ public sealed class JsonFileGuiSettingsStore : IGuiSettingsStore
         if (_backUpBeforeSave && File.Exists(_path)) File.Copy(_path, _path + ".bak", overwrite: true);
         _backUpBeforeSave = false;
 
-        string temporary = _path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(settings, Json));
-        File.Move(temporary, _path, overwrite: true);
+        string temporary = Path.Combine(Path.GetDirectoryName(_path) ?? "", Path.GetRandomFileName());
+        var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (stream)
+            {
+                JsonSerializer.Serialize(stream, settings, Json);
+            }
+            File.Move(temporary, _path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
     }
 }
 

@@ -76,6 +76,16 @@ function Start-Process {
     $text = if ($fake.ContainsKey('Raw')) { $fake.Raw } else {
         $ArgumentList[[array]::IndexOf($ArgumentList, '-w') + 1].Replace('%{http_code}', $fake.Http).Replace('%{size_download}', [string]$fake.Size)
     }
+    if ($fake.Deferred) {
+        # The exit code and output become visible together when this child completes.
+        [System.IO.File]::WriteAllText($RedirectStandardOutput, '')
+        $child = [pscustomobject]@{ Path = $RedirectStandardOutput; Text = $text; ExitCode = $null }
+        $child | Add-Member ScriptMethod WaitForExit {
+            [System.IO.File]::WriteAllText($this.Path, $this.Text)
+            $this.ExitCode = 0
+        }
+        return $child
+    }
     $textFile = Join-Path $fakeRoot "output-$($fakeModes.Count).txt"
     [System.IO.File]::WriteAllText($textFile, $text)
     if ($fakeOnWindows) { $childHost = 'cmd.exe'; $childArgs = "/d /s /c `"`"$fakeChild`" $($fake.Exit) `"$textFile`"`"" }
@@ -134,6 +144,17 @@ try {
         Assert-Equal 2 $s.Runs "正常 $($s.Mode): Runs"
         Assert-Equal 0 $s.FailedRuns "正常 $($s.Mode): FailedRuns"
         Assert-Equal $true ([math]::Abs($s.AvgMbps - ($speeds[0] + $speeds[1]) / 2) -le 0.1) "正常 $($s.Mode): 平均"
+    }
+
+    # Model the early bulk-wait return observed on Windows, without relying on timing.
+    $delayed = @{ Http = '200'; Size = 1000000; Exit = 0; Deferred = $true }
+    $report = & {
+        function Wait-Process { process { } }
+        Invoke-Script 'deferred' @(@{ Connections = @($delayed, $delayed) })
+    }
+    foreach ($row in $report.Results) {
+        Assert-Equal $true $row.Valid "deferred $($row.Mode): both children completed"
+        Assert-Equal 2000000 $row.AppBytes "deferred $($row.Mode): both outputs collected"
     }
 
     # --- 1 接続だけ失敗しても、その反復は無効。有効な反復だけを集計する -----

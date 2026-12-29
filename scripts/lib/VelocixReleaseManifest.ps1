@@ -365,6 +365,89 @@ function Get-MSBuildProperty {
 }
 
 # ---------------------------------------------------------------------------
+# Test-MsiDataDirectories — ProgramData ディレクトリの作成 / ACL / データ保持（VELO-98 / VELO-110）
+# ---------------------------------------------------------------------------
+function Test-MsiDataDirectories {
+    <#
+    .SYNOPSIS
+        MSI テーブルの行を manifest.service の logDirectory / configDirectory / dataDirectory と照合する。
+    .DESCRIPTION
+        純粋関数（COM・ファイルシステム不使用）。各行は列の配列:
+          DirectoryRows    : Directory, Directory_Parent, DefaultDir
+          CreateFolderRows : Directory_
+          AclRows          : LockObject, Table, SDDLText（MsiLockPermissionsEx）
+          FileRows         : File, Directory_（File を Component と結合したもの）
+          RemoveFileRows   : FileKey, DirProperty
+        MSI が ProgramData 配下のファイルを配布・削除しないことも確認する
+        （既存設定の上書き・アンインストール時の削除の防止）。
+    #>
+    param(
+        [Parameter(Mandatory)]$Service,
+        [object[]]$DirectoryRows = @(),
+        [object[]]$CreateFolderRows = @(),
+        [object[]]$AclRows = @(),
+        [object[]]$FileRows = @(),
+        [object[]]$RemoveFileRows = @()
+    )
+    $findings = [System.Collections.ArrayList]::new()
+    function Add-DFinding([string]$Check, [string]$Message) {
+        [void]$findings.Add([pscustomobject]@{ Level = 'error'; Check = $Check; Message = $Message })
+    }
+
+    # Directory 表を親へたどって %ProgramData%\... 形式のパスを組み立てる。
+    $parents = @{}
+    foreach ($row in $DirectoryRows) { $parents[[string]$row[0]] = $row }
+    $pathById = @{}
+    foreach ($start in $parents.Keys) {
+        $id = $start
+        $path = ''
+        while ($parents.ContainsKey($id) -and $id -cne 'CommonAppDataFolder') {
+            $path = '\' + (([string]$parents[$id][2]) -split '\|')[-1] + $path
+            $id = [string]$parents[$id][1]
+        }
+        if ($id -ceq 'CommonAppDataFolder') { $pathById[$start] = '%ProgramData%' + $path }
+    }
+
+    foreach ($spec in @(
+            @('logDirectory', 'msi-log-directory'),
+            @('configDirectory', 'msi-config-directory'),
+            @('dataDirectory', 'msi-data-directory'))) {
+        $name = $spec[0]
+        $check = $spec[1]
+        $expected = $Service.$name
+        if ($null -eq $expected -or [string]::IsNullOrWhiteSpace([string]$expected.path) -or [string]::IsNullOrWhiteSpace([string]$expected.sddl)) {
+            Add-DFinding $check "manifest.service.$name（path / sddl）が未宣言"
+            continue
+        }
+        $created = @($CreateFolderRows | Where-Object { $pathById[[string]$_[0]] -ieq [string]$expected.path })
+        if ($created.Count -eq 0) {
+            Add-DFinding $check "CreateFolder に $($expected.path) がありません（ディレクトリが作成されない）"
+            continue
+        }
+        $directoryId = [string]$created[0][0]
+        $acl = @($AclRows | Where-Object { $_[0] -ceq $directoryId -and $_[1] -ceq 'CreateFolder' })
+        if ($acl.Count -ne 1 -or [string]$acl[0][2] -cne [string]$expected.sddl) {
+            Add-DFinding $check "$($expected.path) の ACL が manifest.service.$name.sddl と一致しません（msi: '$(@($acl | ForEach-Object { $_[2] }) -join "', '")'）"
+        }
+    }
+
+    $root = [string]$Service.dataDirectory.path
+    if (-not [string]::IsNullOrWhiteSpace($root)) {
+        foreach ($entry in @(
+                @{ Table = 'File'; Rows = $FileRows },
+                @{ Table = 'RemoveFile'; Rows = $RemoveFileRows })) {
+            foreach ($row in $entry.Rows) {
+                $path = [string]$pathById[[string]$row[1]]
+                if ($path -ieq $root -or $path.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    Add-DFinding 'msi-user-data' "$($entry.Table) テーブルの '$($row[0])' が $path を対象にしています（ユーザーデータの上書き・削除は禁止）"
+                }
+            }
+        }
+    }
+    return $findings.ToArray()
+}
+
+# ---------------------------------------------------------------------------
 # Get-DirectoryBuildPropsVersion — 製品バージョンの単一ソースを読む
 # ---------------------------------------------------------------------------
 function Get-DirectoryBuildPropsVersion {

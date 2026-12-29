@@ -11,7 +11,7 @@ using MultiLAN.Presentation.Throughput;
 namespace MultiLAN.Presentation.ViewModels;
 
 /// <summary>
-/// One NIC row on the dashboard: identity + OS-reported link speed (from the NIC inventory)
+/// One NIC row on the dashboard: identity + OS-reported link speed (from service or local inventory)
 /// and, when the service is connected, the live per-NIC transfer statistics and the
 /// service-side health state (VELO-56: link down / cooldown / rejoin are visible per row).
 /// The OS-reported link speed and the measured throughput are surfaced as separate fields so
@@ -48,8 +48,15 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
 
     public string Name => Nic.Name;
     public string Description => Nic.Description;
-    public string Address => string.IsNullOrEmpty(Nic.Address) ? "—" : Nic.Address;
-    public bool IsCandidate => Nic.IsCandidate;
+    public string Address
+    {
+        get
+        {
+            var address = _serviceNic is null ? Nic.Address : _serviceNic.Address;
+            return string.IsNullOrEmpty(address) ? "—" : address;
+        }
+    }
+    public bool IsCandidate => _serviceNic?.IsCandidate ?? Nic.IsCandidate;
 
     /// <summary>True for wireless (802.11) adapters — displayed, still excluded by default policy.</summary>
     public bool IsWireless => Nic.IsWireless;
@@ -59,15 +66,16 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// live view wins: the local inventory is only read at startup/manual refresh, so it goes
     /// stale when Wi-Fi connects or drops, and an older service does not accept Wi-Fi at all.
     /// </summary>
-    public bool IsExplicitlySelectable => Nic.IsCandidate
-        || (_serviceNic is { } s ? s.IsCandidate || s.IsExplicitlySelectable : Nic.IsExplicitlySelectable);
+    public bool IsExplicitlySelectable => IsCandidate
+        || (_serviceNic?.IsExplicitlySelectable ?? Nic.IsExplicitlySelectable);
 
     /// <summary>Excluded by default policy and not opted in through an explicit selection.</summary>
-    private bool ShowsAsExcluded => !Nic.IsCandidate && !(_isSelectedInService && Nic.IsWireless);
+    private bool ShowsAsExcluded => !IsCandidate && !(_isSelectedInService && Nic.IsWireless);
 
     /// <summary>OS-reported link speed, or a localized "unknown" when the OS did not report one.</summary>
     public string ReportedLinkSpeedText
-        => DisplayFormat.LinkSpeedBitsPerSecondOrNull(Nic.ReportedLinkSpeedBitsPerSecond)
+        => DisplayFormat.LinkSpeedBitsPerSecondOrNull(
+               _serviceNic?.LinkSpeedBitsPerSecond ?? Nic.ReportedLinkSpeedBitsPerSecond)
            ?? _loc.Get("Value.Unknown");
 
     /// <summary>
@@ -107,8 +115,8 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         get
         {
             if (ShowsAsExcluded)
-                return Nic.ExclusionReason.Length > 0
-                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.ExclusionReason"), Nic.ExclusionReason)
+                return ExclusionReason.Length > 0
+                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.ExclusionReason"), ExclusionReason)
                     : string.Empty;
             return _serviceNic is { } n && n.HealthReason.Length > 0
                 ? string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Nic.HealthReason"), n.HealthReason)
@@ -116,7 +124,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string ExclusionReason => Nic.ExclusionReason;
+    public string ExclusionReason => _serviceNic?.ExclusionReason ?? Nic.ExclusionReason;
 
     /// <summary>Per-NIC bytes sent from live stats, or a localized "unavailable" label.</summary>
     public string SentText => _stats is null ? _loc.Get("Stats.Unavailable") : DisplayFormat.Bytes(_stats.BytesSent);
@@ -204,8 +212,14 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     public void UpdateServiceNic(IpcNicInfo? serviceNic, bool isSelectedInService = false)
     {
         if (ReferenceEquals(_serviceNic, serviceNic) && _isSelectedInService == isSelectedInService) return;
+        var previousAddress = Address;
         _serviceNic = serviceNic;
         _isSelectedInService = isSelectedInService;
+        if (Address != previousAddress)
+            OnPropertyChanged(nameof(Address));
+        OnPropertyChanged(nameof(ExclusionReason));
+        OnPropertyChanged(nameof(IsCandidate));
+        OnPropertyChanged(nameof(ReportedLinkSpeedText));
         OnPropertyChanged(nameof(IsExplicitlySelectable));
         OnPropertyChanged(nameof(SelectionCheckBoxEnabled));
         OnPropertyChanged(nameof(StatusText));

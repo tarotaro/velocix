@@ -33,8 +33,12 @@ public sealed class AppRulesTests : IDisposable
     // ---- storage ------------------------------------------------------------------------------
 
     [Fact]
-    public void Rules_SurviveARestart_WithTheSameRevision()
+    public void Save_PreservesExistingTemporaryFile_AndRulesSurviveARestart()
     {
+        string directory = Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!).FullName;
+        string unrelated = FilePath + ".tmp";
+        File.WriteAllText(unrelated, "another writer");
+
         AppRulesStore store = Store(FilePath);
         IpcAppRulesResult saved = store.Set(Edit(store.Get().Revision, Pinned, Excluded));
         Assert.True(saved.IsPersistent);
@@ -43,7 +47,25 @@ public sealed class AppRulesTests : IDisposable
         Assert.Equal(new[] { Pinned, Excluded }, loaded.Rules);
         Assert.Equal(saved.Revision, loaded.Revision);
         Assert.Empty(loaded.Detail);
-        Assert.Equal(new[] { FilePath }, Directory.GetFiles(Path.GetDirectoryName(FilePath)!)); // no temporary file left
+        Assert.Equal("another writer", File.ReadAllText(unrelated));
+        Assert.Equal(new[] { FilePath, unrelated }, Directory.GetFiles(directory).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void FailedReplacement_RemovesOwnTemporaryFile_AndKeepsPreviousRules()
+    {
+        AppRulesStore store = Store(FilePath);
+        IpcAppRulesResult previous = store.Set(Edit(store.Get().Revision, Pinned));
+        File.Delete(FilePath);
+        Directory.CreateDirectory(FilePath); // A file cannot replace a directory.
+        string unrelated = FilePath + ".tmp";
+        File.WriteAllText(unrelated, "another writer");
+
+        Assert.Equal(IpcErrorCode.OperationFailed, Rejected(store, Edit(previous.Revision, Excluded)));
+        Assert.Equal(new[] { Pinned }, store.Get().Rules);
+        Assert.Equal(previous.Revision, store.Get().Revision);
+        Assert.Equal("another writer", File.ReadAllText(unrelated));
+        Assert.Equal(new[] { unrelated }, Directory.GetFiles(Path.GetDirectoryName(FilePath)!));
     }
 
     [Fact]

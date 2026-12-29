@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using MultiLAN.Core.Detection;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
 using Xunit;
@@ -20,12 +22,38 @@ public class NicBindingSelectionTests
             Id = "{nic}",
             Name = "nic0",
             Description = "Test NIC",
+            InterfaceType = NetworkInterfaceType.Ethernet,
+            OperationalStatus = OperationalStatus.Up,
             IPv4InterfaceIndex = 12,
             IPv6InterfaceIndex = 34,
             UnicastAddresses = addresses,
         },
         IsCandidate = true,
     };
+
+    [Theory]
+    [InlineData("0.0.0.0", "192.0.2.1", 24, 12)]
+    [InlineData("::", "2001:db8::1", 64, 34)]
+    [InlineData("::%34", "2001:db8::1", 64, 34)]
+    public void UnspecifiedAddress_IsSkippedByClassificationAndBinding(
+        string unspecified, string usable, int prefixLength, int expectedIndex)
+    {
+        var wildcard = new IpAddressInfo(IPAddress.Parse(unspecified), prefixLength);
+        var source = new IpAddressInfo(IPAddress.Parse(usable), prefixLength);
+        var options = new AdapterFilterOptions();
+        var family = source.Address.AddressFamily;
+
+        var onlyWildcard = AdapterFilter.Classify(Candidate(wildcard).Descriptor, options);
+        Assert.False(onlyWildcard.IsCandidate);
+        Assert.Null(NicBinding.FromAdapter(onlyWildcard, family));
+
+        var mixed = AdapterFilter.Classify(Candidate(wildcard, source).Descriptor, options);
+        Assert.True(mixed.IsCandidate);
+        var binding = NicBinding.FromAdapter(mixed, family);
+        Assert.NotNull(binding);
+        Assert.Equal(source.Address, binding.LocalAddress);
+        Assert.Equal(expectedIndex, binding.InterfaceIndex);
+    }
 
     [Fact]
     public void FromAdapterIPv4_PicksIPv4_WithIPv4InterfaceIndex()

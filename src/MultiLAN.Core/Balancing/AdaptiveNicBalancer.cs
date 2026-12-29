@@ -57,20 +57,22 @@ public sealed class AdaptiveNicBalancer
             throw new ArgumentException("At least one NIC binding is required.", nameof(nics));
 
         _opt = options ?? new AdaptiveBalancerOptions();
-        if (_opt.SmoothingFactor is <= 0 or > 1)
+        if (_opt.SmoothingFactor is not (> 0 and <= 1))
             throw new ArgumentOutOfRangeException(nameof(options), "SmoothingFactor must be in (0, 1].");
+        if (!double.IsFinite(_opt.HysteresisMargin))
+            throw new ArgumentOutOfRangeException(nameof(options), "HysteresisMargin must be finite.");
         if (_opt.ExplorationInterval < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "ExplorationInterval must be >= 0.");
         if (_opt.MinSamplesForHealth < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MinSamplesForHealth must be >= 0.");
-        if (_opt.UnhealthySuccessThreshold is < 0 or > 1)
+        if (_opt.UnhealthySuccessThreshold is not (>= 0 and <= 1))
             throw new ArgumentOutOfRangeException(nameof(options), "UnhealthySuccessThreshold must be in [0, 1].");
 
         _weightSum = _opt.WeightHeadroom + _opt.WeightThroughput + _opt.WeightLatency + _opt.WeightSuccess;
-        if (_weightSum <= 0 ||
+        if (!double.IsFinite(_weightSum) || _weightSum <= 0 ||
             _opt.WeightHeadroom < 0 || _opt.WeightThroughput < 0 ||
             _opt.WeightLatency < 0 || _opt.WeightSuccess < 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "Score weights must be non-negative and sum to > 0.");
+            throw new ArgumentOutOfRangeException(nameof(options), "Score weights must be non-negative with a finite, positive sum.");
 
         _nics = nics;
         _indexByName = new Dictionary<string, int>(StringComparer.Ordinal);

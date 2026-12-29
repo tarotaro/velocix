@@ -110,7 +110,7 @@ public sealed class ThroughputSampler
         if (elapsed < MinInterval
             || elapsed > MaxInterval
             || (elapsed - monotonic).Duration() > ClockTolerance
-            || ServiceRestarted(previous, snapshot, monotonic))
+            || HasInvalidUptimeInterval(previous, snapshot, monotonic))
             return Unmeasured(now);
 
         return Measure(now, before, after, elapsed.TotalSeconds, virtualNics);
@@ -168,7 +168,12 @@ public sealed class ThroughputSampler
     /// Counters alone cannot reveal a restart whose new counters already passed the old ones;
     /// an uptime that fell, or did not keep up with real time, can.
     /// </summary>
-    private static bool ServiceRestarted(ServiceSnapshot before, ServiceSnapshot after, TimeSpan elapsed)
-        => before.ServiceUptimeSeconds is { } old && after.ServiceUptimeSeconds is { } current
+    private static bool HasInvalidUptimeInterval(ServiceSnapshot before, ServiceSnapshot after, TimeSpan elapsed)
+    {
+        if (before.ServiceUptimeSeconds is < 0 || after.ServiceUptimeSeconds is < 0)
+            return true;
+
+        return before.ServiceUptimeSeconds is { } old && after.ServiceUptimeSeconds is { } current
            && (current < old || current < old + elapsed.TotalSeconds - UptimeToleranceSeconds);
+    }
 }
