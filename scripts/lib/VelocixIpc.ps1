@@ -254,7 +254,9 @@ function Invoke-VelocixIpcMethods {
         [int]$ReadTimeoutMs = 15000,
 
         [ValidateRange(1, 2147483647)]
-        [int]$MaxResponseBytes = 1048576
+        [int]$MaxResponseBytes = 1048576,
+
+        [switch]$PreserveStatusUptimeText
     )
 
     if (-not $script:IpcRequestId) { $script:IpcRequestId = 0 }
@@ -301,6 +303,27 @@ function Invoke-VelocixIpcMethods {
             if (-not $resp.ok) {
                 $code = if ($resp.error -and $resp.error.code) { [string]$resp.error.code } else { 'Unknown' }
                 throw "IPC エラー ($m): $code"
+            }
+            if ($PreserveStatusUptimeText -and $m -eq 'status') {
+                # The Framework JSON parser rounds -1e-400 to unsigned zero.
+                # Read the numeric spelling before using uptime as recovery evidence.
+                Add-Type -AssemblyName System.Runtime.Serialization
+                $reader = [System.Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader(
+                    [byte[]]$respBuf, [System.Xml.XmlDictionaryReaderQuotas]::Max)
+                try {
+                    $document = New-Object System.Xml.XmlDocument
+                    $document.Load($reader)
+                    $resultName = $resp.PSObject.Properties['result'].Name
+                    $uptimeName = $resp.result.PSObject.Properties['uptimeSeconds'].Name
+                    if ($uptimeName) {
+                        $fields = $document.SelectNodes("/root/$resultName/$uptimeName")
+                        if ($fields.Count -ne 1) { throw 'Ambiguous status uptimeSeconds' }
+                        if ($fields[0].GetAttribute('type') -eq 'number') {
+                            $resp.result.uptimeSeconds = $fields[0].InnerText
+                        }
+                    }
+                }
+                finally { $reader.Dispose() }
             }
             $results[$m] = $resp.result
         }

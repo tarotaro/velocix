@@ -36,8 +36,8 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
     private readonly PropertyChangedEventHandler _locHandler;
     private readonly ThroughputSampler _sampler = new();
     private readonly ThroughputHistory _history = new();
-    // First-seen order. A NIC keeps its slot, so its color never changes when others come and go.
-    private readonly List<string> _nicSlots = new();
+    // Keep occupied color slots in display order, even when only a high-numbered slot survives.
+    private readonly SortedDictionary<int, string> _nicSlots = new();
     private ThroughputRangeOption _selectedRange;
 
     public ThroughputViewModel(ILocalizer localizer)
@@ -111,20 +111,38 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
         if (_sampler.Add(snapshot, virtualNics) is not { } sample) return;
 
         _history.Add(sample);
-        foreach (string name in sample.PerNic.Keys)
-            if (!_nicSlots.Contains(name)) _nicSlots.Add(name);
-
+        UpdateNicSlots(sample);
         Rebuild();
+    }
+
+    /// <summary>Frees the slots of NICs that left the history, then gives new NICs the lowest free ones.</summary>
+    private void UpdateNicSlots(ThroughputSample newest)
+    {
+        // The whole history, not the selected range: switching to a short range must not lose a color.
+        IReadOnlySet<string> retained = _history.NicNames();
+        foreach (int slot in _nicSlots.Where(pair => !retained.Contains(pair.Value)).Select(pair => pair.Key).ToArray())
+            _nicSlots.Remove(slot);
+
+        var assigned = _nicSlots.Values.ToHashSet(StringComparer.Ordinal);
+        int free = 0;
+        foreach (string name in newest.PerNic.Keys)
+        {
+            if (!assigned.Add(name)) continue;
+            while (_nicSlots.ContainsKey(free)) free++;
+            _nicSlots.Add(free++, name);
+        }
     }
 
     private void Rebuild()
     {
         IReadOnlyList<ThroughputSample> samples = _history.For(_selectedRange.Range);
         TimeSpan start = (Latest?.Time ?? TimeSpan.Zero) - _selectedRange.Range;
-        List<(int Slot, string Name)> nics = _nicSlots
-            .Select((name, slot) => (slot, name))
-            .Where(n => samples.Any(s => s.Time >= start && s.PerNic.ContainsKey(n.name)))
-            .ToList();
+        var visible = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ThroughputSample sample in samples)
+            if (sample.Time >= start) visible.UnionWith(sample.PerNic.Keys);
+        var nics = new List<(int Slot, string Name)>();
+        foreach ((int slot, string name) in _nicSlots)
+            if (visible.Contains(name)) nics.Add((slot, name));
 
         ReceivedChart = BuildChart(samples, nics, r => r.ReceivedBitsPerSecond);
         SentChart = BuildChart(samples, nics, r => r.SentBitsPerSecond);

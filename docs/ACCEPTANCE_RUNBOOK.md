@@ -927,6 +927,7 @@ Get-Content .\artifacts\longrun\longrun_samples_<stamp>.jsonl | ConvertFrom-Json
 1. ハーネスが PASS（exit 0）で、summary の `Parameters` が上の値と一致する。
 2. **復帰時間が期限以内**（B3-a 30 秒 / B3-b 90 秒）: `restart_recovery_<シナリオ>_<stamp>.json` が
    `Verdict` = `PASS`、`ScmChecked` = `true`。期限超過と復帰未確認は、可用性にかかわらず FAIL。
+   同じ秒に保存が重なると 2 件目以降は `<stamp>_2` のような名前になる。画面の `JSON:` のパスを使う。
 3. `Summary.RestartCount` = 1、`Summary.FinalState` = `Running`。
 4. **失敗サンプルがすべて再起動の時間帯（`OperatedAtUtc` から `RecoveredAtUtc` まで）にある。** 操作の瞬間に採取中だった
    1 件は時間帯内とみなす。時間帯の外に 1 件でもあれば、可用性が下限以上でも FAIL

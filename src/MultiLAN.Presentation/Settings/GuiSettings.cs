@@ -1,3 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MultiLAN.Presentation.Localization;
+
 namespace MultiLAN.Presentation.Settings;
 
 /// <summary>
@@ -14,6 +18,8 @@ public sealed record GuiSettings
     public const double MaxUpdateIntervalSeconds = 10;
 
     public int Schema { get; init; } = CurrentSchema;
+    [JsonConverter(typeof(LanguageConverter))]
+    public AppLanguage Language { get; init; } = AppLanguage.Japanese;
     public double UpdateIntervalSeconds { get; init; } = DefaultUpdateIntervalSeconds;
     public MiniMonitorSettings MiniMonitor { get; init; } = new();
 
@@ -26,9 +32,26 @@ public sealed record GuiSettings
     /// </summary>
     public GuiSettings Sanitize() => new()
     {
+        Language = Language == AppLanguage.English ? AppLanguage.English : AppLanguage.Japanese,
         UpdateIntervalSeconds = IsValidUpdateInterval(UpdateIntervalSeconds) ? UpdateIntervalSeconds : DefaultUpdateIntervalSeconds,
         MiniMonitor = (MiniMonitor ?? new MiniMonitorSettings()).Sanitize(),
     };
+}
+
+// Unknown language values should never invalidate unrelated settings.
+internal sealed class LanguageConverter : JsonConverter<AppLanguage>
+{
+    public override AppLanguage Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("en"))
+            return AppLanguage.English;
+
+        reader.Skip();
+        return AppLanguage.Japanese;
+    }
+
+    public override void Write(Utf8JsonWriter writer, AppLanguage value, JsonSerializerOptions options)
+        => writer.WriteStringValue(value == AppLanguage.English ? "en" : "ja");
 }
 
 /// <summary>State of the mini monitor window, restored at the next start.</summary>

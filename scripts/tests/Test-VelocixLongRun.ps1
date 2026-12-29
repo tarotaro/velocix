@@ -5,7 +5,7 @@
 .DESCRIPTION
     scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する
     テストハーネス。Windows 固有情報・ネットワーク・プロセス起動を
-    一切使わないため macOS / Linux / Windows の pwsh 7（5.1 想定）で
+    一切使わない（ファイルは一時ディレクトリだけに書く）ため macOS / Linux / Windows の pwsh 7（5.1 想定）で
     実行でき、CI に組み込める。
 
     検証対象:
@@ -22,6 +22,7 @@
                                           MinObservedDurationSec 観測時間下限 /
                                           レビュー修正: EarlyServiceExit=true → FAIL）
       - Measure-ServiceLogEvidence      : ログ パターン集計
+      - measure-restart-recovery.ps1    : 同じ秒に重なった保存での既存 JSON の保護（VELO-155）
 
     注意（誠実な報告）:
       このテストは「解析ロジック」を検証するもので、実サービス の長時間
@@ -784,6 +785,112 @@ foreach ($json in @(
     }
 }
 Assert-Equal 6 $observedAt '復帰: 不正な桁区切り・NUL・丸められる負値の応答を飛ばし、続く正しい 0（経過 6 秒）で観測する'
+
+# VELO-155: 同じシナリオ・同じ秒に保存が重なっても、既存の JSON 証跡を書き換えず別名で保存する。
+# 一時ディレクトリだけを使う。操作時刻を測定打ち切りより前にして、測定スクリプトのポーリングを
+# 1 回も実行させない（SCM・IPC に触れず、必ず「復帰未確認」の FAIL / exit 1 になる）。
+$reportRoot = Join-Path ([System.IO.Path]::GetTempPath()) "velocix-restart-report-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $reportRoot | Out-Null
+try {
+    $measureScript = Join-Path $PSScriptRoot '../measure-restart-recovery.ps1'
+    $fixedStamp = '20261227-120000'
+    $baseName = "restart_recovery_B3-b_$fixedStamp"
+
+    function Invoke-MeasureAtFixedStamp {
+        param([string]$OutputDir, [int]$PreviousPid)
+        # ファイル名の時刻を固定し、同じ秒での保存を決定論的に再現する（子スコープの関数が優先される）。
+        function Get-Date { param([string]$Format) return '20261227-120000' }
+        $global:LASTEXITCODE = $null
+        & $measureScript -Scenario B3-b -OperatedAtUtc ([DateTime]::UtcNow.AddHours(-1)) `
+            -PreviousPid $PreviousPid -OutputDir $OutputDir 6>$null
+        return $LASTEXITCODE
+    }
+
+    # 測定スクリプト全体: 3 回とも同じ秒に保存する
+    $runDir = Join-Path $reportRoot 'run'
+    Assert-Equal 1 (Invoke-MeasureAtFixedStamp -OutputDir $runDir -PreviousPid 101) '同時保存: 1 回目の終了コードは 1（復帰未確認）'
+    $firstPath = Join-Path $runDir "$baseName.json"
+    Assert-True (Test-Path -LiteralPath $firstPath) '同時保存: 衝突がなければ従来の名前で保存する'
+    $firstBytes = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($firstPath))
+    Assert-Equal 1 (Invoke-MeasureAtFixedStamp -OutputDir $runDir -PreviousPid 102) '同時保存: 2 回目の終了コードも 1'
+    Assert-Equal 1 (Invoke-MeasureAtFixedStamp -OutputDir $runDir -PreviousPid 103) '同時保存: 3 回目の終了コードも 1'
+
+    Assert-True ($firstBytes -ceq [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($firstPath))) '同時保存: 1 回目のファイルのバイト列は変わらない'
+    $saved = @(Get-ChildItem -Path (Join-Path $runDir 'restart_recovery_B3-b_*.json'))
+    Assert-Equal 3 $saved.Count '同時保存: 既存の探索パターンで 3 件すべて見つかる'
+    Assert-Equal 3 @(Get-ChildItem -LiteralPath $runDir -Force).Count '同時保存: 余分なファイルを残さない'
+    $reports = @($saved | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json })
+    Assert-Equal '101,102,103' ((@($reports | ForEach-Object { $_.PreviousPid }) | Sort-Object) -join ',') '同時保存: 3 回の内容がそれぞれ残る'
+    Assert-Equal 3 @($reports | Where-Object { $_.Scenario -eq 'B3-b' -and $_.Verdict -eq 'FAIL' -and $_.LimitSec -eq 90 }).Count '同時保存: 判定は 3 件とも FAIL / 期限 90 秒'
+    Assert-Equal 'Scenario,Verdict,ElapsedSec,LimitSec,Detail,OperatedAtUtc,StoppedAtUtc,StartedAtUtc,ScmRunningAtUtc,IpcRunningAtUtc,RecoveredAtUtc,ScmChecked,PreviousPid,GiveUpSec,LastIpcError,Caveat' `
+        (@($reports[0].PSObject.Properties | ForEach-Object { $_.Name }) -join ',') '同時保存: JSON のフィールドと順序は従来どおり'
+
+    # JSON でない既存ファイルも保護する
+    $foreignDir = Join-Path $reportRoot 'foreign'
+    New-Item -ItemType Directory -Path $foreignDir | Out-Null
+    $foreignPath = Join-Path $foreignDir "$baseName.json"
+    [System.IO.File]::WriteAllBytes($foreignPath, [byte[]](0, 255, 13, 10, 254, 1))
+    Assert-Equal 1 (Invoke-MeasureAtFixedStamp -OutputDir $foreignDir -PreviousPid 104) '既存ファイル: 終了コードは 1'
+    Assert-True ('00-FF-0D-0A-FE-01' -ceq [BitConverter]::ToString([System.IO.File]::ReadAllBytes($foreignPath))) '既存ファイル: バイト列は変わらない'
+    Assert-Equal 2 @(Get-ChildItem -Path (Join-Path $foreignDir 'restart_recovery_*.json')).Count '既存ファイル: 新しい証跡は別名で保存する'
+
+    if (Get-Command Save-RestartRecoveryReport -ErrorAction SilentlyContinue) {
+        # ファイルのバイト列は従来の Set-Content -Encoding UTF8 と同じ（5.1 は BOM あり・7 は BOM なし）
+        $formatDir = Join-Path $reportRoot 'format'
+        New-Item -ItemType Directory -Path $formatDir | Out-Null
+        $json = [PSCustomObject]@{ Detail = '復帰を確認できなかった' } | ConvertTo-Json
+        $newPath = Save-RestartRecoveryReport -Json $json -OutputDir $formatDir -Scenario 'B3-a' -Stamp $fixedStamp
+        $oldPath = Join-Path $formatDir 'set-content.json'
+        $json | Set-Content -LiteralPath $oldPath -Encoding UTF8
+        Assert-Equal ([BitConverter]::ToString([System.IO.File]::ReadAllBytes($oldPath))) `
+            ([BitConverter]::ToString([System.IO.File]::ReadAllBytes($newPath))) '保存形式: 従来の Set-Content とバイト単位で同じ'
+
+        # 名前の衝突以外の失敗は、別名を探し続けずに例外にする
+        Assert-Throws { Save-RestartRecoveryReport -Json $json -OutputDir (Join-Path $reportRoot 'missing') -Scenario 'B3-a' -Stamp $fixedStamp } '保存失敗: 出力先がなければ例外'
+
+        # 複数の実行空間から同じ名前へ一斉に保存する（全員が揃うまでゲートで待たせる）
+        $parallelDir = Join-Path $reportRoot 'parallel'
+        New-Item -ItemType Directory -Path $parallelDir | Out-Null
+        $writerCount = 12
+        $ready = New-Object System.Threading.CountdownEvent($writerCount)
+        $gate = New-Object System.Threading.ManualResetEventSlim($false)
+        $pool = [runspacefactory]::CreateRunspacePool($writerCount, $writerCount)
+        $writers = @()
+        try {
+            $pool.Open()
+            $writers = @(1..$writerCount | ForEach-Object {
+                    $ps = [powershell]::Create()
+                    $ps.RunspacePool = $pool
+                    [void]$ps.AddScript({
+                            param($Lib, $Dir, $Stamp, $Id, $Ready, $Gate)
+                            $ErrorActionPreference = 'Stop'
+                            . $Lib
+                            [void]$Ready.Signal()
+                            if (-not $Gate.Wait(60000)) { throw 'ゲートが開かない' }
+                            Save-RestartRecoveryReport -Json "{`"Id`":$Id}" -OutputDir $Dir -Scenario 'B3-a' -Stamp $Stamp
+                        }).AddArgument((Join-Path $PSScriptRoot '../lib/VelocixLongRun.ps1')).AddArgument($parallelDir).
+                        AddArgument($fixedStamp).AddArgument($_).AddArgument($ready).AddArgument($gate)
+                    @{ Ps = $ps; Async = $ps.BeginInvoke() }
+                })
+            Assert-True ($ready.Wait(60000)) '並行保存: 全員が保存直前で揃う'
+            $gate.Set()
+            $paths = @($writers | ForEach-Object { $_.Ps.EndInvoke($_.Async) })
+        }
+        finally {
+            $gate.Set()
+            foreach ($w in $writers) { $w.Ps.Dispose() }
+            $pool.Dispose()
+            $gate.Dispose()
+            $ready.Dispose()
+        }
+        Assert-Equal $writerCount @($paths | Sort-Object -Unique).Count '並行保存: 返したパスはすべて異なる'
+        $ids = @(Get-ChildItem -Path (Join-Path $parallelDir 'restart_recovery_B3-a_*.json') |
+                ForEach-Object { (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Id } | Sort-Object)
+        Assert-Equal ((1..$writerCount) -join ',') ($ids -join ',') '並行保存: 全員の内容が有効な JSON で 1 件ずつ残る'
+    }
+    else { Assert-True $false '同時保存: Save-RestartRecoveryReport がない' }
+}
+finally { Remove-Item -LiteralPath $reportRoot -Recurse -Force }
 
 # VELO-97: IPC 成功 0 件のとき、証拠依存チェック（Error 状態 / 再起動 /
 # 時刻単調）は「未観測」を充足と扱わない（空集合での自明に真を塞ぐ）
