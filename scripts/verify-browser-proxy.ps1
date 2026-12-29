@@ -35,6 +35,20 @@ param(
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
+# Scratch for curl's stdout: a directory unique to this run, outside OutDir. File names inside
+# OutDir belong to the user's artifacts: a predictable name there can overwrite an existing
+# file, and a bulk delete of curl-*.txt removes files this run did not create. This run writes
+# only inside its own directory and removes exactly that directory again - after the last
+# repeat and also when the run fails partway (the try/finally around the measurement loop).
+# No -Force on create: fail loudly instead of reusing a path this run did not create.
+$scratchDir = Join-Path ([System.IO.Path]::GetTempPath()) ("velocix-browser-proxy-scratch-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $scratchDir | Out-Null
+
+# Curl children this run starts, recorded immediately after each start (see Invoke-Run). A start
+# later in the loop can throw before the launch array is assigned; this list is what the finally
+# block reaps, so no child keeps transferring after the scratch directory is removed.
+$script:RunChildren = New-Object System.Collections.Generic.List[object]
+
 # Per-NIC byte counters from the TCP/IP performance counters. Get-NetAdapterStatistics is not
 # used: on the target machine it returns no data for the USB 2.5GbE adapter and lags on others.
 function Get-PhysicalRx {
@@ -95,8 +109,12 @@ function Invoke-Run([string] $Mode) {
         $curlArgs = @('-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
         if ($Mode -eq 'proxy') { $curlArgs = @('-x', "socks5h://127.0.0.1:$ProxyPort") + $curlArgs }
         if ($Mode -eq 'proxy-1nic') { $curlArgs = @('-x', "socks5h://127.0.0.1:$SingleNicProxyPort") + $curlArgs }
-        $out = Join-Path $OutDir "curl-$Mode-$_.txt"
+        $out = Join-Path $scratchDir "curl-$Mode-$_.txt"
         $proc = Start-Process -FilePath curl.exe -ArgumentList $curlArgs -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
+        # Record each child immediately after it starts: if a later Start-Process in this loop
+        # throws, the launch array is never assigned and the wait below is skipped - the finally
+        # block reaps this list so no child survives the removal of its output directory.
+        $script:RunChildren.Add($proc)
         # Windows PowerShell 5.1 loses ExitCode unless the handle is opened while curl runs.
         # If that fails, the missing exit code is reported as a failure below.
         try { $null = $proc.Handle } catch { }
@@ -108,7 +126,7 @@ function Invoke-Run([string] $Mode) {
     $after = Get-PhysicalRx
 
     $downloads = @(foreach ($i in 1..$Connections) {
-        Get-CurlResult $i $procs[$i - 1].ExitCode (Get-Content (Join-Path $OutDir "curl-$Mode-$i.txt") -Raw)
+        Get-CurlResult $i $procs[$i - 1].ExitCode (Get-Content (Join-Path $scratchDir "curl-$Mode-$i.txt") -Raw)
     })
     $bytes = 0L
     foreach ($d in $downloads) { $bytes += [int64]$d.Bytes }
@@ -132,46 +150,74 @@ function Invoke-Run([string] $Mode) {
     }
 }
 
-$modes = @('direct') + $(if ($SingleNicProxyPort -gt 0) { 'proxy-1nic' }) + @('proxy')
-$settingsBefore = Get-SettingsSnapshot
-$results = @()
-for ($r = 1; $r -le $Repeat; $r++) {
-    foreach ($mode in $modes) {
-        $res = Invoke-Run $mode
-        $res | Add-Member Repeat $r
-        $results += $res
-        $nics = ($res.PerNic | ForEach-Object { "{0}: rx={1:N0}" -f $_.Nic, $_.RxBytes }) -join '  '
-        Write-Host ("[{0}] {1,-6} {2,7} Mbps  {3,6}s  app={4:N0} B  {5}" -f $r, $mode, $(if ($res.Valid) { $res.Mbps } else { 'INVALID' }), $res.Seconds, $res.AppBytes, $nics)
-        foreach ($f in $res.Failures) { Write-Warning "[$r] $mode connection $($f.Connection): $($f.Reason)" }
+try {
+    $modes = @('direct') + $(if ($SingleNicProxyPort -gt 0) { 'proxy-1nic' }) + @('proxy')
+    $settingsBefore = Get-SettingsSnapshot
+    $results = @()
+    for ($r = 1; $r -le $Repeat; $r++) {
+        foreach ($mode in $modes) {
+            $res = Invoke-Run $mode
+            $res | Add-Member Repeat $r
+            $results += $res
+            $nics = ($res.PerNic | ForEach-Object { "{0}: rx={1:N0}" -f $_.Nic, $_.RxBytes }) -join '  '
+            Write-Host ("[{0}] {1,-6} {2,7} Mbps  {3,6}s  app={4:N0} B  {5}" -f $r, $mode, $(if ($res.Valid) { $res.Mbps } else { 'INVALID' }), $res.Seconds, $res.AppBytes, $nics)
+            foreach ($f in $res.Failures) { Write-Warning "[$r] $mode connection $($f.Connection): $($f.Reason)" }
+        }
     }
-}
-$settingsAfter = Get-SettingsSnapshot
+    $settingsAfter = Get-SettingsSnapshot
 
-$summary = $modes | ForEach-Object {
-    $m = $_
-    $runs = @($results | Where-Object Mode -eq $m)
-    $v = @($runs | Where-Object Valid | ForEach-Object Mbps | Sort-Object)
-    $failed = $runs.Count - $v.Count
-    if ($v.Count -eq 0) {
-        Write-Warning "${m}: all $failed repeats failed; there is no speed result."
-        return [pscustomobject]@{ Mode = $m; Runs = 0; AvgMbps = $null; MedianMbps = $null; StdDevMbps = $null; FailedRuns = $failed }
+    $summary = $modes | ForEach-Object {
+        $m = $_
+        $runs = @($results | Where-Object Mode -eq $m)
+        $v = @($runs | Where-Object Valid | ForEach-Object Mbps | Sort-Object)
+        $failed = $runs.Count - $v.Count
+        if ($v.Count -eq 0) {
+            Write-Warning "${m}: all $failed repeats failed; there is no speed result."
+            return [pscustomobject]@{ Mode = $m; Runs = 0; AvgMbps = $null; MedianMbps = $null; StdDevMbps = $null; FailedRuns = $failed }
+        }
+        $avg = ($v | Measure-Object -Average).Average
+        $median = if ($v.Count % 2) { $v[[int][math]::Floor($v.Count / 2)] } else { ($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2 }
+        $sd = [math]::Sqrt((($v | ForEach-Object { ($_ - $avg) * ($_ - $avg) }) | Measure-Object -Sum).Sum / [math]::Max(1, $v.Count))
+        [pscustomobject]@{ Mode = $m; Runs = $v.Count; AvgMbps = [math]::Round($avg, 1); MedianMbps = $median; StdDevMbps = [math]::Round($sd, 1); FailedRuns = $failed }
     }
-    $avg = ($v | Measure-Object -Average).Average
-    $median = if ($v.Count % 2) { $v[[int][math]::Floor($v.Count / 2)] } else { ($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2 }
-    $sd = [math]::Sqrt((($v | ForEach-Object { ($_ - $avg) * ($_ - $avg) }) | Measure-Object -Sum).Sum / [math]::Max(1, $v.Count))
-    [pscustomobject]@{ Mode = $m; Runs = $v.Count; AvgMbps = [math]::Round($avg, 1); MedianMbps = $median; StdDevMbps = [math]::Round($sd, 1); FailedRuns = $failed }
+    $summary | Format-Table -AutoSize
+
+    $unchanged = $settingsBefore -eq $settingsAfter
+    Write-Host "Windows proxy/route/DNS settings unchanged: $unchanged"
+
+    [pscustomobject]@{
+        Url = $Url; Connections = $Connections; Repeat = $Repeat
+        Results = $results; Summary = $summary; SettingsUnchanged = $unchanged
+        SettingsBefore = $settingsBefore; SettingsAfter = $settingsAfter
+    } | ConvertTo-Json -Depth 6 | Out-File (Join-Path $OutDir "verify-browser-proxy.json") -Encoding utf8
 }
-$summary | Format-Table -AutoSize
-
-$unchanged = $settingsBefore -eq $settingsAfter
-Write-Host "Windows proxy/route/DNS settings unchanged: $unchanged"
-
-[pscustomobject]@{
-    Url = $Url; Connections = $Connections; Repeat = $Repeat
-    Results = $results; Summary = $summary; SettingsUnchanged = $unchanged
-    SettingsBefore = $settingsBefore; SettingsAfter = $settingsAfter
-} | ConvertTo-Json -Depth 6 | Out-File (Join-Path $OutDir "verify-browser-proxy.json") -Encoding utf8
-
-Remove-Item (Join-Path $OutDir "curl-*.txt") -ErrorAction SilentlyContinue
+finally {
+    # Reap the children this run started before removing the scratch directory. When a start
+    # threw mid-loop, earlier curls are still transferring: they hold files inside the scratch
+    # directory and (on Windows) their redirected stdout handles block its deletion. Stop only
+    # children that are still alive, then wait for every recorded child to exit. Cleanup problems
+    # are warnings on purpose: they appear alongside the original failure, never replace it.
+    # Every warning below passes -WarningAction Continue: with a caller's $WarningPreference =
+    # 'Stop', a plain Write-Warning would escalate to a terminating error from the finally block
+    # and replace the original failure (and skip the remaining cleanup steps).
+    foreach ($proc in $script:RunChildren) {
+        $alive = $false
+        try { $alive = -not $proc.HasExited } catch { }
+        if ($alive) {
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop }
+            catch { Write-Warning -WarningAction Continue "cleanup: could not stop curl process $($proc.Id): $($_.Exception.Message)" }
+        }
+    }
+    foreach ($proc in $script:RunChildren) {
+        try {
+            if (-not $proc.WaitForExit(30000)) { Write-Warning -WarningAction Continue "cleanup: curl process $($proc.Id) is still alive after 30s" }
+        }
+        catch { Write-Warning -WarningAction Continue "cleanup: could not wait for curl process $($proc.Id): $($_.Exception.Message)" }
+    }
+    # Remove only the scratch directory this run created. Nothing inside OutDir is touched here,
+    # so existing user files (including any curl-*.txt) survive both success and failure.
+    try { Remove-Item -LiteralPath $scratchDir -Recurse -Force -ErrorAction Stop }
+    catch { Write-Warning -WarningAction Continue "cleanup: could not remove scratch directory '$scratchDir': $($_.Exception.Message)" }
+}
 
 

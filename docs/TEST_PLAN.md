@@ -43,7 +43,7 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
   ランタイム検出認可の静的検査ロジック。
 - `Test-VelocixLongRun.ps1` — 長時間観測の解析ロジック。
 - `Test-VelocixAcceptance.ps1` — 物理 NIC 受入ツールの判定ロジック。
-- `Test-VerifyBandwidthTransport.ps1` — `verify-bandwidth.ps1` の再送回数・損失率（iperf3 JSON 解析 → JSON/CSV 出力・VELO-116）。
+- `Test-VerifyBandwidthTransport.ps1` — `verify-bandwidth.ps1` の iperf3 JSON 解析と JSON/CSV 出力。任意の再送回数・損失率の欠測（VELO-116）と必須値の欠落・null・不正値の除外（VELO-146）を検証する。
 - `Test-LocalBenchmark.ps1` — `test-local-benchmark.ps1` の NIC 指定の適用結果表示と形式エラー（合成レポート・VELO-158）。
 - `Test-ExportIperf3Rtt.ps1` — 保存済み iperf3 JSON からのストリーム別 RTT 出力（単位・欠落・不正値・測定エラー・VELO-160）。
 - `Test-VerifyBrowserProxy.ps1` — `verify-browser-proxy.ps1` の接続失敗の判定と速度統計からの除外（模擬 curl・VELO-147）。
@@ -53,6 +53,7 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
 - `Test-NicInventoryStatistics.ps1` — `nic-inventory` の統計互換ロジック（VELO-18/20）。
 - `Test-NicInventoryDns.ps1` — `nic-inventory` のアダプター別 IPv4/IPv6 DNS サーバーの JSON/CSV 出力（模擬コマンドレット・VELO-165）。
 - `Test-NicInventoryIPv6.ps1` — IPv6 アドレス・プレフィックスと DNS の同時出力および IPv4 候補判定（模擬コマンドレット・VELO-128）。
+- `Test-DiagnoseNicStatistics.ps1` — `diagnose-nic-statistics.ps1` のサンプリング増分（リセット・欠落・取得元変更は null + 理由・VELO-159）。
 - `Test-VelocixDefaultRoute.ps1` — H4 の IPv4 既定経路・インターフェースメトリックの前後比較（不変 / 変化 / 判定不能）。
 
 ### 1.3 静的検証（読み取り専用・任意 OS / Windows）

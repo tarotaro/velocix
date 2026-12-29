@@ -1,4 +1,5 @@
 using MultiLAN.Core.Balancing;
+using MultiLAN.Core.Net;
 
 namespace MultiLAN.Core.Benchmark;
 
@@ -24,6 +25,8 @@ public sealed class BenchmarkOptions
     public int ConnectionCount { get; init; } = 4;
     public int DurationSeconds { get; init; } = 10;
     public LoadBalancingStrategy Strategy { get; init; } = LoadBalancingStrategy.RoundRobin;
+    /// <summary>Link speeds in bits per second by binding. Missing or nonpositive speeds use weight one.</summary>
+    public IReadOnlyDictionary<NicBinding, long>? LinkSpeeds { get; init; }
     public int BufferSizeBytes { get; init; } = 64 * 1024;
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
