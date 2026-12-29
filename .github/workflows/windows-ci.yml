@@ -100,6 +100,16 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-NicInventoryStatistics.ps1
 
+      # VELO-168: 同じ模擬統計試験を Windows PowerShell 5.1 でも実行する。5.1 は BOM なしの
+      #   .ps1 を ANSI コードページで読むため、ハーネスの BOM が失われると日本語が化けて
+      #   構文エラーになり、このステップが失敗する（pwsh 7 では検出できない）。
+      - name: NIC inventory statistics logic tests under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-NicInventoryStatistics.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-NicInventoryStatistics failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
+
       # VELO-128: 模擬コマンドレットで IPv6 と DNS の同時出力を確認する。
       - name: NIC inventory IPv6 JSON and CSV (Windows PowerShell 5.1)
         shell: powershell

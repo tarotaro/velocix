@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — nic-inventory の統計互換ロジック検証（クロスプラットフォーム・VELO-18）
 
@@ -34,12 +34,14 @@
 .EXAMPLE
     pwsh -File scripts/tests/Test-NicInventoryStatistics.ps1
     pwsh -File scripts/tests/Test-NicInventoryStatistics.ps1 -Verbose
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tests/Test-NicInventoryStatistics.ps1
 
 .NOTES
     作成: Qwen4-win (Windows/QA) / 2026-12-17 (VELO-18)
-    実行: pwsh 7 推奨（PowerShell 5.1 でも動作する想定）。
+    実行: pwsh 7 / Windows PowerShell 5.1（windows-ci で両方を実行 — VELO-168）。
     終了コード: 0 = 全パス / 1 = 失敗あり。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF — BOM なしでは日本語 Windows の 5.1 が
+    CP932 として読み、構文エラーになる（VELO-168）。
 #>
 
 [CmdletBinding()]
@@ -143,7 +145,7 @@ $mockGetter = @'
 param($adapter, $selector)
 switch ($adapter.Name) {
     'OkNic'          { [PSCustomObject]@{ SentBytes = 100; ReceivedBytes = 200 } }
-    'BadNic'         { Get-Command VelocixTest-NoSuchCmdlet -ErrorAction Stop }
+    'BadNic'         { Write-Error 'Mock statistics command unavailable' -ErrorId 'VelocixTest-NoSuchCmdlet' -Category ObjectNotFound -ErrorAction Stop }
     'NullNic'        { $null }
     'HangNic'        { Start-Sleep -Seconds 60 }
     'NoPropNic'      { [PSCustomObject]@{ Foo = 1 } }
@@ -165,9 +167,8 @@ $adapters = @(
     [PSCustomObject]@{ Name = 'NoDataBareNic';  ifIndex = 18 }
 )
 
-# VELO-83: 制限時間はハングしないガッターにも適用される。プロセス内で初回の Get-Command
-# （BadNic）は他のモックより遅く、低速な CI ランナーでは 1 秒を超えて Timeout と
-# 誤分類され得るため 2 秒とする（HangNic は 60 秒なので必ず打ち切られる）。
+# 2 秒の制限は全アダプターに適用する。BadNic はコマンド探索を行わず終了エラーを
+# 生成し、HangNic だけが意図的に制限時間を超える。
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $records = @(Invoke-AdapterStatisticsSnapshot -Adapters $adapters `
         -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 2)
@@ -199,8 +200,8 @@ Assert-True ($sw.Elapsed.TotalSeconds -lt 15) "全体 elapsed < 15 秒（タイ�
 Assert-True ($records[2].Failure -eq 'Error') 'タイムアウト後のアダプターも処理が継続（[2] = BadNic が Error）'
 
 # 例外 → Error（FQID / カテゴリ / メッセージの捕捉）
-Assert-Equal 'Error' $records[2].Failure 'BadNic（存在しないコマンド）→ Failure = Error'
-Assert-True ($records[2].ErrorId -like '*VelocixTest-NoSuchCmdlet*' -or $records[2].ErrorId -like 'CommandNotFoundException*') "ErrorId を捕捉（実際: '$($records[2].ErrorId)'）"
+Assert-Equal 'Error' $records[2].Failure 'BadNic（模擬の終了エラー）→ Failure = Error'
+Assert-Equal 'VelocixTest-NoSuchCmdlet' $records[2].ErrorId "ErrorId を捕捉（実際: '$($records[2].ErrorId)'）"
 Assert-True (-not [string]::IsNullOrWhiteSpace($records[2].Detail)) 'Error 時の Detail が空でない'
 
 # $null 戻り → NoData
