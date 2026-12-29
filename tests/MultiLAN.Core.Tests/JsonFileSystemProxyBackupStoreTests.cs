@@ -81,6 +81,39 @@ public class JsonFileSystemProxyBackupStoreTests : IDisposable
     }
 
     [Fact]
+    public void Save_PreservesExistingTempFileAcrossFirstWriteAndUpdate()
+    {
+        string dir = Directory.CreateDirectory(Path.GetDirectoryName(_path)!).FullName;
+        string sentinel = _path + ".tmp";
+        File.WriteAllText(sentinel, "unrelated data");
+        var store = new JsonFileSystemProxyBackupStore(_path);
+
+        foreach (var backup in new[] { Sample(), Sample() with { AppliedProxyServer = "localhost:9000" } })
+        {
+            store.Save(backup);
+            Assert.Equal(backup, new JsonFileSystemProxyBackupStore(_path).Load());
+            Assert.Equal("unrelated data", File.ReadAllText(sentinel));
+            Assert.Equal(2, Directory.GetFileSystemEntries(dir).Length);
+        }
+    }
+
+    [Fact]
+    public void Save_WhenDestinationIsDirectory_CleansUpOnlyItsOwnFile()
+    {
+        Directory.CreateDirectory(_path);
+        string sentinel = _path + ".tmp";
+        File.WriteAllText(sentinel, "unrelated data");
+        var store = new JsonFileSystemProxyBackupStore(_path);
+
+        var error = Record.Exception(() => store.Save(Sample()));
+
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        Assert.True(Directory.Exists(_path));
+        Assert.Equal("unrelated data", File.ReadAllText(sentinel));
+        Assert.Equal(2, Directory.GetFileSystemEntries(Path.GetDirectoryName(_path)!).Length);
+    }
+
+    [Fact]
     public void Clear_RemovesFile_AndIsIdempotent()
     {
         var store = new JsonFileSystemProxyBackupStore(_path);

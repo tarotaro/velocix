@@ -64,11 +64,21 @@ public sealed class JsonFileSystemProxyBackupStore : ISystemProxyBackupStore
             string? dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            string tmp = _path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(backup, Json));
-            // Atomic replace where supported; fall back to delete+move on first write.
-            if (File.Exists(_path)) File.Replace(tmp, _path, null);
-            else File.Move(tmp, _path);
+            string tmp = Path.Combine(dir ?? string.Empty, Guid.NewGuid().ToString("N") + ".tmp");
+            var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            try
+            {
+                using (stream)
+                    JsonSerializer.Serialize(stream, backup, Json);
+
+                if (File.Exists(_path)) File.Replace(tmp, _path, null);
+                else File.Move(tmp, _path);
+            }
+            catch
+            {
+                File.Delete(tmp);
+                throw;
+            }
         }
     }
 
