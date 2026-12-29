@@ -1595,7 +1595,7 @@ function Test-ReleasePrerequisites {
                                        AMD64 または AnyCPU(I386)（x64 上で動作）。
           prereq:assembly-version:<id>: 主アセンブリのバージョン core = manifest.product.version
                                        core（「同一のバージョン入力」の成果物側確認。
-                                       メタデータ読取り不能は warning）。
+                                       主アセンブリの不在・読取り不能も error）。
           prereq:architecture        : ペイロード全 *.exe = AMD64、全 *.dll = AMD64 /
                                        AnyCPU(I386)（意図しない他アーキテクチャの混入検出）。
 
@@ -1619,6 +1619,8 @@ function Test-ReleasePrerequisites {
         Add-PrereqFinding 'error' 'prereq:output' "出力ディレクトリが存在しません: $OutputDir"
         return $findings
     }
+    # .NET の API は PowerShell の現在位置を参照しないため、相対パスを絶対パスにしておく。
+    $OutputDir = (Resolve-Path -LiteralPath $OutputDir).ProviderPath
 
     # --- target ランタイムのメジャーバージョン ---------------------------------
     $targetMajor = Get-TargetRuntimeMajorVersion -TargetRuntime ([string]$Manifest.target.runtime)
@@ -1711,8 +1713,11 @@ function Test-ReleasePrerequisites {
                 }
             }
             catch {
-                Add-PrereqFinding 'warning' "prereq:assembly-version:$id" "アセンブリバージョンを読めませんでした: $assemblyName.dll ($($_.Exception.Message))"
+                Add-PrereqFinding 'error' "prereq:assembly-version:$id" "アセンブリバージョンを読めませんでした: $assemblyName.dll ($($_.Exception.Message))"
             }
+        }
+        else {
+            Add-PrereqFinding 'error' "prereq:assembly-version:$id" "主アセンブリが publish 成果物に存在せず、アセンブリバージョンを確認できません: $assemblyName.dll"
         }
     }
 

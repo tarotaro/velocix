@@ -3847,3 +3847,14 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   `-WarningAction Continue` だけを外すと「呼び出し元が元の起動例外を捕捉する」試験が 1 件だけ
   失敗する（486 合格 / 1 失敗）。後始末の走査は試験のあいだだけ TMPDIR/TMP/TEMP を実行ごとの専用
   ディレクトリへ向け、finally で戻す（同じマシンでの併行実行の影響を受けない）。
+
+## VELO-145: 配布前提条件チェックで主 DLL のバージョン未確認を不合格にする（スクリプト + テスト）
+
+- **不具合**: `verify-release-prerequisites.ps1` は、主 DLL のアセンブリ情報を読めないと warning だけで終了コード 0 に
+  していた。主 DLL が存在しない場合は何も報告せず合格していた。
+- **変更**: どちらも `prereq:assembly-version:<id>` の error（`[NG]`・終了コード 1）にした。PowerShell の現在位置と
+  .NET のカレントディレクトリが異なるときに、相対パスの出力先で正常な成果物が不合格になる問題も直した。
+- **検証（macOS・pwsh 7）**: `Test-VelocixReleaseManifest.ps1` 317 合格 / 0 失敗（変更前のライブラリでは 20 失敗）。
+  実際の publish 成果物でも、正常系の合格と読取り不能時の不合格を確認した。
+- **検証（Windows・pwsh 7）**: 現行 main に適用し、`Test-VelocixReleaseManifest.ps1` 345 合格 / 0 失敗。
+- **未検証**: Windows CI。**実機ゲートの状態は変更なし。**

@@ -20,7 +20,7 @@
       - framework-dependent 宣言に反してランタイム本体（coreclr.dll / hostfxr.dll /
         System.Private.CoreLib.dll 等）を同梱していないこと。
       - 主アセンブリのバージョン core = manifest.product.version core
-        （「同一のバージョン入力」の成果物側確認）。
+        （「同一のバージョン入力」の成果物側確認。不在・読取り不能も FAIL）。
 
     PE ヘッダーとアセンブリメタデータのみを読み、ファイル本体を実行・ロードしない。
     ソース・ネットワーク・サービス登録・レジストリには一切の変更を加えない。

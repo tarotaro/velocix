@@ -526,7 +526,7 @@ G1 の署名方針・対象・CI 適用境界の SSOT は **`docs/adr/0017-code-
   target.deployment との矛盾検出）。
 - **バージョン:** 主アセンブリのバージョン core = manifest.product.version core
   （`prereq:assembly-version:<id>` — 「同一のバージョン入力」の成果物側確認。
-  メタデータ読取り不能は warning）。
+  主アセンブリの不在・メタデータ読取り不能も error）。
 
 **`Test-SigningPolicy`（manifest `signing` ↔ リポジトリ実物 ↔ CI ワークフロー）— 任意 OS・VELO-94 / ADR 0017:**
 
