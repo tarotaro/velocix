@@ -107,7 +107,7 @@
       下限式 DurationSec - max(2 x SampleIntervalSec, 120 秒) 未満 →
       INCONSISTENT_PASS ERROR）。下限式は observe-longrun.ps1 /
       Get-LongRunVerdict と同期（正本: BUILD_GUIDE §11.5・runbook §6）。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM 付き) / LF（Windows PowerShell 5.1 対応）。
 #>
 
 # ---------------------------------------------------------------------------
