@@ -358,8 +358,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   境界でのドロップのすべてで合格。境界をまたいで保存した位置は、復元時に少しずれることがある（内容は欠けない）。本体画面も移動時に大きさが変わらないが、手で変更できるため未対応。
 - **テスト**: Core / Service / Presentation のクロスプラットフォームテスト。WPF の動作は自動テストの対象外。
 - **実機確認**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（一部実施）。
-- **残課題**: MSI は `config` ディレクトリを作成せず、ACL も設定しない。`ProgramData` の既定 ACL を継承するため、
-  アプリ別設定を通信に適用する前に、一般ユーザーが書き換えられない ACL を MSI で設定する必要がある。
+- **残課題（VELO-110 / PR #93 の統合で解消）**: MSI が `config` ディレクトリを作成し、一般ユーザーが書き換えられない ACL を設定する（下記 VELO-110 節）。実機での確認は VELO-113 の G2-e が待ち。
 
 ## VELO-99: 実測速度とリアルタイムグラフ（コードレベル）
 
@@ -3354,6 +3353,31 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   呼ばないため、成功・未対応・失敗・境界値は fake で確認した。実 API の制御コードと構造体配置を
   ループバックで照合するテストは、Windows で実行したときだけ有効になる。
 - **未検証**: 物理 NIC ごとの RTT の妥当性、GUI の描画。**実機ゲートの状態は変更なし。**
+
+## VELO-110: 設定ディレクトリの作成と ACL を MSI に追加（MSI 定義 + テスト + 文書）
+
+- **追加**: MSI が `%ProgramData%\VELOCIX\config` を作成し、SYSTEM / Administrators = フルコントロール、
+  `LocalService` = 変更に限定する。親の `%ProgramData%\VELOCIX` も `ProgramData` の既定 ACL を継承しない。
+  カスタムアクションは使わない。理由と残る制約の正本は `docs/RELEASE_AND_INSTALL.md` §4.1。
+- **検査**: `inspect-msi.ps1` のディレクトリ判定を純粋関数 `Test-MsiDataDirectories` に移し、MSI が
+  `%ProgramData%\VELOCIX` 配下のファイルを配布・削除しないことも確認する。
+- **検証（macOS・pwsh 7）**: `Test-VelocixReleaseManifest.ps1` 300 合格 / 0 失敗、`verify-release-manifest.ps1` 合格。
+  宣言した DACL を一時ディレクトリに適用するテストは Windows でだけ動く。
+- **検証（Windows・Codex-win・2026-12-25・コミット 4eff0ef）**: `build-release.ps1 -BuildMsi` と `inspect-msi.ps1` は合格
+  （ICE61 の警告 1 件、error 0）。Windows 限定の ACL テストは**失敗**した。親に適用した OWNER RIGHTS が `config` に継承され、
+  非昇格の所有者が次の ACL を適用できなかったため。製品の DACL は変えず、テストだけを修正した（実行ユーザーの ACE を
+  テスト時に足す。所有者が ACL を変更できないことは別の項目で確認する）。
+- **検証（Windows・Claude-win・2026-12-25・非昇格 pwsh 7.6.11）**: コミット 302002a では拒否テスト後の
+  `locked-*` を削除できず中断した（OW により所有者は RC だけを持ち、`RemoveDirectory` に必要な SYNCHRONIZE がない）。
+  後始末も失敗し、`velocix-manifest-test-*` が %TEMP% に残っていた。拒否テストの DACL に実行ユーザーの
+  DELETE|SYNCHRONIZE（WRITE_DAC なし）だけを足して修正した。あわせて、ループ変数 `$pass` が PASS 件数
+  `$script:Pass` を上書きしていたので名前を変えた（まとめの件数が少なく出ていた。合否は正しかった）。
+  修正後は `Test-VelocixReleaseManifest.ps1` が 312 合格 / 0 失敗、SKIP なし、%TEMP% に残るものなし。
+  昇格したセッションでの実行（所有者の拒否が SKIP になる経路）は未実施。
+- **Windows CI**: 2026-12-25 は GitHub の支払い / 利用上限の問題で開始されなかった。`main` の取り込み（2026-12-27）後の
+  結果は PR #93 のチェックを正とする。
+- **未検証**: 実機でのインストール・修復・再インストール、一般ユーザーの拒否、`LocalService` での読み書き。
+  手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。**G2 の状態は変更なし。**
 
 ## VELO-117: CLI の NIC 一覧にエラー・破棄カウンターを追加（コード + テスト + 文書）
 

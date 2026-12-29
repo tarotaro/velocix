@@ -132,7 +132,7 @@ manifest の `target.deployment = framework-dependent`。理由:
 %ProgramFiles%\VELOCIX\            ←  binaries + appsettings.json（プログラムの既定値。アップグレードで置換）
 %ProgramData%\Microsoft\Windows\Start Menu\Programs\VELOCIX\   ← ショートカット（全ユーザー）
 %ProgramData%\VELOCIX\logs\        ← サービスのログ（MSI が ACL 付きで作成 — セクション 3.3 / 4）
-%ProgramData%\VELOCIX\             ← （予定）マシン全体の設定（セクション 4）
+%ProgramData%\VELOCIX\config\      ← マシン全体の設定（MSI が ACL 付きで作成 — セクション 4.1）
 %LOCALAPPDATA%\VELOCIX\            ← （予定）ユーザー別 GUI 設定（セクション 4）
 ```
 
@@ -297,7 +297,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 |---|---|---|
 | `%ProgramFiles%\VELOCIX\` | バイナリ + `appsettings.json`（プログラムの既定値。ユーザー編集せず、アップグレードで置換） | レイアウト設計（G4） |
 | `%ProgramData%\VELOCIX\logs\` | サービスの構造化ログ（JSON Lines・5 MiB × 10 世代 — セクション 3.3） | **コード実装済み（VELO-98）**。SCM 配下の実出力と ACL は G2 |
-| `%ProgramData%\VELOCIX\` | （予定）マシン全体のユーザー設定（正本は Service・ARCHITECTURE §5: アトミック永続化 temp+rename、`schemaVersion` + 楽観的ロック） | **未作成** |
+| `%ProgramData%\VELOCIX\config\` | マシン全体のユーザー設定（正本は Service・ARCHITECTURE §5: アトミック永続化 temp+rename、`schemaVersion` + 楽観的ロック） | ディレクトリと ACL は **MSI に定義済み（VELO-110 — セクション 4.1）**。実機での適用は G2 |
 | `%LOCALAPPDATA%\VELOCIX\` | （予定）ユーザー別 GUI 設定（テーマ/言語） | **未作成** — 現状 GUI 設定は永続化しない |
 | Windows イベントログ | サービスの運用ログ（`AddEventLog`、Windows のみ） | コード実装済み。ソース登録 + 実出力は G2 |
 
@@ -307,6 +307,28 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 - 宣言されたルート（manifest `paths`）外のファイルは書かない・消さない。CI がパスの安全境界を強制
   （`%VAR%` ルート始まり・`..` 禁止・絶対パス禁止 — セクション 9）。
 - ネットワーク設定・レジストリ（G2 のイベントログソースを除く）には一切触れない。
+
+### 4.1 設定ディレクトリの ACL（VELO-110）
+
+正本は manifest `service.configDirectory` / `service.dataDirectory`。`inspect-msi.ps1` がビルド済み MSI と照合する。
+どちらも `ProgramData` の既定 ACL を継承しない。
+
+| 対象 | SYSTEM / Administrators | `LocalService` | 所有者（OWNER RIGHTS） | それ以外 |
+|---|---|---|---|---|
+| `%ProgramData%\VELOCIX` | フルコントロール | 一覧のみ（継承しない） | ACL の読み取りのみ | なし |
+| `%ProgramData%\VELOCIX\config` | フルコントロール | 変更（ACL と所有者の変更は不可） | ACL の読み取りのみ | なし |
+
+- **親も保護する理由:** 親を操作できるユーザーは、`config` の名前を変えて別のディレクトリに差し替えられる。
+- **所有者を制限する理由:** 所有者は通常、いつでも ACL を書き換えられる。インストール前に一般ユーザーが
+  ディレクトリを作っていた場合に、権限を取り戻せないようにする。
+- **修復・再インストール:** MSI はディレクトリと ACL だけを定義し、ファイルを配布も削除もしない。
+  そのため既存の設定は上書きされない設計である。アンインストールは空のディレクトリだけを削除する。
+- **障害時:** 設定を読めない、または書けない場合もサービスは止めず、通常の Windows 経路に戻す（fail-open）。
+- **残る制約:** 初回インストール前に一般ユーザーが置いたファイルも、既存設定として保持される。
+  `VELOCIX` があらかじめ別の場所へのジャンクションになっていた場合も、MSI 定義だけでは防げない。
+  設定を通信に適用する前（G3）に、サービス側の検証で扱う。
+- **未検証（G2）:** MSI による実際の適用、修復・再インストール・アップグレード、`LocalService` での読み書き、
+  既存ファイルへの ACL の反映。手順は `docs/ACCEPTANCE_RUNBOOK.md` §2.2 の G2-e。
 
 ## 5. アンインストール（保持／削除範囲）
 
@@ -334,7 +356,7 @@ hostfxr 解決の端数動作を含む — は G2**（セクション 8。CI で
 - **統計リセットの明示:** サービス再起動時、エンジンセッションの統計はリセットされる
   （候補 NIC 集合変化時の挙動と共通 — ADR 0004 §10、`DEVELOPMENT_STATUS.md`）。
   アップグレードはライブ統計をクリアする。リリースノートに明記する。
-- **設定の保護:** MSI は `%ProgramData%\VELOCIX\logs` を作成して ACL を設定するだけで、`%ProgramData%\VELOCIX` / `%LOCALAPPDATA%` 配下のファイルは変更しない（ユーザーデータは不変）。
+- **設定の保護:** MSI は `%ProgramData%\VELOCIX` とその下の `logs` / `config` を作成して ACL を設定するだけで、`%ProgramData%\VELOCIX` / `%LOCALAPPDATA%` 配下のファイルの内容は変更しない（ユーザーデータは不変）。
   `appsettings.json` の既定値のみ置換される（既定値変更は manifest レビュー経由 = セクション 2.4）。
   将来のユーザー設定は `schemaVersion` ガード + 楽観的ロックでクロスバージョンの破損を防ぐ。
 - **バージョン乖離（新旧バージョンの混在）:** IPC は完全一致のみ受理 → 混在は
