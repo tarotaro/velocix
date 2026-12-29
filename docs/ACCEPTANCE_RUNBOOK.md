@@ -67,6 +67,7 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
 | VELO-69 電源復帰信号 | スリープ復帰時の即時 NIC 再検出（OS 電源通知の実発火 — `PBT_APMRESUMEAUTOMATIC` / `PBT_POWERSETTINGCHANGE`・復帰からのレイテンシ・B8 のイベント駆動補完） | **PARTIAL**（2026-12-21 VELO-72 実機実施・付録E: 製品 P/Invoke と同一のネイティブ登録 2 種は製品インスタンスと並存してもの両方成功 = 登録パス PASS・**実スリープ発火は BLOCKED（ユーザーの物理操作必要）**・SC_MONITORPOWER ディスプレイサイクルは本機で no-op（DisplayLink USB + 仮想含む 5 ディスプレイ）・**F1: `Failure` が製品コードで log されず §10.3 step 2 が空転** — 起動ログへの登録結果記録を提案） | §10・付録E |
 | VELO-102 TCP RTT | `SIO_TCP_INFO` による RTT の実取得（物理 NIC ごとの値の妥当性・`statistics` / CLI / GUI への表示・未取得時の「未実測」表示） | **未実施**（コードレベルのみ。物理 NIC での確認は G2 / B ゲートの実施時に、同じ宛先への `ping` などと比較して記録する） | §2・§6 |
 | VELO-103 GUI の残機能 | 24 時間グラフ・設定画面の描画、ミニモニターの最前面 / 透過 / クリック透過 / 移動 / 再起動後の復元、高 DPI・複数モニター（モニターを外した後の復元を含む）、トレイの追加項目、CPU / メモリの値の妥当性、SCM 起動（`LocalService`）での `app-rules.json` の保存と `config` の ACL | **PARTIAL**（2026-12-25 VELO-112・`641ebca`: 描画・テーマ・トレイ・ミニモニターの基本動作・アプリ別設定の編集は PASS。DPI の異なるモニターでミニモニターが欠ける不具合は FAIL → `ed287ec` で修正し、同日の再確認で PASS（記録は issue VELO-103）。`LocalService` での保存と ACL、モニターの物理的な取り外し、24 時間の連続表示、負荷時の CPU 値は未実施。アプリ別設定は通信に未適用のため、経路の実機検証は G3 以降） | `docs/USER_MANUAL.md` §5.5〜§6 の操作を行い、G2 と併せて記録 |
+| VELO-114 本体画面の DPI 変更 | DPI の異なるモニターへ移したときの本体画面の大きさ（論理サイズの維持・最小 820×520 の確保）、手動リサイズ・最大化・スナップ・トレイ復元との両立 | **未完了**（2026-12-26 VELO-115・`a0c7d85`: 手順 1〜9 PASS、手順 10・11 未実施（所有者の操作が必要）。`41b21cc` で FAIL だった手順 6 は修正後に PASS） | §12 |
 | B1〜B8 | 長時間運転・NIC フラップ・再起動/復旧・Tailscale 併存・復元・多数接続・Speedtest 形式・スリープ復帰 | **すべて未実施（総合ゲート未完了）** — B1〜B8 本体はいずれも未実施。個別サブ項目の BLOCKED 理由/解除条件は §9.6/付録E.1、補足観測（B8 のイベント駆動登録パスのプローブ PASS・B4 の排除観測 — **いずれも B ゲートの PASS ではない**）は付録C/D/E 参照。B2/B4/B6/B8 の観測部分はコンソールモードで実施可能 — §9.1/§9.6。B8 のイベント駆動補完は §10 | §6 |
 
 ### 0.2 実施済み・本 runbook の対象外（混同しない）
@@ -129,7 +130,7 @@ VELO-20 で解消済みの歴史的項目。本 runbook の **B1〜B8 は `docs/
 | 項目 | 要件 |
 |---|---|
 | 測定側マシン | Windows 11 x64 実機、物理 NIC 2 本以上（Up・IPv4 あり）。参考構成（MURAKUMO）: Killer E3100G 2.5GbE + USB 2.5GbE + Tailscale |
-| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3）。日本語環境（CP932）の 5.1 でも同様に失敗する。`accept-physical-nics.ps1` とその lib は BOM 付きにした（VELO-119・5.1 での再検証待ち） |
+| PowerShell | **7（pwsh）推奨**。スクリプトは UTF-8（BOM なし）規約で、Windows PowerShell 5.1 は非日本語ロケールホストで日本語を誤デコードし構文解析に失敗する既知の制限あり（`docs/BUILD_GUIDE.md` §6.3）。日本語環境（CP932）の 5.1 でも同様に失敗する。`accept-physical-nics.ps1` とその lib は BOM 付きにした（VELO-119・5.1 での再検証待ち）。`nic-inventory.ps1` も BOM 付きにした（VELO-166・5.1 実機での実行は未検証） |
 | .NET | .NET 10 SDK（`multilan` / サービスのビルドに使用）。既ビルド成果物を使う場合は `-CliPath` / `-SkipBuild` 等で指定 |
 | 受信側（§3/§4/§5 で使用） | LAN 内で到達可能なマシン。**M1 は LAN 内 10GbE サーバー必須**（`docs/VALIDATION_PLAN.md` §0）。upload 測定では生 TCP シンク（`multilan sink`）、download 測定では生 TCP ソース（`multilan source`） |
 | Tailscale | Up 状態で実行（H3 併存検証・`-CheckTailscale` 使用時）。TAP-Windows / Wi-Fi は既定除外のままでよい |
@@ -221,7 +222,7 @@ Get-ChildItem "C:\Program Files\VELOCIX"  # manifest requiredFiles のレイア�
 #   （GUI は Unavailable → 自動再接続を観察）。アンインストール:
 msiexec /x VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\uninstall.log
 # 確認: サービス登録消滅 / %ProgramFiles%\VELOCIX 削除 / ショートカット削除。
-#   %ProgramData%\VELOCIX\logs のログは保持される（RELEASE_AND_INSTALL §5）
+#   %ProgramData%\VELOCIX\logs のログと config の設定は保持される（RELEASE_AND_INSTALL §5）
 
 # --- G2-b: SCM ライフサイクル（再インストール後） ------------------------------
 sc.exe start MultiLAN ; sc.exe stop MultiLAN     # Graceful 停止/開始（終了コード 0）
@@ -252,6 +253,31 @@ Copy-Item "$env:ProgramData\VELOCIX\logs" artifacts\g2\service-logs -Recurse
 # MultiLAN.Desktop.exe を起動 → 1 秒ポーリングで接続 → ライブ統計（NIC 一覧/状態）表示
 # サービス停止中 → GUI が Unavailable 表示（クラッシュしない）→ サービス開始 → 自動再接続
 # （任意）新旧バージョン混在 → ProtocolMismatch を明示（嘘データを出ない — RELEASE_AND_INSTALL §3.4）
+
+# --- G2-e: 設定ディレクトリの ACL と保持（VELO-110・RELEASE_AND_INSTALL §4.1） ----
+# 管理者 PowerShell。インストール済みの状態で始める
+$config = "$env:ProgramData\VELOCIX\config"
+function Show-ConfigState {
+  icacls "$env:ProgramData\VELOCIX" ; icacls $config ; icacls "$config\*"
+  Get-FileHash "$config\*" | Format-Table Hash, Path -AutoSize
+}
+Set-Content "$config\g2-keep.txt" 'keep'         # 保持の確認用（製品の設定ではない）
+Show-ConfigState | Tee-Object artifacts\g2\config-installed.txt
+#   config: SYSTEM / Administrators = F、LOCAL SERVICE = M、OWNER RIGHTS = Rc のみ・(I) なし
+#   VELOCIX: 同上。ただし LOCAL SERVICE = RX で (OI)(CI) なし
+icacls $config /grant "*S-1-5-32-545:(OI)(CI)M"  # 修復の確認用に ACL を崩す
+msiexec /fa VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\repair.log        # 完了を待つ
+Show-ConfigState | Tee-Object artifacts\g2\config-repaired.txt         # ACL が元どおり・ハッシュ不変
+msiexec /x VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\uninstall-config.log
+Show-ConfigState | Tee-Object artifacts\g2\config-uninstalled.txt      # ファイルが残る
+msiexec /i VELOCIX-0.1.0-x64.msi /L*v artifacts\g2\reinstall.log
+Show-ConfigState | Tee-Object artifacts\g2\config-reinstalled.txt      # ACL・ハッシュが同じ
+Remove-Item "$config\g2-keep.txt"
+# 非昇格の通常ユーザー: 一覧・作成・名前変更がすべて「アクセス拒否」になる
+#   Get-ChildItem $env:ProgramData\VELOCIX\config
+#   Set-Content $env:ProgramData\VELOCIX\config\x.txt x
+#   Rename-Item $env:ProgramData\VELOCIX\config config2
+# LocalService の書き込み: GUI でアプリ別ルールを保存し、app-rules.json の更新を確認する
 ```
 
 ### 2.3 エビデンス保存先
@@ -272,7 +298,7 @@ Copy-Item "$env:ProgramData\VELOCIX\logs" artifacts\g2\service-logs -Recurse
 
 | 判定 | 基準 |
 |---|---|
-| PASS | G2-a〜d すべてが期待どおり（インストール/アップグレード/アンインストール、登録・開始/停止/復旧、イベントログ、ACL 強制、GUI 再接続）。遅延起動の調整結果も記録済み |
+| PASS | G2-a〜e すべてが期待どおり（インストール/アップグレード/アンインストール、登録・開始/停止/復旧、イベントログ、ACL 強制、GUI 再接続）。遅延起動の調整結果も記録済み |
 | PARTIAL | 主要項目は確認できたが、一部サブ項目を環境で実施不能（例: 第二ユーザーセッションが用意できない → ACL 拒否側未確認）。**理由を明記し、PASS にしない** |
 | FAIL | 期待に反する挙動（サービス未登録/未開始、復旧しない、ACL が反転、GUI クラッシュ、ネットワーク設定の変更の観測） |
 
@@ -542,7 +568,8 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 
 ### 4.3 エビデンス保存先
 
-`artifacts\`（スクリプト既定の `-OutputDir`）:
+測定開始時に出力先（既定は `artifacts\`）と実行 ID `<stamp>`（開始時刻と GUID）を表示する。
+再実行や並列実行の結果が同じディレクトリにある場合は、同じ ID のファイルを一組として解析する。
 
 - `velocix-verify_<stamp>.json` / `.csv` — 定量ゲート判定 (F3)・チェック一覧・数値・
   実行パラメータ・候補 NIC（N2）。JSON には VELO-93 以降 `Acceptance` ブロック
@@ -551,7 +578,10 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 - 上記 JSON / CSV の `Retransmits`・`LostPercent`（VELO-116）は iperf3 の報告値。`0` は実測 0、
   JSON の `null` / CSV の空欄は欠測（TCP の損失率など、iperf3 が報告しない値）。Aggregate の合計行は
   集計せず常に欠測とする。VELO-116 より前の成果物の `Retransmits=0` は欠測の可能性がある。判定には使わない
-- `iperf3_single_if<N>_run<R>.json` / `iperf3_aggregate_if<N>_run<R>.json` — iperf3 生 JSON（原件）
+- `*BitsPerSecond`（`Results`）と `Gate.AggregationRatioVsBestUnrounded`（VELO-140）は丸めていない値で、合否は
+  これで判定する。`*Gbps` と `AggregationRatioVsBest` は小数第3位の表示値。単独 NIC の平均がすべて 0、または
+  単独測定が 1 回でも欠けていれば比は `null` で FAIL。VELO-140 より前の成果物で比が `1.8` のものは、iperf3 生 JSON から再計算して確認する
+- `iperf3_single_if<N>_run<R>_<stamp>.json` / `iperf3_aggregate_if<N>_run<R>_<stamp>.json` — iperf3 生 JSON。対応する標準エラーは各ファイル名の末尾に `.err` が付く。
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
 ### 4.4 判定（PASS / PARTIAL / FAIL）
@@ -771,7 +801,8 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 - 共通エビデンス: `artifacts/longrun/` — `longrun_samples_<stamp>.jsonl` /
   `longrun_events_<stamp>.csv` / `longrun_intervals_<stamp>.csv` / `longrun_summary_<stamp>.json`
   （attach モードではサービスログは成果物に含まれない — **サービス側ログは別に保存**:
-  イベントログのエクスポート）。
+  イベントログのエクスポート）。同じ秒に複数の観測を始めると、2 件目以降は一式すべてが `<stamp>_2` のような
+  名前になる。画面に表示されたパス、または summary JSON の `Artifacts` で同じ回の一式を確認する。
 - 共通判定: ハーネスの終了コード（0 = PASS / 1 = FAIL）+ summary JSON の Checks/Notes +
   各シナリオの期待証拠（下表）。**短時間 PASS は長時間安定性の証明ではない**（BUILD_GUIDE §11.1）。
 - 各 B ゲート完了後: `artifacts/longrun/` の一式 + サービスログを issue に添付し、
@@ -819,7 +850,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 代わりに、許容する停止時間から下限を決め、`-MinAvailabilityPercent` で明示する。
 
 ```text
-可用性(%) = round(100 × IPC 成功サンプル数 / 全サンプル数, 2)     判定: 可用性 >= 下限
+可用性(%) = 100 × IPC 成功サンプル数 / 全サンプル数     判定: 丸めずに 可用性 >= 下限（表示は小数 2 桁）
 全サンプル数 N = 600 秒 / 10 秒 = 60（終了時刻の丸めで 61 になることがある）
 停止時間 T 秒に入る失敗サンプルの上限 K = floor(T / 10) + 1
 ```
@@ -1373,6 +1404,41 @@ pwsh -File scripts/validate-artifacts.ps1 -ReportPath artifacts\preflight\artifa
 - レポートには実施環境（OS・権限・実行コマンド）と exit code を記録する。
   非 Windows（macOS / Linux）で実行した場合は「ロジックテスト」であり実機
   preflight でないことを明記する（§7.3 — 未実施を成功と書かない）。
+
+## 12. VELO-114 本体画面の DPI 変更（未完了・手順 10・11 が未実施）
+
+単体テストは、メッセージと矩形を模したもので判定ロジックだけを確認する。本節は Windows 実機での確認手順である。
+
+**実施記録（2026-12-26・Claude-win・Windows 11 build 26300。証跡は VELO-115）:**
+
+| コミット | 手順 1〜5・7〜9 | 手順 6 | 手順 10・11 |
+|---|---|---|---|
+| `41b21cc` | PASS | FAIL | 未実施 |
+| `a0c7d85`（手順 6 の修正後） | PASS | PASS（両方向） | 未実施 |
+
+**手順 10・11 は一度も実施していない。** 主モニターと拡大率の変更に所有者の操作が必要。
+
+**前提:** Windows 11 の対話セッション（管理者権限は不要）、拡大率 100% と 200% のモニター各 1 台以上。
+可能なら 125% / 150% と、200% の Full HD モニターも使う。大きさは `GetWindowRect`、DPI は `GetDpiForWindow` で
+読む（読み取る側のプロセスも PerMonitorV2 にする）。論理サイズ = ピクセル × 96 / DPI。1 ピクセルの差は許容する。
+
+| # | 操作 | 期待する結果 |
+|---|---|---|
+| 1 | 100% のモニターで起動 | 1080×720 ピクセル |
+| 2 | タイトルバーをドラッグして 200% へ移し、ボタンを離す | 離した後に 2160×1440 ピクセル（作業領域に入らなければその大きさまで。ただし 1640×1040 以上）。ドラッグ中に大きさが往復しない |
+| 3 | 100% へ戻す | 1080×720 ピクセル |
+| 4 | 100% で最小まで縮めて 200% へ移す | 1640×1040 ピクセル以上 |
+| 5 | 200% で手動リサイズし、100% へ移して戻す | 選んだ論理サイズを保つ |
+| 6 | 2 台の境界をまたぐ位置で離す | 両方向とも、離した後に画面の大半があった側のモニターに収まり、そのモニターの DPI で同じ論理サイズになる。大きさが往復しない |
+| 7 | 200% で最大化 → 元に戻す。最大化したまま Win+Shift+矢印で別のモニターへ移す → 元に戻す | 最大化中は変わらない。戻した後は移動先の DPI で同じ論理サイズ |
+| 8 | Win+矢印でスナップ → 解除（同じ DPI、異なる DPI の両方） | スナップ中の大きさを変えない。解除後は 7 と同じ |
+| 9 | 閉じる / 最小化でトレイに入れ、トレイから開く（両方のモニター） | 大きさが変わらない |
+| 10 | 200% のモニターを主モニターにして起動 | 2160×1440 ピクセル（作業領域の制限は 2 と同じ） |
+| 11 | 表示中に、そのモニターの拡大率を設定で変える | 論理サイズを保つ |
+
+記録: コミット、OS、モニター構成、各手順のピクセルと DPI、手順 2・4 のスクリーンショット。報告の規則は §7。
+
+本体画面の大きさと位置はファイルに保存しないため、再起動後の復元は対象外（従来どおり既定の大きさで開く）。
 
 ## 付録A: 現状判定サマリーと再現手順（PR #43 / Codex-mac・VELO-49 記録）
 

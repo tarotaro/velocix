@@ -100,6 +100,21 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-NicInventoryStatistics.ps1
 
+      # VELO-168: 同じ模擬統計試験を Windows PowerShell 5.1 でも実行する。5.1 は BOM なしの
+      #   .ps1 を ANSI コードページで読むため、ハーネスの BOM が失われると日本語が化けて
+      #   構文エラーになり、このステップが失敗する（pwsh 7 では検出できない）。
+      - name: NIC inventory statistics logic tests under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-NicInventoryStatistics.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-NicInventoryStatistics failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
+
+      # VELO-128: 模擬コマンドレットで IPv6 と DNS の同時出力を確認する。
+      - name: NIC inventory IPv6 JSON and CSV (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/tests/Test-NicInventoryIPv6.ps1
+
       # VELO-20: 受入ゲートヘルパーのロジック検証（docs/BUILD_GUIDE.md セクション 9）。
       #   scripts/lib/VelocixAcceptance.ps1 の純粋関数を合成データで検証する
       #   （OS 中立・読み取り専用・ネットワーク/トラフィックなし）。VELO-20 で
@@ -112,6 +127,19 @@ jobs:
       - name: Acceptance helper logic tests (scripts/tests/Test-VelocixAcceptance.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixAcceptance.ps1
+
+      # VELO-141: accept-physical-nics.ps1 の合算比（1.8 倍）の判定精度の回帰テスト。
+      #   受入スクリプト本体のコピーに合成測定を通し、境界直下・一致・直上・基準ゼロ・
+      #   欠測・BLOCKED の判定を確認する（ネットワーク通信なし）。実機での受入測定の
+      #   検証ではない。
+      - name: Physical NIC aggregation ratio tests (scripts/tests/Test-AcceptPhysicalNicsRatio.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-AcceptPhysicalNicsRatio.ps1
+
+      # VELO-165: アダプター別 DNS サーバーの JSON / CSV 出力（模擬コマンドレット・実機の DNS は読まない）。
+      - name: NIC inventory DNS JSON and CSV tests (scripts/tests/Test-NicInventoryDns.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-NicInventoryDns.ps1
 
       # VELO-116: verify-bandwidth.ps1 の再送回数・損失率の回帰テスト。
       #   NIC 検出と iperf3 起動を置き換え、合成 iperf3 JSON の解析から JSON/CSV 出力までを
@@ -127,6 +155,17 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-LocalBenchmark.ps1
 
+      # VELO-160: 保存済み iperf3 JSON から RTT を出力するスクリプトのテスト。
+      #   合成 JSON を使う（ネットワーク通信なし）。JSON / CSV の変換は PowerShell の版で
+      #   挙動が異なるため Windows PowerShell 5.1 でも実行する。実機の RTT の検証ではない。
+      - name: iperf3 RTT export tests (scripts/tests/Test-ExportIperf3Rtt.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ExportIperf3Rtt.ps1
+
+      - name: iperf3 RTT export tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-ExportIperf3Rtt.ps1
+
       # VELO-147: verify-browser-proxy.ps1 の接続失敗の判定と速度統計の回帰テスト。
       #   curl を模擬の子プロセスに置き換える（ネットワーク通信なし）。終了コードの取得方法が
       #   異なるため Windows PowerShell 5.1 でも実行する。実機の性能値の検証ではない。
@@ -138,6 +177,13 @@ jobs:
         shell: pwsh
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VerifyBrowserProxy.ps1
 
+      # VELO-140: 最速単独 NIC 比（1.8 倍）の判定精度の回帰テスト。
+      #   合成 iperf3 JSON で境界直下・一致・直上・基準ゼロを本体の判定経路に通す
+      #   （ネットワーク通信なし）。実機での帯域計測の検証ではない。
+      - name: Bandwidth ratio precision tests (scripts/tests/Test-VerifyBandwidthRatio.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VerifyBandwidthRatio.ps1
+
       # VELO-16: 長時間観測 解析ロジックの検証（docs/BUILD_GUIDE.md セクション 11）。
       #   scripts/lib/VelocixLongRun.ps1 の純粋関数を合成データで検証する（OS 中立・
       #   読み取り専用・ネットワーク/プロセス起動なし）。
@@ -147,6 +193,22 @@ jobs:
       - name: Long-run observation logic tests (scripts/tests/Test-VelocixLongRun.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixLongRun.ps1
+
+      # VELO-142: 可用性・観測時間の下限を丸め前の値で判定することの回帰テスト（合成データ）。
+      - name: Long-run raw threshold tests (scripts/tests/Test-LongRunRawThreshold.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-LongRunRawThreshold.ps1
+
+      # VELO-156: 同じ秒に始まった観測の成果物が混在・上書きされないことの検証
+      #   （一時ディレクトリと合成サービスのみ。5.1 での実行は下の PS 5.1 ステップ）。
+      - name: Long-run output set tests (scripts/tests/Test-LongRunOutputSet.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-LongRunOutputSet.ps1
+
+      # VELO-142 + VELO-156: 並行開始した各回の原件と要約の対応、下限直下が PASS にならないこと（合成データ）。
+      - name: Long-run concurrent threshold tests (scripts/tests/Test-LongRunConcurrentThreshold.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-LongRunConcurrentThreshold.ps1
 
       # VELO-74/75: IPC クライアント ロジック + 有限読み取り/書き込みタイムアウトの検証
       #   （docs/BUILD_GUIDE.md セクション 11.2）。scripts/lib/VelocixIpc.ps1 の
@@ -185,11 +247,11 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-LongRunPs51Compat.ps1
 
-      - name: Long-run scripts under Windows PowerShell 5.1 (compat + LongRun + IPC tests)
+      - name: Long-run scripts under Windows PowerShell 5.1 (compat + LongRun + output set + IPC tests)
         shell: powershell
         run: |
           $PSVersionTable.PSVersion.ToString()
-          foreach ($t in 'Test-LongRunPs51Compat', 'Test-VelocixLongRun', 'Test-VelocixIpc') {
+          foreach ($t in 'Test-LongRunPs51Compat', 'Test-VelocixLongRun', 'Test-LongRunRawThreshold', 'Test-LongRunOutputSet', 'Test-LongRunConcurrentThreshold', 'Test-VelocixIpc') {
             Write-Host "=== Windows PowerShell 5.1: $t"
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File "./scripts/tests/$t.ps1"
             if ($LASTEXITCODE -ne 0) { throw "$t failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
@@ -238,6 +300,12 @@ jobs:
       - name: Release manifest logic tests (scripts/tests/Test-VelocixReleaseManifest.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixReleaseManifest.ps1
+
+      # VELO-138: -CheckPublishOutput が過去の publish 出力を根拠に PASS しないことの回帰テスト
+      #   （dotnet を置き換えた合成出力。実際の publish は次のステップ）。
+      - name: Publish output isolation tests (scripts/tests/Test-ReleaseManifestPublishOutput.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ReleaseManifestPublishOutput.ps1
 
       - name: Verify release manifest + package layout (scripts/verify-release-manifest.ps1)
         shell: pwsh

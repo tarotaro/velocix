@@ -28,6 +28,51 @@ public class AdaptiveNicBalancerTests
     private static AdaptiveNicScore Score(AdaptiveNicBalancer bal, string name, int[]? active = null) =>
         bal.Snapshot(active).Single(s => s.NicName == name);
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Constructor_RejectsNonFiniteOptions(double value)
+    {
+        void Reject(AdaptiveBalancerOptions options) =>
+            Assert.Throws<ArgumentOutOfRangeException>("options", () => new AdaptiveNicBalancer(new[] { A }, options));
+
+        Reject(new() { SmoothingFactor = value });
+        Reject(new() { HysteresisMargin = value });
+        Reject(new() { UnhealthySuccessThreshold = value });
+        Reject(new() { WeightHeadroom = value });
+        Reject(new() { WeightThroughput = value });
+        Reject(new() { WeightLatency = value });
+        Reject(new() { WeightSuccess = value });
+    }
+
+    [Fact]
+    public void Constructor_RejectsOverflowingWeightSum()
+    {
+        var options = new AdaptiveBalancerOptions { WeightHeadroom = double.MaxValue, WeightSuccess = double.MaxValue };
+        Assert.Throws<ArgumentOutOfRangeException>("options", () => new AdaptiveNicBalancer(new[] { A }, options));
+    }
+
+    [Theory]
+    [InlineData(double.Epsilon, 0)]
+    [InlineData(1, 1)]
+    public void Constructor_AcceptsBoundaryValues(double smoothing, double threshold)
+    {
+        var options = new AdaptiveBalancerOptions
+        {
+            SmoothingFactor = smoothing,
+            UnhealthySuccessThreshold = threshold,
+            HysteresisMargin = 0,
+            WeightHeadroom = double.MaxValue,
+            WeightThroughput = 0,
+            WeightLatency = 0,
+            WeightSuccess = 0
+        };
+        var bal = new AdaptiveNicBalancer(new[] { A, B }, options);
+
+        Assert.Equal(B, bal.Select(new[] { 1, 0 }));
+    }
+
     [Fact]
     public void ColdStart_WithNoObservations_IsDeterministicAndReturnsAnic()
     {

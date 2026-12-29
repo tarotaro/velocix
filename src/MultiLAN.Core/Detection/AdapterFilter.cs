@@ -113,14 +113,6 @@ public static class AdapterFilter
         return false;
     }
 
-    private static bool HasRoutableUnicast(AdapterDescriptor d)
-    {
-        foreach (var a in d.UnicastAddresses)
-        {
-            if (a.Address.IsIPv6LinkLocal) continue;
-            if (a.IsIPv4 && a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal)) continue; // IPv4 link-local
-            return true;
-        }
-        return false;
-    }
+    private static bool HasRoutableUnicast(AdapterDescriptor d) =>
+        d.UnicastAddresses.Any(a => a.IsUsableSource);
 }

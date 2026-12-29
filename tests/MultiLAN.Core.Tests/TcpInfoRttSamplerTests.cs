@@ -10,15 +10,16 @@ namespace MultiLAN.Core.Tests;
 /// TCP_INFO decoding (VELO-102): only a real measurement becomes a value; everything else is
 /// null. Raw buffers and failures come from a fake native API, so this runs on any OS.
 /// </summary>
-public class TcpInfoRttSamplerTests
+public class TcpInfoRttSamplerTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private sealed class FakeNativeApi : ITcpInfoNativeApi
     {
         public bool IsSupported { get; init; } = true;
-        public uint State { get; init; } = TcpInfoRttSampler.StateEstablished;
+        public uint State { get; init; } = TcpInfoV0.StateEstablished;
         public uint RttUs { get; init; } = 1500;
         public uint MinRttUs { get; init; } = 1000;
-        public int BytesReturned { get; init; } = TcpInfoRttSampler.TcpInfoV0Size;
+        public uint BytesRetrans { get; init; }
+        public int BytesReturned { get; init; } = TcpInfoV0.TcpInfoV0Size;
         public Exception? Failure { get; init; }
         public int Queries { get; private set; }
 
@@ -26,9 +27,10 @@ public class TcpInfoRttSamplerTests
         {
             Queries++;
             if (Failure is not null) throw Failure;
-            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(TcpInfoRttSampler.StateOffset), State);
-            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(TcpInfoRttSampler.RttUsOffset), RttUs);
-            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(TcpInfoRttSampler.MinRttUsOffset), MinRttUs);
+            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(TcpInfoV0.StateOffset), State);
+            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(TcpInfoV0.RttUsOffset), RttUs);
+            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(TcpInfoV0.MinRttUsOffset), MinRttUs);
+            BinaryPrimitives.WriteUInt32LittleEndian(tcpInfoV0.AsSpan(68), BytesRetrans);
             return BytesReturned;
         }
     }
@@ -37,6 +39,30 @@ public class TcpInfoRttSamplerTests
     {
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         return new TcpInfoRttSampler(native).TrySample(socket);
+    }
+
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(98765u)]
+    [InlineData(0x80000001u)]
+    [InlineData(uint.MaxValue)]
+    public void RetransmittedBytes_PreservesUnsignedCounter(uint bytes)
+    {
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        var native = new FakeNativeApi { BytesRetrans = bytes, RttUs = 0 };
+        Assert.Equal(bytes, new TcpInfoRetransmissionSampler(native).TrySample(socket));
+    }
+
+    [Fact]
+    public void RetransmittedBytes_UnavailableIsNull()
+    {
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        var unsupported = new FakeNativeApi { IsSupported = false };
+        foreach (var native in new[] { unsupported, new FakeNativeApi { State = 1 },
+                     new FakeNativeApi { BytesReturned = 87 },
+                     new FakeNativeApi { Failure = new SocketException() } })
+            Assert.Null(new TcpInfoRetransmissionSampler(native).TrySample(socket));
+        Assert.Equal(0, unsupported.Queries);
     }
 
     [Theory]
@@ -76,7 +102,7 @@ public class TcpInfoRttSamplerTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(TcpInfoRttSampler.TcpInfoV0Size - 1)]
+    [InlineData(TcpInfoV0.TcpInfoV0Size - 1)]
     public void TruncatedResult_IsUnknown(int bytesReturned) =>
         Assert.Null(Sample(new FakeNativeApi { BytesReturned = bytesReturned }));
 
@@ -122,10 +148,14 @@ public class TcpInfoRttSamplerTests
         await client.SendAsync(new byte[1234]);
         await server.ReceiveAsync(new byte[1234]);
 
-        var info = new byte[TcpInfoRttSampler.TcpInfoV0Size];
-        Assert.Equal(TcpInfoRttSampler.TcpInfoV0Size, native.Query(client, info));
-        Assert.Equal(TcpInfoRttSampler.StateEstablished, BitConverter.ToUInt32(info, TcpInfoRttSampler.StateOffset));
+        var info = new byte[TcpInfoV0.TcpInfoV0Size];
+        Assert.Equal(TcpInfoV0.TcpInfoV0Size, native.Query(client, info));
+        Assert.Equal(TcpInfoV0.StateEstablished, BitConverter.ToUInt32(info, TcpInfoV0.StateOffset));
         Assert.Equal(1234ul, BitConverter.ToUInt64(info, 48)); // BytesOut
+
+        uint? retransmitted = new TcpInfoRetransmissionSampler().TrySample(client);
+        Assert.NotNull(retransmitted);
+        output.WriteLine($"Loopback BytesRetrans = {retransmitted} bytes");
 
         // Loopback may legitimately be too fast to measure, so null is acceptable here.
         TimeSpan? rtt = new TcpInfoRttSampler().TrySample(client);

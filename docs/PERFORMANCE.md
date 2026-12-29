@@ -56,6 +56,7 @@
 | ツール | 用途 | 備考 |
 |---|---|---|
 | `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**2026-12-22 に実施・upload/download 両方向 定量中核 PASS（9 条件は PARTIAL — T2b/T7/30秒×5回未実施）** — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6 |
+| `scripts/export-iperf3-rtt.ps1` | 保存済み iperf3 JSON からストリーム別 RTT を CSV/JSON に出力（オフライン・読み取り専用） | iperf3 の Windows 版と受信方向（`-R`）は RTT を記録しないため `NOT_OBSERVED` になる。値が得られるのは送信側が Linux / BSD / macOS（新しい版）の JSON |
 | `scripts/accept-physical-nics.ps1` | 物理 NIC 受入（CLI `list`/`transfer` + NIC カウンタ検証・単独/複数 NIC 比較・JSON/CSV 永続化） | 2026-12-18 に **PASS（upload・CLI 受入経路のみ）** |
 | `scripts/nic-inventory.ps1` | 事前診断（読み取り専用・カウンタ差分・Tailscale 状態・既定ルート） | 実機完走済み（VELO-18） |
 | `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・`benchmark` はプロセス自身の CPU/メモリも記録・JSON/CSV） | download は 2026-12-22 に実測（CLI 経路 9-run マトリクス合算 2.000x — runbook 付録F） |
@@ -63,6 +64,30 @@
 | `scripts/verify-browser-proxy.ps1` | ブラウザプロキシの direct / 1NIC / 2NIC 比較 + NIC カウンター | 結果は宛先依存（§5） |
 | `scripts/observe-longrun.ps1` | 長時間観測ハーネス（B1〜B8・読み取り専用 IPC サンプリング） | 解析ロジックは macOS で検証済み・実機未実施 |
 | iperf3（`-B`/`-P`/`-R`/`-J`/`-O 3`） | 正本経路の外部ツール | `-B` は bind のみで `IP_UNICAST_IF` 相当なし — 保証はカウンタ検証に委ねる（`docs/PHASE0_FINDINGS.md` §7.1） |
+
+### 3.1 TCP 再送の読み方（要求仕様 §3）
+
+CLI ベンチマークは転送バイト数を出力する。§3.2 の TCP 再送バイト数と観測接続数は [VELO-217（PR #139）](https://github.com/tarotaro/velocix/pull/139) で追加され、2026-12-29 に main に統合された。統合前の基点 `5ad7c6a` の出力には両項目がない。[要求仕様 §3](REQUIREMENTS.md)・[CLI の JSON/CSV 出力](../src/MultiLAN.Core/Output/OutputFormatter.cs)
+
+main の iperf3 経路では、`verify-bandwidth.ps1` が送信側の `end.sum_sent.retransmits` を **再送回数（回）** として `Retransmits` に記録する。たとえば `12` は送信側が報告した 12 回の再送を表す。1 回あたりのバイト数はこの値から分からない。`LostPercent` は別の指標で、受信側の `end.sum_received.lost_percent` に由来する損失率（%）。[iperf3 指標の抽出](../scripts/lib/VelocixAcceptance.ps1)
+
+Single は run の行、Aggregate は NIC 別 CSV（`velocix-verify_pernic_*.csv`）の各行を読む。Aggregate の合計行では再送回数を集計しない。報告値が 0 なら数値の `0`、取得できなければ画面は `n/a`、CSV は空欄、JSON は `null` になる。[測定スクリプト](../scripts/verify-bandwidth.ps1)・[出力例を検査する回帰テスト](../scripts/tests/Test-VerifyBandwidthTransport.ps1)
+
+### 3.2 CLI ベンチマークの TCP 再送量と観測範囲
+
+表の `TCP retrans B (observed/established)` は、Upload で観測できた送信側の **TCP 再送バイト数（B）** を示す。括弧の左は再送量を取得できた接続数、右は確立した接続数。NIC 行はその NIC の接続、`TOTAL` 行は全 NIC の接続が対象になる。
+
+| 方向・ケース | 表の表示例 | 読み方 |
+|---|---|---|
+| Upload・全件観測 | `5000000000 (2/2)` | 確立した 2 接続の合計で 5,000,000,000 B を再送した。 |
+| Upload・部分観測 | `17 subtotal (1/2)` | 取得できた 1 接続の小計が 17 B。残り 1 接続の再送量と全体の合計は不明。 |
+| Upload・実測ゼロ | `0 (1/1)` | 確立した 1 接続を観測し、再送量は 0 B だった。 |
+| Upload・全件欠測 | `unavailable (0/2)` | 2 接続とも確立したが、どちらの再送量も取得できなかった。 |
+| Download・対象外 | `not applicable` | ローカルは受信側。対向送信側の再送量はこの測定の対象外。 |
+
+CSV の末尾 2 列は順に `ObservedRetransmittedBytes`（B）、`RetransmissionObservations`（接続数）。観測範囲の分母には NIC 行・`TOTAL` 行とも `ConnectionsEstablished` を使う。JSON でも再送量と観測数の名前は同じで、分母は `PerNic[]` の `ConnectionsEstablished`、`Totals` の `TotalConnectionsEstablished` に入る。部分観測の数値には CSV/JSON 上で `subtotal` が付かないため、必ず観測数と分母を併記する。全件欠測と対象外はともにバイト欄が CSV で空、JSON で `null`、観測数は 0。両者は `Direction` で区別する。
+
+VELO-217 の Windows 統合回帰（tree `eacc8fc`）の添付 `integration-loopback.log` では、127.0.0.1 の各方向 1 接続で NIC 行と合計行が一致した。Upload は表が `0 (1/1)`、CSV 末尾が `0,1`、JSON が順に `0` と `1`。Download は表が `not applicable`、CSV 末尾が `,,0`（バイト欄は空）、JSON が `null` と `0` だった。表中の全件観測の非ゼロ例・部分観測例・全件欠測例は CLI 回帰テストの入力に基づく。ループバックで確認したのは出力と観測範囲の対応であり、物理 NIC の受入値は §4 の実機測定を参照する。
 
 ## 4. 実測済み（範囲を限定して — 正本は `DEVELOPMENT_STATUS.md` VELO-10 節）
 

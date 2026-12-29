@@ -167,9 +167,8 @@ public sealed class EngineSession : IAsyncDisposable
         ConnectionEngine engine = _engine;
         _engine = null;
         _bindings = Array.Empty<NicBinding>();
-        // ConnectionEngine.DisposeAsync completes synchronously (it closes recorded
-        // sockets inline), so awaiting it here never blocks; the call is still made
-        // through the async API to stay correct if that ever changes.
+        // The final snapshot must include operations completing during shutdown.
+        // Socket I/O and final accounting drain independently of the session lock.
         engine.DisposeAsync().AsTask().GetAwaiter().GetResult();
 
         // VELO-60: capture this engine's cumulative statistics exactly once — after its
