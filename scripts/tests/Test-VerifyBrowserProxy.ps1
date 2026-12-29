@@ -224,8 +224,14 @@ function Write-SyntheticCurlDiagnostics {
         }
         Write-Host "  connection $($entry | ConvertTo-Json -Compress)"
     }
-    Write-Host "  results $(ConvertTo-Json -InputObject $Report.Results -Depth 6 -Compress)"
-    Write-Host "  summary $(ConvertTo-Json -InputObject $Report.Summary -Depth 6 -Compress)"
+    if ($null -eq $Report) {
+        Write-Host '  results null'
+        Write-Host '  summary null'
+    }
+    else {
+        Write-Host "  results $(ConvertTo-Json -InputObject $Report.Results -Depth 6 -Compress)"
+        Write-Host "  summary $(ConvertTo-Json -InputObject $Report.Summary -Depth 6 -Compress)"
+    }
 }
 
 # --- 観測用エンドポイント（ループバックのみ）--------------------------------
