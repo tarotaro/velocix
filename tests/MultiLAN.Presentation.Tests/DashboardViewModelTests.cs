@@ -3,6 +3,7 @@ using MultiLAN.Core.Ipc;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.Services.Ipc;
 using MultiLAN.Presentation.ViewModels;
 using Xunit;
 
@@ -31,7 +32,20 @@ public sealed class DashboardViewModelTests
         Assert.Contains("サービス未接続", vm.TotalReceivedText);
         Assert.Equal("—", vm.StrategyText);
         Assert.Equal(0, vm.ConnectionCount);
-        Assert.False(string.IsNullOrEmpty(vm.ServiceDetail));
+        Assert.Equal("サービスに接続していません。", vm.ServiceDetail);
+    }
+
+    [Theory]
+    [InlineData(AppLanguage.Japanese, "サービスに接続していません。")]
+    [InlineData(AppLanguage.English, "The service is not connected.")]
+    public async Task InitialIpcSnapshot_ShowsLocalizedDetail(AppLanguage language, string expected)
+    {
+        await using var connection = new IpcServiceConnection();
+        using var vm = Build(connection, loc: new LocalizationManager(language));
+
+        Assert.Equal(ServiceAvailability.Unavailable, vm.ServiceAvailability);
+        Assert.Null(connection.Current.Statistics);
+        Assert.Equal(expected, vm.ServiceDetail);
     }
 
     [Fact]
@@ -204,6 +218,8 @@ public sealed class DashboardViewModelTests
         loc.Language = AppLanguage.English;
 
         Assert.Equal("Unavailable", vm.ServiceStatusText);
+        Assert.Equal("The service is not connected.", vm.ServiceDetail);
+        Assert.Contains(nameof(DashboardViewModel.ServiceDetail), changed);
         Assert.Contains(nameof(DashboardViewModel.ServiceStatusText), changed);
     }
 

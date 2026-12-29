@@ -50,7 +50,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         _options = options ?? new IpcServiceConnectionOptions();
         _transport = transport ?? new NamedPipeIpcTransport(_options);
         _pollIntervalTicks = _options.PollInterval.Ticks;
-        _current = ServiceSnapshot.Unavailable("Service not connected.");
+        _current = ServiceSnapshot.Unavailable();
     }
 
     /// <summary>The most recent snapshot (never null; defaults to Unavailable).</summary>

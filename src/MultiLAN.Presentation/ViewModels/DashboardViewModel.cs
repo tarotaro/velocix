@@ -168,11 +168,11 @@ public class DashboardViewModel : ObservableObject, IDisposable
         _ => "Service.Unavailable",
     });
 
-    /// <summary>Service detail text, defaulting to the "not implemented yet" note when unavailable.</summary>
-    public string ServiceDetail => _snapshot.Detail
-        ?? (_snapshot.Availability == Services.ServiceAvailability.Unavailable
-            ? _loc.Get("Service.NotImplementedDetail")
-            : string.Empty);
+    /// <summary>Service diagnostic, with a localized fallback when disconnected without a reason.</summary>
+    public string ServiceDetail => _snapshot.Availability == Services.ServiceAvailability.Unavailable
+        && string.IsNullOrWhiteSpace(_snapshot.Detail)
+            ? _loc.Get("Service.DisconnectedDetail")
+            : _snapshot.Detail ?? string.Empty;
 
     public bool IsServiceConnected => _snapshot.HasLiveStatistics;
 
