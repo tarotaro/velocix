@@ -181,10 +181,22 @@ internal static class Program
 
         var result = await new MultiNicBenchmark().RunAsync(bindings, options).ConfigureAwait(false);
 
-        if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(result));
-        else if (o.Has("csv")) Console.Write(OutputFormatter.BenchmarkToCsv(result));
-        else PrintBenchmarkTable(result);
-        return 0;
+        return WriteSingleDirectionResult(result, o, Console.Out, Console.Error);
+    }
+
+    internal static int WriteSingleDirectionResult(BenchmarkResult result, ArgMap o, TextWriter output, TextWriter error)
+    {
+        if (o.Has("json")) output.WriteLine(OutputFormatter.BenchmarkToJson(result));
+        else if (o.Has("csv")) output.Write(OutputFormatter.BenchmarkToCsv(result));
+        else PrintBenchmarkTable(result, output);
+
+        if (result.TotalTransferredBytes > 0) return 0;
+
+        error.WriteLine($"{result.Direction}: zero bytes transferred.");
+        foreach (var nic in result.PerNic)
+            foreach (var message in nic.Errors)
+                error.WriteLine($"{result.Direction} {nic.NicName}: {message}");
+        return 1;
     }
 
     private static async Task<int> CmdTransfer(ArgMap o)
