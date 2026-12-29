@@ -277,6 +277,14 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixDefaultRoute.ps1
 
+      - name: Gateway neighbor tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/tests/Test-GatewayNeighbors.ps1
+
+      - name: Gateway neighbor tests (PowerShell 7)
+        shell: pwsh
+        run: ./scripts/tests/Test-GatewayNeighbors.ps1
+
       - name: Destination route selection tests
         shell: powershell
         run: ./scripts/tests/Test-DestinationRoute.ps1

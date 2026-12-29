@@ -3751,6 +3751,19 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   列挙例外が呼び出し元に届く前にロックが解放されることを確認した。
 - **未検証**: Windows CI。**実機ゲート（G1〜G4）の状態は変更なし。**
 
+## VELO-133: 既定ゲートウェイの ARP・IPv6 近隣キャッシュを NIC ごとに照合（スクリプト + テスト + CI）
+
+- **追加**: `scripts/diagnose-gateway-neighbors.ps1`（読み取り専用）。IPv4/IPv6 の既定経路ごとに、アドレス系統・ifIndex・
+  次ホップで既存の近隣キャッシュを照合し、判定と OS の近隣状態を JSON で出力する。同一アドレスが複数 NIC にあっても
+  ifIndex で区別する。経路なし・on-link・キャッシュ未登録・取得失敗を区別する。探索パケットの送信や設定変更はしない。
+  近隣キャッシュの内容だけでは経路や疎通を判定しない。
+- **テスト**: `scripts/tests/Test-GatewayNeighbors.ps1`（固定入力 3 シナリオ、IPv6 リンクローカルを含む）。
+  `windows-ci.yml` の `build-test` から Windows PowerShell 5.1 と pwsh の双方で実行する。
+- **検証（Windows 11・非昇格、Claude-win）**: 両シェルで 3 シナリオ合格。実機の読み取りは既定経路 5 件
+  （IPv4 3 / IPv6 2）で、すべて Cached。経路表・近隣表の件数は OS の取得結果と一致した。ネットワーク識別子は記録しない。
+- **観測限界**: 近隣キャッシュは過去の解決結果であり、現在の疎通や実パケットの経路の証拠にはならない。
+- **未検証**: Windows CI。**実機ゲートの状態は変更なし。**
+
 ## VELO-134: 指定宛先に対する Windows の送信元・経路選択を期待 NIC と照合（スクリプト + テスト）
 
 - **変更**: `scripts/diagnose-destination-route.ps1`（新規・読み取り専用）が、明示指定した IPv4 / IPv6 リテラルについて
