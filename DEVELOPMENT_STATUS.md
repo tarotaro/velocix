@@ -3887,3 +3887,9 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証（Windows 11 Home build 26300・非昇格）**: `Test-NicBus.ps1` は pwsh 7 と Windows PowerShell 5.1 で合格。実機で USB 1、PCI 系 2、
   Virtual 16、Unknown（ROOT）1 を観測し、USB・PCI 系・Unknown は `Win32_NetworkAdapter.PNPDeviceID` と GUID で一致。独立レビュー合格。
 - **未検証**: Windows CI。PCIe の世代・レーン幅。**実機ゲートの状態は変更なし。**
+
+## VELO-149: ブラウザプロキシ比較の測定経路を curl の利用者設定から切り離す
+
+- 全モードで curl の既定設定ファイルを読み込まず、direct は直接接続、proxy と proxy-1nic は指定した SOCKS エンドポイントに接続する。各モードで `NO_PROXY` の影響を除く。
+- 現行 main への適用時は VELO-151 の一時ディレクトリ分離と子プロセスの回収処理を維持した。
+- Windows の `Test-VerifyBrowserProxy.ps1` は PowerShell 7 で 601 件、Windows PowerShell 5.1 で 582 件合格した。実際の curl とループバックで経路を確認した。物理 NIC の帯域は未測定。

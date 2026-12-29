@@ -101,6 +101,11 @@ Start-Process $cli "proxy --port 18081 --nic-exact <単一NICのifIndex> --log p
 `Summary` の `Runs` は有効な反復数、`FailedRuns` は除外した反復数。有効な反復がないモードの平均・中央値・
 標準偏差は 0 ではなく null になる（VELO-147）。§3 の記録はこの判定を入れる前の測定値である。
 
+各モードの経路は curl の引数で固定する。`direct` はプロキシを使わず、`proxy` / `proxy-1nic` は必ず指定ポートの
+SOCKS エンドポイントを使う。プロキシ環境変数（`HTTP_PROXY`・`HTTPS_PROXY`・`ALL_PROXY`・`NO_PROXY`）と curl の
+既定設定ファイル（`.curlrc`）は結果に影響せず、変更もしない（VELO-149）。§3 の測定時の環境変数と curl 設定は
+記録がないため、当時の経路への影響の有無は確認できない。
+
 ## 5. VELO-30 フェーズ2 ハードニングと受入ギャップの扱い
 
 VELO-29 のレビューで残った実装・受入ギャップを、コードで解消できる項目と Windows 実機依存項目に

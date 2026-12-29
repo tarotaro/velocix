@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    VELOCIX — verify-browser-proxy.ps1 の失敗判定と速度統計の回帰テスト（VELO-147）
+    VELOCIX — verify-browser-proxy.ps1 の失敗判定・速度統計・測定経路の回帰テスト（VELO-147 / VELO-149）
 
 .DESCRIPTION
     verify-browser-proxy.ps1 本体を最後まで実行し、出力 JSON を検証する。失敗した接続を
@@ -10,6 +10,10 @@
     curl.exe は、指定した出力と終了コードを返す子プロセス（cmd.exe または /bin/sh）に
     置き換える。終了コードの取得は実プロセスで確認するが、ネットワーク通信はしない。
     NIC と Windows 設定の取得も合成値に置き換えるため、実機の性能値の検証ではない。
+
+    測定経路の試験だけは実際の curl を使い、ループバック上の観測用エンドポイントで各モードの
+    接続先を確認する（外部通信なし）。プロキシ環境変数、NO_PROXY、curl の既定設定ファイルは
+    このプロセスの環境変数で与え、終了時に元へ戻す。
 
 .EXAMPLE
     pwsh -File scripts/tests/Test-VerifyBrowserProxy.ps1
@@ -50,6 +54,9 @@ $fakeOnWindows = $env:OS -eq 'Windows_NT'
 $fakeChild = Join-Path $fakeRoot $(if ($fakeOnWindows) { 'fake-curl.cmd' } else { 'fake-curl.sh' })
 $fakeQueue = New-Object System.Collections.Queue
 $fakeModes = New-Object System.Collections.ArrayList
+$fakeUseRealCurl = $false
+$realCurl = if ($fakeOnWindows) { 'curl.exe' } else { 'curl' }
+$nullDevice = if ($fakeOnWindows) { 'NUL' } else { '/dev/null' }
 
 # --- 実行環境の置き換え（関数はコマンドレットより優先される）---------------
 function Get-NetAdapter {
@@ -69,6 +76,13 @@ function Get-DnsClientServerAddress { [CmdletBinding()] param() }
 function Start-Process {
     param($FilePath, $ArgumentList, $RedirectStandardOutput, [switch]$PassThru, $WindowStyle)
     if ($FilePath -ne 'curl.exe') { throw "unexpected Start-Process $FilePath" }
+    if ($fakeUseRealCurl) {
+        # 引数は配列のまま渡し、引用符の扱いも本番と同じにする（出力先の NUL だけ OS に合わせる）
+        $real = @{ FilePath = $realCurl; RedirectStandardOutput = $RedirectStandardOutput; PassThru = $true }
+        $real.ArgumentList = @($ArgumentList | ForEach-Object { if ($_ -eq 'NUL') { $nullDevice } else { $_ } }) + @('--max-time', '20')
+        if ($fakeOnWindows) { $real.WindowStyle = $WindowStyle }
+        return Microsoft.PowerShell.Management\Start-Process @real
+    }
     $proxyAt = [array]::IndexOf($ArgumentList, '-x')
     [void]$fakeModes.Add($(if ($proxyAt -lt 0) { 'direct' } else { $ArgumentList[$proxyAt + 1] }))
     $fake = $fakeQueue.Dequeue()
@@ -131,12 +145,12 @@ $partial = @{ Http = '200'; Size = 400000; Exit = 18 }
 
 function Invoke-Script {
     <# Runs: 反復ごとの接続結果（全モードに同じ結果を返す）。 #>
-    param([string]$Name, [object[]]$Runs)
+    param([string]$Name, [object[]]$Runs, [string]$Url = 'https://example.invalid/file', [int]$ProxyPort = 18080, [int]$SingleNicProxyPort = 18081)
     $fakeQueue.Clear()
     $fakeModes.Clear()
-    foreach ($run in $Runs) { foreach ($mode in 1..3) { foreach ($c in $run.Connections) { $fakeQueue.Enqueue($c) } } }
+    if (-not $fakeUseRealCurl) { foreach ($run in $Runs) { foreach ($mode in 1..3) { foreach ($c in $run.Connections) { $fakeQueue.Enqueue($c) } } } }
     $out = Join-Path $fakeRoot $Name
-    & (Join-Path $PSScriptRoot '../verify-browser-proxy.ps1') -Url 'https://example.invalid/file' -SingleNicProxyPort 18081 `
+    & (Join-Path $PSScriptRoot '../verify-browser-proxy.ps1') -Url $Url -ProxyPort $ProxyPort -SingleNicProxyPort $SingleNicProxyPort `
         -Connections $Runs[0].Connections.Count -Repeat $Runs.Count -OutDir $out 6>$null 3>$null | Out-Null
     $text = Get-Content -LiteralPath (Join-Path $out 'verify-browser-proxy.json') -Raw -Encoding UTF8
     if ($canCheckArtifact) {
@@ -147,9 +161,80 @@ function Invoke-Script {
     $text | ConvertFrom-Json
 }
 
+# --- 観測用エンドポイント（ループバックのみ）--------------------------------
+# 接続を受けた場所と要求の種類を Log に残し、中継せずその場で HTTP 200 を返す。
+$observerCode = {
+    param($Listener, $Name, $Log)
+    function Read-Bytes($Stream, [int]$Count) {
+        $buffer = New-Object byte[] $Count
+        $read = 0
+        while ($read -lt $Count) {
+            $n = $Stream.Read($buffer, $read, $Count - $read)
+            if ($n -le 0) { throw 'connection closed' }
+            $read += $n
+        }
+        , $buffer
+    }
+    while ($true) {
+        try { $client = $Listener.AcceptTcpClient() } catch { return }
+        try {
+            $client.ReceiveTimeout = 5000
+            $stream = $client.GetStream()
+            $first = (Read-Bytes $stream 1)[0]
+            $via = 'http'
+            if ($first -eq 5) {
+                $methodCount = (Read-Bytes $stream 1)[0]
+                $null = Read-Bytes $stream $methodCount
+                $stream.Write([byte[]](5, 0), 0, 2)
+                $head = Read-Bytes $stream 4
+                $destination = switch ($head[3]) {
+                    1 { (Read-Bytes $stream 4) -join '.' }
+                    3 { $length = (Read-Bytes $stream 1)[0]; [Text.Encoding]::ASCII.GetString((Read-Bytes $stream $length)) }
+                    default { throw 'unsupported address type' }
+                }
+                $port = Read-Bytes $stream 2
+                $via = "socks5 ${destination}:$([int]$port[0] * 256 + $port[1])"
+                $stream.Write([byte[]](5, 0, 0, 1, 0, 0, 0, 0, 0, 0), 0, 10)
+                $first = (Read-Bytes $stream 1)[0]
+            }
+            $request = [string][char]$first
+            while (-not $request.EndsWith("`r`n`r`n")) { $request += [char](Read-Bytes $stream 1)[0] }
+            $Log.Enqueue("$Name $via $(($request -split "`r`n")[0])")
+            $body = 'x' * 1000
+            $reply = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
+            $stream.Write($reply, 0, $reply.Length)
+        }
+        catch { $Log.Enqueue("$Name error $($_.Exception.Message)") }
+        finally { $client.Close() }
+    }
+}
+
+function Start-Observer {
+    param([string]$Name)
+    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $shell = [powershell]::Create()
+    [void]$shell.AddScript($observerCode.ToString()).AddArgument($listener).AddArgument($Name).AddArgument($observed)
+    [void]$shell.BeginInvoke()
+    [PSCustomObject]@{ Name = $Name; Port = $listener.LocalEndpoint.Port; Listener = $listener; Shell = $shell }
+}
+
+function Read-Observed {
+    $line = $null
+    $lines = @(while ($observed.TryDequeue([ref]$line)) { $line })
+    , $lines
+}
+
 $modeNames = @('direct', 'proxy-1nic', 'proxy')
 
-Write-Host '=== verify-browser-proxy.ps1 失敗判定と速度統計（模擬 curl）===' -ForegroundColor Cyan
+# curl が読むプロキシ関係の環境変数と、既定の設定ファイルの場所
+$routeVariables = @('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'CURL_HOME')
+# Unix では大文字・小文字の環境変数が共存するため、それぞれの元の値を保存する。
+$savedEnv = [System.Collections.Hashtable]::new([StringComparer]::Ordinal)
+$observers = @{}
+$observed = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+
+Write-Host '=== verify-browser-proxy.ps1 失敗判定・速度統計（模擬 curl）と測定経路（実 curl・ループバック）===' -ForegroundColor Cyan
 
 try {
     New-Item -ItemType Directory -Force $fakeRoot | Out-Null
@@ -418,8 +503,67 @@ try {
             Assert-Equal $null $s.$field "全失敗 ${mode}: $field は null"
         }
     }
+
+    # --- 測定経路: 利用者の curl 設定があっても、各モードは表示どおりの接続先を使う ---
+    foreach ($name in $routeVariables) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name) }
+    foreach ($name in 'target', 'nic1', 'multi', 'trap') { $observers[$name] = Start-Observer $name }
+    $target = "127.0.0.1:$($observers.target.Port)"
+    $trap = "http://127.0.0.1:$($observers.trap.Port)"
+    $url = "http://$target/file"
+    $viaTarget = 'target http GET /file HTTP/1.1'
+    $viaTrap = "trap http GET $url HTTP/1.1"
+    $viaSocks = "socks5 $target GET /file HTTP/1.1"
+    $expected = @($viaTarget, $viaTarget, "nic1 $viaSocks", "nic1 $viaSocks", "multi $viaSocks", "multi $viaSocks") -join ' | '
+
+    # Plain / PlainSocks: 経路を固定しない curl（引数なし / -x だけ）の接続先。その設定が実際に効くことの対照。
+    $viaMulti = "multi $viaSocks"
+    $routes = @(
+        @{ Name = 'route-none'; Env = @{}; Plain = $viaTarget; PlainSocks = $viaMulti }
+        @{ Name = 'route-http-proxy'; Env = @{ http_proxy = $trap }; Plain = $viaTrap; PlainSocks = $viaMulti }
+        @{ Name = 'route-all-proxy'; Env = @{ all_proxy = $trap }; Plain = $viaTrap; PlainSocks = $viaMulti }
+        @{ Name = 'route-no-proxy-all'; Env = @{ no_proxy = '*' }; Plain = $viaTarget; PlainSocks = $viaTarget }
+        @{ Name = 'route-no-proxy-host'; Env = @{ http_proxy = $trap; no_proxy = '127.0.0.1' }; Plain = $viaTarget; PlainSocks = $viaTarget }
+        @{ Name = 'route-curlrc-proxy'; Env = @{}; Config = "proxy = `"$trap`""; Plain = $viaTrap; PlainSocks = $viaMulti }
+        @{ Name = 'route-curlrc-noproxy'; Env = @{}; Config = 'noproxy = "*"'; Plain = $viaTarget; PlainSocks = $viaTarget }
+        @{ Name = 'route-curlrc-connect-to'; Env = @{}; Config = "connect-to = `"::127.0.0.1:$($observers.trap.Port)`""; Plain = 'trap http GET /file HTTP/1.1'; PlainSocks = $null }
+        @{ Name = 'route-combined'; Env = @{ http_proxy = $trap; all_proxy = $trap; no_proxy = '*' }; Config = "proxy = `"$trap`"`nnoproxy = `"`""; Plain = $viaTrap; PlainSocks = $viaMulti }
+    )
+    $fakeUseRealCurl = $true
+    foreach ($route in $routes) {
+        # 実行者自身の設定が混ざらないよう、毎回すべて消してから与える
+        foreach ($name in $routeVariables) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
+        $curlHome = Join-Path $fakeRoot "$($route.Name)-home"
+        New-Item -ItemType Directory -Force $curlHome | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $curlHome '.curlrc'), "$($route.Config)`n")
+        $env:CURL_HOME = $curlHome
+        foreach ($name in $route.Env.Keys) { [Environment]::SetEnvironmentVariable($name, $route.Env[$name]) }
+
+        $null = Read-Observed
+        $null = & $realCurl -s -o $nullDevice --max-time 20 $url
+        Assert-Equal $route.Plain ((Read-Observed) -join ' | ') "$($route.Name): 対照（引数なしの curl）"
+        if ($route.PlainSocks) {
+            $null = & $realCurl -x "socks5h://127.0.0.1:$($observers.multi.Port)" -s -o $nullDevice --max-time 20 $url
+            Assert-Equal $route.PlainSocks ((Read-Observed) -join ' | ') "$($route.Name): 対照（-x だけの curl）"
+        }
+
+        $report = Invoke-Script $route.Name @(@{ Connections = @($ok, $ok) }) -Url $url -ProxyPort $observers.multi.Port -SingleNicProxyPort $observers.nic1.Port
+        Assert-Equal $expected ((Read-Observed) -join ' | ') "$($route.Name): direct / proxy-1nic / proxy の接続先"
+        foreach ($row in $report.Results) {
+            Assert-Equal $true $row.Valid "$($route.Name) $($row.Mode): Valid（$(@($row.Failures | ForEach-Object { $_.Reason }) -join '; ')）"
+            Assert-Equal 2000 $row.AppBytes "$($route.Name) $($row.Mode): AppBytes"
+        }
+        foreach ($name in $route.Env.Keys) {
+            Assert-Equal $route.Env[$name] ([Environment]::GetEnvironmentVariable($name)) "$($route.Name): 本体は環境変数 $name を変更しない"
+        }
+    }
 }
 finally {
+    foreach ($name in @($savedEnv.Keys)) {
+        # 未設定だった変数は空文字にせず削除する
+        $value = if ($null -eq $savedEnv[$name]) { [NullString]::Value } else { $savedEnv[$name] }
+        [Environment]::SetEnvironmentVariable($name, $value)
+    }
+    foreach ($o in $observers.Values) { $o.Listener.Stop(); $o.Shell.Dispose() }
     if (Test-Path -LiteralPath $fakeRoot) { Remove-Item -LiteralPath $fakeRoot -Recurse -Force }
 }
 
