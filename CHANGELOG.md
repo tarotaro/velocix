@@ -45,6 +45,7 @@ VELOCIX Network Accelerator の変更履歴。
   24 時間までのグラフ、更新間隔の変更（0.5〜10 秒）、サービスの CPU / メモリ表示、アプリ別設定の編集と保存
   （**通信には未適用**）、ミニモニター（VELO-103・Windows での動作は未検証）。
   速度グラフの NIC 名と色は、24 時間の履歴から消えたら解放する（VELO-136・長時間の実機運転は未検証）。
+  NIC が一時的に仮想と判定されている間に別アプリの設定を保存しても、元の NIC 指定を残すよう修正（VELO-135・Windows 実機では未検証）。
 - **本体画面の DPI 変更**: DPI の異なるモニターへ移しても論理サイズを保ち、最小サイズ（820×520）を下回らないようにした
   （VELO-114）。2 台の境界で離したときは片方のモニターへ収める（VELO-115 の実機確認で検出した不具合の修正。
   Windows 実機で runbook §12 の手順 1〜9 を確認済み。手順 10・11 は未実施）。
@@ -57,6 +58,8 @@ VELOCIX Network Accelerator の変更履歴。
   （VELO-127・Windows 実機では実装者による読み取り専用照合で非ゼロ・ゼロ・欠測を確認。独立の実機照合は未検証）。
 - **ベンチマークの CPU・メモリ**: `multilan benchmark` の表・JSON・CSV に、ベンチプロセス自身の CPU 時間・使用率と
   測定前後のワーキングセットを追加（VELO-121・Windows 実機では未検証）。
+- **ベンチマークの失敗接続数**: `multilan benchmark` の JSON・CSV に、NIC 別と方向別合計の失敗接続数を追加。単方向測定で
+  記録されていなかった接続タイムアウトも `Errors` に残す（VELO-157・Windows 実機では未検証）。
 - **Phase 4 — Windows Service + ローカル IPC**: サービスホスト（SCM / `--console` 共通ロジック）、
   名前パイプ IPC 読み取りメソッド（`status` / `nics` / `statistics`・`docs/adr/0004`）、
   同意必須の `proxy.start` / `proxy.stop` とサービス常駐ローカルプロキシ（`docs/adr/0011`）、

@@ -3,8 +3,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.AppRouting;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
+using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
+using MultiLAN.Presentation.ViewModels;
 using MultiLAN.Service.Apps;
 using MultiLAN.Service.Ipc;
 using Xunit;
@@ -131,11 +133,69 @@ public sealed class AppRulesTests : IDisposable
         Assert.Equal(physical.Rules, store.Get().Rules);
         Assert.Empty(store.Get().Detail);
 
-        // The other rules stay editable meanwhile, and saving accepts the rules as shown.
+        // The other rules stay editable meanwhile: saving the rules as shown does not drop the NIC (VELO-135).
         virtualNics = new[] { Pinned.NicName! };
         IpcAppRulesResult saved = store.Set(Edit(disabled.Revision, disabled.Rules[0]));
         Assert.Equal(new[] { disabled.Rules[0] }, saved.Rules);
-        Assert.Empty(saved.Detail);
+        Assert.Equal(disabled.Detail, saved.Detail);
+
+        virtualNics = Array.Empty<string>();
+        Assert.Equal(new[] { Pinned }, store.Get().Rules);
+    }
+
+    /// <summary>What a client can do to a rule while its NIC counts as virtual, and what is left once it is physical again.</summary>
+    [Fact]
+    public void EditsWhileTheNicIsVirtual_ChangeOnlyWhatTheClientChanged()
+    {
+        string[] virtualNics = { };
+        var shown = new AppRouteRule(Pinned.ExecutablePath, AppRouteMode.Excluded);
+        var other = new AppRouteRule(@"C:\c.exe", AppRouteMode.Auto);
+
+        AppRouteRule[] AfterEdits(params AppRouteRule[][] edits)
+        {
+            if (File.Exists(FilePath)) File.Delete(FilePath);
+            virtualNics = Array.Empty<string>();
+            var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics);
+            store.Set(Edit(store.Get().Revision, Pinned, Excluded));
+            virtualNics = new[] { Pinned.NicName! };
+            foreach (AppRouteRule[] rules in edits)
+                Assert.Equal(rules, store.Set(Edit(store.Get().Revision, rules)).Rules); // never reported as pinned
+            virtualNics = Array.Empty<string>();
+            AppRouteRule[] result = store.Get().Rules.ToArray();
+            Assert.Equal(result, Store(FilePath).Get().Rules); // what is stored
+            return result;
+        }
+
+        // Left as shown: the NIC is kept, whatever happens to the other rules.
+        Assert.Equal(new[] { Pinned, Excluded, other }, AfterEdits(new[] { shown, Excluded, other }));
+        Assert.Equal(new[] { other, Pinned }, AfterEdits(new[] { other, shown }, new[] { other, shown }));
+
+        // Changed or removed: the NIC is gone, also when the application is excluded afterwards.
+        AppRouteRule auto = shown with { Mode = AppRouteMode.Auto };
+        AppRouteRule moved = Pinned with { NicName = "ether-b" };
+        Assert.Equal(new[] { auto, Excluded }, AfterEdits(new[] { auto, Excluded }));
+        Assert.Equal(new[] { moved, Excluded }, AfterEdits(new[] { moved, Excluded }));
+        Assert.Equal(new[] { shown, Excluded }, AfterEdits(new[] { auto, Excluded }, new[] { shown, Excluded }));
+        Assert.Equal(new[] { Excluded }, AfterEdits(new[] { Excluded }));
+        Assert.Equal(new[] { Excluded, shown }, AfterEdits(new[] { Excluded }, new[] { Excluded, shown }));
+    }
+
+    [Fact]
+    public void WhileTheNicIsVirtual_OutdatedEditsAndVirtualNics_AreStillRefused()
+    {
+        string[] virtualNics = { };
+        var store = new AppRulesStore(null, NullLogger.Instance, () => virtualNics);
+        string physical = store.Set(Edit(store.Get().Revision, Pinned, Excluded)).Revision;
+        virtualNics = new[] { Pinned.NicName! };
+        IpcAppRulesResult disabled = store.Get();
+
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(store, Edit(physical, disabled.Rules[0])));
+        Assert.Equal(IpcErrorCode.InvalidParams, Rejected(store, Edit(disabled.Revision, Pinned, Excluded)));
+        Assert.Equal(IpcErrorCode.InvalidParams, Rejected(store, Edit(disabled.Revision, disabled.Rules[0], Excluded with { Mode = AppRouteMode.SpecificNic, NicName = Pinned.NicName })));
+
+        virtualNics = Array.Empty<string>(); // an edit of the rules as shown before is outdated now
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(store, Edit(disabled.Revision, disabled.Rules[0])));
+        Assert.Equal(new[] { Pinned, Excluded }, store.Get().Rules);
     }
 
     [Fact]
@@ -255,5 +315,64 @@ public sealed class AppRulesTests : IDisposable
         await using IpcServiceConnection third = Client();
         await third.ConnectAsync();
         Assert.Equal(new[] { Pinned }, third.Current.AppRules!.Rules);
+    }
+
+    /// <summary>VELO-135: the editor sends every rule as shown, so editing one application must not cost another its NIC.</summary>
+    [Fact]
+    public async Task EditingAnotherAppInTheGui_WhileANicIsVirtual_KeepsItsRule_AcrossAServiceRestart()
+    {
+        const string nicA = "ether-a", nicB = "ether-b";
+        var a = new AppRouteRule(@"C:\a.exe", AppRouteMode.SpecificNic, nicA);
+        var b = new AppRouteRule(@"C:\b.exe", AppRouteMode.Auto);
+        var editedB = new AppRouteRule(b.ExecutablePath, AppRouteMode.SpecificNic, nicB);
+        var shownA = new AppRouteRule(a.ExecutablePath, AppRouteMode.Excluded);
+
+        var adapters = new MutableAdapterSource();
+        void Describe(string description) // the same name, classified by its description
+        {
+            adapters.Remove(nicA);
+            adapters.AddEthernet(nicA, description, "127.0.0.1", 0);
+        }
+        string pipe = $"vr-{Guid.NewGuid():N}"[..15];
+        MultiLANServiceHost Host() => new(
+            new MultiLANServiceOptions { PipeName = pipe, NicRefreshInterval = TimeSpan.FromHours(1), AppRulesFile = FilePath },
+            adapterSource: adapters,
+            pipeFactory: () => TestPipes.CreateServer(pipe));
+        IpcServiceConnection Client() => new(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
+
+        await using (MultiLANServiceHost host = Host())
+        {
+            await host.StartAsync();
+            await using IpcServiceConnection client = Client();
+            await client.ConnectAsync();
+            Assert.True((await client.SetAppRulesAsync(client.Current.AppRules!.Revision, new[] { a, b }, userConsent: true)).Success);
+
+            Describe("Hyper-V Virtual Ethernet Adapter");
+            host.RefreshNow();
+            await client.RefreshAsync();
+            Assert.Equal(new[] { shownA, b }, client.Current.AppRules!.Rules);
+
+            using var editor = new AppRulesViewModel(client, new LocalizationManager(AppLanguage.English), confirm: (_, _) => true);
+            editor.Update(client.Current, new[] { nicB });
+            AppRuleRowViewModel row = editor.Rows[1];
+            row.SelectedOption = row.Options.Single(o => o.NicName == nicB);
+            for (int i = 0; i < 500 && !editor.CanEdit; i++) await Task.Delay(20); // busy until the service has answered
+            Assert.True(editor.CanEdit);
+            Assert.Empty(editor.Message);
+            Assert.Equal(new[] { shownA, editedB }, client.Current.AppRules!.Rules);
+            Assert.Contains(nicA, client.Current.AppRules!.Detail);
+        }
+
+        await using MultiLANServiceHost restarted = Host();
+        await restarted.StartAsync();
+        await using IpcServiceConnection again = Client();
+        await again.ConnectAsync();
+        Assert.Equal(new[] { shownA, editedB }, again.Current.AppRules!.Rules);
+
+        Describe("Intel 2.5G Ethernet");
+        restarted.RefreshNow();
+        await again.RefreshAsync();
+        Assert.Equal(new[] { a, editedB }, again.Current.AppRules!.Rules);
+        Assert.Empty(again.Current.AppRules!.Detail);
     }
 }

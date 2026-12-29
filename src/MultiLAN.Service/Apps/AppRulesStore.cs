@@ -55,21 +55,19 @@ public sealed class AppRulesStore : IAppRulesControl
 
     public IpcAppRulesResult Get()
     {
-        lock (_lock) return Current();
+        lock (_lock) return Current(VirtualNics());
     }
 
     /// <summary>
     /// The stored rules as they apply now. A rule whose NIC has turned out to be a virtual/VPN
     /// adapter counts as excluded, i.e. ordinary Windows routing (fail-open). Evaluated on every
     /// read, because the rules are loaded before the first NIC detection and a VPN can come up at
-    /// any time. The file is left alone, so the rule recovers if the NIC becomes physical again.
+    /// any time. The stored rule is left alone, also when other rules are edited meanwhile
+    /// (<see cref="KeepDisabledNics"/>), so it recovers if the NIC becomes physical again.
     /// </summary>
-    private IpcAppRulesResult Current()
+    private IpcAppRulesResult Current(HashSet<string> virtualNics)
     {
-        var virtualNics = new HashSet<string>(_virtualNics(), StringComparer.OrdinalIgnoreCase);
-        bool IsVirtual(AppRouteRule rule) => rule.NicName is { } nic && virtualNics.Contains(nic);
-
-        AppRouteRule[] disabled = _stored.Where(IsVirtual).ToArray();
+        AppRouteRule[] disabled = _stored.Where(r => NamesAny(virtualNics, r)).ToArray();
         if (disabled.Length != _reportedVirtual)
         {
             _reportedVirtual = disabled.Length;
@@ -81,7 +79,7 @@ public sealed class AppRulesStore : IAppRulesControl
             string names = string.Join(", ", disabled.Select(r => r.NicName).Distinct(StringComparer.OrdinalIgnoreCase));
             detail = $"{detail} {disabled.Length} rule(s) name a virtual/VPN adapter ({names}) and are treated as excluded.".TrimStart();
         }
-        AppRouteRule[] rules = _stored.Select(r => IsVirtual(r) ? new AppRouteRule(r.ExecutablePath, AppRouteMode.Excluded) : r).ToArray();
+        AppRouteRule[] rules = _stored.Select(r => NamesAny(virtualNics, r) ? new AppRouteRule(r.ExecutablePath, AppRouteMode.Excluded) : r).ToArray();
         return new IpcAppRulesResult
         {
             Rules = rules,
@@ -91,14 +89,22 @@ public sealed class AppRulesStore : IAppRulesControl
         };
     }
 
+    private HashSet<string> VirtualNics() => new(_virtualNics(), StringComparer.OrdinalIgnoreCase);
+
+    private static bool NamesAny(HashSet<string> nics, AppRouteRule rule) => rule.NicName is { } nic && nics.Contains(nic);
+
     public IpcAppRulesResult Set(IpcAppRulesSetParams parameters)
     {
         ArgumentNullException.ThrowIfNull(parameters);
         lock (_lock)
         {
-            IReadOnlyList<AppRouteRule> rules = Validate(parameters.Rules);
-            if (parameters.BaseRevision != Current().Revision)
+            // One reading for all steps: the revision vouches for what the client saw only as long as
+            // the same NICs count as virtual.
+            HashSet<string> virtualNics = VirtualNics();
+            IReadOnlyList<AppRouteRule> rules = Validate(parameters.Rules, virtualNics);
+            if (parameters.BaseRevision != Current(virtualNics).Revision)
                 throw new AppRulesRejectedException(IpcErrorCode.Conflict, "The per-application rules were changed by another client.");
+            rules = KeepDisabledNics(rules, virtualNics);
 
             try
             {
@@ -111,18 +117,29 @@ public sealed class AppRulesStore : IAppRulesControl
             }
             _stored = rules;
             _loadProblem = string.Empty;
-            return Current();
+            return Current(VirtualNics());
         }
     }
 
-    private IReadOnlyList<AppRouteRule> Validate(IReadOnlyList<AppRouteRule?>? requested)
+    /// <summary>
+    /// Clients send all rules back as they were shown, so a rule that <see cref="Current"/> reported as
+    /// excluded because of its NIC, and that is still excluded, was not edited: its stored NIC is kept
+    /// (VELO-135). Any other route, or leaving the rule out, is an edit and drops the NIC.
+    /// </summary>
+    private IReadOnlyList<AppRouteRule> KeepDisabledNics(IReadOnlyList<AppRouteRule> rules, HashSet<string> virtualNics)
+    {
+        Dictionary<string, AppRouteRule> disabled = _stored.Where(r => NamesAny(virtualNics, r))
+            .ToDictionary(r => r.ExecutablePath, StringComparer.OrdinalIgnoreCase);
+        return rules.Select(r => r.Mode == AppRouteMode.Excluded && disabled.TryGetValue(r.ExecutablePath, out AppRouteRule? stored) ? stored : r).ToArray();
+    }
+
+    private static IReadOnlyList<AppRouteRule> Validate(IReadOnlyList<AppRouteRule?>? requested, HashSet<string> virtualNics)
     {
         static AppRulesRejectedException Invalid(string message) => new(IpcErrorCode.InvalidParams, message);
 
         if (requested is null) throw Invalid("A rule list is required.");
         if (requested.Count > AppRouteRule.MaxRules) throw Invalid($"At most {AppRouteRule.MaxRules} rules are accepted.");
 
-        var virtualNics = new HashSet<string>(_virtualNics(), StringComparer.OrdinalIgnoreCase);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rules = new List<AppRouteRule>(requested.Count);
         for (int i = 0; i < requested.Count; i++)
@@ -131,7 +148,7 @@ public sealed class AppRulesStore : IAppRulesControl
                 ?? throw Invalid($"Rule {i + 1} is invalid: it needs the full path of an .exe file and, for a specific NIC, its name.");
             if (!paths.Add(rule.ExecutablePath)) throw Invalid($"Rule {i + 1} repeats an application.");
             // A NIC that is merely absent is fine: the rule fails open until it returns.
-            if (rule.NicName is { } nic && virtualNics.Contains(nic)) throw Invalid($"Rule {i + 1} names a virtual/VPN adapter: {nic}.");
+            if (NamesAny(virtualNics, rule)) throw Invalid($"Rule {i + 1} names a virtual/VPN adapter: {rule.NicName}.");
             rules.Add(rule);
         }
         return rules;

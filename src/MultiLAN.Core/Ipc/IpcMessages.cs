@@ -190,7 +190,11 @@ public sealed class IpcAppRulesSetParams
     /// <summary>The revision the edit started from; a different current one fails with <see cref="IpcErrorCode.Conflict"/>.</summary>
     public string? BaseRevision { get; init; }
 
-    /// <summary>All rules. One invalid entry rejects the request (<see cref="IpcErrorCode.InvalidParams"/>).</summary>
+    /// <summary>
+    /// All rules. One invalid entry rejects the request (<see cref="IpcErrorCode.InvalidParams"/>).
+    /// A rule reported as excluded only because its NIC is virtual now keeps its stored NIC when it
+    /// is sent back as excluded (VELO-135).
+    /// </summary>
     public IReadOnlyList<AppRouteRule?>? Rules { get; init; }
 
     /// <summary>Must be true: the interactive user made this change. See <see cref="IpcNicSelectParams.UserConsent"/>.</summary>
