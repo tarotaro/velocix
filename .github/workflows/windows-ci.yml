@@ -100,6 +100,16 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-NicInventoryStatistics.ps1
 
+      # VELO-168: 同じ模擬統計試験を Windows PowerShell 5.1 でも実行する。5.1 は BOM なしの
+      #   .ps1 を ANSI コードページで読むため、ハーネスの BOM が失われると日本語が化けて
+      #   構文エラーになり、このステップが失敗する（pwsh 7 では検出できない）。
+      - name: NIC inventory statistics logic tests under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-NicInventoryStatistics.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-NicInventoryStatistics failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
+
       # VELO-128: 模擬コマンドレットで IPv6 と DNS の同時出力を確認する。
       - name: NIC inventory IPv6 JSON and CSV (Windows PowerShell 5.1)
         shell: powershell
@@ -137,6 +147,17 @@ jobs:
       - name: Bandwidth transport metrics tests (scripts/tests/Test-VerifyBandwidthTransport.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VerifyBandwidthTransport.ps1
+
+      # VELO-160: 保存済み iperf3 JSON から RTT を出力するスクリプトのテスト。
+      #   合成 JSON を使う（ネットワーク通信なし）。JSON / CSV の変換は PowerShell の版で
+      #   挙動が異なるため Windows PowerShell 5.1 でも実行する。実機の RTT の検証ではない。
+      - name: iperf3 RTT export tests (scripts/tests/Test-ExportIperf3Rtt.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ExportIperf3Rtt.ps1
+
+      - name: iperf3 RTT export tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-ExportIperf3Rtt.ps1
 
       # VELO-147: verify-browser-proxy.ps1 の接続失敗の判定と速度統計の回帰テスト。
       #   curl を模擬の子プロセスに置き換える（ネットワーク通信なし）。終了コードの取得方法が
@@ -272,6 +293,12 @@ jobs:
       - name: Release manifest logic tests (scripts/tests/Test-VelocixReleaseManifest.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixReleaseManifest.ps1
+
+      # VELO-138: -CheckPublishOutput が過去の publish 出力を根拠に PASS しないことの回帰テスト
+      #   （dotnet を置き換えた合成出力。実際の publish は次のステップ）。
+      - name: Publish output isolation tests (scripts/tests/Test-ReleaseManifestPublishOutput.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-ReleaseManifestPublishOutput.ps1
 
       - name: Verify release manifest + package layout (scripts/verify-release-manifest.ps1)
         shell: pwsh

@@ -6,6 +6,7 @@ namespace MultiLAN.Core.Net;
 /// <summary>Outcome of opening a NIC-pinned TCP connection.</summary>
 public sealed class NicBoundConnection : IDisposable
 {
+    internal SocketOperations Operations { get; init; } = SocketOperations.Default;
     public required Socket Socket { get; init; }
     public required NicBinding Binding { get; init; }
 
@@ -15,6 +16,17 @@ public sealed class NicBoundConnection : IDisposable
     public IPEndPoint? LocalEndPoint => Socket.LocalEndPoint as IPEndPoint;
 
     public void Dispose() => Socket.Dispose();
+}
+
+internal class SocketOperations
+{
+    internal static readonly SocketOperations Default = new();
+
+    internal virtual ValueTask<int> SendAsync(Socket socket, ReadOnlyMemory<byte> buffer, CancellationToken token)
+        => socket.SendAsync(buffer, SocketFlags.None, token);
+
+    internal virtual ValueTask<int> ReceiveAsync(Socket socket, Memory<byte> buffer, CancellationToken token)
+        => socket.ReceiveAsync(buffer, SocketFlags.None, token);
 }
 
 /// <summary>

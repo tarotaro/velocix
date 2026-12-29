@@ -318,8 +318,19 @@ GUI 実接続の統合チェックリスト）は `docs/ACCEPTANCE_RUNBOOK.md` �
 # 管理者 PowerShell:
 dotnet publish src/MultiLAN.Service -c Release -o C:\tools\multilan-service
 sc.exe create MultiLAN binPath= "C:\tools\multilan-service\MultiLAN.Service.exe" start= auto
-# ログディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する（S-1-5-19 = LocalService）
+# データディレクトリ: MSI を使わない場合は、MSI と同じ権限を手動で設定する
+#   （S-1-5-19 = LocalService、S-1-3-4 = OWNER RIGHTS — RELEASE_AND_INSTALL §3.3 / §4.1）
+# 既存ディレクトリの明示的な ACE が残らないよう、先に /reset で継承 ACL へ戻してから /inheritance:r で継承を外し、必要な SID だけ付与する
+# （/grant:r は指定 SID の許可を置き換えるだけで、他の SID の既存許可は消さないため）
+New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\config" | Out-Null
+icacls "$env:ProgramData\VELOCIX" /reset
+icacls "$env:ProgramData\VELOCIX" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:RX" "*S-1-3-4:(OI)(CI)(RC)"
+icacls "$env:ProgramData\VELOCIX\config" /reset
+icacls "$env:ProgramData\VELOCIX\config" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M" "*S-1-3-4:(OI)(CI)(RC)"
+# 確認: 次の SID 以外（Users など）が表示されないこと。表示されたらこの手順をやり直す
+icacls "$env:ProgramData\VELOCIX" ; icacls "$env:ProgramData\VELOCIX\config"
 New-Item -ItemType Directory -Force "$env:ProgramData\VELOCIX\logs" | Out-Null
+icacls "$env:ProgramData\VELOCIX\logs" /reset
 icacls "$env:ProgramData\VELOCIX\logs" /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-19:(OI)(CI)M"
 sc.exe start MultiLAN
 # 確認: サービス管理スナップイン / Get-Service MultiLAN
