@@ -96,6 +96,11 @@ jobs:
       #       Windows 実機での Get-NetAdapterStatistics カウンタの正確さ・帯域計測・
       #       NIC フラップ・Tailscale 併存の検証ではない（実機ゲートは
       #       docs/BUILD_GUIDE.md セクション 9 / VELO-10 の範囲）。
+      # VELO-131: NIC 接続種別診断（USB／PCI 系／仮想／判定不能／照会失敗）の固定入力テスト。
+      - name: NIC bus diagnostic fixtures
+        shell: pwsh
+        run: ./scripts/tests/Test-NicBus.ps1
+
       - name: NIC inventory statistics logic tests (scripts/tests/Test-NicInventoryStatistics.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-NicInventoryStatistics.ps1

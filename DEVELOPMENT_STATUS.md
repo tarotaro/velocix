@@ -3750,3 +3750,13 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **検証（Windows 11・非昇格、Claude-win）**: v3 の合成テスト 126 合格。実際の同時 publish で出力が分離し、
   列挙例外が呼び出し元に届く前にロックが解放されることを確認した。
 - **未検証**: Windows CI。**実機ゲート（G1〜G4）の状態は変更なし。**
+
+## VELO-131: NIC 診断で USB・PCI 系の接続種別を識別（スクリプト + テスト + 文書）
+
+- **追加**: `scripts/diagnose-nic-bus.ps1`（読み取り専用）は NIC ごとに index、GUID、接続種別、判定根拠を JSON 配列で出力する。
+  種別は NIC 自身の PnP デバイスの列挙子名だけで決め、表示名は使わない。`PCI` は PCIe と断定しない（規格・速度は未判定）。
+  仮想 NIC は `NetAdapter.Virtual`（ドライバー申告）を優先。USB・PCI 以外の列挙子は Unknown とし、生の値を残す。
+  照会拒否・欠測は該当行だけ失敗扱いにし、他の行は出力を続ける。
+- **検証（Windows 11 Home build 26300・非昇格）**: `Test-NicBus.ps1` は pwsh 7 と Windows PowerShell 5.1 で合格。実機で USB 1、PCI 系 2、
+  Virtual 16、Unknown（ROOT）1 を観測し、USB・PCI 系・Unknown は `Win32_NetworkAdapter.PNPDeviceID` と GUID で一致。独立レビュー合格。
+- **未検証**: Windows CI。PCIe の世代・レーン幅。**実機ゲートの状態は変更なし。**
