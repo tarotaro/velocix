@@ -74,9 +74,9 @@ public class AdapterErrorCountersTests
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
 
         Assert.Equal("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,"
-            + string.Join(",", Fields) + ",ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu", lines[0]);
-        Assert.EndsWith(",1,0,3,,211,213,,", lines[1]);
-        Assert.EndsWith(",,,,,,,,", lines[2]);
+            + string.Join(",", Fields) + ",ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid", lines[0]);
+        Assert.EndsWith(",1,0,3,,211,213,,,", lines[1]);
+        Assert.EndsWith(",,,,,,,,,", lines[2]);
         int columns = lines[0].Split(',').Length;
         Assert.All(lines, l => Assert.Equal(columns, l.Split(',').Length)); // no quoted commas in this data
     }

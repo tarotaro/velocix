@@ -42,6 +42,8 @@ public static class OutputFormatter
             a.Descriptor.TransmitPackets,
             a.Descriptor.IPv4Mtu,
             a.Descriptor.IPv6Mtu,
+            // A decimal string preserves all 64 bits in JSON consumers.
+            NetLuid = a.Descriptor.NetLuid?.ToString(CultureInfo.InvariantCulture),
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -49,9 +51,8 @@ public static class OutputFormatter
     public static string AdaptersToCsv(IReadOnlyList<AdapterInfo> adapters)
     {
         var sb = new StringBuilder();
-        // The counters are appended after the historical columns so consumers that read by position
-        // are unaffected. An empty field means the counter could not be read.
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu");
+        // Append diagnostic columns to preserve existing field positions. Empty means unavailable.
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid");
         foreach (var a in adapters)
         {
             string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
@@ -71,7 +72,8 @@ public static class OutputFormatter
                 Counter(a.Descriptor.ErrorCounters.TransmitDiscards),
                 Counter(a.Descriptor.ReceivePackets),
                 Counter(a.Descriptor.TransmitPackets),
-                Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu)));
+                Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu),
+                Optional(a.Descriptor.NetLuid)));
         }
         return sb.ToString();
     }

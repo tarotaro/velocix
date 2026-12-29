@@ -2,6 +2,7 @@ using System.Text.Json;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Detection;
 using MultiLAN.Core.Engine;
+using MultiLAN.Core.Models;
 using MultiLAN.Core.Output;
 using Xunit;
 
@@ -33,6 +34,33 @@ public class OutputFormatterTests
         Assert.StartsWith("Name,Description,", lines[0]);
         Assert.Equal(2, lines.Length);
         Assert.Contains("Ethernet", lines[1]);
+    }
+
+    [Fact]
+    public void AdapterNetLuid_UsesFullDecimalPrecisionAndPreservesMissingValues()
+    {
+        var adapters = AdapterFilter.Classify(
+            [
+                new AdapterDescriptor { Id = "a", Name = "A", Description = "Resolved", NetLuid = ulong.MaxValue },
+                new AdapterDescriptor { Id = "b", Name = "B", Description = "Missing" },
+            ],
+            new AdapterFilterOptions());
+
+        const string maximum = "18446744073709551615";
+        using var doc = JsonDocument.Parse(OutputFormatter.AdaptersToJson(adapters));
+        Assert.Equal(maximum, doc.RootElement[0].GetProperty("NetLuid").GetString());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement[1].GetProperty("NetLuid").ValueKind);
+        Assert.Equal(
+            ("Name,Description,Id,IPv4InterfaceIndex,IPv6InterfaceIndex,InterfaceType,Status,LinkSpeedBps,Mtu," +
+             "MacAddress,IsCandidate,IsVirtual,ExclusionReason,UnicastAddresses,Gateways,Dns,ReceiveErrors," +
+             "ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid").Split(','),
+            doc.RootElement[0].EnumerateObject().Select(p => p.Name));
+
+        string[] lines = OutputFormatter.AdaptersToCsv(adapters)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal("NetLuid", lines[0].Split(',')[^1]);
+        Assert.Equal(maximum, lines[1].Split(',')[^1]);
+        Assert.Equal(string.Empty, lines[2].Split(',')[^1]);
     }
 
     [Fact]

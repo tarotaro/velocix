@@ -36,12 +36,12 @@ public class AdapterMtuTests
         Assert.Equal(expected, row.GetProperty("Mtu").GetInt32());
         Assert.Equal(unchecked((uint?)v4), row.GetProperty("IPv4Mtu").Deserialize<uint?>());
         Assert.Equal(unchecked((uint?)v6), row.GetProperty("IPv6Mtu").Deserialize<uint?>());
-        Assert.Equal(new[] { "ReceivePackets", "TransmitPackets", "IPv4Mtu", "IPv6Mtu" }, row.EnumerateObject().TakeLast(4).Select(p => p.Name));
+        Assert.Equal(new[] { "ReceivePackets", "TransmitPackets", "IPv4Mtu", "IPv6Mtu", "NetLuid" }, row.EnumerateObject().TakeLast(5).Select(p => p.Name));
 
         string[] cells = OutputFormatter.AdaptersToCsv(rows).TrimEnd('\r', '\n').Split('\n')[1].Split(',');
         Assert.Equal(expected.ToString(CultureInfo.InvariantCulture), cells[7]);
-        Assert.Equal(unchecked((uint?)v4)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[^2]);
-        Assert.Equal(unchecked((uint?)v6)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[^1]);
+        Assert.Equal(unchecked((uint?)v4)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[^3]);
+        Assert.Equal(unchecked((uint?)v6)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[^2]);
     }
 
     private sealed class FakeNic(int managedV4) : NetworkInterface

@@ -22,6 +22,9 @@ public sealed class AdapterDescriptor
     /// <summary>IPv6 interface index (ifIndex). 0 when unknown.</summary>
     public int IPv6InterfaceIndex { get; init; }
 
+    /// <summary>Current Windows NET_LUID for diagnostics. Null when unavailable. Do not persist.</summary>
+    public ulong? NetLuid { get; init; }
+
     public NetworkInterfaceType InterfaceType { get; init; }
     public OperationalStatus OperationalStatus { get; init; }
 
