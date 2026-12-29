@@ -3766,7 +3766,7 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   一括削除は廃止した。
   JSON の契約・計測ロジック・経路指定は変更なし。
 - **適用順**: 経路指定の修正（`-x` 引数）は main に統合済み。本変更はその経路指定を保持したまま、curl 出力先と後始末だけを置き換える。
-- **検証（macOS・pwsh 7）**: `Test-VerifyBrowserProxy.ps1` pwsh 7 で 495 合格 / 0 失敗（main 上の既存分 + 新規 47）。
+- **検証（macOS・pwsh 7）**: `Test-VerifyBrowserProxy.ps1` 487 合格 / 0 失敗（旧基準 `1d4f8fa` 上・独立レビュー時点。新規 47 件）。
   `OutDir` の既存 `curl-direct-1.txt` と無関係な `curl-*.txt`・非 curl ファイルがバイト単位で保全され、
   正常終了・起動途中失敗（生存中の子プロセスの回収）・反復境界失敗・二重障害（呼び出し側の
   `$WarningPreference = 'Stop'` の下での起動失敗＋スクラッチ削除失敗）の 4 通りで、今回の一時
