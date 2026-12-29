@@ -992,6 +992,43 @@ function Get-RestartRecoveryVerdict {
     }
 }
 
+<#
+.SYNOPSIS
+    B3 の復帰時間の JSON を、既存ファイルを書き換えずに保存し、そのパスを返す（VELO-155）。
+.DESCRIPTION
+    名前は restart_recovery_<シナリオ>_<stamp>.json。使用済みなら _2, _3, ... を <stamp> の後に付ける。
+    名前の確保は FileMode.CreateNew で行う（存在確認と作成が不可分なので、同時に保存しても
+    同じファイルを共有しない）。名前の衝突以外の失敗は例外にする。
+    ファイルの内容は Set-Content -Encoding UTF8 と同じ（末尾に改行・5.1 では BOM あり）。
+#>
+function Save-RestartRecoveryReport {
+    param(
+        [Parameter(Mandatory = $true)][string]$Json,
+        [Parameter(Mandatory = $true)][string]$OutputDir,
+        [Parameter(Mandatory = $true)][ValidateSet('B3-a', 'B3-b')][string]$Scenario,
+        [Parameter(Mandatory = $true)][string]$Stamp
+    )
+    $encoding = New-Object System.Text.UTF8Encoding($PSVersionTable.PSVersion.Major -lt 6)
+    $bytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($Json + [Environment]::NewLine))
+    for ($n = 1; ; $n++) {
+        $suffix = if ($n -eq 1) { '' } else { "_$n" }
+        $path = Join-Path $OutputDir "restart_recovery_${Scenario}_$Stamp$suffix.json"
+        # .NET は PowerShell の現在位置を知らないため、絶対パスに直して渡す。
+        $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
+        try {
+            $stream = New-Object System.IO.FileStream($fullPath, [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        }
+        catch {
+            if ([System.IO.File]::Exists($fullPath)) { continue }
+            throw
+        }
+        try { $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
+        return $path
+    }
+}
+
 # ---------------------------------------------------------------------------
 # Measure-ServiceLogEvidence: サービスコンソールログの既知パターン集計
 # ---------------------------------------------------------------------------

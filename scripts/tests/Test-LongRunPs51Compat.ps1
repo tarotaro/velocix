@@ -73,6 +73,7 @@ function Get-Ps51SourceEncoding {
 $repoScripts = Split-Path -Parent $PSScriptRoot
 $targets = @(
     'observe-longrun.ps1'
+    'measure-restart-recovery.ps1'
     'lib/VelocixLongRun.ps1'
     'lib/VelocixIpc.ps1'
     'tests/Test-VelocixLongRun.ps1'
