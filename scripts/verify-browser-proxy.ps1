@@ -7,7 +7,9 @@
 .DESCRIPTION
   Read-only with respect to Windows: no proxy setting, route, DNS or adapter is changed.
   The proxy must already be running (multilan proxy --port <ProxyPort> --log <file>).
-  curl.exe is configured explicitly with -x for the proxied runs only.
+  The path of every curl.exe is set on its command line only: direct never uses a proxy, and
+  proxy / proxy-1nic always use their own SOCKS endpoint. curl config files (.curlrc) and the
+  proxy variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY) are ignored, not changed.
 
   Results are application-level wall-clock aggregates for MULTIPLE connections. They are
   bounded by the Internet uplink, the router and the remote server; a result here is not a
@@ -102,13 +104,26 @@ function Get-CurlResult([int] $Connection, $ExitCode, [string] $Output) {
     }
 }
 
+# Arguments that fix the path of one mode, whatever the caller's curl settings are.
+# -q (skip .curlrc) only works as the first argument. --noproxy overrides NO_PROXY: "*" means
+# no proxy for any host, "" means no exceptions. Start-Process joins the arguments with spaces
+# without quoting them, so the quotes are part of the values: they keep the empty value, and
+# stop curl builds that expand wildcards from replacing * with file names.
+function Get-CurlRouteArgs([string] $Mode) {
+    switch ($Mode) {
+        'direct'     { return @('-q', '--noproxy', '"*"') }
+        'proxy'      { $port = $ProxyPort }
+        'proxy-1nic' { $port = $SingleNicProxyPort }
+        default      { throw "unknown mode '$Mode'" }
+    }
+    return @('-q', '-x', "socks5h://127.0.0.1:$port", '--noproxy', '""')
+}
+
 function Invoke-Run([string] $Mode) {
     $before = Get-PhysicalRx
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $procs = @(1..$Connections | ForEach-Object {
-        $curlArgs = @('-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
-        if ($Mode -eq 'proxy') { $curlArgs = @('-x', "socks5h://127.0.0.1:$ProxyPort") + $curlArgs }
-        if ($Mode -eq 'proxy-1nic') { $curlArgs = @('-x', "socks5h://127.0.0.1:$SingleNicProxyPort") + $curlArgs }
+        $curlArgs = @(Get-CurlRouteArgs $Mode) + @('-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
         $out = Join-Path $scratchDir "curl-$Mode-$_.txt"
         $proc = Start-Process -FilePath curl.exe -ArgumentList $curlArgs -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
         # Record each child immediately after it starts: if a later Start-Process in this loop
