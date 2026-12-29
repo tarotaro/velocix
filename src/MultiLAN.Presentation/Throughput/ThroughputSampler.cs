@@ -37,7 +37,9 @@ public sealed record ThroughputSample(
 /// Turns the service's cumulative byte counters into measured rates by differencing
 /// consecutive snapshots. An interval is reported only when both ends are known to belong to
 /// the same counter generation; otherwise it is unmeasured and the newer snapshot becomes the
-/// next baseline. Not thread-safe: the dashboard feeds it from its dispatcher.
+/// next baseline. A negative cumulative byte count on either end is an invalid reading: it
+/// makes that NIC's interval unmeasured (and the sum incomplete) instead of a rate
+/// difference. Not thread-safe: the dashboard feeds it from its dispatcher.
 /// </summary>
 public sealed class ThroughputSampler
 {
@@ -128,8 +130,15 @@ public sealed class ThroughputSampler
 
         foreach ((string name, NicStatistics nic) in current)
         {
-            // No earlier reading, or a counter that went backwards (reset): not measurable.
+            // No earlier reading, a negative counter, or a counter that went backwards (reset):
+            // not measurable. A negative cumulative byte count is an invalid reading, not a rate
+            // source: differencing it would invent traffic (-1 → 0 reads as one byte), and
+            // long.MinValue → long.MaxValue would overflow the subtraction itself (it wraps to a
+            // negative delta). Rejecting negatives also keeps the subtraction below overflow-free:
+            // both ends are then in [0, long.MaxValue] and the current end is not the smaller.
             if (!old.TryGetValue(name, out NicStatistics? was)
+                || nic.BytesReceived < 0 || nic.BytesSent < 0
+                || was.BytesReceived < 0 || was.BytesSent < 0
                 || nic.BytesReceived < was.BytesReceived
                 || nic.BytesSent < was.BytesSent)
                 continue;

@@ -177,6 +177,113 @@ public sealed class ThroughputTests
         Assert.Equal(16_000, sample.Total!.Value.ReceivedBitsPerSecond);
     }
 
+    // ---- negative cumulative byte counts (VELO-184) ------------------------------------------------
+
+    [Theory]
+    [InlineData(-1L, 0L, 0L, 0L)] // receive -1 → 0 would still difference as one byte
+    [InlineData(-1_000L, 500L, 0L, 0L)] // receive: negative → positive
+    [InlineData(0L, 0L, -1L, 0L)] // send -1 → 0
+    [InlineData(0L, 0L, -1_000L, 500L)] // send: negative → positive
+    public void NegativePreviousCounter_LeavesThatNicAndTheTotalUnmeasured_ThenRecovers(
+        long previousReceived, long currentReceived, long previousSent, long currentSent)
+    {
+        var sampler = new ThroughputSampler();
+        ThroughputSample sample = Feed(sampler,
+            At(0, new[] { Nic(NicA, previousReceived, previousSent), Nic(NicB, 0) }),
+            At(1, new[] { Nic(NicA, currentReceived, currentSent), Nic(NicB, 1_000) }))!;
+
+        Assert.False(sample.PerNic.ContainsKey(NicA));
+        Assert.Equal(8_000, sample.PerNic[NicB].ReceivedBitsPerSecond); // the healthy NIC keeps its rate
+        Assert.Null(sample.Total); // its interval is missing, so the sum is incomplete
+
+        sample = Feed(sampler,
+            At(2, new[] { Nic(NicA, currentReceived + 1_000, currentSent + 100), Nic(NicB, 2_000) }))!;
+        Assert.Equal(new ThroughputRate(8_000, 800), sample.PerNic[NicA]); // measured again from the valid baseline
+        Assert.Equal(new ThroughputRate(8_000, 0), sample.PerNic[NicB]);
+        Assert.Equal(new ThroughputRate(16_000, 800), sample.Total);
+    }
+
+    [Fact]
+    public void ExtremeCounters_WhoseDifferenceWouldOverflow_AreNotMeasured()
+    {
+        var sampler = new ThroughputSampler();
+        // One NIC row only: the test helper's TotalBytes sum would itself overflow on two.
+        ThroughputSample sample = Feed(sampler,
+            At(0, new[] { Nic(NicA, long.MinValue) }),
+            At(1, new[] { Nic(NicA, long.MaxValue) }))!;
+
+        // Unchecked, long.MaxValue - long.MinValue wraps to -1: a negative "rate" would be
+        // reported as if measured. The interval must be missing instead.
+        Assert.Empty(sample.PerNic);
+        Assert.Null(sample.Total);
+    }
+
+    [Fact]
+    public void NegativeCountersOnBothEnds_AreNotMeasured_UntilAValidReadingReplacesThem()
+    {
+        var sampler = new ThroughputSampler();
+
+        // -5 → -3 grows, but both readings are invalid: no rate may come out of them.
+        AssertUnmeasured(Feed(sampler, At(0, new[] { Nic(NicA, -5) }), At(1, new[] { Nic(NicA, -3) })));
+
+        // The next reading is valid, but its interval still starts at the invalid one.
+        AssertUnmeasured(Feed(sampler, At(2, new[] { Nic(NicA, 0) })));
+
+        // From the now-valid baseline, measurement resumes.
+        ThroughputSample sample = Feed(sampler, At(3, new[] { Nic(NicA, 1_000) }))!;
+        Assert.Equal(new ThroughputRate(8_000, 0), sample.Total);
+    }
+
+    [Fact]
+    public void NegativeCurrentCounter_IsNotMeasured_NeitherIsTheIntervalStartingFromIt()
+    {
+        var sampler = new ThroughputSampler();
+        Feed(sampler, At(0, new[] { Nic(NicA, 1_000), Nic(NicB, 0) }));
+
+        // A valid reading followed by an invalid one: a counter decrease today, and it stays
+        // unmeasured as a negative one.
+        ThroughputSample sample = Feed(sampler, At(1, new[] { Nic(NicA, -1), Nic(NicB, 1_000) }))!;
+        Assert.False(sample.PerNic.ContainsKey(NicA));
+        Assert.Equal(8_000, sample.PerNic[NicB].ReceivedBitsPerSecond);
+        Assert.Null(sample.Total);
+
+        // The interval starting at the negative reading is unmeasured too, on either end.
+        sample = Feed(sampler, At(2, new[] { Nic(NicA, 0), Nic(NicB, 2_000) }))!;
+        Assert.False(sample.PerNic.ContainsKey(NicA));
+        Assert.Equal(8_000, sample.PerNic[NicB].ReceivedBitsPerSecond);
+        Assert.Null(sample.Total);
+
+        sample = Feed(sampler, At(3, new[] { Nic(NicA, 1_000), Nic(NicB, 3_000) }))!;
+        Assert.Equal(new ThroughputRate(8_000, 0), sample.PerNic[NicA]);
+        Assert.Equal(new ThroughputRate(16_000, 0), sample.Total);
+    }
+
+    [Fact]
+    public void ZeroCounters_AreStillAMeasuredZero_NotMissing()
+    {
+        var sampler = new ThroughputSampler();
+        ThroughputSample sample = Feed(sampler,
+            At(0, new[] { Nic(NicA, 0), Nic(NicB, 0) }),
+            At(1, new[] { Nic(NicA, 0), Nic(NicB, 0) }))!;
+
+        Assert.Equal(new ThroughputRate(0, 0), sample.PerNic[NicA]);
+        Assert.Equal(new ThroughputRate(0, 0), sample.PerNic[NicB]);
+        Assert.Equal(new ThroughputRate(0, 0), sample.Total); // a real zero, never "missing"
+    }
+
+    [Fact]
+    public void EveryNicNegative_LeavesTheTotalUnmeasured_NotZero()
+    {
+        var sampler = new ThroughputSampler();
+        ThroughputSample sample = Feed(sampler,
+            At(0, new[] { Nic(NicA, -1), Nic(NicB, -2) }),
+            At(1, new[] { Nic(NicA, 0), Nic(NicB, 0) }))!;
+
+        Assert.Empty(sample.PerNic);
+        Assert.Null(sample.Total); // nothing was measured: an incomplete sum, not 0 bps
+        Assert.Equal(TimeSpan.Zero, sample.Duration);
+    }
+
     [Fact]
     public void NicAppearingOrDisappearing_LeavesTheTotalUnmeasuredForThatInterval()
     {
@@ -456,8 +563,8 @@ public sealed class ThroughputTests
     public void LongRange_AveragesByMeasuredTime()
     {
         var history = new ThroughputHistory();
-        history.Add(Measured(0, 1, 8e6));
-        history.Add(Measured(3, 3, 0));
+        history.Add(Measured(1, 1, 8e6));
+        history.Add(Measured(4, 3, 0));
         ThroughputSample point = Assert.Single(history.For(TimeSpan.FromHours(24)));
         Assert.Equal(2e6, point.Total!.Value.ReceivedBitsPerSecond, 3);
         Assert.False(point.IsTotalPartial);
