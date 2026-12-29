@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — verify-bandwidth.ps1 の iperf3 JSON 読み取りの回帰テスト（VELO-116 / VELO-146）
 
