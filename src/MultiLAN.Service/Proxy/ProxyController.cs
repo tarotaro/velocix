@@ -212,9 +212,23 @@ public sealed class ProxyController : IProxyControl, IAsyncDisposable
     public async Task RunEngineRebuildAsync(Action rebuild)
     {
         ArgumentNullException.ThrowIfNull(rebuild);
+        await RunConditionalEngineRebuildAsync(() => rebuild).ConfigureAwait(false);
+    }
+
+    // Decide under the gate whether the engine must be replaced. In-place updates
+    // keep the listener and its established proxy connections alive.
+    internal async Task RunConditionalEngineRebuildAsync(Func<Action?> prepare)
+    {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            Action? rebuild = prepare();
+            if (rebuild is null)
+            {
+                await RetryIfNeededAsync().ConfigureAwait(false);
+                return;
+            }
+
             bool enabled;
             lock (_sync) enabled = _enabled;
             if (enabled)
@@ -240,9 +254,7 @@ public sealed class ProxyController : IProxyControl, IAsyncDisposable
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            bool retry;
-            lock (_sync) retry = _enabled && _server is null;
-            if (retry) await TryRestartAsync("periodic retry").ConfigureAwait(false);
+            await RetryIfNeededAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -257,6 +269,13 @@ public sealed class ProxyController : IProxyControl, IAsyncDisposable
     }
 
     // ---- internals (caller holds _gate) ---------------------------------------------------
+
+    private Task RetryIfNeededAsync()
+    {
+        bool retry;
+        lock (_sync) retry = _enabled && _server is null;
+        return retry ? TryRestartAsync("periodic retry") : Task.CompletedTask;
+    }
 
     private async Task TryRestartAsync(string trigger)
     {
