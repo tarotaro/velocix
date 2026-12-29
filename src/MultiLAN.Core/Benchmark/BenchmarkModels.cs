@@ -43,6 +43,11 @@ public sealed class NicBenchmarkResult
     public required int InterfaceIndex { get; init; }
     public int ConnectionsPlanned { get; init; }
     public int ConnectionsEstablished { get; init; }
+
+    /// <summary>
+    /// True when at least one connection was established on this NIC in this direction and the OS
+    /// accepted *_UNICAST_IF on every one of them. This is not evidence of the packets' actual path.
+    /// </summary>
     public bool UnicastInterfaceApplied { get; init; }
 
     /// <summary>Application-level bytes written by this NIC (upload direction).</summary>

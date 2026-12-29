@@ -14,6 +14,8 @@ VELOCIX Network Accelerator の Windows MSI 定義（WiX Toolset v5・宣言的�
   テーブル）+ `util:ServiceConfig` による失敗時 restart 復旧（`Service.wxs`）。
 - サービスのログディレクトリ `%ProgramData%\VELOCIX\logs` の作成と ACL（`CreateFolder` + ネイティブ
   `MsiLockPermissionsEx`・`Service.wxs`・VELO-98）。
+- サービスの設定ディレクトリ `%ProgramData%\VELOCIX\config` と親の `%ProgramData%\VELOCIX` の作成と ACL
+  （同じ方式・VELO-110）。ファイルは配布も削除もしない。
 - メジャーアップグレード / ダウングレード防止 / 失敗時ネイティブロールバック（`Package.wxs`）。
 - アンインストール時の Start Menu フォルダー削除（`Shortcuts.wxs`、宣言的 `RemoveFolder`）。
 - 全ユーザー Start Menu ショートカット（advertised = コンポーネントのキーパスは実行ファイル自身。

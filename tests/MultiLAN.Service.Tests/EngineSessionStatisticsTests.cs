@@ -121,6 +121,63 @@ public class EngineSessionStatisticsTests : IAsyncLifetime
         Assert.Equal(2, stats.Closed);
     }
 
+    private sealed class ScriptedRtt : ITcpRttSampler
+    {
+        public Func<Socket, TimeSpan?> Sample { get; set; } = _ => TimeSpan.FromMilliseconds(10);
+        public TimeSpan? TrySample(Socket socket) => Sample(socket);
+    }
+
+    [Fact]
+    public async Task Rebuild_WaitsForCancelledReceiveAndFinalRttBeforeCapturing()
+    {
+        var sampler = new ScriptedRtt();
+        await using var session = new EngineSession(null, NullLogger<EngineSession>.Instance,
+            (bindings, _, options) => new ConnectionEngine(bindings, options, rttSampler: sampler));
+        session.Rebuild(new[] { Nic("NIC-A") }, NoSpeeds("NIC-A"));
+        ConnectionEngine engine = session.Current.Engine!;
+        var remote = new IPEndPoint(IPAddress.Loopback, _sink.Port);
+        EngineConnection first = await engine.OpenAsync(remote);
+        await engine.OpenAsync(remote);
+
+        using var release = new ManualResetEventSlim();
+        var cancelling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rebuilding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sampler.Sample = _ =>
+        {
+            if (cancelling.TrySetResult())
+            {
+                release.Wait(TimeSpan.FromSeconds(10));
+                return TimeSpan.FromMilliseconds(40);
+            }
+            rebuilding.TrySetResult(); // Rebuild is closing the second connection.
+            return null;
+        };
+
+        using var cancelled = new CancellationTokenSource();
+        Task<int> read = first.ReceiveAsync(new byte[1], cancelled.Token);
+        Task cancel = Task.Run(cancelled.Cancel);
+        await cancelling.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task rebuild = Task.Run(() => session.Rebuild(new[] { Nic("NIC-B") }, NoSpeeds("NIC-B")));
+        try
+        {
+            await rebuilding.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(first.DisposeAsync().IsCompleted);
+            Assert.False(rebuild.IsCompleted);
+        }
+        finally { release.Set(); }
+        await Task.WhenAll(cancel, rebuild);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+
+        EngineStatistics merged = session.Snapshot();
+        Assert.Equal(2, merged.TotalConnections);
+        Assert.Equal(1, merged.Closed);
+        Assert.Equal(1, merged.Cancelled);
+        Assert.Equal("receive cancelled", Assert.Single(merged.Failures).Reason);
+        Assert.Equal(2, merged.TcpRttSamples);
+        Assert.Equal(TimeSpan.FromMilliseconds(25), merged.AverageTcpRtt);
+        Assert.Equal(merged.AverageTcpRtt, Assert.Single(merged.PerNic).AverageTcpRtt);
+    }
+
     [Fact]
     public async Task Rebuild_CarriesHistoryForANicRemovedFromTheBindingSet()
     {

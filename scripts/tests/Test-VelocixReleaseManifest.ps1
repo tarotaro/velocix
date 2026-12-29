@@ -1411,6 +1411,123 @@ jobs:
     Assert-NoErrorFindings $realRcFindings '実リポジトリ: インストール時ランタイム検出の認可が整合（error 0）'
     $realSigFindings = @(Test-SigningPolicy -Manifest $realManifest -RepoRoot $repoRoot)
     Assert-NoErrorFindings $realSigFindings '実リポジトリ: G1 署名方針（signing セクション + CI 成果物境界）が整合（error 0）'
+
+    # -----------------------------------------------------------------------
+    # VELO-110: ProgramData ディレクトリ（作成 / ACL / データ保持）
+    # -----------------------------------------------------------------------
+    # 実ファイル（Service.wxs / Package.wxs）から MSI 相当の行を組み立てる。WiX 自体は実行しない。
+    [xml]$wixService = Get-Content -LiteralPath (Join-Path $repoRoot 'installer/wix/Service.wxs') -Raw -Encoding UTF8
+    [xml]$wixPackage = Get-Content -LiteralPath (Join-Path $repoRoot 'installer/wix/Package.wxs') -Raw -Encoding UTF8
+    function New-DirectoryTables {
+        $folders = @($wixService.SelectNodes("//*[local-name()='CreateFolder']"))
+        return @{
+            Service          = $realManifest.service | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+            DirectoryRows    = @(@($wixPackage.SelectNodes("//*[local-name()='StandardDirectory' or local-name()='Directory']")) |
+                    ForEach-Object { , @($_.GetAttribute('Id'), $_.ParentNode.GetAttribute('Id'), $_.GetAttribute('Name')) })
+            CreateFolderRows = @($folders | ForEach-Object { , @($_.ParentNode.GetAttribute('Directory')) })
+            AclRows          = @($folders | ForEach-Object { , @($_.ParentNode.GetAttribute('Directory'), 'CreateFolder', $_.FirstChild.GetAttribute('Sddl')) })
+            FileRows         = @(, @('app.exe', 'INSTALLFOLDER'))
+            RemoveFileRows   = @(, @('RemoveStartMenu', 'VelocixStartMenuFolder'))
+        }
+    }
+    $tables = New-DirectoryTables
+    Assert-NoErrorFindings @(Test-MsiDataDirectories @tables) 'DataDir: WiX 定義と manifest が一致（error 0）'
+
+    foreach ($case in @(
+            @('VelocixLogsFolder', 'msi-log-directory'),
+            @('VelocixConfigFolder', 'msi-config-directory'),
+            @('VelocixDataFolder', 'msi-data-directory'))) {
+        $tables = New-DirectoryTables
+        $tables.CreateFolderRows = @($tables.CreateFolderRows | Where-Object { $_[0] -cne $case[0] })
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) $case[1] "DataDir 変異: $($case[0]) を作成しない"
+        $tables = New-DirectoryTables
+        $tables.AclRows = @($tables.AclRows | Where-Object { $_[0] -cne $case[0] })
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) $case[1] "DataDir 変異: $($case[0]) の ACL なし"
+        $tables = New-DirectoryTables
+        foreach ($row in $tables.AclRows) { if ($row[0] -ceq $case[0]) { $row[2] += '(A;OICI;FA;;;BU)' } }
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) $case[1] "DataDir 変異: $($case[0]) に Users の権限を追加"
+    }
+    $tables = New-DirectoryTables
+    $tables.Service.configDirectory = $null
+    Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) 'msi-config-directory' 'DataDir 変異: manifest の宣言なし'
+    $tables = New-DirectoryTables
+    $tables.FileRows += , @('app-rules.json', 'VelocixConfigFolder')
+    Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) 'msi-user-data' 'DataDir 変異: 設定ファイルを配布（上書きの恐れ）'
+    foreach ($folder in @('VelocixConfigFolder', 'VelocixDataFolder')) {
+        $tables = New-DirectoryTables
+        $tables.RemoveFileRows += , @('Purge', $folder)
+        Assert-HasErrorFinding @(Test-MsiDataDirectories @tables) 'msi-user-data' "DataDir 変異: $folder のファイルを削除"
+    }
+
+    # 最小権限: 許可する ACE を固定する（manifest と WiX を同時に緩めた場合も検出する）。
+    $service = $realManifest.service
+    Assert-Equal 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;RC;;;OW)' $service.configDirectory.sddl 'DataDir: config の DACL'
+    Assert-Equal 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;LS)(A;OICI;RC;;;OW)' $service.dataDirectory.sddl 'DataDir: VELOCIX の DACL'
+
+    # Windows のみ: 宣言した DACL を一時ディレクトリに 2 回適用し、OS の解釈・継承・ファイル保持を確認する。
+    # MSI の動作（適用・修復・再インストール）の確認ではない — それは G2。
+    if ($IsWindows) {
+        function Set-TestDirectoryAcl([string]$Path, [string]$Sddl) {
+            $security = [System.Security.AccessControl.DirectorySecurity]::new()
+            $security.SetSecurityDescriptorSddlForm($Sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+            [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]::new($Path), $security)
+        }
+        # 宣言どおりの DACL は、所有者でも昇格していなければ変更できない（親に適用した時点で config にも
+        # 継承される）。非昇格でも適用・再適用・後始末ができるよう、ここだけ実行ユーザーの ACE を足す。
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $userSid = $identity.User.Value
+        $userAce = "(A;OICI;FA;;;$userSid)"
+        $expectedAcl = @('S-1-3-4=20000', 'S-1-5-18=1f01ff', 'S-1-5-19=1301bf', 'S-1-5-32-544=1f01ff', "$userSid=1f01ff" |
+                Sort-Object -Unique) -join ' '
+        $aclRoot = Join-Path $script:FixtureRoot 'acl'
+        $aclConfig = Join-Path $aclRoot 'config'
+        $rulesFile = Join-Path $aclConfig 'app-rules.json'
+        [void](New-Item -ItemType Directory -Path $aclConfig -Force)
+        Set-Content -LiteralPath $rulesFile -Value 'keep me' -NoNewline
+        # ループ変数を $pass にしない: PowerShell は大小文字を区別せず、$script:Pass（PASS 件数）を上書きする。
+        foreach ($round in 1, 2) {
+            foreach ($target in @(@($aclRoot, $service.dataDirectory.sddl), @($aclConfig, $service.configDirectory.sddl))) {
+                Set-TestDirectoryAcl $target[0] ($target[1] + $userAce)
+            }
+            $newFile = Join-Path $aclConfig "new-$round.json"
+            Set-Content -LiteralPath $newFile -Value '{}' -NoNewline
+            foreach ($path in @($aclConfig, $rulesFile, $newFile)) {
+                $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+                $actual = @($rules | ForEach-Object { '{0}={1:x}' -f $_.IdentityReference.Value, [int]$_.FileSystemRights } | Sort-Object -Unique) -join ' '
+                Assert-Equal $expectedAcl $actual "DataDir Windows: 適用 $round 回目の $(Split-Path -Leaf $path) の ACL"
+            }
+            Assert-True (Get-Acl -LiteralPath $aclConfig).AreAccessRulesProtected "DataDir Windows: 適用 $round 回目の config は継承なし"
+            Assert-Equal 'keep me' (Get-Content -LiteralPath $rulesFile -Raw) "DataDir Windows: 適用 $round 回目で既存ファイルを保持"
+        }
+
+        # OWNER RIGHTS の効果: 宣言どおりの DACL を付けた後、非昇格の所有者は ACL を書き換えられない。
+        if ([System.Security.Principal.WindowsPrincipal]::new($identity).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            Write-Host 'SKIP: DataDir の所有者による ACL 変更の拒否（昇格中は Administrators として許可されるため）'
+        }
+        else {
+            foreach ($name in 'dataDirectory', 'configDirectory') {
+                # 空のまま FixtureRoot の直下に置く。削除（RemoveDirectory は DELETE|SYNCHRONIZE で開く）のため、
+                # 実行ユーザーに DELETE|SYNCHRONIZE だけを足す。WRITE_DAC は与えないので拒否の確認は変わらない。
+                # 足さないと OW により所有者は RC しか持たず、削除できない（FixtureRoot ごと %TEMP% に残る）。
+                $locked = Join-Path $script:FixtureRoot "locked-$name"
+                [void](New-Item -ItemType Directory -Path $locked)
+                Set-TestDirectoryAcl $locked ($service.$name.sddl + "(A;;0x110000;;;$userSid)")
+                $denied = $false
+                try { Set-TestDirectoryAcl $locked "D:PAI$userAce" }
+                catch {
+                    # PowerShell が例外を包むため、連鎖をたどって判定する。
+                    for ($e = $_.Exception; $null -ne $e; $e = $e.InnerException) {
+                        if ($e -is [System.UnauthorizedAccessException]) { $denied = $true }
+                    }
+                }
+                Assert-True $denied "DataDir Windows: $name の所有者（非昇格）は ACL を変更できない"
+                [System.IO.Directory]::Delete($locked)
+            }
+        }
+    }
+    else {
+        Write-Host 'SKIP: DataDir の実 ACL 確認（Windows のみ）'
+    }
 }
 finally {
     if (Test-Path -LiteralPath $script:FixtureRoot) {
