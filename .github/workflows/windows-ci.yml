@@ -285,6 +285,10 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-GatewayNeighbors.ps1
 
+      - name: Destination route selection tests
+        shell: powershell
+        run: ./scripts/tests/Test-DestinationRoute.ps1
+
       # VELO-78: 受入ゲート成果物の静的バリデーション ロジック検証
       #   （docs/ACCEPTANCE_RUNBOOK.md §11.2）。
       #   scripts/lib/VelocixArtifactCheck.ps1 の純粋関数を合成フィクスチャで検証する

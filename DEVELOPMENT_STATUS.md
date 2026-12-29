@@ -3763,3 +3763,14 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
   （IPv4 3 / IPv6 2）で、すべて Cached。経路表・近隣表の件数は OS の取得結果と一致した。ネットワーク識別子は記録しない。
 - **観測限界**: 近隣キャッシュは過去の解決結果であり、現在の疎通や実パケットの経路の証拠にはならない。
 - **未検証**: Windows CI。**実機ゲートの状態は変更なし。**
+
+## VELO-134: 指定宛先に対する Windows の送信元・経路選択を期待 NIC と照合（スクリプト + テスト）
+
+- **変更**: `scripts/diagnose-destination-route.ps1`（新規・読み取り専用）が、明示指定した IPv4 / IPv6 リテラルについて
+  `Find-NetRoute` が選ぶ送信元アドレス・ifIndex・次ホップを取得し、期待 ifIndex と照合する。Status は `Match` /
+  `Mismatch` / `LookupFailed`。期待 ifIndex は OS の選択を制約せず、結果の比較にだけ使う。不完全・曖昧な応答は
+  `LookupFailed`（不一致とは区別）。DNS 解決・パケット送信・OS 設定変更は行わない。
+- **テスト**: `scripts/tests/Test-DestinationRoute.ps1`（新規・CI の既定経路比較テストの直後に追加）。
+- **検証（Windows 11・非昇格）**: Windows PowerShell 5.1 と pwsh 7 で固定入力テスト合格。既存の IPv4 経路と IPv6 ループバックで
+  `Find-NetRoute` の結果と一致。**Windows CI は PR で確認。**
+- **制約**: ルート選択の観測に限る。実パケットの通過や帯域の証明にはならない。**実機ゲートの状態は変更なし。**
