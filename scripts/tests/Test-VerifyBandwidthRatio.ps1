@@ -104,7 +104,7 @@ function Start-Process {
     $nic = [array]::IndexOf($ips, $ArgumentList[[array]::IndexOf($ArgumentList, '-B') + 1])
     $mode = if ((Split-Path -Leaf $RedirectStandardOutput) -like 'iperf3_single_*') { 'Single' } else { 'Aggregate' }
     $measured = $fixture[$mode][$nic]
-    if ($mode -eq 'Single' -and $nic -eq 0 -and $fixture.MissingRun -and $RedirectStandardOutput -like "*_run$($fixture.MissingRun).json") { $measured = $null }
+    if ($mode -eq 'Single' -and $nic -eq 0 -and $fixture.MissingRun -and $RedirectStandardOutput -like "*_run$($fixture.MissingRun)_*.json") { $measured = $null }
     # 判定に使わない方向には別の値を入れ、方向の取り違えを検出する
     $other = if ($fixture.OtherMissing -and $mode -eq 'Single' -and $nic -eq 0) { $null } else { 1000000000 }
     $sent, $received = if ($downloadRun) { $other, $measured } else { $measured, $other }
