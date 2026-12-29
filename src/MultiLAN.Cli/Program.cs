@@ -284,6 +284,12 @@ internal static class Program
             return 2;
         }
 
+        return await SendTransferAsync(engine, opened, bytesPerConnection, sw, o, Console.Out).ConfigureAwait(false);
+    }
+
+    internal static async Task<int> SendTransferAsync(ConnectionEngine engine, IReadOnlyList<EngineConnection> opened,
+        long bytesPerConnection, Stopwatch sw, ArgMap o, TextWriter output)
+    {
         var payload = new byte[64 * 1024];
         Random.Shared.NextBytes(payload);
         var sendErrors = new ConcurrentBag<string>();
@@ -307,10 +313,10 @@ internal static class Program
         sw.Stop();
 
         EngineStatistics stats = engine.Snapshot();
-        if (o.Has("json")) Console.WriteLine(OutputFormatter.EngineStatsToJson(stats));
-        else if (o.Has("csv")) Console.Write(OutputFormatter.EngineStatsToCsv(stats));
-        else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray());
-        return 0;
+        if (o.Has("json")) output.WriteLine(OutputFormatter.EngineStatsToJson(stats));
+        else if (o.Has("csv")) output.Write(OutputFormatter.EngineStatsToCsv(stats));
+        else PrintEngineStats(stats, sw.Elapsed.TotalSeconds, sendErrors.ToArray(), output);
+        return sendErrors.IsEmpty ? 0 : 2;
     }
 
     /// <summary>
