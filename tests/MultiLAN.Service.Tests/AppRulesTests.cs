@@ -155,7 +155,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
             string atFailure = Assert.Single(snapshots);
             output.WriteLine(atFailure);
             Assert.Contains($"HResult=0x{cause.HResult:X8}", atFailure);
-            // Only the destination is held here. Another process can briefly open the two files just
+            // Only the destination is held here. Something else can briefly open the two files just
             // written (seen for the backup), so their probe results are recorded but not prescribed.
             Assert.Matches(@"temporary: exclusiveRead=[^,]+, exists=True, attributes=\w+", atFailure);
             Assert.Matches(@"destination: exclusiveRead=IOException\(0x80070020\), exists=True, attributes=\w+", atFailure);
