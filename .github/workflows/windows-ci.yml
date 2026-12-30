@@ -133,6 +133,17 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixAcceptance.ps1
 
+      # VELO-279: 同じ受入ヘルパーのロジック検証を Windows PowerShell 5.1 でも実行する
+      #   （VELO-278 / PR #211 の修正の継続検証 — 5.1 互換は実機で確認済みだが
+      #   CI は PowerShell 7 だけだった）。失敗時はターゲット名と終了コードを報告して
+      #   ジョブを失敗させる。ロケールに依存しない BOM 検査は Test-LongRunPs51Compat.ps1。
+      - name: Acceptance helper logic tests under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VelocixAcceptance.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-VelocixAcceptance failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
+
       # VELO-141: accept-physical-nics.ps1 の合算比（1.8 倍）の判定精度の回帰テスト。
       #   受入スクリプト本体のコピーに合成測定を通し、境界直下・一致・直上・基準ゼロ・
       #   欠測・BLOCKED の判定を確認する（ネットワーク通信なし）。実機での受入測定の
@@ -345,6 +356,17 @@ jobs:
       - name: Artifact validation logic tests (scripts/tests/Test-VelocixArtifactCheck.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VelocixArtifactCheck.ps1
+
+      # VELO-279: 同じ成果物検査ロジック検証を Windows PowerShell 5.1 でも実行する
+      #   （VELO-278 / PR #211 の修正の継続検証）。失敗時はターゲット名と終了コードを
+      #   報告してジョブを失敗させる。ロケールに依存しない BOM 検査は
+      #   Test-LongRunPs51Compat.ps1。
+      - name: Artifact validation logic tests under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VelocixArtifactCheck.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-VelocixArtifactCheck failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
 
       # VELO-144: -CheckPublishOutput が主 DLL のバージョン未確認・不一致や runtime 不一致を
       #   合格にしないことの回帰テスト（dotnet を置き換えた合成出力）。

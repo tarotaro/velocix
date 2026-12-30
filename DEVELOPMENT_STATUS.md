@@ -4388,3 +4388,12 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **検証（2026-12-31・Windows 11 ビルド 26300・非昇格）**: Windows PowerShell 5.1.26100.10248 での構文エラーは両ファイルとも 0 件。`Test-VelocixAcceptance.ps1` は 331 項目、`Test-VelocixArtifactCheck.ps1` は 324 項目が、5.1 と PowerShell 7.6.11 の両方で合格し、失敗 0・終了コード 0。改行を CRLF にした一時コピーでも同じ結果。`scripts/build.ps1`（.NET SDK 10.0.405・Release）は 1,325 件合格・1 件スキップ。
 - **CI の範囲**: CI はこの 2 ファイルを従来どおり PowerShell 7 だけで実行する。5.1 での結果は上記のローカル実行による。
 - **未検証**: 合成データによる試験で、実機測定は行っていない。M1 ゲートの状態は変更しない。
+
+## VELO-279: 受入ヘルパーと成果物検査の回帰テストを CI の Windows PowerShell 5.1 でも実行（CI + 静的検査のみ）
+
+- **背景**: VELO-278 で両テストの 5.1 互換を直したが、CI は PowerShell 7 でしか実行していなかった（VELO-278 の「CI の範囲」）。この 2 ファイルと、dot-source ライブラリを 5.1 の読み込み規則で検査する静的検査も CI に常設する。
+- **変更 1（CI）**: `windows-ci.yml` の build-test ジョブに、`Test-VelocixAcceptance.ps1` と `Test-VelocixArtifactCheck.ps1` をそれぞれ Windows PowerShell 5.1（`shell: powershell`）で実行するステップを、既存の PowerShell 7 ステップの直後に追加した（VELO-168 の同じ形）。終了コードが 0 でなければターゲット名と終了コードを報告してジョブを失敗させる。
+- **変更 2（静的検査）**: `Test-LongRunPs51Compat.ps1` の検査対象に `tests/Test-VelocixAcceptance.ps1`、`tests/Test-VelocixArtifactCheck.ps1`、`lib/VelocixArtifactCheck.ps1` を追加した。この検査はロケールに依存しない（バイト列を 5.1 の規則 — BOM あり → UTF-8、BOM なし → CP932 — でデコードして構文検査するため、英語ロケールのランナーでも BOM 消失を検出できる）。`lib/VelocixArtifactCheck.ps1` は `Test-VelocixArtifactCheck.ps1` が dot-source するライブラリで、VELO-166 の慣習どおりスクリプトと対で検査する（`lib/VelocixAcceptance.ps1` と `lib/VelocixLongRun.ps1` は既存の対象にある）。
+- **検証（2026-12-31・macOS・PowerShell 7.7.1・Windows 実機ではない）**: `Test-LongRunPs51Compat.ps1` は 56 項目合格 / 0 失敗（変更前 50 項目 + 対象 3 ファイル × 2 検査 = 6 項目）、終了コード 0。`Test-VelocixAcceptance.ps1` は 331 項目合格 / 0 失敗、`Test-VelocixArtifactCheck.ps1` は 324 項目合格 / 0 失敗（どちらも VELO-278 の記録と一致）。BOM 消失の再現: `Test-VelocixAcceptance.ps1` のコピーから BOM の 3 バイトを外すと、静的検査は「BOM なし」と「5.1 規則（CP932）デコードで 23 件の構文エラー」の 2 項目を FAIL（終了コード 1）— VELO-123 で実機に観測されたのと同じ検出。workflow YAML の構文検査と `git diff --check` も合格。
+- **CI の範囲**: VELO-278 の「CI はこの 2 ファイルを従来どおり PowerShell 7 だけで実行する」は本変更で置き換わる。5.1 での実行確認は PR の Windows CI のステップログ（両テストの 5.1 ステップと既存の静的検査ステップ）で確認する。
+- **未検証**: ローカルの検証は macOS の PowerShell 7.7.1 での静的検査とスクリプト実行のみ。Windows PowerShell 5.1 での実行確認は CI ログで確認するまで未検証。実機測定は行っていない。M1 ゲートの状態は変更しない。
