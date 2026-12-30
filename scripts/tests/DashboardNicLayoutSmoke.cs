@@ -32,9 +32,12 @@ internal static class DashboardNicLayoutSmoke
 
         var localizer = LocalizationProvider.Current;
         foreach (var language in new[] { AppLanguage.English, AppLanguage.Japanese })
+        foreach (bool connected in new[] { true, false })
         {
+            IServiceConnection service = connected ? new MockServiceConnection() : new UnavailableServiceConnection();
+            string missingKey = connected ? "Stats.NotReported" : "Stats.Unavailable";
             localizer.Language = language;
-            using var vm = new DashboardViewModel(new MockNicInventory(), new MockServiceConnection(), localizer);
+            using var vm = new DashboardViewModel(new MockNicInventory(), service, localizer);
             var dashboard = new DashboardView { DataContext = vm, UseLayoutRounding = true };
             VisualTreeHelper.SetRootDpi(dashboard, new DpiScale(1, 1));
             dashboard.Measure(new Size(1680, 720));
@@ -50,20 +53,20 @@ internal static class DashboardNicLayoutSmoke
 
             var excludedRow = Descendants(list).OfType<ListViewItem>()
                 .Single(row => row.Content is NicRowViewModel nic && !nic.IsCandidate);
-            var unavailableCells = Descendants(excludedRow).OfType<TextBlock>()
-                .Where(text => text.Text == localizer.Get("Stats.Unavailable")).ToArray();
-            if (unavailableCells.Length != 3)
-                throw new InvalidOperationException($"Expected unavailable Tx, Rx and RTT cells in {language}.");
+            var missingCells = Descendants(excludedRow).OfType<TextBlock>()
+                .Where(text => text.Text == localizer.Get(missingKey)).ToArray();
+            if (missingCells.Length != 3)
+                throw new InvalidOperationException($"Expected {missingKey} in the Tx, Rx and RTT cells in {language}.");
 
             var statisticsKeys = new[] { "Nic.Sent", "Nic.Received", "Nic.TcpRtt" };
             for (int index = 0; index < statisticsKeys.Length; index++)
             {
                 string label = localizer.Get(statisticsKeys[index]);
                 var header = headers.Single(header => header.Content is TextBlock text && text.Text == label);
-                CheckLastCharacterFits(unavailableCells[index], header, list);
+                CheckLastCharacterFits(missingCells[index], header, list);
             }
 
-            Console.WriteLine($"PASS {language}: NIC selection header and unavailable Tx, Rx and RTT cells.");
+            Console.WriteLine($"PASS {language}: NIC selection header and {missingKey} in the Tx, Rx and RTT cells.");
         }
     }
 
