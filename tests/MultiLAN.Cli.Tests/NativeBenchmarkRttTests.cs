@@ -1,0 +1,124 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
+using MultiLAN.Core.Benchmark;
+using MultiLAN.Core.Net;
+using MultiLAN.Core.Output;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace MultiLAN.Cli.Tests;
+
+public class NativeBenchmarkRttTests(ITestOutputHelper output)
+{
+    [WindowsTheory]
+    [InlineData("upload")]
+    [InlineData("download")]
+    [InlineData("both")]
+    public async Task NativeRttReachesBenchmarkOutput(string mode)
+    {
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        await using var source = new TcpSource(IPAddress.Loopback, 0);
+        sink.Start();
+        source.Start();
+
+        // CLI discovery excludes loopback. Supply only the loopback binding, keeping the
+        // real connector, socket transfers and default TCP_INFO sampler.
+        NicBinding[] bindings = [new("loopback", IPAddress.Loopback, 0)];
+        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
+        bool both = mode == "both";
+        var direction = mode == "download" ? BenchmarkDirection.Download : BenchmarkDirection.Upload;
+        var options = new BenchmarkOptions
+        {
+            Host = IPAddress.Loopback.ToString(),
+            Port = direction == BenchmarkDirection.Upload ? sink.Port : source.Port,
+            DurationSeconds = 3,
+            ConnectionCount = 2,
+            Direction = direction,
+        };
+
+        IReadOnlyList<BenchmarkResult> legs = both
+            ? await benchmark.RunBidirectionalAsync(bindings, options, source.Port)
+            : [await benchmark.RunAsync(bindings, options)];
+        Assert.Equal(both ? [BenchmarkDirection.Upload, BenchmarkDirection.Download] : new[] { direction },
+            legs.Select(leg => leg.Direction));
+
+        using var table = new StringWriter();
+        string csv;
+        string json;
+        if (both)
+        {
+            foreach (var leg in legs) Program.PrintBenchmarkTable(leg, table);
+            csv = string.Concat(legs.Select((leg, index) => OutputFormatter.BenchmarkToCsv(leg, includeHeader: index == 0)));
+            json = OutputFormatter.BenchmarkToJson(legs);
+        }
+        else
+        {
+            int Write(string[] args, TextWriter writer) =>
+                Program.WriteSingleDirectionResult(legs[0], new ArgMap(args, "benchmark"), writer, TextWriter.Null);
+            using var csvWriter = new StringWriter();
+            using var jsonWriter = new StringWriter();
+            Assert.Equal(0, Write([], table));
+            Assert.Equal(0, Write(["--csv"], csvWriter));
+            Assert.Equal(0, Write(["--json"], jsonWriter));
+            csv = csvWriter.ToString();
+            json = jsonWriter.ToString();
+        }
+
+        var tableLines = table.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        var tableRows = tableLines.Where(line => line.StartsWith("loopback ") || line.StartsWith("TOTAL ")).ToArray();
+        var csvLines = csv.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2 * legs.Count, tableRows.Length);
+        Assert.Equal(1 + 2 * legs.Count, csvLines.Length);
+        Assert.EndsWith(",AvgTcpRttMs,TcpRttSamples", csvLines[0]);
+
+        using var report = JsonDocument.Parse(json);
+        if (both) Assert.Equal(legs.Count, report.RootElement.GetArrayLength());
+
+        for (int index = 0; index < legs.Count; index++)
+        {
+            var leg = legs[index];
+            var nic = Assert.Single(leg.PerNic);
+            output.WriteLine(FormattableString.Invariant(
+                $"{mode}/{leg.Direction}: {nic.TransferredBytes} bytes, {nic.TcpRttSamples}/{nic.ConnectionsEstablished} RTT samples, avg={nic.AverageTcpRtt?.TotalMilliseconds:R} ms"));
+            Assert.Empty(nic.Errors);
+            Assert.True(nic.TransferredBytes > 0);
+            Assert.Equal(options.ConnectionCount, nic.ConnectionsEstablished);
+            Assert.InRange(nic.TcpRttSamples, 1, nic.ConnectionsEstablished);
+            double ms = Assert.IsType<TimeSpan>(nic.AverageTcpRtt).TotalMilliseconds;
+            Assert.True(double.IsFinite(ms) && ms > 0);
+
+            var jsonLeg = both ? report.RootElement[index] : report.RootElement;
+            Assert.Equal(leg.Direction.ToString(), jsonLeg.GetProperty("Direction").GetString());
+            var jsonNic = Assert.Single(jsonLeg.GetProperty("PerNic").EnumerateArray());
+            var jsonTotal = jsonLeg.GetProperty("Totals");
+            Assert.Equal(nic.TransferredBytes, jsonTotal.GetProperty("TotalTransferredBytes").GetInt64());
+
+            var expectedTableCell = $"{ms:F2} ms ({nic.TcpRttSamples}/{nic.ConnectionsEstablished})";
+            Assert.Contains(tableLines, line => line.Contains($"direction={leg.Direction} "));
+            foreach (var (offset, name, jsonRow) in new[] { (0, nic.NicName, jsonNic), (1, "TOTAL", jsonTotal) })
+            {
+                Assert.StartsWith(name + " ", tableRows[2 * index + offset]);
+                Assert.EndsWith(expectedTableCell, tableRows[2 * index + offset]);
+
+                var fields = csvLines[1 + 2 * index + offset].Split(',');
+                Assert.Equal(name, fields[0]);
+                Assert.Equal(leg.Direction.ToString(), fields[10]);
+                Assert.Equal(ms.ToString("F3", CultureInfo.InvariantCulture), fields[^2]);
+                Assert.Equal(nic.TcpRttSamples.ToString(CultureInfo.InvariantCulture), fields[^1]);
+
+                Assert.Equal(ms, jsonRow.GetProperty("AverageTcpRttMs").GetDouble());
+                Assert.Equal(nic.TcpRttSamples, jsonRow.GetProperty("TcpRttSamples").GetInt32());
+            }
+        }
+    }
+
+    private sealed class WindowsTheoryAttribute : TheoryAttribute
+    {
+        public WindowsTheoryAttribute()
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+                Skip = "Native TCP_INFO requires Windows 10 version 1703 or later.";
+        }
+    }
+}
