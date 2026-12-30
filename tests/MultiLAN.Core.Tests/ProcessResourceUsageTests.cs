@@ -11,9 +11,20 @@ namespace MultiLAN.Core.Tests;
 /// Process CPU/memory observation of a benchmark run (VELO-121). Arithmetic, missing values
 /// and output compatibility use synthetic readings; the loopback runs only assert that real
 /// readings are present and sane, never a specific value.
+///
+/// The loopback runs have a 1 s window and share the thread pool with the rest of the
+/// assembly. On a machine with few processors, other tests can delay the receive
+/// continuations past that window, leaving 0 bytes on established connections (VELO-270),
+/// so this class does not run in parallel with other tests.
 /// </summary>
+[Collection(NonParallelCollection)]
 public class ProcessResourceUsageTests
 {
+    private const string NonParallelCollection = "Process resource usage (non-parallel)";
+
+    [CollectionDefinition(NonParallelCollection, DisableParallelization = true)]
+    public sealed class NonParallelCollectionDefinition;
+
     private const string HistoricalCsvHeader =
         "NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied," +
         "BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction";
@@ -210,7 +221,34 @@ public class ProcessResourceUsageTests
         Assert.EndsWith(",Upload,,,,,,,,0,0,,,0", CsvLines(result)[3]);
     }
 
-    private static async Task<BenchmarkResult> RunLoopbackAsync(BenchmarkDirection direction, IProcessResourceProbe? probe = null)
+    /// <summary>
+    /// A loopback run plus the peer's own byte count, which tells a peer that never streamed
+    /// from bytes that were sent but not received before the deadline (VELO-270).
+    /// </summary>
+    private sealed record LoopbackRun(BenchmarkResult Result, long PeerBytes)
+    {
+        public string Diagnostics { get; } = Describe(Result, PeerBytes);
+    }
+
+    private static string Describe(BenchmarkResult result, long peerBytes)
+    {
+        string perNic = string.Join(Environment.NewLine, result.PerNic.Select(n =>
+            $"{n.NicName}: connections established={n.ConnectionsEstablished}/{n.ConnectionsPlanned}, " +
+            $"failed={n.ConnectionsFailed}, bytes sent={n.BytesSent}, bytes received={n.BytesReceived}, " +
+            $"transfer errors=[{string.Join("; ", n.Errors)}]"));
+        string observationErrors = result.ProcessUsage is { } usage
+            ? $"[{string.Join("; ", usage.Errors)}]"
+            : "process usage missing";
+        string peer = result.Direction == BenchmarkDirection.Download ? "source bytes sent" : "sink bytes received";
+        return
+            $"{result.Direction}: bytes transferred={result.TotalTransferredBytes}, " +
+            $"Mbit/s={result.TotalMbitsPerSecond}, duration={result.DurationSeconds}s, {peer}={peerBytes}" + Environment.NewLine +
+            perNic + Environment.NewLine + $"Observation errors: {observationErrors}" + Environment.NewLine +
+            $"Thread pool after the run: threads={ThreadPool.ThreadCount}, pending={ThreadPool.PendingWorkItemCount}, " +
+            $"processors={Environment.ProcessorCount}";
+    }
+
+    private static async Task<LoopbackRun> RunLoopbackAsync(BenchmarkDirection direction, IProcessResourceProbe? probe = null)
     {
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
         await using var source = new TcpSource(IPAddress.Loopback, 0);
@@ -219,7 +257,7 @@ public class ProcessResourceUsageTests
 
         var connector = new NicBoundConnector(applyUnicastInterface: false);
         MultiNicBenchmark benchmark = probe is null ? new(connector) : new(connector, probe);
-        return await benchmark.RunAsync(
+        BenchmarkResult result = await benchmark.RunAsync(
             new[] { new NicBinding("loopback", IPAddress.Loopback, 0) },
             new BenchmarkOptions
             {
@@ -229,6 +267,7 @@ public class ProcessResourceUsageTests
                 DurationSeconds = 1,
                 Direction = direction,
             });
+        return new LoopbackRun(result, direction == BenchmarkDirection.Download ? source.BytesSent : sink.BytesReceived);
     }
 
     [Theory]
@@ -236,11 +275,12 @@ public class ProcessResourceUsageTests
     [InlineData(BenchmarkDirection.Download)]
     public async Task Benchmark_ObservesTheRealProcess_OverLoopback(BenchmarkDirection direction)
     {
-        BenchmarkResult result = await RunLoopbackAsync(direction);
+        LoopbackRun run = await RunLoopbackAsync(direction);
+        BenchmarkResult result = run.Result;
 
-        Assert.True(result.TotalTransferredBytes > 0);
-        ProcessResourceUsage usage = Assert.IsType<ProcessResourceUsage>(result.ProcessUsage);
-        Assert.Empty(usage.Errors);
+        Assert.True(result.TotalTransferredBytes > 0, $"Expected positive transferred bytes. {run.Diagnostics}");
+        Assert.True(result.ProcessUsage is { Errors.Count: 0 }, $"Expected no observation errors. {run.Diagnostics}");
+        ProcessResourceUsage usage = result.ProcessUsage!;
         Assert.Equal(result.DurationSeconds, usage.ElapsedSeconds);
         Assert.True(usage.CpuTime >= TimeSpan.Zero);
         Assert.True(usage.CpuPercentOfAllLogicalProcessors >= 0);
@@ -253,19 +293,9 @@ public class ProcessResourceUsageTests
     [InlineData(BenchmarkDirection.Download)]
     public async Task Benchmark_FailedObservation_KeepsTheTransferResult(BenchmarkDirection direction)
     {
-        BenchmarkResult result = await RunLoopbackAsync(direction, FakeProbe.AlwaysThrowing());
-
-        string perNic = string.Join(Environment.NewLine, result.PerNic.Select(n =>
-            $"{n.NicName}: connections established={n.ConnectionsEstablished}/{n.ConnectionsPlanned}, " +
-            $"failed={n.ConnectionsFailed}, bytes sent={n.BytesSent}, bytes received={n.BytesReceived}, " +
-            $"transfer errors=[{string.Join("; ", n.Errors)}]"));
-        string observationErrors = result.ProcessUsage is { } usage
-            ? $"[{string.Join("; ", usage.Errors)}]"
-            : "process usage missing";
-        string diagnostics =
-            $"{direction}: bytes transferred={result.TotalTransferredBytes}, " +
-            $"Mbit/s={result.TotalMbitsPerSecond}, duration={result.DurationSeconds}s" + Environment.NewLine +
-            perNic + Environment.NewLine + $"Observation errors: {observationErrors}";
+        LoopbackRun run = await RunLoopbackAsync(direction, FakeProbe.AlwaysThrowing());
+        BenchmarkResult result = run.Result;
+        string diagnostics = run.Diagnostics;
 
         Assert.True(result.TotalTransferredBytes > 0, $"Expected positive transferred bytes. {diagnostics}");
         Assert.True(result.TotalMbitsPerSecond > 0, $"Expected positive throughput. {diagnostics}");
@@ -288,9 +318,10 @@ public class ProcessResourceUsageTests
         probe.WorkingSet.Enqueue(() => 100);
         probe.WorkingSet.Enqueue(() => 200);
 
-        BenchmarkResult result = await RunLoopbackAsync(direction, probe);
+        LoopbackRun run = await RunLoopbackAsync(direction, probe);
+        BenchmarkResult result = run.Result;
 
-        Assert.True(result.TotalTransferredBytes > 0);
+        Assert.True(result.TotalTransferredBytes > 0, $"Expected positive transferred bytes. {run.Diagnostics}");
         Assert.InRange(result.DurationSeconds, 0.9, 30);
         Assert.Equal(TimeSpan.FromSeconds(1), result.ProcessUsage!.CpuTime);
     }
