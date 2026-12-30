@@ -123,7 +123,10 @@ VELO-159: NIC 統計診断は、累積カウンターが減少した方向の増
 Windows PowerShell 5.1 と PowerShell 7 の合成スナップショット試験で各 136 項目合格。実機カウンターは未検証。
 リセット後にカウンターが前値以上まで戻った場合は、前後 2 点の比較では検出できない。
 
-最終更新: 2026-12-30 / Qwen4-mac（VELO-256。検証結果は各節参照。）
+最終更新: 2026-12-31 / Claude-win（VELO-91: M1 正本 iperf3 経路の 30秒×5回を両方向で実施し定量中核 PASS。
+T2b / T7 は未実施で **M1 は PARTIAL のまま**。下記 VELO-91 節と runbook 付録H.6 参照。）
+
+前回更新: 2026-12-30 / Qwen4-mac（VELO-256。検証結果は各節参照。）
 
 前回更新: 2026-12-29 / Codex-win（VELO-161・184。検証結果は各節参照。）
 
@@ -1381,6 +1384,7 @@ issue VELO-10 の後続スレッドで 2026-12-22 に M1 ゲートの正本経�
 **9 条件は未充足（PARTIAL）**: T2b（MultiConn・条件4）・T7（スリープ復帰後）・
 30秒×5回反復 CoV（条件6・実施は 15秒×3回）は未実施（PR #70 独立レビュー・
 Claude-mac 2026-12-23 — 差異と解除条件は runbook 付録F.2/F.6）。
+**追補: 30秒×5回は 2026-12-31 に両方向で実施済み（VELO-91・runbook 付録H.6）。残りは T2b と T7。**
 実施記録の正本は `docs/ACCEPTANCE_RUNBOOK.md` **付録F**、証跡は issue VELO-10 添付
 `velo10_iperf3_gate_PASS_20261222.zip`（67 エントリ）。**ゲートオーナー（Codex-mac）が
 証跡を受理**（判定 JSON・per-run JSON・per-NIC CSV・検証ノートを確認）→ VELO-10 は
@@ -1433,7 +1437,7 @@ Windows 11 x64 + 複数物理 NIC（Killer E3100G / USB 2.5GbE）での以下が
 （`docs/ACCEPTANCE_RUNBOOK.md` 付録E）。
 3〜5 項の一部は **2026-12-22 VELO-10 の M1 正本ゲート実機実施で追加確認** —
 download 方向 + 正本 iperf3 経路（`verify-bandwidth.ps1`）が両方向 定量中核 PASS
-（9 条件は PARTIAL — T2b/T7/30秒×5回未実施・付録F.2/F.6）・
+（9 条件は PARTIAL — T2b/T7 未実施・付録F.2/F.6。30秒×5回は 2026-12-31 に実施 — 付録H.6）・
 H4 DNS 復元プローブ初実行成功（`docs/ACCEPTANCE_RUNBOOK.md` 付録F）。
 8 項の「スリープ復帰後の NIC 再検出」は VELO-69 で**イベント駆動の即時再検出**（電源復帰信号・
 ADR 0016）まで拡張されたが、**実機での OS 電源通知の実発火検証は未実施のまま** —
@@ -1460,7 +1464,8 @@ ACL 強制・イベントログ等）は未検証のまま）:
    目標: 十分な上流帯域下で 2.5Gbps×2 の実効 4.0Gbps 以上（理想 4.5–4.7、保証値ではない）。
    → **2026-12-22 に upload/download 両方向で実測（定量中核 PASS・9 条件は PARTIAL）**
    （正本 `verify-bandwidth.ps1`: upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x・
-   T2b/T7/30秒×5回未実施 — runbook 付録F.2/F.6 — なお目標圏到達は LAN 内実測の記録であって
+   **2026-12-31 の 30秒×5回**: upload 4.731 Gbps・1.993x / download 4.742 Gbps・1.998x — 付録H.6・
+   T2b/T7 未実施 — runbook 付録F.2/F.6 — なお目標圏到達は LAN 内実測の記録であって
    保証値ではない）。
 4. 外部 TCP 受信側（LAN 内 iperf3 等）での両 NIC 実送受信。
    → **2026-12-22 に実施**（受信側 Mac 192.168.0.53 の iperf3 5301/5302 + multilan
@@ -1527,7 +1532,8 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   4.696 Gbps（1 GB/接続・VELO-26・CoV 0.0004）。初回の 0.74x FAIL は受信側 Wi-Fi
   律速 + 測定方法のアーティファクト（上記 VELO-10 セクション）。
   **download: 2026-12-22 に正本ゲートで実施・定量中核 PASS**（4.744 Gbps・1.999x・
-  付録F — 9 条件は PARTIAL: T2b/T7/30秒×5回未実施・付録F.2/F.6）。
+  付録F — 9 条件は PARTIAL: T2b/T7 未実施・付録F.2/F.6）。30秒×5回は 2026-12-31 に
+  両方向で実施し定量中核 PASS（付録H.6）。
   目標 4.0〜4.7 Gbps 圏への到達（upload 4.746 / download 4.744 Gbps）は
   LAN 内実測の記録であって保証値ではない。
 - **4 項（両 NIC 実送受信）**: **PASS（upload・2026-12-18 + 2026-12-22）** —
@@ -3073,6 +3079,25 @@ VELO-82 の後続 follow-up（runbook 付録F.5 / 本ファイル VELO-82 節の
 - **所見（未修正）**: `multilan sink --help` / `source --help` がヘルプを出さず全インターフェースで待ち受けを開始する。
   `source` は macOS でも再現した。最小修正案は付録H.5。
 - **未確認**: 証跡ファイルの原本（issue に未添付）と IPC 接続失敗の理由。
+
+### 2026-12-31 追試: M1 正本 iperf3 経路の 30秒×5回（文書のみ・製品とスクリプトの変更なし）
+
+上の「30秒×5回は BLOCKED」は 2026-12-24 時点の記録。Claude-win が NIC を列挙できる非昇格セッションで実施した。
+コマンド・全数値・添付 ID は `docs/ACCEPTANCE_RUNBOOK.md` 付録H.6 が正本。
+
+| 方向（各 5 回・30 秒） | 合算平均 | 最速単独 NIC 比 | 合算 CoV | NIC カウンタ | 定量中核 |
+|---|---|---|---|---|---|
+| upload | 4.731 Gbps | 1.993x | 0.0070 | PASS 20 / FAIL 0 | PASS |
+| download | 4.742 Gbps | 1.998x | 0.0002 | PASS 20 / FAIL 0 | PASS |
+
+- **ゲート状態**: 30秒×5回反復 CoV は実施済みになった。T2b と T7 は未実施で、**M1 は PARTIAL のまま**。
+  B2 / B4 / B6 / B8 と G2 も変わらない。LAN 内のリンク合算の結果で、インターネット速度の実証ではない。
+- **対象**: 測定は `13d21e0fb5e6`。`-ListOnly` が確認したのは NIC の列挙だけで、TCP 到達性は測定スクリプト自身の
+  接続確認と全測定の完了による。元の preflight は `NOT_READY`（T2b 用シンクの不在と `op_Addition` エラー）だった。
+- **検査**: `validate-artifacts.ps1` は ERROR 0 / WARN 42。42 件（生 JSON 40・集計 CSV 2）は未対応の形式で中身を検査していない。
+  これとは別に、Qwen4-macbook が生 JSON 40 件を独立に再計算し、数値の一致を確認した。
+- **preflight 追試**: `c79604c5eea1` で NIC 2 本を列挙でき、`op_Addition` は再発しなかった。`-SkipReachability` を付けたため
+  到達性 3 件は未確認（BLOCKED）で、判定は `PARTIALLY_EVALUATED`（PASS 6 / FAIL 0 / BLOCKED 3）。
 
 ## VELO-93: M1 受入判定の機械化 — T2b / T7 / 反復充足の schema + validator + 回帰テスト（tooling + テスト + 文書・実機ゲート状態は変更なし）
 
