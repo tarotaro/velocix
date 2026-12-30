@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
 
@@ -41,7 +43,6 @@ internal static class Program
         Console.WriteLine($"Evidence directory: {directory}");
 
         using var memory = new StreamWriter(Path.Combine(directory, "memory.jsonl")) { AutoFlush = true };
-        using var process = Process.GetCurrentProcess();
         using var interrupted = new ManualResetEventSlim();
         using var stop = new CancellationTokenSource();
 
@@ -60,11 +61,12 @@ internal static class Program
 
         Outcome outcome;
         bool cleanupSucceeded = true;
+        bool finalSampleFailed = false;
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
         Console.CancelKeyPress += Cancel;
         try
         {
-            SampleMemory(memory, process, progress.Read());
+            SampleMemory(memory, progress.Read());
             ui.Start();
 
             TimeSpan? nextMemory = null;
@@ -73,7 +75,7 @@ internal static class Program
                 Reading state = progress.Read();
                 if (state.Updates > 0 && (nextMemory is null || state.Elapsed >= nextMemory))
                 {
-                    SampleMemory(memory, process, state);
+                    SampleMemory(memory, state);
                     nextMemory = state.Elapsed + MemoryInterval;
                 }
 
@@ -125,10 +127,11 @@ internal static class Program
             Reading final = progress.Freeze();
             try
             {
-                SampleMemory(memory, process, final);
+                SampleMemory(memory, final);
             }
-            catch (IOException error)
+            catch (Exception error) when (error is IOException or Win32Exception)
             {
+                finalSampleFailed = true;
                 errors.Enqueue(error.ToString());
             }
             finally
@@ -147,6 +150,10 @@ internal static class Program
         }
 
         Reading result = progress.Read();
+        // An incomplete memory log outranks the observed result, which stays in the reason.
+        if (finalSampleFailed && outcome.Status != "error")
+            outcome = new("error", 1, "The final memory sample failed. " +
+                $"Observed result: {outcome.Status} ({outcome.ExitCode}): {outcome.Reason}");
         if (outcome.ExitCode == 0 && !errors.IsEmpty)
             outcome = new("error", 1, "The dashboard reported an error during observation or shutdown.");
 
@@ -180,9 +187,14 @@ internal static class Program
         return outcome.ExitCode;
     }
 
-    private static void SampleMemory(StreamWriter output, Process process, Reading reading)
+    private static void SampleMemory(StreamWriter output, Reading reading)
     {
-        process.Refresh();
+        // Process.WorkingSet64 and PrivateMemorySize64 read a snapshot of every process into a
+        // buffer inside this process, which inflates the values being recorded.
+        var counters = new ProcessMemoryCounters { Size = (uint)Marshal.SizeOf<ProcessMemoryCounters>() };
+        if (!GetProcessMemoryInfo(GetCurrentProcess(), ref counters, counters.Size))
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+
         output.WriteLine(JsonSerializer.Serialize(new
         {
             utc = DateTimeOffset.UtcNow,
@@ -190,10 +202,34 @@ internal static class Program
             displaySeconds = reading.DisplayElapsed?.TotalSeconds,
             chartUpdates = reading.Updates,
             maxUpdateGapSeconds = reading.MaxGap.TotalSeconds,
-            workingSetBytes = process.WorkingSet64,
-            privateBytes = process.PrivateMemorySize64,
+            workingSetBytes = (long)counters.WorkingSetSize,
+            privateBytes = (long)counters.PrivateUsage,
             managedHeapBytes = GC.GetTotalMemory(forceFullCollection: false),
         }, Json));
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", EntryPoint = "K32GetProcessMemoryInfo", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessMemoryInfo(IntPtr process, ref ProcessMemoryCounters counters, uint size);
+
+    // PROCESS_MEMORY_COUNTERS_EX. All sizes are in bytes; PrivateUsage is the commit charge.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessMemoryCounters
+    {
+        public uint Size;
+        public uint PageFaultCount;
+        public nuint PeakWorkingSetSize;
+        public nuint WorkingSetSize;
+        public nuint QuotaPeakPagedPoolUsage;
+        public nuint QuotaPagedPoolUsage;
+        public nuint QuotaPeakNonPagedPoolUsage;
+        public nuint QuotaNonPagedPoolUsage;
+        public nuint PagefileUsage;
+        public nuint PeakPagefileUsage;
+        public nuint PrivateUsage;
     }
 
     private sealed record Options(TimeSpan Duration, TimeSpan? PauseIpcAfter)
