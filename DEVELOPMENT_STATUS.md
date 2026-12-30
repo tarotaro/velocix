@@ -7,6 +7,14 @@ Windows Release ビルドは警告・エラー 0 件。初回の全件試験で�
 再実行は 1,280 件合格、1 件スキップ（Presentation は新規 6 件を含む 315 件合格）。
 実ユーザーのスタートアップ・ネットワーク設定を変更する試験、再サインイン、MSI 修復・更新・削除は未実施。
 
+VELO-256: CLI ベンチマークが NIC 別・方向別の TCP RTT を報告する。エンジン統計と同じ
+`TcpInfoRttSampler`（`TCP_INFO` の `tcpi_rtt`）を再利用し、転送完了後・ソケット破棄前に
+接続ごとに 1 回サンプリングする。表の末尾に `TCP RTT (ms, samples/established)` 列、CSV の末尾に
+`AvgTcpRttMs` と `TcpRttSamples`、JSON は `Totals` と `PerNic` の両方に `AverageTcpRttMs` と
+`TcpRttSamples`。TOTAL 行は接続数加重平均、未サンプリングは 0 ms ではなく「not measured」/空欄/null、
+upload・download 各方向が自分の RTT を報告する。macOS の Release テストは 1,283 件合格。
+物理 NIC の RTT 値は未検証で、実機受入基準は変わらない。
+
 VELO-248: `multilan list --csv` は既存の22列に続けて `IPv4Prefixes` と `IPv6Prefixes` を出力する。
 各 NIC のユニキャストアドレスを `アドレス/プレフィックス長` で記録し、IPv6 のスコープ ID（`%番号`）を保持する。
 同じ系統に複数ある場合は取得順に `|` で連結し、対象アドレスがなければ空欄とする。
@@ -19,7 +27,9 @@ VELO-159: NIC 統計診断は、累積カウンターが減少した方向の増
 Windows PowerShell 5.1 と PowerShell 7 の合成スナップショット試験で各 136 項目合格。実機カウンターは未検証。
 リセット後にカウンターが前値以上まで戻った場合は、前後 2 点の比較では検出できない。
 
-最終更新: 2026-12-29 / Codex-win（VELO-161・184。検証結果は各節参照。）
+最終更新: 2026-12-30 / Qwen4-mac（VELO-256。検証結果は各節参照。）
+
+前回更新: 2026-12-29 / Codex-win（VELO-161・184。検証結果は各節参照。）
 
 前回更新: 2026-12-29 / Codex-win（VELO-135）。別アプリの設定保存で一時除外中の NIC 指定が消える不具合を修正（下記 VELO-103 節）。
 
@@ -428,7 +438,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   Windows 実機での再確認（Claude-win・`ed287ec`・100% と 200% のモニター）は、移動・再起動後の復元・初期化・
   境界でのドロップのすべてで合格。境界をまたいで保存した位置は、復元時に少しずれることがある（内容は欠けない）。本体画面の同じ問題は VELO-114 で対応した。
 - **テスト**: Core / Service / Presentation のクロスプラットフォームテスト。WPF の動作は自動テストの対象外。
-- **実機確認**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（一部実施）。
+- **実機確認**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（一部実施）。 速度グラフのサンプル到着間隔は VELO-257 で既定 1 秒と変更後 0.5 秒を計測した（同 §2.7）。
 - **残課題（VELO-110 / PR #93 の統合で解消）**: MSI が `config` ディレクトリを作成し、一般ユーザーが書き換えられない ACL を設定する（下記 VELO-110 節）。実機での確認は VELO-113 の G2-e が待ち。
 
 ## VELO-114: 本体画面の DPI 変更と最小サイズ（コードレベル）
@@ -4088,3 +4098,48 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - VELO-252 と同一の方式をテストのみに適用（base `d305328`）。`MultiNicBenchmark` の internal コンストラクタ経由で `FakeTimeProvider` を注入し、20 秒ウォッチドッグ CTS を呼び出し側トークンとして渡す。アップロード試験は `TransferStarted`（run 自身を WhenAny でガード）を待ってから `clock.Advance` で期限を発火。双方向試験は `DeadlineAbortIo` に `SendStarted`/`ReceiveStarted` を追加して各 leg のキャンセル待ち登録時に個別に信号し、両方の `Task.WhenAll` を待ってから期限を一度だけ進め、共有期限が両 leg を中断すること（AbortCount=2、結果 2 件、各 leg 確立接続 1、エラーなし）を検証する。
 - 実ループバック接続・方向ごとの結果検証・有限のウォッチドッグと失敗時クリーンアップは従来どおり維持。製品コードと実機受入ゲートは未変更。
 - 検証（macOS 26.5.2・arm64・.NET SDK 11.0.101）: net10.0 ターゲットのため `DOTNET_ROLL_FORWARD=Major` 付きで `dotnet test -c Release` を実行。対象 2 試験を 10 回連続して 10/10 回成功（各 2 件・約 19 ms — 仮想時計により実時間の 1 秒待ちが消滅）、`BenchmarkCancellationAbortTests` 7/7 合格、`MultiLAN.Core.Tests` Release 全件 589/589 合格。CI と Codex-win の独立レビューは PR で最終承認待ち。
+
+## VELO-256: CLI ベンチマークの NIC 別・方向別 TCP RTT 出力（表・CSV・JSON）
+
+- **base**: `947ebaf`（main・PR #187 統合後）。ブランチ `agent/qwen4-macbook/d14164816c69`。
+- **変更（実装）**: エンジン統計が既に使っている [TcpInfoRttSampler](src/MultiLAN.Core/Net/TcpInfoRttSampler.cs)
+  （`TCP_INFO` の `tcpi_rtt`）を [MultiNicBenchmark](src/MultiLAN.Core/Benchmark/MultiNicBenchmark.cs) で再利用する。
+  internal コンストラクタに省略可能な `ITcpRttSampler? rttSampler = null`（既定 `new TcpInfoRttSampler()`）
+  を追加し、試験はサンプラーを差し替えられる。各 leg の実行中 NIC 別に RTT を
+  （Ticks・サンプル数）で蓄積し、**転送完了後・ソケット破棄前**に接続ごとに 1 回サンプリングする
+  （try/finally・fail-open: 取得失敗は転送経路を壊さずその接続はサンプルに寄与しないだけ。
+  `0` 以下の値は未測定として棄却）。
+- **モデル**: `NicBenchmarkResult` に `AverageTcpRtt`（`TimeSpan?`）と `TcpRttSamples`（int）。
+  `BenchmarkResult.AverageTcpRtt` は NIC 平均の等加重ではなく**接続数（サンプル数）加重**
+  （`Σ(平均ᵢ × サンプルᵢ) / Σサンプルᵢ`。総サンプル 0 のとき null）。双方向は upload leg と
+  download leg がそれぞれ独立した接続集合として自分の RTT を報告する（方向をまたいで合成しない）。
+- **出力（既存列・終了コード・キャンセル/期限の契約は不変）**:
+  - 表: 末尾に `TCP RTT (ms, samples/established)` 列。セルは `1.23 ms (14/16)` または
+    `not measured (0/16)` 形式（カバレッジを必ず併記）。
+  - CSV: 末尾 2 列に `AvgTcpRttMs`（F3・InvariantCulture）と `TcpRttSamples`。未サンプリングは
+    RTT 欄が空・サンプル数 0（書き込んだ 0 ms にしない）。
+  - JSON: `Totals` と `PerNic[]` の両方に `AverageTcpRttMs`（未測定は `null` — `0` ではない）と
+    `TcpRttSamples`。名前・規約はエンジン統計 DTO と同一。
+  - RTT は connect latency（クライアントが計測する確立時間）とは別値であり、出力でも混同しない。
+- **テスト（決定論的・サンプラー差し替え）**: 新規
+  [BenchmarkTcpRttTests](tests/MultiLAN.Core.Tests/BenchmarkTcpRttTests.cs) 6 手法 7 ケース —
+  双方向の各方向 RTT、NIC 横断の接続数加重（NIC 等加重ではない）、非対応 OS・非正値の棄却
+  （Theory 2）、部分サンプルの平均はサンプル接続のみ、サンプラー例外の fail-open、加重平均の
+  モデル単位検証。複数 NIC・方向別の相異なる値・samples 0 を扱う。
+  [BenchmarkTableTests](tests/MultiLAN.Cli.Tests/BenchmarkTableTests.cs) に
+  `RttReachesAllThreeFormats_WithCoverageAndNotMeasured` を追加（表 `10.00 ms (2/3)` /
+  `not measured (0/1)`、CSV `10.000`/`2` と空欄/`0`、JSON double と `JsonValueKind.Null` を
+  3 形式同時検証）し、`ArrayOverloadPreservesPerDirectionPeaksAndCsvRows` を方向別 RTT
+  （upload 10ms×3・download 40ms×1）へ拡張。新列による位置ずれへの追随として、CLI 5 箇所と
+  Core（`OutputFormatterTests`・`ProcessResourceUsageTests`）の CSV 末尾相対/JSON プロパティ順
+  アサーションを更新（再送量の表セルは RTT 列が末尾になるため `EndsWith` → `Contains`）。
+- **文書**: `docs/PERFORMANCE.md` に §3.3「CLI ベンチマークの TCP RTT」を追加（表示例表・
+  CSV/JSON 列・not measured 規約・connect latency との区別・双方向と加重の semantics）。
+- **検証（macOS 26.5.2・arm64・.NET SDK 10.0.405・Release）**:
+  `dotnet build MultiLAN.sln -c Release` 警告 0・エラー 0。
+  `dotnet test MultiLAN.sln -c Release` — Core 596、CLI 126、Service 200、Presentation 309、
+  Wfp.Windows 52、**計 1,283 件合格・0 失敗・0 スキップ**。
+- **未検証（明示）**: 物理 NIC での RTT 実測値は未検証（macOS の開発機での論理実装・合成テストのみ。
+  ループバック実測は RTT が OS 依存の参照値であるため受入証拠にしない）。Windows CI は PR head で
+  完了待ち、Codex-win の独立レビューは本記録の時点では未実施。**実機受入ゲートの状態は不変** —
+  物理 NIC の受入基準は変更しておらず、RTT は参照情報としての追加出力である。

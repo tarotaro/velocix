@@ -264,11 +264,13 @@ public class OutputFormatterTests
         Assert.Equal("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied," +
             "BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction,ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor," +
             "ProcessCpuPercentOfAllLogicalProcessors,LogicalProcessorCount,ProcessWorkingSetStartBytes," +
-            "ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond",
+            "ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond," +
+            "AvgTcpRttMs,TcpRttSamples",
             string.Join(",", rows[0]));
         Assert.All(rows, r => Assert.Equal(rows[0].Length, r.Length));
+        // The RTT columns (VELO-256) trail the row, so ConnectionsFailed sits at ^4 now.
         Assert.Equal(new[] { "A Upload 0", "B Upload 1", "TOTAL Upload 1", "A Download 2", "B Download 3", "TOTAL Download 5" },
-            rows.Skip(1).Select(r => $"{r[0]} {r[10]} {r[^2]}"));
+            rows.Skip(1).Select(r => $"{r[0]} {r[10]} {r[^4]}"));
     }
 
     private static EngineStatistics SampleEngineStatistics() => new()

@@ -112,6 +112,10 @@ public static class OutputFormatter
                 result.TotalConnectionsEstablished,
                 result.ObservedRetransmittedBytes,
                 result.RetransmissionObservations,
+                // VELO-256: OS-measured connection RTT; null (JSON null) when nothing was
+                // sampled — an unmeasurable OS must not read as 0 ms.
+                AverageTcpRttMs = result.AverageTcpRtt?.TotalMilliseconds,
+                result.TcpRttSamples,
                 result.TotalConnectionsFailed,
                 result.TotalPeakMbitsPerSecond,
             },
@@ -131,6 +135,9 @@ public static class OutputFormatter
                 n.Errors,
                 n.ObservedRetransmittedBytes,
                 n.RetransmissionObservations,
+                // VELO-256: per-NIC RTT, same convention as Totals (null when unsampled).
+                AverageTcpRttMs = n.AverageTcpRtt?.TotalMilliseconds,
+                n.TcpRttSamples,
                 n.ConnectionsFailed,
                 n.PeakMbitsPerSecond,
             }),
@@ -156,10 +163,13 @@ public static class OutputFormatter
         // consumers that read the leading columns by position are unaffected. The process
         // columns follow for the same reason; they are process-wide, so only TOTAL carries
         // them and NIC rows leave them empty (summing the column must not multiply them).
-        // ConnectionsFailed comes last, again to keep the earlier positions.
+        // ConnectionsFailed comes last, again to keep the earlier positions. The RTT columns
+        // (VELO-256, same names as the engine-stats CSV) are appended after everything else;
+        // an unsampled RTT stays an empty field, never a written 0.
         if (includeHeader) sb.AppendLine("NicName,LocalAddress,InterfaceIndex,ConnectionsPlanned,ConnectionsEstablished,UnicastInterfaceApplied,BytesSent,MbitsPerSecond,Seconds,BytesReceived,Direction," +
                       "ProcessCpuTimeMs,ProcessCpuPercentOfOneLogicalProcessor,ProcessCpuPercentOfAllLogicalProcessors," +
-                     "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond");
+                     "LogicalProcessorCount,ProcessWorkingSetStartBytes,ProcessWorkingSetEndBytes,ObservedRetransmittedBytes,RetransmissionObservations,ConnectionsFailed,PeakMbitsPerSecond," +
+                     "AvgTcpRttMs,TcpRttSamples");
         foreach (var n in result.PerNic)
         {
             sb.AppendLine(string.Join(",",
@@ -177,7 +187,9 @@ public static class OutputFormatter
                 Optional(n.ObservedRetransmittedBytes),
                 n.RetransmissionObservations.ToString(CultureInfo.InvariantCulture),
                 n.ConnectionsFailed.ToString(CultureInfo.InvariantCulture),
-                Optional(n.PeakMbitsPerSecond, "F3")));
+                Optional(n.PeakMbitsPerSecond, "F3"),
+                LatencyMs(n.AverageTcpRtt),
+                n.TcpRttSamples.ToString(CultureInfo.InvariantCulture)));
         }
         ProcessResourceUsage? usage = result.ProcessUsage;
         sb.AppendLine(string.Join(",",
@@ -197,7 +209,9 @@ public static class OutputFormatter
             Optional(result.ObservedRetransmittedBytes),
             result.RetransmissionObservations.ToString(CultureInfo.InvariantCulture),
             result.TotalConnectionsFailed.ToString(CultureInfo.InvariantCulture),
-            Optional(result.TotalPeakMbitsPerSecond, "F3")));
+            Optional(result.TotalPeakMbitsPerSecond, "F3"),
+            LatencyMs(result.AverageTcpRtt),
+            result.TcpRttSamples.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
 
