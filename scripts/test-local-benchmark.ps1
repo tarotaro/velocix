@@ -1,13 +1,23 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    Smoke-test one local Windows IPv4 binding in both CLI benchmark directions.
+    Smoke-test one local Windows NIC binding (IPv4 or IPv6) in both CLI benchmark directions.
+.DESCRIPTION
+    Verifies exactly one candidate NIC, its requested unicast address, the CLI's actual
+    listening endpoint, the selected interface index, and the byte counters for Upload and
+    Download. Exactly one of -LocalIPv4 or -LocalIPv6 must be supplied. The address must be
+    the one the CLI itself would bind: the first usable address of that family on the NIC
+    (IPv4: first non-APIPA; IPv6: first that is not IPv4-mapped, link-local, or unspecified),
+    matching NicBinding.FromAdapter. An IPv6 address is canonicalized before use
+    (2001:0DB8::0010 and 2001:db8::10 are the same address); link-local, IPv4-mapped,
+    scoped, and :: addresses are rejected.
 .EXAMPLE
     dotnet build src/MultiLAN.Cli -c Release
     .\src\MultiLAN.Cli\bin\Release\net10.0\multilan.exe list --json
     .\scripts\test-local-benchmark.ps1 -NicName 'Ethernet 2' -LocalIPv4 192.168.1.10
+    .\scripts\test-local-benchmark.ps1 -NicName 'Ethernet 2' -LocalIPv6 fd00::10
 
-    Substitute a candidate NIC name and its first usable IPv4 from list --json.
+    Substitute a candidate NIC name and one usable address of that family from list --json.
     Run from the repo root in ordinary PowerShell 7. Results count same-host
     application bytes. Physical bandwidth requires a separate measurement.
     Each direction also reports whether the OS accepted the NIC interface option
@@ -16,7 +26,8 @@
 #>
 param(
     [Parameter(Mandatory)][string]$NicName,
-    [Parameter(Mandatory)][string]$LocalIPv4,
+    [string]$LocalIPv4,
+    [string]$LocalIPv6,
     [string]$CliPath = "$PSScriptRoot/../src/MultiLAN.Cli/bin/Release/net10.0/multilan.exe"
 )
 
@@ -54,28 +65,78 @@ function Invoke-CliJson([string[]]$Arguments) {
     } finally { Close-Cli $child }
 }
 
+function Resolve-LocalAddress($HasIPv4, $HasIPv6, $IPv4, $IPv6) {
+    if ($HasIPv4 -and $HasIPv6) { throw 'Specify either -LocalIPv4 or -LocalIPv6, not both.' }
+    if (!$HasIPv4 -and !$HasIPv6) { throw 'Specify -LocalIPv4 or -LocalIPv6.' }
+    if ($HasIPv4) {
+        $address = [ipaddress]::Parse($IPv4)
+        if ($address.AddressFamily -ne 'InterNetwork' -or $address.ToString() -cne $IPv4 -or
+            $IPv4 -eq '0.0.0.0') { throw 'Specify a local unicast IPv4 in dotted decimal.' }
+        return [PSCustomObject]@{ Address = $IPv4; Family = 'InterNetwork'; FamilyName = 'IPv4' }
+    }
+    try {
+        $address = [ipaddress]::Parse($IPv6)
+    } catch {
+        throw 'Specify a local unicast IPv6 address (not link-local, IPv4-mapped, scoped, or ::).'
+    }
+    # Canonical form first: scoped inputs either fail to parse or survive as a
+    # '%scope' suffix, both of which the checks below reject.
+    $canonical = $address.ToString()
+    if ($address.AddressFamily -ne 'InterNetworkV6' -or $address.IsIPv4MappedToIPv6 -or
+        $address.IsIPv6LinkLocal -or $canonical.Contains('%') -or
+        $address.Equals([ipaddress]::IPv6Any)) {
+        throw 'Specify a local unicast IPv6 address (not link-local, IPv4-mapped, scoped, or ::).'
+    }
+    return [PSCustomObject]@{ Address = $canonical; Family = 'InterNetworkV6'; FamilyName = 'IPv6' }
+}
+
+function Find-BindingAddress($UnicastAddresses, $Family) {
+    if ($Family -eq 'InterNetworkV6') {
+        # Match NicBinding.FromAdapterIPv6: the first usable IPv6 on the adapter,
+        # skipping IPv4-mapped, link-local, and unspecified addresses.
+        $usable = @($UnicastAddresses | Where-Object {
+                $a = [ipaddress]$_.Address
+                $a.AddressFamily -eq 'InterNetworkV6' -and -not $a.IsIPv4MappedToIPv6 -and
+                -not $a.IsIPv6LinkLocal -and -not $a.Equals([ipaddress]::IPv6Any)
+            })
+        if ($usable.Count -eq 0) { return $null }
+        return $usable[0]
+    }
+    # Match NicBinding.FromAdapterIPv4, which selects the first non-APIPA IPv4.
+    $usable = @($UnicastAddresses | Where-Object {
+            ([ipaddress]$_.Address).AddressFamily -eq 'InterNetwork' -and $_.Address -notlike '169.254.*'
+        })
+    if ($usable.Count -eq 0) { return $null }
+    return $usable[0]
+}
+
 function Test-Direction($Direction, $PeerCommand, $ByteField) {
-    $peer = Start-Cli @($PeerCommand, '--bind', $LocalIPv4, '--port', '0')
+    $peer = Start-Cli @($PeerCommand, '--bind', $LocalAddress, '--port', '0')
     try {
         $ready = $peer.StandardError.ReadLineAsync()
         if (!$ready.Wait(5000)) { throw "$PeerCommand startup timed out." }
         $line = $ready.Result
-        $endpointPattern = [regex]::Escape($LocalIPv4) + ':(\d+)\b'
+        # The CLI prints the endpoint without brackets for IPv6 (e.g. fd00::10:50000);
+        # anchoring on the literal local address keeps the port capture unambiguous.
+        $endpointPattern = [regex]::Escape($LocalAddress) + ':(\d+)\b'
         if (!$line -or $line -notmatch "^TCP $PeerCommand (?:listening|streaming) on $endpointPattern") {
             throw "Unexpected $PeerCommand startup: $line"
         }
         $port = [int]$Matches[1]
         if ($port -lt 1 -or $port -gt 65535) { throw "Invalid port $port." }
 
-        $r = Invoke-CliJson @('benchmark', '--host', $LocalIPv4, '--port', "$port",
-            '--nic-exact', $nic.Id, '--connections', '1', '--duration', '1', '--direction', $Direction, '--json')
+        $benchmarkArgs = @('benchmark', '--host', $LocalAddress, '--port', "$port")
+        if ($AddressFamily -eq 'InterNetworkV6') { $benchmarkArgs += '--ipv6' }
+        $benchmarkArgs += @('--nic-exact', $nic.Id, '--connections', '1', '--duration', '1', '--direction', $Direction, '--json')
+        $r = Invoke-CliJson $benchmarkArgs
         if ($peer.HasExited) { throw "$PeerCommand exited during benchmark." }
-        if ($r.Host -ne $LocalIPv4 -or $r.Port -ne $port -or $r.Direction -ne $Direction -or $r.PerNic.Count -ne 1) {
+        if ($r.Host -ne $LocalAddress -or $r.Port -ne $port -or $r.Direction -ne $Direction -or $r.PerNic.Count -ne 1) {
             throw "Unexpected endpoint, direction or NIC count in $Direction report."
         }
+        $expectedInterfaceIndex = if ($AddressFamily -eq 'InterNetworkV6') { $nic.IPv6InterfaceIndex } else { $nic.IPv4InterfaceIndex }
         $row = $r.PerNic[0]
-        if ($row.NicName -ne $nic.Name -or $row.InterfaceIndex -ne $nic.IPv4InterfaceIndex -or
-            $row.LocalAddress -ne $LocalIPv4 -or $row.Direction -ne $Direction) {
+        if ($row.NicName -ne $nic.Name -or $row.InterfaceIndex -ne $expectedInterfaceIndex -or
+            $row.LocalAddress -ne $LocalAddress -or $row.Direction -ne $Direction) {
             throw "Unexpected NIC binding in $Direction report."
         }
         if ($row.ConnectionsPlanned -ne 1 -or $row.ConnectionsEstablished -ne 1 -or
@@ -95,25 +156,26 @@ function Test-Direction($Direction, $PeerCommand, $ByteField) {
             throw "Invalid $Direction report format: UnicastInterfaceApplied must be a JSON boolean, got $actual."
         }
         $pinning = if ($applied.Value) { 'applied' } else { 'not applied (transfer used address binding only)' }
-        Write-Output "$Direction ($($nic.Name), ${LocalIPv4}:$port): 1 connection, $($row.TransferredBytes) application bytes."
+        $display = if ($AddressFamily -eq 'InterNetworkV6') { "[$LocalAddress]" } else { $LocalAddress }
+        Write-Output "$Direction ($($nic.Name), ${display}:$port): 1 connection, $($row.TransferredBytes) application bytes."
         Write-Output "$Direction NIC interface option (UnicastInterfaceApplied): $pinning."
     } finally { Close-Cli $peer }
 }
 
 try {
     if (!$IsWindows) { throw 'Windows is required.' }
-    $address = [ipaddress]::Parse($LocalIPv4)
-    if ($address.AddressFamily -ne 'InterNetwork' -or $address.ToString() -cne $LocalIPv4 -or
-        $LocalIPv4 -eq '0.0.0.0') { throw 'Specify a local unicast IPv4 in dotted decimal.' }
+    $resolved = Resolve-LocalAddress $PSBoundParameters.ContainsKey('LocalIPv4') `
+        $PSBoundParameters.ContainsKey('LocalIPv6') $LocalIPv4 $LocalIPv6
+    $LocalAddress = $resolved.Address
+    $AddressFamily = $resolved.Family
     $executable = (Resolve-Path -LiteralPath $CliPath).ProviderPath
     $candidates = @(Invoke-CliJson @('list', '--json') | Where-Object { $_.IsCandidate -and $_.Name -eq $NicName })
     if ($candidates.Count -ne 1) { throw "Expected one candidate NIC named '$NicName'." }
     $nic = $candidates[0]
-    # Match NicBinding.FromAdapterIPv4, which selects the first non-APIPA IPv4.
-    $binding = $nic.UnicastAddresses | Where-Object {
-        ([ipaddress]$_.Address).AddressFamily -eq 'InterNetwork' -and $_.Address -notlike '169.254.*'
-    } | Select-Object -First 1
-    if (!$binding -or $binding.Address -ne $LocalIPv4) { throw "IPv4 does not match the benchmark binding for '$NicName'." }
+    $binding = Find-BindingAddress $nic.UnicastAddresses $AddressFamily
+    if (!$binding -or $binding.Address -ne $LocalAddress) {
+        throw "$($resolved.FamilyName) does not match the benchmark binding for '$NicName'."
+    }
     Test-Direction Upload sink BytesSent
     Test-Direction Download source BytesReceived
 } catch {

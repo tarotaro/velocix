@@ -4288,3 +4288,10 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - 独立レビューの P2 指摘を受け、後始末の警告と `Set` の保存失敗の警告をベストエフォートにした。`ILogger` が例外を送出しても、元の例外を内部例外に持つ `OperationFailed` を返す。`AggregateException` を送出するロガーを使う回帰試験 2 件を追加し、どちらの警告も修正前の呼び出しに戻すと不合格になることを確認した。`IpcRequestProcessor` の監査ログなど、保存経路外のログ呼び出しは変更していない。
 - main `676cf3f` を取り込んだ `3abb325` を同じ環境で再検証。Release ビルドは警告・エラー 0 件、全 5 テストプロジェクトは計 1,304 件合格・1 件スキップ。Service スイートは続けて 3 回実行し、各回 206 件合格・1 件スキップ。
 - `2a22a4a` の Windows CI は Core の `ProcessResourceUsageTests.Benchmark_ObservesTheRealProcess_OverLoopback(Download)` 1 件で失敗した。1 秒間のループバック転送が 0 バイトだった（`TotalTransferredBytes > 0`）。Service は 204 件合格・1 件スキップ。この変更は Core に触れておらず、同試験クラスはローカルで 5 回連続合格した。0 バイトになった原因は未確定。[CI の失敗ログ](https://github.com/tarotaro/velocix/actions/runs/52744408077/job/163245411108)
+
+## VELO-271: 同一ホストの送受信スモーク試験にローカル IPv6 バインドを追加（スクリプト + テスト）
+
+- **変更**: `scripts/test-local-benchmark.ps1` は `-LocalIPv4`（既存）と `-LocalIPv6`（新規）のどちらか一方を必須にする。IPv6 は正規化して通し、リンクローカル・IPv4 マップ・スコープ付き（`%`）・`::`・IPv4 表記を拒否する。実行前に NIC の unicast アドレスを `list --json` から取得し、`NicBinding.FromAdapter` と同じ方針（IPv6 は先頭の利用可能なもの、IPv4 は先頭の非 APIPA）で指定アドレスがバインド対象と一致するか確認する。不一致は実行前にエラー終了する。
+- 検証: sink / source を指定アドレスの動的ポートで起動し、listen ラインの `Host:ポート` が指定アドレス（IPv6 は正規化形）と一致することを確認する。benchmark には IPv6 のときだけ `--ipv6` を渡す。レポートの `InterfaceIndex` は NIC の `IPv6InterfaceIndex` / `IPv4InterfaceIndex` と一致すること、`LocalAddress` が指定アドレスと一致すること、転送バイト数が正であること、方向別の合計が一致することを確認する（既存の IPv4 の表示・エラー文言はそのまま）。失敗時は両方向の相手側プロセスを終了する。
+- **検証（macOS・pwsh 7）**: `Test-LocalBenchmark.ps1`（合成レポート・CI に追加）は 128 項目合格 / 0 失敗。IPv4 の既存 104 項目は VELO-158 の期待値のまま合格する（後方互換）。IPv6 固有の 24 項目（引数・listen ライン・ifIndex・転送レポート・族違いの拒否・相手側プロセスの終了）を追加。合成データによる論理検証であり、実機での IPv6 通信の検証ではない。
+- **未検証**: Windows での非昇格実行（CLI を起動しての同一ホスト TCP 通信と、実際のソケットへの NIC 指定・IPv6 バインド）。この環境は macOS のため未実施。物理 NIC の IPv6 送出、帯域合算、ネットワーク設定変更、WFP はこの変更の対象外。
