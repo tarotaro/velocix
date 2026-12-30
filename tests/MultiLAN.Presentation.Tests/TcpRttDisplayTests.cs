@@ -43,12 +43,12 @@ public sealed class TcpRttDisplayTests
         using var vm = new DashboardViewModel(new MockNicInventory(), new UnavailableServiceConnection(), loc);
         NicRowViewModel row = vm.Nics.Single(n => n.Name == NicName);
 
-        row.UpdateStatistics(Stats(null, 0));
+        row.UpdateStatistics(Stats(null, 0), isServiceConnected: true);
         Assert.Equal("未実測", row.TcpRttText);
         loc.Language = AppLanguage.English;
         Assert.Equal("Not measured", row.TcpRttText);
 
-        row.UpdateStatistics(Stats(TimeSpan.FromMilliseconds(3), 2));
+        row.UpdateStatistics(Stats(TimeSpan.FromMilliseconds(3), 2), isServiceConnected: true);
         Assert.Equal("3.00 ms (n=2)", row.TcpRttText);
     }
 
