@@ -521,9 +521,9 @@ function Test-VelocixVerifyArtifact {
                 # 型: 整数 CLR 型のみ受理（ConvertFrom-Json は JSON 整数を
                 # Int32/Int64 等として返す）。文字列・ブール・浮動小数は証跡に
                 # ならない — -or の短絡で非整数値では -lt 評価前に弾く（クラッシュ防止）。
-                $isInteger = ($value -is [byte] -or $value -is [sbyte] -or $value -is [short] -or
-                        $value -is [ushort] -or $value -is [int] -or $value -is [uint16] -or
-                        $value -is [uint32] -or $value -is [long] -or $value -is [ulong])
+                $isInteger = ($value -is [byte] -or $value -is [sbyte] -or $value -is [int16] -or
+                        $value -is [uint16] -or $value -is [int] -or
+                        $value -is [uint32] -or $value -is [long] -or $value -is [uint64])
                 if (-not $isInteger -or $value -lt 0) { $invalidFields += "$key='$value'"; continue }
                 $counts[$key] = [long]$value
             }
