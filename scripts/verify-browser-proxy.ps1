@@ -21,6 +21,11 @@
   and is left out of the speed statistics. Summary.Runs counts valid repeats only; when there
   are none, the averages are null (not 0).
 
+  Every connection has a transfer limit (-TransferTimeoutSec, default 600 seconds, covering
+  connect to last byte). A server that stops responding ends as curl exit code 28 in Failures,
+  that repeat is invalid, and the remaining modes and repeats still run. Raise the limit when a
+  healthy download of the chosen file can take longer.
+
 .EXAMPLE
   .\scripts\verify-browser-proxy.ps1 -Url "https://speed.cloudflare.com/__down?bytes=50000000" -Connections 8 -Repeat 3
 #>
@@ -31,7 +36,11 @@ param(
     [int] $SingleNicProxyPort = 0,
     [int] $Connections = 8,
     [int] $Repeat = 3,
-    [string] $OutDir = "artifacts/velo29"
+    [string] $OutDir = "artifacts/velo29",
+    # Whole-transfer limit per connection (curl --max-time). The upper bound is the largest number of
+    # seconds curl accepts on Windows (its milliseconds must fit in 32 bits). Keep this parameter last:
+    # the ones above are also used by position.
+    [ValidateRange(1, 2147483)] [int] $TransferTimeoutSec = 600
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,6 +94,7 @@ function Get-CurlResult([int] $Connection, $ExitCode, [string] $Output) {
     $status = $null
     $size = $null
     if ($null -eq $ExitCode) { $reasons += 'curl exit code unavailable' }
+    elseif ($ExitCode -eq 28) { $reasons += "curl exit code 28 (timed out; transfer limit $TransferTimeoutSec s)" }
     elseif ($ExitCode -ne 0) { $reasons += "curl exit code $ExitCode" }
 
     if ($Output -match '^\s*([0-9]{3}),([0-9]{1,18})\s*$') {
@@ -135,7 +145,7 @@ function Invoke-Run([string] $Mode) {
     $before = Get-PhysicalRx
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $transfers = @(1..$Connections | ForEach-Object {
-        $curlArgs = @(Get-CurlRouteArgs $Mode) + @('-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
+        $curlArgs = @(Get-CurlRouteArgs $Mode) + @('--max-time', $TransferTimeoutSec, '-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
         $out = Join-Path $scratchDir "curl-$Mode-$_.txt"
         $transfer = Start-CurlProcess -FilePath curl.exe -ArgumentList $curlArgs -OutputPath $out
         # Register the child before starting the asynchronous drain so cleanup also covers
@@ -145,6 +155,7 @@ function Invoke-Run([string] $Mode) {
         $transfer
     })
     # Join each already-running transfer before sampling counters or reading output.
+    # --max-time makes every curl exit by itself, so this wait is finite.
     foreach ($transfer in $transfers) { $transfer.Process.WaitForExit() }
     $sw.Stop()
     $after = Get-PhysicalRx
