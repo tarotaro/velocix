@@ -269,6 +269,52 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(damaged, File.ReadAllText(FilePath + ".bak"));
     }
 
+    /// <summary>VELO-269: neither may a logger that throws while the failure is being reported.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedSave_KeepsTheOriginalException_AlsoWhenLoggingFails(bool failCleanup)
+    {
+        var saveError = new UnauthorizedAccessException("replace denied");
+        var files = new AppRulesFileOperations
+        {
+            Replace = (_, _) => throw saveError,
+            DeleteTemporary = path =>
+            {
+                if (failCleanup) throw new IOException("cleanup denied");
+                File.Delete(path);
+            },
+        };
+        var logger = new ThrowingLogger();
+        var store = new AppRulesStore(FilePath, logger, () => new[] { "Tailscale" }, files);
+        IpcAppRulesResult previous = store.Get();
+
+        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+            () => store.Set(Edit(previous.Revision, Pinned)));
+        Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
+        Assert.Same(saveError, error.InnerException);
+        Assert.Equal(failCleanup ? 2 : 1, logger.Attempts); // both warnings were attempted
+
+        Assert.Equal(IpcErrorCode.OperationFailed, Send(store, IpcMethods.AppRulesSet, Edit(previous.Revision, Pinned)).Error!.Code);
+        Assert.Equal(previous.Rules, store.Get().Rules);
+        Assert.Equal(previous.Revision, store.Get().Revision);
+        Assert.False(File.Exists(FilePath));
+    }
+
+    /// <summary>Fails like <c>LoggerFactory</c>'s loggers do when a provider throws.</summary>
+    private sealed class ThrowingLogger : ILogger
+    {
+        public int Attempts { get; private set; }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Attempts++;
+            throw new AggregateException("logging failed", new IOException("log unavailable"));
+        }
+    }
+
     private sealed class FailingWriteStream(Stream inner, Exception error) : Stream
     {
         public override bool CanRead => false;

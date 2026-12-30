@@ -120,7 +120,7 @@ public sealed class AppRulesStore : IAppRulesControl
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogWarning(ex, "Per-application rules could not be saved; the previous rules stay in effect");
+                TryLogWarning(ex, "Per-application rules could not be saved; the previous rules stay in effect");
                 throw new AppRulesRejectedException(IpcErrorCode.OperationFailed, "The rules file could not be written (see service log).", ex);
             }
             _stored = rules;
@@ -224,7 +224,23 @@ public sealed class AppRulesStore : IAppRulesControl
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "The temporary per-application rules file {File} could not be removed after a failed save", Path.GetFileName(temporary));
+            TryLogWarning(ex, "The temporary per-application rules file {File} could not be removed after a failed save", Path.GetFileName(temporary));
+        }
+    }
+
+    /// <summary>
+    /// Logs while a failed save is being reported. Best effort: loggers may throw (a provider's
+    /// failure arrives as an <see cref="AggregateException"/>), which must not replace the save's exception.
+    /// </summary>
+    private void TryLogWarning(Exception error, string message, params object?[] args)
+    {
+        try
+        {
+            _logger.LogWarning(error, message, args);
+        }
+        catch (Exception)
+        {
+            // Nowhere left to report it; the caller still gets the save's own failure.
         }
     }
 
