@@ -15,6 +15,9 @@
     接続先を確認する（外部通信なし）。プロキシ環境変数、NO_PROXY、curl の既定設定ファイルは
     このプロセスの環境変数で与え、終了時に元へ戻す。
 
+    転送期限（VELO-273）は、模擬 curl で引数・不正値・集計を確認し、応答を止めるループバックの
+    エンドポイントと実際の curl で、有限時間での終了と後続の反復を確認する。
+
 .EXAMPLE
     pwsh -File scripts/tests/Test-VerifyBrowserProxy.ps1
 
@@ -54,6 +57,7 @@ $fakeOnWindows = $env:OS -eq 'Windows_NT'
 $fakeChild = Join-Path $fakeRoot $(if ($fakeOnWindows) { 'fake-curl.cmd' } else { 'fake-curl.sh' })
 $fakeQueue = New-Object System.Collections.Queue
 $fakeModes = New-Object System.Collections.ArrayList
+$fakeTimeouts = New-Object System.Collections.ArrayList
 $fakeUseRealCurl = $false
 $realCurl = if ($fakeOnWindows) { 'curl.exe' } else { 'curl' }
 $nullDevice = if ($fakeOnWindows) { 'NUL' } else { '/dev/null' }
@@ -77,9 +81,13 @@ function Start-TestCurlProcess {
     param($FilePath, $ArgumentList, $OutputPath)
     if ($FilePath -ne 'curl.exe') { throw "unexpected curl executable $FilePath" }
     $launch = Get-Command Start-CurlProcess -CommandType Function
+    $timeoutAt = [array]::IndexOf($ArgumentList, '--max-time')
+    [void]$fakeTimeouts.Add($(if ($timeoutAt -lt 0) { 'none' } else { $ArgumentList[$timeoutAt + 1] }))
     if ($fakeUseRealCurl) {
-        $realArgs = @($ArgumentList | ForEach-Object { if ($_ -eq 'NUL') { $nullDevice } else { $_ } }) + @('--max-time', '20')
-        return & $launch -FilePath $realCurl -ArgumentList $realArgs -OutputPath $OutputPath
+        $realArgs = @($ArgumentList | ForEach-Object { if ($_ -eq 'NUL') { $nullDevice } else { $_ } })
+        $transfer = & $launch -FilePath $realCurl -ArgumentList $realArgs -OutputPath $OutputPath
+        [void]$fakeProcs.Add($transfer)
+        return $transfer
     }
     $proxyAt = [array]::IndexOf($ArgumentList, '-x')
     [void]$fakeModes.Add($(if ($proxyAt -lt 0) { 'direct' } else { $ArgumentList[$proxyAt + 1] }))
@@ -168,6 +176,8 @@ function Invoke-Script {
         [int]$ProxyPort = 18080,
         [int]$SingleNicProxyPort = 18081,
         [string]$Finding,
+        # 0 は指定なし（本体の既定値を使う）
+        [int]$TransferTimeoutSec = 0,
         $CurlReads
     )
     if ($null -ne $CurlReads) {
@@ -185,10 +195,12 @@ function Invoke-Script {
     }
     $fakeQueue.Clear()
     $fakeModes.Clear()
+    $fakeTimeouts.Clear()
+    $limit = if ($TransferTimeoutSec) { @{ TransferTimeoutSec = $TransferTimeoutSec } } else { @{} }
     if (-not $fakeUseRealCurl) { foreach ($run in $Runs) { foreach ($mode in 1..3) { foreach ($c in $run.Connections) { $fakeQueue.Enqueue($c) } } } }
     $out = Join-Path $fakeRoot $Name
     & (Join-Path $PSScriptRoot '../verify-browser-proxy.ps1') -Url $Url -ProxyPort $ProxyPort -SingleNicProxyPort $SingleNicProxyPort `
-        -Connections $Runs[0].Connections.Count -Repeat $Runs.Count -OutDir $out 6>$null 3>$null | Out-Null
+        -Connections $Runs[0].Connections.Count -Repeat $Runs.Count -OutDir $out @limit 6>$null 3>$null | Out-Null
     $text = Get-Content -LiteralPath (Join-Path $out 'verify-browser-proxy.json') -Raw -Encoding UTF8
     if ($canCheckArtifact) {
         $check = Test-BrowserProxyArtifact -Text $text -FileName 'verify-browser-proxy.json'
@@ -252,7 +264,7 @@ function Write-SyntheticCurlDiagnostics {
 # --- 観測用エンドポイント（ループバックのみ）--------------------------------
 # 接続を受けた場所と要求の種類を Log に残し、中継せずその場で HTTP 200 を返す。
 $observerCode = {
-    param($Listener, $Name, $Log)
+    param($Listener, $Name, $Log, $HoldSeconds)
     function Read-Bytes($Stream, [int]$Count) {
         $buffer = New-Object byte[] $Count
         $read = 0
@@ -263,8 +275,19 @@ $observerCode = {
         }
         , $buffer
     }
+    $stalled = @{}
+    $held = New-Object System.Collections.Queue
     while ($true) {
+        # 止めた接続は HoldSeconds 秒後にこちらから閉じる。curl の期限が効かなくても試験は終了する。
+        try {
+            while ($held.Count -and -not $Listener.Pending()) {
+                if ($held.Peek().Clock.Elapsed.TotalSeconds -ge $HoldSeconds) { $held.Dequeue().Client.Close() }
+                else { Start-Sleep -Milliseconds 20 }
+            }
+        }
+        catch { return }
         try { $client = $Listener.AcceptTcpClient() } catch { return }
+        $hold = $false
         try {
             $client.ReceiveTimeout = 5000
             $stream = $client.GetStream()
@@ -289,11 +312,22 @@ $observerCode = {
             while (-not $request.EndsWith("`r`n`r`n")) { $request += [char](Read-Bytes $stream 1)[0] }
             $Log.Enqueue("$Name $via $(($request -split "`r`n")[0])")
             $body = 'x' * 1000
+            # /stall-*: このエンドポイントへの最初の要求だけ、接続を開いたまま送信を止める。
+            if ($request -match '^GET \S*/stall-(headers|body) ' -and -not $stalled.ContainsKey($Matches[1])) {
+                $stalled[$Matches[1]] = $true
+                $held.Enqueue(@{ Client = $client; Clock = [Diagnostics.Stopwatch]::StartNew() })
+                $hold = $true
+                if ($Matches[1] -eq 'body') {
+                    $part = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 1000`r`n`r`n" + 'x' * 400)
+                    $stream.Write($part, 0, $part.Length)
+                }
+                continue
+            }
             $reply = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
             $stream.Write($reply, 0, $reply.Length)
         }
         catch { $Log.Enqueue("$Name error $($_.Exception.Message)") }
-        finally { $client.Close() }
+        finally { if (-not $hold) { $client.Close() } }
     }
 }
 
@@ -302,7 +336,7 @@ function Start-Observer {
     $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $shell = [powershell]::Create()
-    [void]$shell.AddScript($observerCode.ToString()).AddArgument($listener).AddArgument($Name).AddArgument($observed)
+    [void]$shell.AddScript($observerCode.ToString()).AddArgument($listener).AddArgument($Name).AddArgument($observed).AddArgument($stallGuard)
     [void]$shell.BeginInvoke()
     [PSCustomObject]@{ Name = $Name; Port = $listener.LocalEndpoint.Port; Listener = $listener; Shell = $shell }
 }
@@ -314,6 +348,10 @@ function Read-Observed {
 }
 
 $modeNames = @('direct', 'proxy-1nic', 'proxy')
+
+# 応答停止の試験（秒）: 本体に渡す期限と、それとは独立に観測用エンドポイントが接続を閉じる時間
+$stallLimit = 3
+$stallGuard = 20
 
 # curl が読むプロキシ関係の環境変数と、既定の設定ファイルの場所
 $routeVariables = @('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'CURL_HOME')
@@ -352,6 +390,35 @@ try {
         Assert-Equal $true ([math]::Abs($s.AvgMbps - ($speeds[0] + $speeds[1]) / 2) -le 0.1) "正常 $($s.Mode): 平均"
     }
 
+    # --- 転送期限（VELO-273）: 全モードの全接続に渡し、不正値は起動前に拒否する ---
+    Assert-Equal (@('600') * 12 -join ',') ($fakeTimeouts -join ',') '期限: 既定値を全接続に渡す'
+    $null = Invoke-Script 'timeout-option' @(@{ Connections = @($ok, $ok) }) -TransferTimeoutSec 7
+    Assert-Equal (@('7') * 6 -join ',') ($fakeTimeouts -join ',') '期限: 指定値を全接続に渡す'
+
+    $script = Join-Path $PSScriptRoot '../verify-browser-proxy.ps1'
+    $positionalOut = Join-Path $fakeRoot 'timeout-positional'
+    $fakeModes.Clear()
+    $fakeTimeouts.Clear()
+    1..3 | ForEach-Object { $fakeQueue.Enqueue($ok) }
+    & $script 'https://example.invalid/file' 18090 18091 1 1 $positionalOut 9 6>$null 3>$null | Out-Null
+    Assert-Equal 'direct,socks5h://127.0.0.1:18091,socks5h://127.0.0.1:18090' ($fakeModes -join ',') '期限: 既存の位置引数の順序を維持'
+    Assert-Equal '9,9,9' ($fakeTimeouts -join ',') '期限: 位置引数では OutDir の次'
+    Assert-Equal $true (Test-Path -LiteralPath (Join-Path $positionalOut 'verify-browser-proxy.json')) '期限: 位置引数の OutDir に出力'
+
+    foreach ($bad in 0, -1, 2147484, 0.6, 1.5, '1.5', '600.0', '99999999999', '', 'abc', 'NaN') {
+        $badOut = Join-Path $fakeRoot 'timeout-invalid'
+        $fakeModes.Clear()
+        $fakeQueue.Clear()
+        1..3 | ForEach-Object { $fakeQueue.Enqueue($ok) }
+        $badError = $null
+        try { & $script -Url 'https://example.invalid/file' -SingleNicProxyPort 18081 -Connections 1 -Repeat 1 -OutDir $badOut -TransferTimeoutSec $bad 6>$null 3>$null | Out-Null }
+        catch { $badError = $_ }
+        Assert-Equal $true ("$badError".Contains('TransferTimeoutSec')) "期限 '$bad': 引数エラーで拒否（実際: $badError）"
+        Assert-Equal 0 $fakeModes.Count "期限 '$bad': 子プロセスを起動しない"
+        Assert-Equal $false (Test-Path -LiteralPath $badOut) "期限 '$bad': OutDir を作らない"
+    }
+    $fakeQueue.Clear()
+
     # Model the early bulk-wait return observed on Windows, without relying on timing.
     $delayed = @{ Http = '200'; Size = 1000000; Exit = 0; Deferred = $true }
     $report = & {
@@ -367,6 +434,8 @@ try {
     # Reason は失敗理由に含まれるべき文字列、Bytes は受信済みサイズ（読めなければ null）
     $failures = @(
         @{ Name = 'partial'; Curl = $partial; Reason = 'curl exit code 18'; ExitCode = 18; Http = '200'; Bytes = 400000 }
+        @{ Name = 'timeout-body'; Curl = @{ Http = '200'; Size = 400000; Exit = 28 }; Reason = 'curl exit code 28 (timed out; transfer limit 600 s)'; ExitCode = 28; Http = '200'; Bytes = 400000 }
+        @{ Name = 'timeout-headers'; Curl = @{ Http = '000'; Size = 0; Exit = 28 }; Reason = 'curl exit code 28 (timed out; transfer limit 600 s)'; ExitCode = 28; Http = '000'; Bytes = 0 }
         @{ Name = 'http-429'; Curl = @{ Http = '429'; Size = 512; Exit = 0 }; Reason = 'HTTP status 429'; ExitCode = 0; Http = '429'; Bytes = 512 }
         @{ Name = 'redirect'; Curl = @{ Http = '302'; Size = 154; Exit = 0 }; Reason = 'HTTP status 302'; ExitCode = 0; Http = '302'; Bytes = 154 }
         @{ Name = 'refused'; Curl = @{ Http = '000'; Size = 0; Exit = 7 }; Reason = 'curl exit code 7'; ExitCode = 7; Http = '000'; Bytes = 0 }
@@ -667,7 +736,7 @@ try {
             Assert-Equal $route.PlainSocks ((Read-Observed) -join ' | ') "$($route.Name): 対照（-x だけの curl）"
         }
 
-        $report = Invoke-Script $route.Name @(@{ Connections = @($ok, $ok) }) -Url $url -ProxyPort $observers.multi.Port -SingleNicProxyPort $observers.nic1.Port
+        $report = Invoke-Script $route.Name @(@{ Connections = @($ok, $ok) }) -Url $url -ProxyPort $observers.multi.Port -SingleNicProxyPort $observers.nic1.Port -TransferTimeoutSec 20
         Assert-Equal $expected ((Read-Observed) -join ' | ') "$($route.Name): direct / proxy-1nic / proxy の接続先"
         foreach ($row in $report.Results) {
             Assert-Equal $true $row.Valid "$($route.Name) $($row.Mode): Valid（$(@($row.Failures | ForEach-Object { $_.Reason }) -join '; ')）"
@@ -675,6 +744,37 @@ try {
         }
         foreach ($name in $route.Env.Keys) {
             Assert-Equal $route.Env[$name] ([Environment]::GetEnvironmentVariable($name)) "$($route.Name): 本体は環境変数 $name を変更しない"
+        }
+    }
+
+    # --- 応答停止（VELO-273）: 実際の curl が期限で終了し、後続のモードと反復を測定する ---
+    # 各モードの最初の接続だけが止まる。body は 1000 バイト中 400 バイトを送った後に止まる。
+    # 期限が効かなければ、$stallGuard 秒後に接続が閉じて終了コード 28 以外になり、下の検査が失敗する。
+    foreach ($case in @(
+            @{ Name = 'stall-headers'; Http = '000'; Bytes = 0 }
+            @{ Name = 'stall-body'; Http = '200'; Bytes = 400 }
+        )) {
+        $fakeProcs.Clear()
+        $report = Invoke-Script $case.Name @(@{ Connections = @($ok, $ok) }, @{ Connections = @($ok, $ok) }) -Url "http://$target/$($case.Name)" `
+            -ProxyPort $observers.multi.Port -SingleNicProxyPort $observers.nic1.Port -TransferTimeoutSec $stallLimit -Finding 'WARN FAILED_RUNS'
+        Assert-Equal 12 $fakeProcs.Count "$($case.Name): 全モード・全反復の curl を起動"
+        Assert-Equal 0 @($fakeProcs | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }).Count "$($case.Name): 子プロセスが残らない"
+        foreach ($mode in $modeNames) {
+            $label = "$($case.Name) $mode"
+            $rows = @($report.Results | Where-Object { $_.Mode -eq $mode })
+            Assert-Equal $false $rows[0].Valid "${label}: 停止した反復は無効"
+            Assert-Equal $null $rows[0].Mbps "${label}: 停止した反復の Mbps は null"
+            Assert-Equal $true ($rows[0].Seconds -ge ($stallLimit - 0.5) -and $rows[0].Seconds -lt $stallGuard) "${label}: 期限で終了（実際: $($rows[0].Seconds) 秒）"
+            Assert-Equal 1 @($rows[0].Failures).Count "${label}: 失敗は停止した接続だけ"
+            $f = @($rows[0].Failures)[0]
+            Assert-Equal 28 $f.ExitCode "${label}: 終了コード"
+            Assert-Equal $case.Http $f.HttpStatus "${label}: HTTP ステータス"
+            Assert-Equal $case.Bytes $f.Bytes "${label}: 受信済みバイト"
+            Assert-Equal $true ("$($f.Reason)".Contains("curl exit code 28 (timed out; transfer limit $stallLimit s)")) "${label}: 理由（実際: $($f.Reason)）"
+            Assert-Equal $true $rows[1].Valid "${label}: 次の反復は有効"
+            $s = @($report.Summary | Where-Object { $_.Mode -eq $mode })[0]
+            Assert-Equal '1,1' "$($s.Runs),$($s.FailedRuns)" "${label}: 有効・除外の反復数"
+            Assert-Equal $rows[1].Mbps $s.AvgMbps "${label}: 平均は有効反復の値"
         }
     }
 }
