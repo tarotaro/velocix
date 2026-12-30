@@ -17,6 +17,7 @@ public sealed class ThroughputTests
     private const string NicA = "Ethernet (Killer E3100G 2.5G)"; // candidates of MockNicInventory
     private const string NicB = "Ethernet 2 (USB 2.5GbE)";
     private const string Vpn = "Tailscale";
+    private const string TotalLabel = "Total (sum of physical NICs)";
 
     private static readonly DateTimeOffset Epoch = new(2026, 12, 24, 0, 0, 0, TimeSpan.Zero);
     private static readonly HashSet<string> NoVirtual = new();
@@ -31,6 +32,7 @@ public sealed class ThroughputTests
     {
         Availability = ServiceAvailability.Connected,
         MonotonicTime = TimeSpan.FromSeconds(1000 + t),
+        TimestampUtc = Epoch.AddSeconds(t),
         ServiceUptimeSeconds = uptime ?? (long)(100 + t),
         Statistics = new EngineStatistics
         {
@@ -47,6 +49,7 @@ public sealed class ThroughputTests
     {
         Availability = ServiceAvailability.Unavailable,
         MonotonicTime = TimeSpan.FromSeconds(1000 + t),
+        TimestampUtc = Epoch.AddSeconds(t),
     };
 
     private static ThroughputSample? Feed(ThroughputSampler sampler, params ServiceSnapshot[] snapshots)
@@ -61,6 +64,72 @@ public sealed class ThroughputTests
         Assert.NotNull(sample);
         Assert.Null(sample!.Total);
         Assert.Empty(sample.PerNic);
+    }
+
+    [Fact]
+    public void Inspect_SelectsTheVisibleIntervalAndDirection()
+    {
+        using var vm = new ThroughputViewModel(new LocalizationManager(AppLanguage.English));
+        vm.SelectedRange = vm.Ranges[0]; // 30 seconds
+        vm.Update(At(0, [Nic(NicA, 0)]), NoVirtual);
+        vm.Update(At(1, [Nic(NicA, 100, 200)]), NoVirtual);
+        vm.Update(Down(29), NoVirtual);
+        vm.Update(At(30, [Nic(NicA, 100, 200)]), NoVirtual);
+        vm.Update(At(31, [Nic(NicA, 100, 200)]), NoVirtual);
+
+        Assert.Null(ThroughputChart.Empty.Inspect(0.5));
+        Assert.Null(vm.ReceivedChart.Inspect(-0.01));
+        Assert.Null(vm.ReceivedChart.Inspect(1.01));
+        Assert.Null(vm.ReceivedChart.Inspect(double.NaN));
+        Assert.Null(vm.ReceivedChart.Inspect(0.5)); // no sample covering this gap
+
+        ChartInspection oldest = Assert.IsType<ChartInspection>(vm.ReceivedChart.Inspect(0));
+        Assert.Equal(Epoch.AddSeconds(1), oldest.TimestampUtc);
+        Assert.Equal(new[] { TotalLabel, NicA }, oldest.Values.Select(v => v.Name));
+        Assert.All(oldest.Values, v => Assert.Equal(800, v.BitsPerSecond));
+        Assert.All(vm.SentChart.Inspect(0)!.Values, v => Assert.Equal(1600, v.BitsPerSecond));
+
+        ChartInspection missing = Assert.IsType<ChartInspection>(vm.ReceivedChart.Inspect(29.0 / 30));
+        Assert.Equal(Epoch.AddSeconds(30), missing.TimestampUtc);
+        Assert.All(missing.Values, v => Assert.Null(v.BitsPerSecond));
+        ChartInspection latest = Assert.IsType<ChartInspection>(vm.ReceivedChart.Inspect(0.99));
+        Assert.Equal(1, latest.X);
+        Assert.Equal(Epoch.AddSeconds(31), latest.TimestampUtc);
+        Assert.All(latest.Values, v => Assert.Equal(0, v.BitsPerSecond));
+
+        vm.Update(At(32, [Nic(NicA, 15)]), NoVirtual); // counter reset
+        Assert.Null(vm.ReceivedChart.Inspect(0));
+        Assert.All(vm.ReceivedChart.Inspect(1)!.Values, v => Assert.Null(v.BitsPerSecond));
+        vm.SelectedRange = vm.Ranges[1]; // 1 minute
+        Assert.Equal(Epoch.AddSeconds(1), vm.ReceivedChart.Inspect(29.0 / 60)!.TimestampUtc);
+    }
+
+    [Fact]
+    public void Inspect_AggregatesMeasuredTimeAndLeavesEmptyBucketsUnmeasured()
+    {
+        using var vm = new ThroughputViewModel(new LocalizationManager(AppLanguage.English));
+        vm.SelectedRange = vm.Ranges[4]; // 1 hour, 5 seconds per bucket
+        vm.Update(At(0, [Nic(NicA, 0), Nic(NicB, 0)]), NoVirtual);
+        vm.Update(At(4, [Nic(NicA, 100), Nic(NicB, 0)]), NoVirtual);
+        vm.Update(Down(15), NoVirtual);
+        vm.Update(At(16, [Nic(NicA, 200), Nic(NicB, 50)]), NoVirtual);
+        vm.Update(At(17, [Nic(NicA, 300), Nic(NicB, 25)]), NoVirtual);
+
+        ThroughputChart chart = vm.ReceivedChart;
+        Assert.Equal(TimeSpan.FromSeconds(5), chart.BucketLength);
+        double AtSecond(int second) => (second - 17 + 3600) / 3600.0;
+        Assert.Null(chart.Inspect(AtSecond(7)));
+
+        ChartInspection older = Assert.IsType<ChartInspection>(chart.Inspect(AtSecond(3)));
+        Assert.Equal(AtSecond(5), older.X);
+        Assert.Equal(Epoch.AddSeconds(5), older.TimestampUtc);
+        Assert.Equal(new ChartInspectionValue(TotalLabel, 200, true), older.Values[0]);
+        Assert.Equal(new ChartInspectionValue(NicB, 0, true), older.Values[2]);
+
+        ChartInspection latest = Assert.IsType<ChartInspection>(chart.Inspect(1));
+        Assert.Equal(new ChartInspectionValue(TotalLabel, null, false), latest.Values[0]);
+        Assert.Equal(new ChartInspectionValue(NicA, 800, true), latest.Values[1]);
+        Assert.Equal(new ChartInspectionValue(NicB, null, false), latest.Values[2]);
     }
 
     // ---- rate calculation ---------------------------------------------------------------------

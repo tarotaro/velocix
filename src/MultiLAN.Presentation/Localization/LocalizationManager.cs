@@ -89,6 +89,8 @@ public sealed class LocalizationManager : ILocalizer
         ["Throughput.Ago"] = "{0}前",
         ["Throughput.Now"] = "現在",
         ["Throughput.NoData"] = "この範囲に実測データはありません。",
+        ["Throughput.HoverAverage"] = "{0} 秒区間の平均",
+        ["Throughput.HoverPartial"] = "{0}（計測できた時間のみ）",
         ["Throughput.Note"] = "VELOCIX が各物理 NIC で転送したバイト数から算出した値で、リンク速度ではありません。線の途切れは未実測の区間です。NIC を指定しない直接接続のプロキシ通信は含みません。",
 
         ["Stats.Sent"] = "送信",
@@ -291,6 +293,8 @@ public sealed class LocalizationManager : ILocalizer
         ["Throughput.Ago"] = "{0} ago",
         ["Throughput.Now"] = "Now",
         ["Throughput.NoData"] = "No measured data in this range.",
+        ["Throughput.HoverAverage"] = "Average for a {0}-second bucket",
+        ["Throughput.HoverPartial"] = "{0} (measured time only)",
         ["Throughput.Note"] = "Calculated from the bytes VELOCIX transferred on each physical NIC; this is not the link speed. A break in a line is an interval that was not measured. Direct proxy traffic that is not pinned to a NIC is not included.",
 
         ["Stats.Sent"] = "Sent",
