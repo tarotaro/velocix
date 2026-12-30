@@ -53,16 +53,28 @@ public class BenchmarkCancellationAbortTests
         /// </summary>
         public TaskCompletionSource TransferStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>
+        /// Completes after the send leg has registered its cancellation. A bidirectional run
+        /// shares one deadline across both legs, so its test waits for
+        /// <see cref="SendStarted"/> and <see cref="ReceiveStarted"/> together before firing
+        /// the deadline — neither leg may still be connecting or setting up.
+        /// </summary>
+        public TaskCompletionSource SendStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes after the receive leg has registered its cancellation (see <see cref="SendStarted"/>).</summary>
+        public TaskCompletionSource ReceiveStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
-            => BlockThenAbortAsync(cancellationToken);
+            => BlockThenAbortAsync(cancellationToken, SendStarted);
 
         public ValueTask<int> ReceiveAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken)
-            => BlockThenAbortAsync(cancellationToken);
+            => BlockThenAbortAsync(cancellationToken, ReceiveStarted);
 
-        private async ValueTask<int> BlockThenAbortAsync(CancellationToken cancellationToken)
+        private async ValueTask<int> BlockThenAbortAsync(CancellationToken cancellationToken, TaskCompletionSource started)
         {
             Task pendingTransfer = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             TransferStarted.TrySetResult();
+            started.TrySetResult();
             try
             {
                 await pendingTransfer.ConfigureAwait(false);
@@ -118,11 +130,27 @@ public class BenchmarkCancellationAbortTests
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
         sink.Start();
         var io = new DeadlineAbortIo();
+        var clock = new FakeTimeProvider();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
-        BenchmarkResult result = await Benchmark(io).RunAsync(
-            new[] { LoopbackNic() },
-            new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 1 })
-            .WaitAsync(TimeSpan.FromSeconds(20));
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = sink.Port,
+            ConnectionCount = 1,
+            DurationSeconds = 1,
+        };
+        var run = Benchmark(io, clock).RunAsync(new[] { LoopbackNic() }, options, watchdog.Token);
+
+        // Let the real connection reach its pending send before firing the internal deadline.
+        // On the real clock a 1-second duration could expire during connect or setup on a slow
+        // runner, so no operation ever registers its cancellation wait and AbortCount stays 0.
+        Task first = await Task.WhenAny(io.TransferStarted.Task, run).WaitAsync(watchdog.Token);
+        if (first == run)
+            await run; // Preserve any early benchmark exception in the test output.
+        Assert.True(io.TransferStarted.Task.IsCompletedSuccessfully, "The upload completed before sending.");
+        clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds));
+        BenchmarkResult result = await run.WaitAsync(watchdog.Token);
 
         Assert.Equal(1, io.AbortCount); // the injected raw abort really reached the run
         var nic = Assert.Single(result.PerNic);
@@ -172,11 +200,30 @@ public class BenchmarkCancellationAbortTests
         sink.Start();
         source.Start();
         var io = new DeadlineAbortIo();
+        var clock = new FakeTimeProvider();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
-        IReadOnlyList<BenchmarkResult> results = await Benchmark(io).RunBidirectionalAsync(
-            new[] { LoopbackNic() },
-            new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 1 },
-            source.Port).WaitAsync(TimeSpan.FromSeconds(20));
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = sink.Port,
+            ConnectionCount = 1,
+            DurationSeconds = 1,
+        };
+        var run = Benchmark(io, clock).RunBidirectionalAsync(
+            new[] { LoopbackNic() }, options, source.Port, watchdog.Token);
+
+        // Both legs share one deadline, so fire it only once send and receive have each
+        // registered their cancellation wait. On the real clock the 1-second duration could
+        // expire before either leg reached its pending operation on a slow runner, leaving
+        // AbortCount below 2.
+        Task bothStarted = Task.WhenAll(io.SendStarted.Task, io.ReceiveStarted.Task);
+        Task first = await Task.WhenAny(bothStarted, run).WaitAsync(watchdog.Token);
+        if (first == run)
+            await run; // Preserve any early benchmark exception in the test output.
+        Assert.True(bothStarted.IsCompletedSuccessfully, "The bidirectional run completed before both legs received.");
+        clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds));
+        IReadOnlyList<BenchmarkResult> results = await run.WaitAsync(watchdog.Token);
 
         Assert.Equal(2, io.AbortCount); // both legs abort at the shared deadline
         Assert.Equal(2, results.Count);
