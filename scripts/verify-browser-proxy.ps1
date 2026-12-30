@@ -47,7 +47,7 @@ $scratchDir = Join-Path ([System.IO.Path]::GetTempPath()) ("velocix-browser-prox
 New-Item -ItemType Directory -Path $scratchDir | Out-Null
 
 # Curl children this run starts, recorded immediately after each start (see Invoke-Run). A start
-# later in the loop can throw before the launch array is assigned; this list is what the finally
+# later in the loop can throw before the transfer array is assigned; this list is what the finally
 # block reaps, so no child keeps transferring after the scratch directory is removed.
 $script:RunChildren = New-Object System.Collections.Generic.List[object]
 
@@ -106,7 +106,7 @@ function Get-CurlResult([int] $Connection, $ExitCode, [string] $Output) {
 
 # Arguments that fix the path of one mode, whatever the caller's curl settings are.
 # -q (skip .curlrc) only works as the first argument. --noproxy overrides NO_PROXY: "*" means
-# no proxy for any host, "" means no exceptions. Start-Process joins the arguments with spaces
+# no proxy for any host, "" means no exceptions. The launcher joins the arguments with spaces
 # without quoting them, so the quotes are part of the values: they keep the empty value, and
 # stop curl builds that expand wildcards from replacing * with file names.
 function Get-CurlRouteArgs([string] $Mode) {
@@ -119,29 +119,41 @@ function Get-CurlRouteArgs([string] $Mode) {
     return @('-q', '-x', "socks5h://127.0.0.1:$port", '--noproxy', '""')
 }
 
+function Start-CurlProcess([string] $FilePath, [string[]] $ArgumentList, [string] $OutputPath) {
+    # Keep the original process handle. Windows PowerShell 5.1 Start-Process can return
+    # a process whose exit code is already lost when a short-lived child exits.
+    $info = [Diagnostics.ProcessStartInfo]::new($FilePath, ($ArgumentList -join ' '))
+    $info.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $proc = [Diagnostics.Process]::Start($info)
+    [pscustomobject]@{ Process = $proc; Id = $proc.Id; OutputPath = $OutputPath; Output = $null; ExitCode = $null }
+}
+
 function Invoke-Run([string] $Mode) {
     $before = Get-PhysicalRx
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $procs = @(1..$Connections | ForEach-Object {
+    $transfers = @(1..$Connections | ForEach-Object {
         $curlArgs = @(Get-CurlRouteArgs $Mode) + @('-s', '-o', 'NUL', '-w', '%{http_code},%{size_download}', $Url)
         $out = Join-Path $scratchDir "curl-$Mode-$_.txt"
-        $proc = Start-Process -FilePath curl.exe -ArgumentList $curlArgs -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
-        # Record each child immediately after it starts: if a later Start-Process in this loop
-        # throws, the launch array is never assigned and the wait below is skipped - the finally
-        # block reaps this list so no child survives the removal of its output directory.
-        $script:RunChildren.Add($proc)
-        # Windows PowerShell 5.1 loses ExitCode unless the handle is opened while curl runs.
-        # If that fails, the missing exit code is reported as a failure below.
-        try { $null = $proc.Handle } catch { }
-        $proc
+        $transfer = Start-CurlProcess -FilePath curl.exe -ArgumentList $curlArgs -OutputPath $out
+        # Register the child before starting the asynchronous drain so cleanup also covers
+        # a failure during pipe setup or during the launch of a later connection.
+        $script:RunChildren.Add($transfer.Process)
+        $transfer.Output = $transfer.Process.StandardOutput.ReadToEndAsync()
+        $transfer
     })
     # Join each already-running transfer before sampling counters or reading output.
-    foreach ($proc in $procs) { $proc.WaitForExit() }
+    foreach ($transfer in $transfers) { $transfer.Process.WaitForExit() }
     $sw.Stop()
     $after = Get-PhysicalRx
 
     $downloads = @(foreach ($i in 1..$Connections) {
-        Get-CurlResult $i $procs[$i - 1].ExitCode (Get-Content (Join-Path $scratchDir "curl-$Mode-$i.txt") -Raw)
+        $transfer = $transfers[$i - 1]
+        $transfer.ExitCode = $transfer.Process.ExitCode
+        [IO.File]::WriteAllText($transfer.OutputPath, $transfer.Output.GetAwaiter().GetResult())
+        Get-CurlResult $i $transfer.ExitCode (Get-Content $transfer.OutputPath -Raw)
     })
     $bytes = 0L
     foreach ($d in $downloads) { $bytes += [int64]$d.Bytes }
@@ -208,10 +220,9 @@ try {
 }
 finally {
     # Reap the children this run started before removing the scratch directory. When a start
-    # threw mid-loop, earlier curls are still transferring: they hold files inside the scratch
-    # directory and (on Windows) their redirected stdout handles block its deletion. Stop only
-    # children that are still alive, then wait for every recorded child to exit. Cleanup problems
-    # are warnings on purpose: they appear alongside the original failure, never replace it.
+    # threw mid-loop, earlier curls may still be transferring with their stdout pipes open.
+    # Stop only children that are still alive, then wait for every recorded child to exit.
+    # Cleanup problems are warnings on purpose: they appear alongside the original failure, never replace it.
     # Every warning below passes -WarningAction Continue: with a caller's $WarningPreference =
     # 'Stop', a plain Write-Warning would escalate to a terminating error from the finally block
     # and replace the original failure (and skip the remaining cleanup steps).
@@ -228,6 +239,7 @@ finally {
             if (-not $proc.WaitForExit(30000)) { Write-Warning -WarningAction Continue "cleanup: curl process $($proc.Id) is still alive after 30s" }
         }
         catch { Write-Warning -WarningAction Continue "cleanup: could not wait for curl process $($proc.Id): $($_.Exception.Message)" }
+        finally { $proc.Dispose() }
     }
     # Remove only the scratch directory this run created. Nothing inside OutDir is touched here,
     # so existing user files (including any curl-*.txt) survive both success and failure.
