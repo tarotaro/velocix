@@ -10,11 +10,12 @@ using MultiLAN.Presentation.ViewModels;
 using MultiLAN.Service.Apps;
 using MultiLAN.Service.Ipc;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace MultiLAN.Service.Tests;
 
 /// <summary>Per-application rules in the service: validation, conflicts, storage and IPC (VELO-103).</summary>
-public sealed class AppRulesTests : IDisposable
+public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
 {
     private static readonly AppRouteRule Pinned = new(@"C:\a.exe", AppRouteMode.SpecificNic, "イーサネット 2");
     private static readonly AppRouteRule Excluded = new(@"C:\b.exe", AppRouteMode.Excluded);
@@ -95,10 +96,94 @@ public sealed class AppRulesTests : IDisposable
         Assert.NotEmpty(store.Get().Detail);
         Assert.Equal(content, File.ReadAllText(FilePath));
 
-        store.Set(Edit(store.Get().Revision, Pinned));
+        try
+        {
+            store.Set(Edit(store.Get().Revision, Pinned));
+        }
+        catch (AppRulesRejectedException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
+        {
+            output.WriteLine(SaveFailureDiagnostic(ex.InnerException));
+            throw;
+        }
+
         Assert.Equal(content, File.ReadAllText(FilePath + ".bak"));
         Assert.Empty(store.Get().Detail);
         Assert.Equal(new[] { Pinned }, Store(FilePath).Get().Rules);
+    }
+
+    [Fact]
+    public void FailedDamagedFileReplacement_ReportsDiagnosticsAndPreservesFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        const string content = "{ not json";
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        File.WriteAllText(FilePath, content);
+        AppRulesStore store = Store(FilePath);
+        IpcAppRulesResult previous = store.Get();
+        Assert.NotEmpty(previous.Detail);
+
+        using (File.OpenRead(FilePath))
+        {
+            AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+                () => store.Set(Edit(previous.Revision, Pinned)));
+            Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
+            Exception cause = Assert.IsAssignableFrom<Exception>(error.InnerException);
+            string diagnostic = SaveFailureDiagnostic(cause);
+            output.WriteLine(diagnostic);
+            Assert.Contains(nameof(File.Move), cause.StackTrace);
+            Assert.Contains($"HResult=0x{cause.HResult:X8}", diagnostic);
+            Assert.Contains($"destination: attributes={File.GetAttributes(FilePath)}", diagnostic);
+            Assert.Contains("exclusiveRead=IOException(0x80070020)", diagnostic);
+        }
+
+        Assert.Equal(previous.Rules, store.Get().Rules);
+        Assert.Equal(previous.Revision, store.Get().Revision);
+        Assert.Equal(previous.Detail, store.Get().Detail);
+        Assert.Equal(content, File.ReadAllText(FilePath));
+        Assert.Equal(content, File.ReadAllText(FilePath + ".bak"));
+        Assert.Equal(new[] { FilePath, FilePath + ".bak" },
+            Directory.GetFileSystemEntries(Path.GetDirectoryName(FilePath)!).Order(StringComparer.Ordinal));
+
+        store.Set(Edit(previous.Revision, Pinned));
+        Assert.Equal(new[] { Pinned }, Store(FilePath).Get().Rules);
+        Assert.Equal(content, File.ReadAllText(FilePath + ".bak"));
+    }
+
+    private string SaveFailureDiagnostic(Exception error)
+    {
+        string directory = Path.GetDirectoryName(FilePath)!;
+        return $"AppRules save failure: {error.GetType().Name}, HResult=0x{error.HResult:X8}, "
+            + $"UTC={DateTimeOffset.UtcNow:O}, test PID={Environment.ProcessId}; "
+            + $"post-cleanup directory: {FileAttributesAt(directory)}; "
+            + $"destination: {FileAttributesAt(FilePath)}, {ExclusiveReadProbe(FilePath)}; "
+            + $"backup: {FileAttributesAt(FilePath + ".bak")}, {ExclusiveReadProbe(FilePath + ".bak")}";
+    }
+
+    private static string FileAttributesAt(string path)
+    {
+        try
+        {
+            return $"attributes={File.GetAttributes(path)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"attributes={ex.GetType().Name}(0x{ex.HResult:X8})";
+        }
+    }
+
+    // This probes sharing at the time of diagnosis without reading contents or identifying an owner.
+    private static string ExclusiveReadProbe(string path)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return "exclusiveRead=opened";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"exclusiveRead={ex.GetType().Name}(0x{ex.HResult:X8})";
+        }
     }
 
     [Fact]
