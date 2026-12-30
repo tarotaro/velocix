@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   VELO-29 real-machine check for the local proxy (multilan proxy): compares N parallel
   HTTPS downloads made direct (normal Windows routing) vs through the VELOCIX local proxy,

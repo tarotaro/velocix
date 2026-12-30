@@ -3982,6 +3982,22 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
   レポートが生成されていない場合、反復結果と集計は `null` と表示される。
 - 元の失敗の原因は VELO-172 で追跡する。実機受入は未実施。
 
+## VELO-172: Windows PowerShell 5.1 で短命な curl の終了コードを保持
+
+- **原因**: [Windows CI 52642968972](https://github.com/tarotaro/velocix/actions/runs/52642968972) では
+  `http-429 direct` の正常接続が HTTP 200 と 1,000,000 B を返したが、終了コードが欠落した。
+  非昇格 Windows の合成試験では、短命な子が終了してから `Start-Process` の戻り値を参照すると
+  Windows PowerShell 5.1 で終了コード 0 と 7 が欠落し、標準出力は回収できた。
+  PowerShell 7 の `Start-Process` と、両シェルでの .NET による直接起動は、終了コードと出力を回収できた。
+- **修正**: [PR #185](https://github.com/tarotaro/velocix/pull/185) で、.NET による起動時のプロセスハンドルを保持し、
+  並列起動と標準出力の非同期回収を行う。全接続の終了待ち後に終了コードを読み取り、出力と集計に反映する。
+  子が計測側で回収される前に終了する順序を固定し、終了コード 0 と 7、標準出力、有効反復の集計を検証した。
+- **検証**: 非昇格 Windows の `Test-VerifyBrowserProxy.ps1` は Windows PowerShell 5.1 で 601 件、
+  PowerShell 7 で 621 件合格した。修正コミット `95f6d2c` の独立レビューでは macOS の PowerShell 7 で
+  621 件合格し、同コミットの [Windows CI](https://github.com/tarotaro/velocix/actions/runs/52647906130) も合格した。
+- **未確定・未検証**: [Windows CI 52596100830](https://github.com/tarotaro/velocix/actions/runs/52596100830) の
+  `refused direct` 第2反復には接続別記録がなく、失敗原因は確定できない。物理 NIC の帯域と実環境での受入試験は未実施。
+
 ## VELO-244: 呼び出し元キャンセル回帰試験の安定化 — キャンセルを転送開始と同期（テストのみ）
 
 - **不具合**: `CallerCancellation_WithRawAbortLeak_StillPropagatesOperationCanceledException` は
