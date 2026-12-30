@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Sockets;
 using MultiLAN.Core.Models;
 using MultiLAN.Core.Net;
 
@@ -7,7 +8,7 @@ namespace MultiLAN.Cli;
 /// <summary>Outcome of resolving a <c>--nic-exact</c> specifier against the detected adapters (VELO-12).</summary>
 internal enum NicExactOutcome
 {
-    /// <summary>Exactly one usable candidate adapter resolved, with an IPv4 binding.</summary>
+    /// <summary>Exactly one usable candidate adapter resolved, with a binding in the selected address family.</summary>
     Found,
 
     /// <summary>No adapter matched the specifier.</summary>
@@ -19,8 +20,8 @@ internal enum NicExactOutcome
     /// <summary>Exactly one adapter matched, but it is not a usable candidate (excluded by the filter).</summary>
     Excluded,
 
-    /// <summary>Exactly one candidate matched, but it has no usable IPv4 address to bind.</summary>
-    NoUsableIPv4,
+    /// <summary>Exactly one candidate matched, but it has no usable address to bind in the selected family.</summary>
+    NoUsableAddress,
 }
 
 /// <summary>
@@ -51,15 +52,15 @@ internal sealed record NicExactResolution(
 ///   adapter's <see cref="AdapterDescriptor.Name"/> and against its
 ///   <see cref="AdapterDescriptor.Id"/> (the adapter GUID on Windows).</item>
 ///   <item>If the specifier is a plain decimal integer, it is additionally compared
-///   against <see cref="AdapterDescriptor.IPv4InterfaceIndex"/> — the
-///   <c>IPv4InterfaceIndex</c> shown by <c>multilan list --json</c>. The value 0
+///   against the selected family’s interface index (<c>IPv4InterfaceIndex</c> by
+///   default, <c>IPv6InterfaceIndex</c> for IPv6), as shown by <c>multilan list --json</c>. The value 0
 ///   means "unknown index" and never matches.</item>
 ///   <item>All matching adapters are collected. Resolution succeeds only when
 ///   <b>exactly one</b> adapter matches and it is a usable candidate with a usable
-///   IPv4 address. Zero matches (<see cref="NicExactOutcome.NotFound"/>), multiple
+///   address in the selected family. Zero matches (<see cref="NicExactOutcome.NotFound"/>), multiple
 ///   matches (<see cref="NicExactOutcome.Ambiguous"/>), a non-candidate match
-///   (<see cref="NicExactOutcome.Excluded"/>) and a candidate without usable IPv4
-///   (<see cref="NicExactOutcome.NoUsableIPv4"/>) are distinct failures — the
+///   (<see cref="NicExactOutcome.Excluded"/>) and a candidate without a usable address in that family
+///   (<see cref="NicExactOutcome.NoUsableAddress"/>) are distinct failures — the
 ///   caller must stop before sending any traffic (CLI exit code 2).</item>
 /// </list>
 /// </summary>
@@ -86,7 +87,8 @@ internal static class NicSelection
     /// (candidates and excluded ones, so a non-candidate match can be reported
     /// distinctly from "not found"). See the type remarks for the matching rules.
     /// </summary>
-    public static NicExactResolution ResolveExact(IReadOnlyList<AdapterInfo> adapters, string specifier)
+    public static NicExactResolution ResolveExact(IReadOnlyList<AdapterInfo> adapters, string specifier,
+        AddressFamily family = AddressFamily.InterNetwork)
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
@@ -94,7 +96,7 @@ internal static class NicSelection
                        && ifIndex > 0;
 
         var matches = adapters
-            .Where(a => MatchesSpecifier(a, specifier, isIndex, ifIndex))
+            .Where(a => MatchesSpecifier(a, specifier, isIndex, ifIndex, family))
             .ToList();
 
         if (matches.Count == 0)
@@ -107,18 +109,21 @@ internal static class NicSelection
         if (!adapter.IsCandidate)
             return new NicExactResolution(NicExactOutcome.Excluded, adapter, null, matches, adapter.ExclusionReason);
 
-        NicBinding? binding = NicBinding.FromAdapterIPv4(adapter);
+        NicBinding? binding = NicBinding.FromAdapter(adapter, family);
         if (binding is null)
-            return new NicExactResolution(NicExactOutcome.NoUsableIPv4, adapter, null, matches, null);
+            return new NicExactResolution(NicExactOutcome.NoUsableAddress, adapter, null, matches, null);
 
         return new NicExactResolution(NicExactOutcome.Found, adapter, binding, matches, null);
     }
 
-    private static bool MatchesSpecifier(AdapterInfo adapter, string specifier, bool isIndex, int ifIndex)
+    private static bool MatchesSpecifier(AdapterInfo adapter, string specifier, bool isIndex, int ifIndex, AddressFamily family)
     {
         AdapterDescriptor d = adapter.Descriptor;
         if (string.Equals(d.Name, specifier, StringComparison.OrdinalIgnoreCase)) return true;
         if (string.Equals(d.Id, specifier, StringComparison.OrdinalIgnoreCase)) return true;
-        return isIndex && d.IPv4InterfaceIndex == ifIndex;
+        return isIndex && InterfaceIndex(d, family) == ifIndex;
     }
+
+    public static int InterfaceIndex(AdapterDescriptor adapter, AddressFamily family) =>
+        family == AddressFamily.InterNetworkV6 ? adapter.IPv6InterfaceIndex : adapter.IPv4InterfaceIndex;
 }

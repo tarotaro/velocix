@@ -87,10 +87,14 @@ internal static class Program
     private static Task<int> CmdBenchmark(ArgMap o)
         => CmdBenchmark(o, new SystemNetworkAdapterSource(), new MultiNicBenchmark());
 
-    internal static async Task<int> CmdBenchmark(ArgMap o, INetworkAdapterSource adapterSource, MultiNicBenchmark benchmark)
+    internal static async Task<int> CmdBenchmark(ArgMap o, INetworkAdapterSource adapterSource,
+        MultiNicBenchmark benchmark, TextWriter? output = null, TextWriter? error = null)
     {
+        output ??= Console.Out;
+        error ??= Console.Error;
         string? host = o.Value("host");
-        if (host is null) return Fail("benchmark requires --host <ip|name>.");
+        if (host is null) return Fail("benchmark requires --host <ip|name>.", error);
+        AddressFamily family = o.Has("ipv6") ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
         int port = o.Int("port", 5201);
 
         // Validate the strategy up front — before NIC discovery — so the contract holds on a
@@ -103,7 +107,7 @@ internal static class Program
         if (strategy == LoadBalancingStrategy.Adaptive)
             return Fail("benchmark does not support --strategy adaptive (it is a static planner " +
                         "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
-                        "choose rr|weighted|leastconn here.");
+                        "choose rr|weighted|leastconn here.", error);
 
         // Validate --direction up front too — before NIC discovery — so an invalid value is a
         // clear error with exit 2 even on a host with no candidate NICs (headless Windows CI),
@@ -111,7 +115,7 @@ internal static class Program
         bool both = string.Equals(o.Value("direction"), "both", StringComparison.OrdinalIgnoreCase);
         int sourcePort = o.Int("source-port", 0);
         if (both && (sourcePort is < 1 or > 65535 || sourcePort == port || port is < 1 or > 65535))
-            return Fail("--direction both requires distinct --port and --source-port values from 1 to 65535.");
+            return Fail("--direction both requires distinct --port and --source-port values from 1 to 65535.", error);
         BenchmarkDirection direction;
         try
         {
@@ -119,7 +123,7 @@ internal static class Program
         }
         catch (ArgumentException ex)
         {
-            return Fail(ex.Message);
+            return Fail(ex.Message, error);
         }
 
         var discovery = new AdapterDiscovery(adapterSource,
@@ -130,17 +134,16 @@ internal static class Program
         var speeds = new Dictionary<NicBinding, long>();
         foreach (var c in adapters.Where(a => a.IsCandidate))
         {
-            var b = NicBinding.FromAdapterIPv4(c);
+            var b = NicBinding.FromAdapter(c, family);
             if (b is null) continue;
             bindings.Add(b);
             speeds[b] = c.Descriptor.SpeedBitsPerSecond;
         }
 
-        (string? nicError, _, IReadOnlyList<NicBinding>? selected) = SelectNicBindings(o, adapters, bindings);
-        if (nicError is not null) return Fail(nicError);
-        bindings = selected!.ToList();
-
-        if (bindings.Count == 0) return Fail("No candidate NICs with a usable IPv4 address were found.");
+        (string? nicError, _, IReadOnlyList<NicBinding>? selected) = SelectNicBindings(o, adapters, bindings, family);
+        if (nicError is not null) return Fail(nicError, error);
+        if (selected!.Count == 0)
+            return Fail($"No candidate NICs with a usable {FamilyName(family)} address were found.", error);
 
         var options = new BenchmarkOptions
         {
@@ -161,39 +164,39 @@ internal static class Program
             Console.CancelKeyPress += cancel;
             try
             {
-                var results = await benchmark.RunBidirectionalAsync(bindings, options, sourcePort, stop.Token);
-                if (o.Has("json")) Console.WriteLine(OutputFormatter.BenchmarkToJson(results));
+                var results = await benchmark.RunBidirectionalAsync(selected, options, sourcePort, stop.Token);
+                if (o.Has("json")) output.WriteLine(OutputFormatter.BenchmarkToJson(results));
                 else if (o.Has("csv"))
                 {
                     for (int i = 0; i < results.Count; i++)
-                        Console.Write(OutputFormatter.BenchmarkToCsv(results[i], includeHeader: i == 0));
+                        output.Write(OutputFormatter.BenchmarkToCsv(results[i], includeHeader: i == 0));
                 }
-                else foreach (var leg in results) PrintBenchmarkTable(leg);
+                else foreach (var leg in results) PrintBenchmarkTable(leg, output);
 
                 foreach (var leg in results)
                 {
-                    if (leg.TotalTransferredBytes == 0) Console.Error.WriteLine($"{leg.Direction}: zero bytes transferred.");
+                    if (leg.TotalTransferredBytes == 0) error.WriteLine($"{leg.Direction}: zero bytes transferred.");
                     foreach (var nic in leg.PerNic)
-                        foreach (var error in nic.Errors)
-                            Console.Error.WriteLine($"{leg.Direction} {nic.NicName}: {error}");
+                        foreach (var message in nic.Errors)
+                            error.WriteLine($"{leg.Direction} {nic.NicName}: {message}");
                 }
                 return results.Any(leg => leg.TotalTransferredBytes == 0 || leg.PerNic.Any(n => n.Errors.Count > 0)) ? 1 : 0;
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
-                Console.Error.WriteLine("Bidirectional benchmark cancelled.");
+                error.WriteLine("Bidirectional benchmark cancelled.");
                 return 130;
             }
             finally { Console.CancelKeyPress -= cancel; }
         }
 
         string peer = direction == BenchmarkDirection.Download ? "source" : "sink";
-        Console.Error.WriteLine($"Benchmarking {bindings.Count} NIC(s) {(direction == BenchmarkDirection.Download ? "<-" : "->")} {host}:{port} ({peer}), " +
+        error.WriteLine($"Benchmarking {selected.Count} NIC(s) {(direction == BenchmarkDirection.Download ? "<-" : "->")} {host}:{port} ({peer}), " +
                                 $"{options.ConnectionCount} conns, {options.DurationSeconds}s, {options.Strategy}, {direction}...");
 
-        var result = await benchmark.RunAsync(bindings, options).ConfigureAwait(false);
+        var result = await benchmark.RunAsync(selected, options).ConfigureAwait(false);
 
-        return WriteSingleDirectionResult(result, o, Console.Out, Console.Error);
+        return WriteSingleDirectionResult(result, o, output, error);
     }
 
     internal static int WriteSingleDirectionResult(BenchmarkResult result, ArgMap o, TextWriter output, TextWriter error)
@@ -335,7 +338,8 @@ internal static class Program
     /// failure returns the error message so the caller can exit 2 before any traffic.
     /// </summary>
     private static (string? Error, NicExactResolution? Resolution, IReadOnlyList<NicBinding>? Bindings)
-        SelectNicBindings(ArgMap o, IReadOnlyList<AdapterInfo> adapters, List<NicBinding> candidateBindings)
+        SelectNicBindings(ArgMap o, IReadOnlyList<AdapterInfo> adapters, List<NicBinding> candidateBindings,
+            AddressFamily family = AddressFamily.InterNetwork)
     {
         string? nicFilter = o.Value("nic");
         string? nicExact = o.Value("nic-exact");
@@ -351,9 +355,9 @@ internal static class Program
             // Exact selection is resolved against all detected adapters (not just the
             // candidates) so a non-candidate match is reported distinctly from "not found".
             // This runs before host resolution and before any connection is opened.
-            NicExactResolution resolution = NicSelection.ResolveExact(adapters, nicExact);
+            NicExactResolution resolution = NicSelection.ResolveExact(adapters, nicExact, family);
             if (resolution.Outcome != NicExactOutcome.Found)
-                return (DescribeNicExactFailure(nicExact, resolution), null, null);
+                return (DescribeNicExactFailure(nicExact, resolution, family), null, null);
             return (null, resolution, new[] { resolution.Binding! });
         }
 
@@ -364,25 +368,29 @@ internal static class Program
     }
 
     /// <summary>Builds the exit-2 error message for a failed <c>--nic-exact</c> resolution.</summary>
-    private static string DescribeNicExactFailure(string specifier, NicExactResolution resolution) => resolution.Outcome switch
+    private static string DescribeNicExactFailure(string specifier, NicExactResolution resolution,
+        AddressFamily family = AddressFamily.InterNetwork) => resolution.Outcome switch
     {
         NicExactOutcome.NotFound =>
             $"--nic-exact '{specifier}' did not match any adapter. Matching is exact (case-insensitive) " +
-            "against the NIC name, the adapter Id, or the IPv4 ifIndex. Use 'multilan list --all' to " +
+            $"against the NIC name, the adapter Id, or the {FamilyName(family)} ifIndex. Use 'multilan list --all' to " +
             "see the available adapters and their identifiers.",
         NicExactOutcome.Ambiguous =>
             $"--nic-exact '{specifier}' matched {resolution.Matches.Count} adapters and is ambiguous: " +
-            $"{string.Join(", ", resolution.Matches.Select(m => $"'{m.Name}' (ifIndex {m.Descriptor.IPv4InterfaceIndex})"))}. " +
-            "Use the adapter Id or the IPv4 ifIndex from 'multilan list --json' to select exactly one adapter.",
+            $"{string.Join(", ", resolution.Matches.Select(m => $"'{m.Name}' (ifIndex {NicSelection.InterfaceIndex(m.Descriptor, family)})"))}. " +
+            $"Use the adapter Id or the {FamilyName(family)} ifIndex from 'multilan list --json' to select exactly one adapter.",
         NicExactOutcome.Excluded =>
             $"--nic-exact '{specifier}' matched adapter '{resolution.Adapter!.Name}' but it is not a usable " +
             $"candidate ({(string.IsNullOrWhiteSpace(resolution.Detail) ? "excluded by the adapter filter" : resolution.Detail)}). " +
             "Only physical candidates can be selected.",
-        NicExactOutcome.NoUsableIPv4 =>
+        NicExactOutcome.NoUsableAddress =>
             $"--nic-exact '{specifier}' matched candidate '{resolution.Adapter!.Name}' but it has no usable " +
-            "IPv4 address to bind.",
+            $"{FamilyName(family)} address to bind.",
         _ => throw new UnreachableException($"unexpected --nic-exact outcome {resolution.Outcome}"),
     };
+
+    private static string FamilyName(AddressFamily family) =>
+        family == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
 
     /// <summary>
     /// Parses the optional --proxy selection into a validated <see cref="ProxySettings"/>.
@@ -691,7 +699,7 @@ internal static class Program
             NicExactResolution resolution = NicSelection.ResolveExact(adapters, nicExact);
             // ResolveExact validates the match count and candidacy; its IPv4 binding is only
             // reused directly for an IPv4 upstream. For IPv6 we rebind the resolved adapter.
-            if (resolution.Outcome is not (NicExactOutcome.Found or NicExactOutcome.NoUsableIPv4))
+            if (resolution.Outcome is not (NicExactOutcome.Found or NicExactOutcome.NoUsableAddress))
                 return (DescribeNicExactFailure(nicExact, resolution), null, speeds);
             if (resolution.Adapter is not { } adapter)
                 return (DescribeNicExactFailure(nicExact, resolution), null, speeds);
@@ -924,17 +932,19 @@ internal static class Program
         output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
         output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10} {"Peak Mbps",10}  TCP retrans B (observed/established)  TCP RTT (ms, samples/established)");
+        string addressColumn = r.PerNic.Any(n => n.LocalAddress.Contains(':')) ? "IPv6" : "IPv4";
+        int addressWidth = Math.Max(16, r.PerNic.Select(n => n.LocalAddress.Length).DefaultIfEmpty().Max());
+        output.WriteLine($"{"NIC",-24} {addressColumn.PadRight(addressWidth)} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10} {"Peak Mbps",10}  TCP retrans B (observed/established)  TCP RTT (ms, samples/established)");
         foreach (var n in r.PerNic)
         {
-            output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
+            output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress.PadRight(addressWidth)} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
                               $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1} {OrNotMeasured(n.PeakMbitsPerSecond, "F1"),10}  " +
                               RetransmissionCell(r.Direction, n.ObservedRetransmittedBytes, n.RetransmissionObservations, n.ConnectionsEstablished) + "  " +
                               RttCell(n.AverageTcpRtt, n.TcpRttSamples, n.ConnectionsEstablished));
             foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
-        output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
+        output.WriteLine($"{"TOTAL",-24} {new string(' ', addressWidth)} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
                           $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1} {OrNotMeasured(r.TotalPeakMbitsPerSecond, "F1"),10}  " +
                           RetransmissionCell(r.Direction, r.ObservedRetransmittedBytes, r.RetransmissionObservations, r.TotalConnectionsEstablished) + "  " +
                           RttCell(r.AverageTcpRtt, r.TcpRttSamples, r.TotalConnectionsEstablished));
@@ -1009,7 +1019,7 @@ internal static class Program
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
-    private static int Fail(string msg) { Console.Error.WriteLine($"error: {msg}"); return 2; }
+    private static int Fail(string msg, TextWriter? error = null) { (error ?? Console.Error).WriteLine($"error: {msg}"); return 2; }
 
     private static int PrintUsageAnd(int code) { PrintUsage(); return code; }
 
@@ -1025,13 +1035,16 @@ Usage:
   multilan list [--all] [--json|--csv] [--include-down] [--include-wireless]
       List detected adapters. Default shows only physical candidates.
 
-  multilan benchmark --host <ip|name> [--port N] [--connections N] [--duration S]
+  multilan benchmark --host <ip|name> [--ipv6] [--port N] [--connections N] [--duration S]
                      [--direction up|down|both] [--source-port N]
                      [--strategy rr|weighted|leastconn] [--nic <substr>]
                      [--nic-exact <name|id|ifIndex>]
                      [--buffer BYTES] [--include-wireless] [--json|--csv]
       Open N TCP connections distributed across candidate NICs and measure
-      per-NIC application-level throughput. --direction up (default) streams to
+      per-NIC application-level throughput. IPv4 is the default. Use --ipv6
+      with an IPv6 literal (e.g. ::1) or a hostname with an IPv6 address.
+      Both the destination and the NIC source addresses use the selected family.
+      --direction up (default) streams to
       the remote and counts bytes sent (requires a draining TCP sink: 'sink'
       below, or an iperf3 server). --direction down reads bytes streamed by the
       remote and counts bytes received (requires a 'source' peer below, or an
@@ -1136,12 +1149,13 @@ Notes:
                            by exact string equality (no substring, no trimming,
                            case-insensitive) against the NIC name, the adapter Id
                            (GUID on Windows), or — for a plain decimal integer —
-                           the IPv4 ifIndex shown by 'multilan list --json'
-                           (IPv4InterfaceIndex; 0 never matches). The two flags
+                           the IPv4InterfaceIndex shown by 'multilan list --json'
+                           (IPv6InterfaceIndex for benchmark --ipv6; 0 never
+                           matches). The two flags
                            are mutually exclusive.
   * --nic-exact is validated BEFORE any traffic: if the specifier does not
     resolve to exactly one usable candidate (no match, ambiguous match, non-
-    candidate adapter, or candidate without a usable IPv4), the command stops
+    candidate adapter, or candidate without an address in the selected family), the command stops
     with a distinct error and exit code 2.
   * --strategy adaptive (transfer / relay) selects each NEW connection's NIC from a
     smoothed, hysteresis-damped score over live per-NIC observations (link speed,

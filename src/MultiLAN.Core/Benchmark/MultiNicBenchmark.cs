@@ -68,10 +68,14 @@ public sealed class MultiNicBenchmark
         ArgumentNullException.ThrowIfNull(options);
         if (nics.Count == 0) throw new ArgumentException("At least one NIC binding required.", nameof(nics));
 
+        AddressFamily family = nics[0].Family;
+        if (nics.Any(nic => nic.Family != family || nic.LocalAddress.IsIPv4MappedToIPv6))
+            throw new ArgumentException("Benchmark NIC bindings must use one IP address family.", nameof(nics));
+
         var planner = ConnectionPlanner.ForBindings(nics, options.LinkSpeeds);
         IReadOnlyList<NicBinding> plan = planner.Plan(options.ConnectionCount, options.Strategy);
 
-        IPAddress remoteAddr = await ResolveAsync(options.Host, cancellationToken).ConfigureAwait(false);
+        IPAddress remoteAddr = await ResolveAsync(options.Host, family, cancellationToken).ConfigureAwait(false);
         var directions = sourcePort is int port
             ? new[] { new DirectionRun(BenchmarkDirection.Upload, remoteAddr, options.Port, plan),
                       new DirectionRun(BenchmarkDirection.Download, remoteAddr, port, plan) }
@@ -309,12 +313,20 @@ public sealed class MultiNicBenchmark
         public ConcurrentDictionary<string, ConcurrentQueue<string>> ErrorsByNic { get; } = new();
     }
 
-    private static async Task<IPAddress> ResolveAsync(string host, CancellationToken ct)
+    private static async Task<IPAddress> ResolveAsync(string host, AddressFamily family, CancellationToken ct)
     {
-        if (IPAddress.TryParse(host, out var ip)) return ip;
-        IPAddress[] addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-        return addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
-               ?? addrs.First();
+        string familyName = family == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
+        bool MatchesFamily(IPAddress address) => address.AddressFamily == family && !address.IsIPv4MappedToIPv6;
+
+        if (IPAddress.TryParse(host, out var literal))
+        {
+            if (MatchesFamily(literal)) return literal;
+            throw new ArgumentException($"Destination '{host}' does not match the {familyName} benchmark family.");
+        }
+
+        IPAddress[] addresses = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        return addresses.FirstOrDefault(MatchesFamily)
+            ?? throw new ArgumentException($"Destination '{host}' has no {familyName} address.");
     }
 }
 

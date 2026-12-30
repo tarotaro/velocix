@@ -218,7 +218,7 @@ public class NicSelectionTests
 
         NicExactResolution r = NicSelection.ResolveExact(new[] { ipv6Only }, "IPv6 Only");
 
-        Assert.Equal(NicExactOutcome.NoUsableIPv4, r.Outcome);
+        Assert.Equal(NicExactOutcome.NoUsableAddress, r.Outcome);
         Assert.Same(ipv6Only, r.Adapter);
         Assert.Null(r.Binding);
     }
