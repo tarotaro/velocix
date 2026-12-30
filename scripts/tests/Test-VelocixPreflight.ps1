@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — lib/VelocixPreflight.ps1 のロジック検証（クロスプラットフォーム・VELO-78）
 
@@ -27,7 +27,8 @@
       このテストは「preflight の判定ロジック」を検証するもので、Windows 実機での
       NIC 検出・到達性確認・ゲート実施そのものを検証するものではない。実機ゲート
       手順の正本は docs/ACCEPTANCE_RUNBOOK.md（preflight の位置づけは同 §11）。
-      期待値はすべて合成データ由来（実測値ではない）。
+      期待値はすべて合成データ由来（実測値ではない）。Windows では模擬 NIC と
+      ループバックのリスナーで preflight-acceptance.ps1 の接続有無も確認する。
 
 .EXAMPLE
     pwsh -File scripts/tests/Test-VelocixPreflight.ps1
@@ -152,6 +153,25 @@ Assert-True (-not $plan2.Valid) 'sink 5202 = NIC1 の iperf3 ポート → 衝�
 Assert-Equal 1 $plan2.SinkConflicts.Count '冲突 1 件'
 $plan3 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 0
 Assert-Equal 1 $plan3.Iperf3Ports.Count 'NIC 0 本でもポート 1 本（下限）'
+
+# 65535 の境界は実測側（Get-Iperf3AggregatePorts）の受理・拒否と一致する
+. (Join-Path $PSScriptRoot '../lib/VelocixAcceptance.ps1')
+foreach ($c in @(
+        @{ Base = 65535; Count = 1; Valid = $true },
+        @{ Base = 65534; Count = 2; Valid = $true },
+        @{ Base = 65535; Count = 2; Valid = $false },
+        @{ Base = 65533; Count = 3; Valid = $true },
+        @{ Base = 65534; Count = 3; Valid = $false })) {
+    $name = "Base $($c.Base)・$($c.Count) NIC"
+    $boundary = Get-PreflightPortPlan -ServerPort $c.Base -SinkPort 5301 -NicCount $c.Count
+    Assert-Equal $c.Valid $boundary.Valid "$name → Valid"
+    Assert-Equal (-not $c.Valid) $boundary.RangeExceeded "$name → RangeExceeded"
+    $measured = $null
+    try { $measured = @(Get-Iperf3AggregatePorts -BasePort $c.Base -Count $c.Count) } catch { $measured = $null }
+    Assert-Equal $c.Valid ($null -ne $measured) "$name → 実測側の受理・拒否"
+    if ($c.Valid) { Assert-Equal ($measured -join ',') ($boundary.Iperf3Ports -join ',') "$name → 実測側と同じポート" }
+}
+Assert-True (Get-PreflightPortPlan -ServerPort 65535 -SinkPort 5301 -NicCount 0).Valid '候補数不明・Base 65535 → 1 ポートで有効'
 
 # ---------------------------------------------------------------------------
 # Get-/Test-PreflightMember（hashtable / PSCustomObject 両対応 — 回帰テスト）
@@ -398,6 +418,109 @@ $fPortU.Remove('ServerPort')
 $rPortU = New-PreflightReport -Scope 'M1-iperf3' -Facts $fPortU -Mode 'Single'
 $portU = Find-Check $rPortU 'ポート計画'
 Assert-Equal 'BLOCKED' $portU.Result 'ポート入力揃わず → BLOCKED'
+
+# 範囲超過: 設定エラーの FAIL と、接続していないことの BLOCKED
+$fRange = New-SyntheticWinFacts
+$fRange['ServerPort'] = 65535
+$fRange.Remove('ReachabilityProbes')
+$rRange = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode 'Single'
+$rangeChk = Find-Check $rRange 'iperf3 のポート範囲'
+Assert-Equal 'FAIL' $rangeChk.Result '65535-65536 → FAIL'
+Assert-True ($rangeChk.Detail -match '設定エラー.*65535-65536') '範囲超過の Detail に範囲を含む'
+Assert-True ($rangeChk.Remediation -match '65534 以下') '範囲超過の Remediation に上限を含む'
+Assert-Equal 'BLOCKED' (Find-Check $rRange '到達性 — iperf3').Result '範囲超過: 到達性は BLOCKED'
+Assert-True ($null -eq (Find-Check $rRange 'TCP probe')) '範囲超過: -SkipReachability の案内を出さない'
+Assert-True ($null -eq (Find-Check $rRange 'シンクの分離')) '範囲超過: シンク分離を PASS と表示しない'
+Assert-Equal 1 $rRange.ExitCode '範囲超過 → 終了コード 1'
+$fRange['SinkPort'] = 65535
+$rRangeSink = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode 'Both'
+Assert-Equal 'FAIL' (Find-Check $rRangeSink 'iperf3 のポート範囲').Result '範囲超過 + シンク重複: 範囲 FAIL'
+Assert-Equal 'FAIL' (Find-Check $rRangeSink 'シンクの分離').Result '範囲超過 + シンク重複: 重複 FAIL'
+$fRange.Remove('NicCandidates')
+$fRange['SinkPort'] = 5301
+$rRangeUnknown = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode 'Both'
+Assert-Equal 'PASS' (Find-Check $rRangeUnknown 'シンクの分離').Result '候補数不明・Base 65535 → 従来どおり PASS'
+
+# ---------------------------------------------------------------------------
+# preflight-acceptance.ps1 の接続（模擬 NIC 2 本 + ループバックのリスナー）
+# ---------------------------------------------------------------------------
+if ($env:OS -eq 'Windows_NT') {
+    function global:Get-NetAdapter {
+        foreach ($i in 1, 2) {
+            [PSCustomObject]@{
+                Name = "Ethernet $i"; InterfaceDescription = "Test Controller $i"; Status = 'Up'; ifIndex = $i
+                Virtual = $false; PhysicalMediaType = '802.3'; LinkSpeed = '2.5 Gbps'
+            }
+        }
+    }
+    function global:Get-NetIPAddress {
+        param($InterfaceIndex, $AddressFamily)
+        [PSCustomObject]@{ IPAddress = "192.0.2.$InterfaceIndex" }
+    }
+    $loopback = [System.Net.IPAddress]::Loopback
+    $sinkListener = [System.Net.Sockets.TcpListener]::new($loopback, 0)
+    $iperfListeners = @()
+    $e2eReport = Join-Path ([IO.Path]::GetTempPath()) ("preflight-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    try {
+        $sinkListener.Start()
+        $sink = $sinkListener.LocalEndpoint.Port
+        # 連続する 2 ポートを確保する
+        for ($try = 0; $try -lt 50 -and $iperfListeners.Count -lt 2; $try++) {
+            $first = [System.Net.Sockets.TcpListener]::new($loopback, 0)
+            $first.Start()
+            $second = $null
+            try {
+                $second = [System.Net.Sockets.TcpListener]::new($loopback, $first.LocalEndpoint.Port + 1)
+                $second.Start()
+                $iperfListeners = @($first, $second)
+            }
+            catch {
+                $first.Stop()
+                if ($second) { $second.Stop() }
+            }
+        }
+        Assert-Equal 2 $iperfListeners.Count '連続する 2 ポートのリスナーを確保'
+        $base = $iperfListeners[0].LocalEndpoint.Port
+        $run = @{
+            ServerIp = '127.0.0.1'; SinkPort = $sink; Iperf3Path = 'iperf3'; SkipWriteProbe = $true; ReportPath = $e2eReport
+        }
+        $script = Join-Path $PSScriptRoot '../preflight-acceptance.ps1'
+
+        # 有効な範囲: NIC 別の 2 ポートとシンクへ接続する
+        & $script @run -Scope 'M1-iperf3' -ServerPort $base 6>$null
+        $e2e = Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-Equal 'PASS' (Find-Check $e2e 'NIC 候補').Result '実行: 模擬 NIC 2 本を候補として収集'
+        $reach = @($e2e.Checks | Where-Object { $_.Item -like '測定先到達性*' })
+        Assert-Equal 3 $reach.Count '実行: 有効な範囲 → probe 3 件'
+        Assert-Equal 3 @($reach | Where-Object { $_.Result -eq 'PASS' }).Count '実行: 有効な範囲 → 全 probe 到達'
+        Assert-True $sinkListener.Pending() '実行: 有効な範囲 → シンクへ接続'
+        while ($sinkListener.Pending()) { $sinkListener.AcceptTcpClient().Close() }
+
+        # 範囲超過: シンクが待ち受けていても接続しない
+        & $script @run -Scope 'M1-iperf3' -ServerPort 65535 6>$null
+        Assert-Equal 1 $LASTEXITCODE '実行: 範囲超過 → 終了コード 1'
+        $e2e = Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-Equal 'FAIL' (Find-Check $e2e 'iperf3 のポート範囲').Result '実行: 範囲超過 → FAIL'
+        $reach = @($e2e.Checks | Where-Object { $_.Item -like '測定先到達性*' })
+        Assert-Equal 1 $reach.Count '実行: 範囲超過 → probe 結果なし（BLOCKED 1 件のみ）'
+        Assert-Equal 'BLOCKED' $reach[0].Result '実行: 範囲超過 → 到達性 BLOCKED'
+        Assert-True (-not $sinkListener.Pending()) '実行: 範囲超過 → シンクへ接続しない'
+
+        # download は ServerPort 1 本だけを使うため、iperf3 の範囲超過とは独立に確認する
+        & $script @run -Scope 'M1' -ServerPort 65535 -ProbeTimeoutSec 1 6>$null
+        $e2e = Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8 | ConvertFrom-Json
+        $reach = @($e2e.Checks | Where-Object { $_.Item -like '測定先到達性*' })
+        Assert-Equal 2 $reach.Count '実行: M1 の範囲超過 → iperf3 BLOCKED + download probe'
+        Assert-True ($null -ne (Find-Check $e2e 'download 測定先')) '実行: M1 の範囲超過 → download probe は維持'
+        Assert-True (-not $sinkListener.Pending()) '実行: M1 の範囲超過 → シンクへ接続しない'
+    }
+    finally {
+        $sinkListener.Stop()
+        foreach ($l in $iperfListeners) { $l.Stop() }
+        Remove-Item -LiteralPath $e2eReport -ErrorAction SilentlyContinue
+        Remove-Item -Path Function:\Get-NetAdapter, Function:\Get-NetIPAddress -ErrorAction SilentlyContinue
+    }
+}
 
 # ---------------------------------------------------------------------------
 # G2（Windows 実機ゲート）: 管理者 / MSI / .NET の 3 値

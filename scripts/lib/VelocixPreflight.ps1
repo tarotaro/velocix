@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — 受入ゲート実行前 preflight の判定ロジック（VELO-78）
 
@@ -58,7 +58,7 @@
 
 .NOTES
     作成: Qwen4-mac (Multica) / 2026-12-22 (VELO-78)
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM あり) / LF — 日本語 Windows の PowerShell 5.1 は BOM なしを CP932 として読む。
 #>
 
 function Get-PreflightFact {
@@ -144,6 +144,8 @@ function Test-PreflightIPv4 {
 # （verify-bandwidth.ps1 / Get-Iperf3AggregatePorts と同じ規則）。
 # MultiConn 用シンクは iperf3 とは別ポートが必要（同一ポート共有は 2 本目が
 # 失敗する — VELO-27 で実機確認済み）。
+# RangeExceeded: 末尾ポートが 65535 を超える計画。実測側は Mode によらず拒否するため、
+# 事前診断はこの計画の iperf3 / シンクへ接続しない。
 function Get-PreflightPortPlan {
     param(
         [Parameter(Mandatory = $true)][int]$ServerPort,
@@ -153,12 +155,14 @@ function Get-PreflightPortPlan {
     $count = [math]::Max($NicCount, 1)
     $iperf3Ports = @($ServerPort..($ServerPort + $count - 1))
     $sinkConflicts = @($iperf3Ports | Where-Object { $_ -eq $SinkPort })
+    $rangeExceeded = ($iperf3Ports[-1] -gt 65535)
     return [PSCustomObject]@{
         ServerPort    = $ServerPort
         SinkPort      = $SinkPort
         Iperf3Ports   = $iperf3Ports
         SinkConflicts = $sinkConflicts
-        Valid         = ($sinkConflicts.Count -eq 0)
+        RangeExceeded = $rangeExceeded
+        Valid         = ($sinkConflicts.Count -eq 0 -and -not $rangeExceeded)
     }
 }
 
@@ -272,14 +276,37 @@ function New-PreflightReport {
         }
     }
 
+    # --- ポート計画（M1 iperf3 — 到達性とポート計画の両チェックで使う） --------
+    $plan = $null
+    if ($isM1Ip) {
+        $serverPort = Get-PreflightFact -Facts $Facts -Key 'ServerPort'
+        $sinkPort = Get-PreflightFact -Facts $Facts -Key 'SinkPort'
+        $nicCandidates = Get-PreflightFact -Facts $Facts -Key 'NicCandidates'
+        if ($null -ne $serverPort -and $null -ne $sinkPort) {
+            $nicCount = 0
+            if ($null -ne $nicCandidates) { $nicCount = @($nicCandidates).Count }
+            $plan = Get-PreflightPortPlan -ServerPort ([int]$serverPort) -SinkPort ([int]$sinkPort) -NicCount $nicCount
+        }
+    }
+    $rangeExceeded = ($null -ne $plan -and $plan.RangeExceeded)
+
     # --- 到達性 probe（M1 共通・実行スクリプトが収集した結果を分類） ----------
     if ($isM1) {
         $probes = Get-PreflightFact -Facts $Facts -Key 'ReachabilityProbes'
-        if ($null -eq $probes) {
-            $checks.Add((New-PreflightCheck -Gate 'M1' -Item '測定先到達性（TCP probe）' `
+        if ($rangeExceeded) {
+            $checks.Add((New-PreflightCheck -Gate 'M1' -Item '測定先到達性 — iperf3 サーバー / MultiConn シンク' `
                     -Result 'BLOCKED' `
-                    -Detail '到達性 probe が実行されていない' `
-                    -Remediation 'preflight を probe 有効で再実行する（-SkipReachability を外す）。明示指定した測定先への単一 TCP 接続のみ（トラフィック生成なし）'))
+                    -Detail 'ポート計画が無効なため接続していない' `
+                    -Remediation 'ポート計画の FAIL を解消して再実行する'))
+        }
+        if ($null -eq $probes) {
+            # iperf3 のみのスコープでは、上の BLOCKED が probe 未実行の理由を示している
+            if (-not $rangeExceeded -or $isM1Dl) {
+                $checks.Add((New-PreflightCheck -Gate 'M1' -Item '測定先到達性（TCP probe）' `
+                        -Result 'BLOCKED' `
+                        -Detail '到達性 probe が実行されていない' `
+                        -Remediation 'preflight を probe 有効で再実行する（-SkipReachability を外す）。明示指定した測定先への単一 TCP 接続のみ（トラフィック生成なし）'))
+            }
         }
         else {
             foreach ($probe in @($probes)) {
@@ -342,22 +369,22 @@ function New-PreflightReport {
                     -Remediation 'iperf3 をインストールする（または存在するパスを -Iperf3Path で指定する — runbook §4.1）'))
         }
 
-        # ポート計画（Aggregate の NIC 別ポート + MultiConn シンクの衝突）
-        $serverPort = Get-PreflightFact -Facts $Facts -Key 'ServerPort'
-        $sinkPort = Get-PreflightFact -Facts $Facts -Key 'SinkPort'
-        $nicCandidates = Get-PreflightFact -Facts $Facts -Key 'NicCandidates'
-        if ($null -ne $serverPort -and $null -ne $sinkPort) {
-            $nicCount = 0
-            if ($null -ne $nicCandidates) { $nicCount = @($nicCandidates).Count }
-            $plan = Get-PreflightPortPlan -ServerPort ([int]$serverPort) -SinkPort ([int]$sinkPort) -NicCount $nicCount
-            if (-not $plan.Valid) {
-                $conflicts = ($plan.SinkConflicts | ForEach-Object { [string]$_ }) -join ', '
+        # ポート計画（Aggregate の NIC 別ポート範囲 + MultiConn シンクの衝突）
+        if ($null -ne $plan) {
+            if ($plan.RangeExceeded) {
+                $portCount = $plan.Iperf3Ports.Count
+                $checks.Add((New-PreflightCheck -Gate 'M1-iperf3' -Item 'ポート計画（iperf3 のポート範囲）' `
+                        -Result 'FAIL' `
+                        -Detail "設定エラー: iperf3 ポート範囲 $serverPort-$($plan.Iperf3Ports[-1])（NIC $portCount 本）が 65535 を超える" `
+                        -Remediation "-ServerPort を $(65536 - $portCount) 以下にする（NIC i は ServerPort + i へ接続 — runbook §4.1）"))
+            }
+            if ($plan.SinkConflicts.Count -gt 0) {
                 $checks.Add((New-PreflightCheck -Gate 'M1-iperf3' -Item 'ポート計画（iperf3 とシンクの分離）' `
                         -Result 'FAIL' `
                         -Detail "MultiConn シンクポート $sinkPort が Aggregate の iperf3 ポート範囲 ($($plan.Iperf3Ports -join ',')) と冲突" `
                         -Remediation 'シンクは iperf3 とは別ポートで起動する（同一ポート共有は 2 本目が失敗 — VELO-27 実機確認）。-SinkPort で別ポートを指定（runbook §4.1）'))
             }
-            else {
+            elseif ($plan.Valid) {
                 $checks.Add((New-PreflightCheck -Gate 'M1-iperf3' -Item 'ポート計画（iperf3 とシンクの分離）' `
                         -Result 'PASS' -Detail "iperf3: $($plan.Iperf3Ports -join ', ') / MultiConn シンク: $sinkPort（衝突なし）"))
             }

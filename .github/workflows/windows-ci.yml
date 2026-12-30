@@ -297,6 +297,13 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixPreflight.ps1
 
+      # VELO-274: 模擬 NIC とループバックによる接続有無の確認を含む同じ試験を 5.1 でも実行する。
+      - name: Preflight logic tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VelocixPreflight.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-VelocixPreflight failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
+
       # VELO-119: H4（停止後復元）の IPv4 既定経路比較の検証。合成データに加え、
       #   runner 上の実際の Get-NetRoute で「該当なし」エラーの識別を確認する
       #   （読み取りのみ・トラフィックなし）。物理 NIC での受入測定の検証ではない。
