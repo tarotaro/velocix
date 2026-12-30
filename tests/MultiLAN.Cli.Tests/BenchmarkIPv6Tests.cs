@@ -107,10 +107,11 @@ public class BenchmarkIPv6Tests
         var adapters = new AdapterSource(Adapter("LAN test", 10, "::1"));
         var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
         string[] outputFlag = format is null ? [] : [format];
+        // The measurement includes connection setup; allow time for CI scheduling and transfer.
         var args = new ArgMap(["--host", host, "--ipv6", "--nic-exact", "110", "--direction", direction,
             "--port", port.ToString(CultureInfo.InvariantCulture),
             "--source-port", source.Port.ToString(CultureInfo.InvariantCulture),
-            "--connections", "1", "--duration", "1", .. outputFlag], "benchmark");
+            "--connections", "1", "--duration", "5", .. outputFlag], "benchmark");
         using var output = new StringWriter();
         using var error = new StringWriter();
 
