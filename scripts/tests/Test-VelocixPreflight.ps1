@@ -10,7 +10,7 @@
     検証対象:
       - Get-PreflightScopeGates      : スコープ → ゲート一覧
       - Test-PreflightIPv4           : 測定先アドレスの構造検証
-      - Get-PreflightPortPlan        : Aggregate ポート範囲と MultiConn シンクの衝突
+      - Get-PreflightPortPlan        : 測定モード別の iperf3 ポートと MultiConn シンクの衝突
       - Get-/Test-PreflightMember    : hashtable / PSCustomObject 両対応のメンバ取得
       - New-PreflightReport          : PASS / FAIL / BLOCKED 3 値判定と終了コード
         - 実行モード（MultiConn + -Reverse の併用不可）
@@ -145,13 +145,13 @@ Assert-True (-not (Test-PreflightIPv4 -Value $null)) 'null → false'
 # ---------------------------------------------------------------------------
 # Get-PreflightPortPlan（Aggregate の NIC 別ポート + シンク衝突）
 # ---------------------------------------------------------------------------
-$plan1 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 2
+$plan1 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 2 -Mode 'Both'
 Assert-True $plan1.Valid '5201-5202 + sink 5301 → 衝突なし'
 Assert-Equal 2 $plan1.Iperf3Ports.Count '2 NIC → iperf3 ポート 2 本'
-$plan2 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5202 -NicCount 2
+$plan2 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5202 -NicCount 2 -Mode 'Both'
 Assert-True (-not $plan2.Valid) 'sink 5202 = NIC1 の iperf3 ポート → 衝突'
 Assert-Equal 1 $plan2.SinkConflicts.Count '冲突 1 件'
-$plan3 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 0
+$plan3 = Get-PreflightPortPlan -ServerPort 5201 -SinkPort 5301 -NicCount 0 -Mode 'Both'
 Assert-Equal 1 $plan3.Iperf3Ports.Count 'NIC 0 本でもポート 1 本（下限）'
 
 # 65535 の境界は実測側（Get-Iperf3AggregatePorts）の受理・拒否と一致する
@@ -163,7 +163,7 @@ foreach ($c in @(
         @{ Base = 65533; Count = 3; Valid = $true },
         @{ Base = 65534; Count = 3; Valid = $false })) {
     $name = "Base $($c.Base)・$($c.Count) NIC"
-    $boundary = Get-PreflightPortPlan -ServerPort $c.Base -SinkPort 5301 -NicCount $c.Count
+    $boundary = Get-PreflightPortPlan -ServerPort $c.Base -SinkPort 5301 -NicCount $c.Count -Mode 'Aggregate'
     Assert-Equal $c.Valid $boundary.Valid "$name → Valid"
     Assert-Equal (-not $c.Valid) $boundary.RangeExceeded "$name → RangeExceeded"
     $measured = $null
@@ -171,7 +171,29 @@ foreach ($c in @(
     Assert-Equal $c.Valid ($null -ne $measured) "$name → 実測側の受理・拒否"
     if ($c.Valid) { Assert-Equal ($measured -join ',') ($boundary.Iperf3Ports -join ',') "$name → 実測側と同じポート" }
 }
-Assert-True (Get-PreflightPortPlan -ServerPort 65535 -SinkPort 5301 -NicCount 0).Valid '候補数不明・Base 65535 → 1 ポートで有効'
+Assert-True (Get-PreflightPortPlan -ServerPort 65535 -SinkPort 5301 -NicCount 0 -Mode 'Both').Valid '候補数不明・Base 65535 → 1 ポートで有効'
+
+# 測定モード別: Single / MultiConn は NIC 数によらず 1 ポート（VELO-277）
+foreach ($c in @(
+        @{ Mode = 'Single'; Port = 65535; Sink = 5301; Ports = '65535'; Run = '65535'; Valid = $true },
+        @{ Mode = 'MultiConn'; Port = 65535; Sink = 5301; Ports = '65535'; Run = '5301'; Valid = $true },
+        @{ Mode = 'MultiConn'; Port = 5201; Sink = 65535; Ports = '5201'; Run = '65535'; Valid = $true },
+        @{ Mode = 'Aggregate'; Port = 65535; Sink = 5301; Ports = '65535,65536'; Run = '65535,65536'; Valid = $false },
+        @{ Mode = 'Both'; Port = 65535; Sink = 5301; Ports = '65535,65536'; Run = '65535,65536'; Valid = $false },
+        # ServerPort + 1 のシンクは、連続ポートを使うモードでだけ衝突する
+        @{ Mode = 'Single'; Port = 5201; Sink = 5202; Ports = '5201'; Run = '5201'; Valid = $true },
+        @{ Mode = 'MultiConn'; Port = 5201; Sink = 5202; Ports = '5201'; Run = '5202'; Valid = $true },
+        @{ Mode = 'Aggregate'; Port = 5201; Sink = 5202; Ports = '5201,5202'; Run = '5201,5202'; Valid = $false },
+        @{ Mode = 'Both'; Port = 5201; Sink = 5202; Ports = '5201,5202'; Run = '5201,5202'; Valid = $false },
+        # 同じポートは全モードで衝突（M1 全体では両方の受信側が必要）
+        @{ Mode = 'Single'; Port = 5201; Sink = 5201; Ports = '5201'; Run = '5201'; Valid = $false },
+        @{ Mode = 'MultiConn'; Port = 5201; Sink = 5201; Ports = '5201'; Run = '5201'; Valid = $false })) {
+    $name = "$($c.Mode)・2 NIC・Base $($c.Port)・シンク $($c.Sink)"
+    $modePlan = Get-PreflightPortPlan -ServerPort $c.Port -SinkPort $c.Sink -NicCount 2 -Mode $c.Mode
+    Assert-Equal $c.Ports ($modePlan.Iperf3Ports -join ',') "$name → iperf3 ポート"
+    Assert-Equal $c.Run ($modePlan.RunPorts -join ',') "$name → 実測で使うポート"
+    Assert-Equal $c.Valid $modePlan.Valid "$name → Valid"
+}
 
 # ---------------------------------------------------------------------------
 # Get-/Test-PreflightMember（hashtable / PSCustomObject 両対応 — 回帰テスト）
@@ -410,9 +432,18 @@ Assert-Equal 'FAIL' $cliChk.Result 'CLI 未検出 → FAIL'
 # ---------------------------------------------------------------------------
 $fPort = New-SyntheticWinFacts
 $fPort['SinkPort'] = 5202   # NIC1 の Aggregate ポートと衝突
-$rPort = New-PreflightReport -Scope 'M1-iperf3' -Facts $fPort -Mode 'MultiConn'
+$rPort = New-PreflightReport -Scope 'M1-iperf3' -Facts $fPort -Mode 'Aggregate'
 $portChk = Find-Check $rPort 'ポート計画'
 Assert-Equal 'FAIL' $portChk.Result 'シンクポート衝突 → FAIL'
+foreach ($m in 'Single', 'MultiConn') {
+    $chk = Find-Check (New-PreflightReport -Scope 'M1-iperf3' -Facts $fPort -Mode $m) 'ポート計画'
+    Assert-Equal 'PASS' $chk.Result "${m}: 使わない連続ポートとは衝突しない"
+}
+$fPort['SinkPort'] = 5201
+foreach ($m in 'Single', 'MultiConn') {
+    $chk = Find-Check (New-PreflightReport -Scope 'M1-iperf3' -Facts $fPort -Mode $m) 'ポート計画'
+    Assert-Equal 'FAIL' $chk.Result "${m}: iperf3 とシンクが同じポート → FAIL"
+}
 $fPortU = New-SyntheticWinFacts
 $fPortU.Remove('ServerPort')
 $rPortU = New-PreflightReport -Scope 'M1-iperf3' -Facts $fPortU -Mode 'Single'
@@ -423,7 +454,7 @@ Assert-Equal 'BLOCKED' $portU.Result 'ポート入力揃わず → BLOCKED'
 $fRange = New-SyntheticWinFacts
 $fRange['ServerPort'] = 65535
 $fRange.Remove('ReachabilityProbes')
-$rRange = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode 'Single'
+$rRange = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode 'Aggregate'
 $rangeChk = Find-Check $rRange 'iperf3 のポート範囲'
 Assert-Equal 'FAIL' $rangeChk.Result '65535-65536 → FAIL'
 Assert-True ($rangeChk.Detail -match '設定エラー.*65535-65536') '範囲超過の Detail に範囲を含む'
@@ -432,6 +463,15 @@ Assert-Equal 'BLOCKED' (Find-Check $rRange '到達性 — iperf3').Result '範�
 Assert-True ($null -eq (Find-Check $rRange 'TCP probe')) '範囲超過: -SkipReachability の案内を出さない'
 Assert-True ($null -eq (Find-Check $rRange 'シンクの分離')) '範囲超過: シンク分離を PASS と表示しない'
 Assert-Equal 1 $rRange.ExitCode '範囲超過 → 終了コード 1'
+foreach ($m in 'Single', 'MultiConn') {
+    $rOne = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode $m
+    Assert-True ($null -eq (Find-Check $rOne 'iperf3 のポート範囲')) "$m・Base 65535 → 範囲エラーなし"
+    $chk = Find-Check $rOne 'シンクの分離'
+    Assert-Equal 'PASS' $chk.Result "$m・Base 65535 → ポート計画 PASS"
+    $used = if ($m -eq 'MultiConn') { 5301 } else { 65535 }
+    Assert-True ($chk.Detail -match "Mode=$m の実測で使うポート: $used（") "$m → 実測で使うポートを表示"
+    Assert-True ($null -ne (Find-Check $rOne 'TCP probe')) "$m・Base 65535 → probe 未実行は通常の BLOCKED"
+}
 $fRange['SinkPort'] = 65535
 $rRangeSink = New-PreflightReport -Scope 'M1-iperf3' -Facts $fRange -Mode 'Both'
 Assert-Equal 'FAIL' (Find-Check $rRangeSink 'iperf3 のポート範囲').Result '範囲超過 + シンク重複: 範囲 FAIL'
@@ -505,6 +545,38 @@ if ($env:OS -eq 'Windows_NT') {
         Assert-Equal 1 $reach.Count '実行: 範囲超過 → probe 結果なし（BLOCKED 1 件のみ）'
         Assert-Equal 'BLOCKED' $reach[0].Result '実行: 範囲超過 → 到達性 BLOCKED'
         Assert-True (-not $sinkListener.Pending()) '実行: 範囲超過 → シンクへ接続しない'
+
+        & $script @run -Scope 'M1-iperf3' -Mode 'Aggregate' -ServerPort 65535 6>$null
+        $e2e = Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-Equal 'FAIL' (Find-Check $e2e 'iperf3 のポート範囲').Result '実行: Aggregate の範囲超過 → FAIL'
+        Assert-True (-not $sinkListener.Pending()) '実行: Aggregate の範囲超過 → シンクへ接続しない'
+
+        # Single / MultiConn: 末尾ポートでも iperf3 1 本とシンクだけを確認する
+        foreach ($l in $iperfListeners) { while ($l.Pending()) { $l.AcceptTcpClient().Close() } }
+        foreach ($m in 'Single', 'MultiConn') {
+            & $script @run -Scope 'M1-iperf3' -Mode $m -ServerPort 65535 -ProbeTimeoutSec 1 6>$null
+            $e2e = Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert-Equal 'PASS' (Find-Check $e2e 'ポート計画').Result "実行: $m・Base 65535 → ポート計画 PASS"
+            $reach = @($e2e.Checks | Where-Object { $_.Item -like '測定先到達性*' })
+            Assert-Equal 2 $reach.Count "実行: $m・Base 65535 → probe 2 件"
+            Assert-True ($null -ne (Find-Check $e2e 'iperf3 サーバー (ポート 65535)')) "実行: $m・Base 65535 → iperf3 は 65535 のみ"
+            Assert-True $sinkListener.Pending() "実行: $m・Base 65535 → シンクへ接続"
+            while ($sinkListener.Pending()) { $sinkListener.AcceptTcpClient().Close() }
+
+            & $script @run -Scope 'M1-iperf3' -Mode $m -ServerPort $base 6>$null
+            Assert-True $iperfListeners[0].Pending() "実行: $m → ServerPort へ接続"
+            Assert-True (-not $iperfListeners[1].Pending()) "実行: $m → ServerPort + 1 へ接続しない"
+            foreach ($l in @($sinkListener, $iperfListeners[0])) { while ($l.Pending()) { $l.AcceptTcpClient().Close() } }
+
+            & $script @run -Scope 'M1' -Mode $m -ServerPort 65535 -SkipReachability 6>$null
+            $e2e = Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8 | ConvertFrom-Json
+            $reach = @($e2e.Checks | Where-Object { $_.Item -like '測定先到達性*' })
+            Assert-Equal 3 $reach.Count "実行: $m・M1・SkipReachability → iperf3 / シンク / download"
+            Assert-Equal 3 @($reach | Where-Object { $_.Result -eq 'BLOCKED' }).Count "実行: $m・SkipReachability → すべて BLOCKED"
+            Assert-True (-not $sinkListener.Pending()) "実行: $m・SkipReachability → 接続しない"
+            $checked = Test-ArtifactText -FileName 'preflight.json' -Text (Get-Content -LiteralPath $e2eReport -Raw -Encoding UTF8)
+            Assert-Equal 'PASS' (Get-ArtifactVerdict $checked.Findings) "実行: $m → 成果物検査で整合"
+        }
 
         # download は ServerPort 1 本だけを使うため、iperf3 の範囲超過とは独立に確認する
         & $script @run -Scope 'M1' -ServerPort 65535 -ProbeTimeoutSec 1 6>$null

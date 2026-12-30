@@ -81,11 +81,12 @@ param(
     # 測定先（LAN 内 10GbE サーバー・許可済み）。省略時はアドレス未指定として FAIL
     [AllowNull()][string]$ServerIp,
 
-    # iperf3 サーバーのベースポート（Aggregate は NIC i が ServerPort + i へ接続）
+    # iperf3 サーバーのベースポート（Aggregate / Both は NIC i が ServerPort + i へ接続）
     [ValidateRange(1, 65535)]
     [int]$ServerPort = 5201,
 
-    # MultiConn 用シンクポート（iperf3 とは別ポート — VELO-27 実機確認）
+    # MultiConn 用シンクポート（iperf3 とは別ポート — VELO-27 実機確認）。
+    # MultiConn の実測では、この値を verify-bandwidth.ps1 の -ServerPort に指定する
     [ValidateRange(1, 65535)]
     [int]$SinkPort = 5301,
 
@@ -95,7 +96,7 @@ param(
     # multilan CLI（省略時はリポジトリの既定ビルド成果物パスを検出）
     [AllowNull()][string]$CliPath,
 
-    # verify-bandwidth.ps1 の実行計画（M1-iperf3 の「実行モード」検査用）
+    # verify-bandwidth.ps1 の実行計画（M1-iperf3 の「実行モード」検査とポート計画用）
     [ValidateSet('Single', 'Aggregate', 'MultiConn', 'Both')]
     [string]$Mode = 'Both',
 
@@ -317,7 +318,7 @@ function Get-PreflightFacts {
         $probes = [System.Collections.Generic.List[object]]::new()
         # 判定側（New-PreflightReport）と同じポート計画を使う（候補数が不明なら 1 ポートのみ）
         $knownNicCount = if ($null -ne $nicCandidates) { @($nicCandidates).Count } else { 0 }
-        $plan = Get-PreflightPortPlan -ServerPort $ServerPort -SinkPort $SinkPort -NicCount $knownNicCount
+        $plan = Get-PreflightPortPlan -ServerPort $ServerPort -SinkPort $SinkPort -NicCount $knownNicCount -Mode $Mode
 
         # 範囲超過の計画は実測側が拒否する。接続せず、判定側が設定エラーとして報告する。
         if (($gatesNow -contains 'M1-iperf3') -and -not $plan.RangeExceeded) {
@@ -326,7 +327,7 @@ function Get-PreflightFacts {
                 $port = $plan.Iperf3Ports[$i]
                 $label = if ($nicCount -gt 1) { "iperf3 サーバー (NIC $i ・ポート $port)" } else { "iperf3 サーバー (ポート $port)" }
                 $probes.Add((New-PreflightProbe -ServerIp $ServerIp -Port $port -Label $label `
-                        -Remediation "サーバー側で iperf3 -s -p $port を起動する（NIC 数ぶん別ポート — runbook §4.1）" `
+                        -Remediation "サーバー側で iperf3 -s -p $port を起動する（Aggregate / Both は NIC 数ぶん別ポート — runbook §4.1）" `
                         -Skip:([bool]$SkipReachability) -TimeoutSec $ProbeTimeoutSec))
             }
             # MultiConn 用シンク（T2b は M1 ゲート必須 — F2）
