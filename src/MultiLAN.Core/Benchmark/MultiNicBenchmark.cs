@@ -29,6 +29,7 @@ public sealed class MultiNicBenchmark
     private readonly IProcessResourceProbe _resourceProbe;
     private readonly Func<Socket, uint?> _sampleRetransmittedBytes;
     private readonly ISocketTransfer _socketIo;
+    private readonly TimeProvider _deadlineTimeProvider;
 
     public MultiNicBenchmark(INicBoundConnector? connector = null)
         : this(connector, new CurrentProcessResourceProbe())
@@ -36,11 +37,13 @@ public sealed class MultiNicBenchmark
     }
 
     internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe,
-        Func<Socket, uint?>? sampleRetransmittedBytes = null, ISocketTransfer? socketIo = null)
+        Func<Socket, uint?>? sampleRetransmittedBytes = null, ISocketTransfer? socketIo = null,
+        TimeProvider? deadlineTimeProvider = null)
     {
         _connector = connector ?? new NicBoundConnector();
         _resourceProbe = resourceProbe;
         _socketIo = socketIo ?? new SocketTransfer();
+        _deadlineTimeProvider = deadlineTimeProvider ?? TimeProvider.System;
         _sampleRetransmittedBytes = sampleRetransmittedBytes ?? new TcpInfoRetransmissionSampler().TrySample;
     }
 
@@ -72,9 +75,6 @@ public sealed class MultiNicBenchmark
                       new DirectionRun(BenchmarkDirection.Download, remoteAddr, port, plan) }
             : new[] { new DirectionRun(options.Direction, remoteAddr, options.Port, plan) };
 
-        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var deadlineToken = runCts.Token;
-
         // Upload uses a single shared, read-only payload across all connections; download
         // allocates a per-connection read buffer inside each task instead.
         var payload = directions.Any(run => run.Direction == BenchmarkDirection.Upload)
@@ -85,7 +85,10 @@ public sealed class MultiNicBenchmark
         var resources = ProcessResourceObserver.Start(_resourceProbe);
         // Arm the deadline only after the setup above: a slow observation must not use up the
         // measurement window before any connection task starts.
-        runCts.CancelAfter(TimeSpan.FromSeconds(options.DurationSeconds));
+        using var durationCts = new CancellationTokenSource(
+            TimeSpan.FromSeconds(options.DurationSeconds), _deadlineTimeProvider);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, durationCts.Token);
+        var deadlineToken = runCts.Token;
         var sw = Stopwatch.StartNew();
         var tasks = directions.SelectMany(run => run.Connections.Select(counter => Task.Run(async () =>
         {
