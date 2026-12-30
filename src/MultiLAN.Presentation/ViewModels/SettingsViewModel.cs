@@ -1,22 +1,27 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Security;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Mvvm;
 using MultiLAN.Presentation.Settings;
 
 namespace MultiLAN.Presentation.ViewModels;
 
-/// <summary>The update interval setting, and the outcome of loading/saving the settings file.</summary>
+/// <summary>Display preferences and the current user's GUI startup registration.</summary>
 public sealed class SettingsViewModel : ObservableObject, IDisposable
 {
     private readonly GuiSettingsSession _settings;
     private readonly ILocalizer _loc;
     private readonly Action<TimeSpan> _applyInterval;
     private readonly PropertyChangedEventHandler _locHandler;
+    private readonly GuiStartupRegistration? _startup;
+    private GuiStartupState? _startupState;
+    private string? _startupChangeErrorKey;
     private string _intervalText;
 
     /// <param name="applyInterval">Puts an interval into effect; called with the stored one right away.</param>
-    public SettingsViewModel(GuiSettingsSession settings, ILocalizer localizer, Action<TimeSpan> applyInterval)
+    public SettingsViewModel(GuiSettingsSession settings, ILocalizer localizer, Action<TimeSpan> applyInterval,
+        GuiStartupRegistration? startup = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _loc = localizer ?? throw new ArgumentNullException(nameof(localizer));
@@ -24,6 +29,12 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         _intervalText = Format(settings.Current.UpdateIntervalSeconds);
         ToggleLanguageCommand = new RelayCommand(ToggleLanguage);
         ApplyIntervalCommand = new RelayCommand(ApplyInterval, () => CanApplyInterval);
+        _startup = startup;
+        EnableStartupCommand = new RelayCommand(() => SetStartupEnabled(true),
+            () => _startupState is GuiStartupState.Off or GuiStartupState.DifferentTarget);
+        DisableStartupCommand = new RelayCommand(() => SetStartupEnabled(false),
+            () => _startupState is GuiStartupState.Registered or GuiStartupState.DifferentTarget);
+        RefreshStartupRegistration();
 
         _locHandler = (_, _) => OnPropertyChanged(string.Empty);
         _loc.PropertyChanged += _locHandler;
@@ -66,6 +77,65 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         : string.Empty;
 
     public RelayCommand ToggleLanguageCommand { get; }
+
+    public bool HasStartupRegistration => _startup is not null;
+
+    public string StartupStateText => _loc.Get(_startupState switch
+    {
+        GuiStartupState.Off => "Settings.Startup.Off",
+        GuiStartupState.Registered => "Settings.Startup.Registered",
+        GuiStartupState.DifferentTarget => "Settings.Startup.DifferentTarget",
+        _ => "Settings.Startup.Unknown"
+    });
+
+    public string StartupProblemText => _loc.Get(_startupChangeErrorKey ??
+        (_startupState is null && HasStartupRegistration ? "Settings.Startup.ReadFailed" : string.Empty));
+
+    public RelayCommand EnableStartupCommand { get; }
+    public RelayCommand DisableStartupCommand { get; }
+
+    public void RefreshStartupRegistration()
+    {
+        try
+        {
+            _startupState = _startup?.ReadState();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            _startupState = null;
+        }
+
+        OnPropertyChanged(nameof(StartupStateText));
+        OnPropertyChanged(nameof(StartupProblemText));
+        EnableStartupCommand.RaiseCanExecuteChanged();
+        DisableStartupCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SetStartupEnabled(bool enabled)
+    {
+        if (_startup is null)
+            return;
+
+        bool writeFailed = false;
+        try
+        {
+            _startup.SetEnabled(enabled);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            writeFailed = true;
+        }
+
+        _startupChangeErrorKey = null;
+        RefreshStartupRegistration();
+
+        GuiStartupState desired = enabled ? GuiStartupState.Registered : GuiStartupState.Off;
+        if (writeFailed || (_startupState is { } actual && actual != desired))
+        {
+            _startupChangeErrorKey = enabled ? "Settings.Startup.EnableFailed" : "Settings.Startup.DisableFailed";
+            OnPropertyChanged(nameof(StartupProblemText));
+        }
+    }
 
     private void ToggleLanguage()
     {

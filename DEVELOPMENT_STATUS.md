@@ -1,5 +1,12 @@
 # DEVELOPMENT_STATUS
 
+VELO-258: 「表示設定」から現在の Windows ユーザーのサインイン時 GUI 起動を登録・解除できる。
+初期状態は未登録で、表示は実際の Run 値を読み取る。対象は引用符付きの `MultiLAN.Desktop.exe` の絶対パス。
+通常の GUI 起動、トレイと終了時の処理、WinINET プロキシ復元、および高速化に明示操作を要することをコードで確認した。
+Windows Release ビルドは警告・エラー 0 件。初回の全件試験で既存 Service 試験が 1 件失敗し、
+再実行は 1,280 件合格、1 件スキップ（Presentation は新規 6 件を含む 315 件合格）。
+実ユーザーのスタートアップ・ネットワーク設定を変更する試験、再サインイン、MSI 修復・更新・削除は未実施。
+
 VELO-256: CLI ベンチマークが NIC 別・方向別の TCP RTT を報告する。エンジン統計と同じ
 `TcpInfoRttSampler`（`TCP_INFO` の `tcpi_rtt`）を再利用し、転送完了後・ソケット破棄前に
 接続ごとに 1 回サンプリングする。表の末尾に `TCP RTT (ms, samples/established)` 列、CSV の末尾に
