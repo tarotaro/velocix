@@ -316,7 +316,7 @@
                     ScrollViewer.HorizontalScrollBarVisibility="Auto">
             <ListView.View>
               <GridView>
-                <GridViewColumn Width="100">
+                <GridViewColumn Width="152">
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.Selection.Use}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
@@ -382,7 +382,7 @@
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.Sent}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding SentText}" Style="{StaticResource BodyText}" />
+                      <TextBlock Text="{Binding SentText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" />
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>
@@ -390,7 +390,7 @@
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.Received}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding ReceivedText}" Style="{StaticResource BodyText}" />
+                      <TextBlock Text="{Binding ReceivedText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" />
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>
@@ -398,7 +398,7 @@
                   <GridViewColumn.Header><TextBlock Text="{loc:Loc Nic.TcpRtt}" /></GridViewColumn.Header>
                   <GridViewColumn.CellTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding TcpRttText}" Style="{StaticResource BodyText}" />
+                      <TextBlock Text="{Binding TcpRttText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" />
                     </DataTemplate>
                   </GridViewColumn.CellTemplate>
                 </GridViewColumn>
