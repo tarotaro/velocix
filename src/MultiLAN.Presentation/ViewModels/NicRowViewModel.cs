@@ -27,6 +27,7 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     private readonly ILocalizer _loc;
     private readonly PropertyChangedEventHandler _locHandler;
     private NicStatistics? _stats;
+    private bool _isServiceConnected;
     private ThroughputRate? _measuredRate;
     private IpcNicInfo? _serviceNic;
     private bool _isSelectedInService;
@@ -126,18 +127,25 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
 
     public string ExclusionReason => _serviceNic?.ExclusionReason ?? Nic.ExclusionReason;
 
-    /// <summary>Per-NIC bytes sent from live stats, or a localized "unavailable" label.</summary>
-    public string SentText => _stats is null ? _loc.Get("Stats.Unavailable") : DisplayFormat.Bytes(_stats.BytesSent);
+    /// <summary>
+    /// Label for a row without statistics: the service is not connected, or it is connected but
+    /// reported none for this NIC (e.g. an excluded adapter). Neither is a measured 0.
+    /// </summary>
+    private string MissingStatisticsText => _loc.Get(_isServiceConnected ? "Stats.NotReported" : "Stats.Unavailable");
 
-    /// <summary>Per-NIC bytes received from live stats, or a localized "unavailable" label.</summary>
-    public string ReceivedText => _stats is null ? _loc.Get("Stats.Unavailable") : DisplayFormat.Bytes(_stats.BytesReceived);
+    /// <summary>Per-NIC bytes sent from live stats, or <see cref="MissingStatisticsText"/>.</summary>
+    public string SentText => _stats is null ? MissingStatisticsText : DisplayFormat.Bytes(_stats.BytesSent);
+
+    /// <summary>Per-NIC bytes received from live stats, or <see cref="MissingStatisticsText"/>.</summary>
+    public string ReceivedText => _stats is null ? MissingStatisticsText : DisplayFormat.Bytes(_stats.BytesReceived);
 
     /// <summary>
-    /// Average OS-measured TCP RTT of this NIC's connections (VELO-102), or a localized "not
-    /// measured"/"unavailable" label. Never filled in from the connect latency.
+    /// Average OS-measured TCP RTT of this NIC's connections (VELO-102), a localized "not
+    /// measured" when the statistics carry no RTT, or <see cref="MissingStatisticsText"/>.
+    /// Never filled in from the connect latency.
     /// </summary>
     public string TcpRttText => _stats is null
-        ? _loc.Get("Stats.Unavailable")
+        ? MissingStatisticsText
         : DisplayFormat.TcpRttOrNull(_stats.AverageTcpRtt, _stats.TcpRttSamples) ?? _loc.Get("Value.NotMeasured");
 
     /// <summary>Connections currently established on this NIC (0 when no live stats).</summary>
@@ -185,8 +193,11 @@ public sealed class NicRowViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Applies (or clears) the live per-NIC statistics and refreshes the derived text.
     /// </summary>
-    public void UpdateStatistics(NicStatistics? stats)
+    /// <param name="stats">This NIC's statistics, or null when there are none.</param>
+    /// <param name="isServiceConnected">Decides how missing statistics are labelled.</param>
+    public void UpdateStatistics(NicStatistics? stats, bool isServiceConnected)
     {
+        _isServiceConnected = isServiceConnected;
         _stats = stats;
         OnPropertyChanged(nameof(SentText));
         OnPropertyChanged(nameof(ReceivedText));

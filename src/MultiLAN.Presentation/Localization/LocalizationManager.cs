@@ -97,6 +97,7 @@ public sealed class LocalizationManager : ILocalizer
         ["Stats.Received"] = "受信",
         ["Stats.Established"] = "確立",
         ["Stats.Unavailable"] = "—（サービス未接続）",
+        ["Stats.NotReported"] = "—（統計未取得）",
         ["Value.NotMeasured"] = "未実測",
         ["Value.Unknown"] = "不明",
 
@@ -311,6 +312,7 @@ public sealed class LocalizationManager : ILocalizer
         ["Stats.Received"] = "Received",
         ["Stats.Established"] = "Established",
         ["Stats.Unavailable"] = "— (service not connected)",
+        ["Stats.NotReported"] = "— (no statistics)",
         ["Value.NotMeasured"] = "Not measured",
         ["Value.Unknown"] = "Unknown",
 

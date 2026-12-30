@@ -587,7 +587,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
         foreach (NicRowViewModel row in Nics)
         {
             row.UpdateMeasuredRate(Throughput.LatestRate(row.Name));
-            row.UpdateStatistics(byNic.TryGetValue(row.Name, out NicStatistics? s) ? s : null);
+            row.UpdateStatistics(
+                byNic.TryGetValue(row.Name, out NicStatistics? s) ? s : null,
+                snapshot.Availability == Services.ServiceAvailability.Connected);
             row.UpdateServiceNic(
                 serviceNics is null ? null : FindServiceNic(serviceNics, row.Name),
                 snapshot.NicSelection is { Mode: IpcNicSelectionMode.Explicit } selection
