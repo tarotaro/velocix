@@ -4320,3 +4320,12 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **検証（2026-12-31・Windows 11 ビルド 26300・非昇格）**: `Test-VelocixPreflight.ps1` は Windows PowerShell 5.1.26100.10248 と PowerShell 7.6.11 でそれぞれ 220 項目合格 / 0 失敗。65535 の境界 5 件は実測側の `Get-Iperf3AggregatePorts` と受理・拒否が一致する。模擬 NIC 2 本とループバックのリスナーで、有効な範囲では 3 件とも到達し、範囲超過ではシンクへの接続がないことを確認した。接続抑止を外すと 4 項目、スクリプトを変更前に戻すと 9 項目が失敗する。`scripts/build.ps1`（.NET SDK 10.0.405・Release）は 1,324 件合格・1 件スキップ。
 - **実機の候補収集**: 同じ機体の物理 NIC 2 本を候補として収集し、測定先 `127.0.0.1` で Base 65535 は範囲超過の FAIL、Base 65534 は有効となることを両バージョンで確認した。
 - **未検証**: LAN 内サーバーへの到達性と帯域測定（この変更の対象外）。M1 ゲートの状態は変更しない。
+
+## VELO-276: M1 帯域実測のポート割り当てを測定モード別に限定（スクリプト + テスト + CI）
+
+- **不具合**: `verify-bandwidth.ps1` は測定モードによらず候補 NIC 分の連続ポートを算出していた。2 NIC で `-ServerPort 65535` を指定すると、1 ポートしか使わない Single / MultiConn も範囲超過の例外で計測に進めなかった。
+- **変更**: 連続ポートの割り当てと到達性確認を Aggregate / Both に限定した。1〜65535 以外の `-ServerPort` は、接続確認と出力先の作成より前に拒否する（`-ListOnly` と `-Sink` は `-ServerPort` を使わないため対象外）。Aggregate / Both の NIC 別ポート、範囲超過の拒否、既定ポート 5201 は変えていない。
+- **レポート**: Single / MultiConn の `Parameters.AggregateServerPorts` は、使わないポートの一覧ではなく空配列になる。キーと配列型は残る。リポジトリ内にこの値を読む処理はなく、成果物検査の結果も変わらない。
+- **検証（2026-12-31・Windows 11 ビルド 26300・非昇格）**: 追加した `Test-VerifyBandwidthPorts.ps1` は Windows PowerShell 5.1.26100.10248 と PowerShell 7.6.11 でそれぞれ 144 項目合格 / 0 失敗。スクリプトを変更前に戻すと両方で 49 項目が失敗する。既存の `Test-VerifyBandwidthTransport.ps1`（2,253）、`Test-VerifyBandwidthRatio.ps1`（936）、`Test-VelocixPreflight.ps1`（220）も両方で失敗 0。`Test-VelocixAcceptance.ps1`（331）と `Test-VelocixArtifactCheck.ps1`（324）は PowerShell 7 で失敗 0（この 2 ファイルは変更前から BOM がなく、日本語 Windows の 5.1 では構文エラーになる）。`scripts/build.ps1`（.NET SDK 10.0.405・Release）は 1,324 件合格・1 件スキップ。
+- **事前診断との差**: `preflight-acceptance.ps1` は Mode によらず NIC 数ぶんの範囲で判定するため、Single / MultiConn の 65535 を引き続き範囲超過とする。この変更では判定を変えず、コメントだけを現状に合わせた。
+- **未検証**: 上記は合成 NIC と模擬 iperf3 / MultiConn による結果で、実サーバーへの接続、物理 NIC の送出、帯域は測定していない。M1 ゲートの状態は変更しない。

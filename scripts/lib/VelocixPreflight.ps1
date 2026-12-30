@@ -144,8 +144,9 @@ function Test-PreflightIPv4 {
 # （verify-bandwidth.ps1 / Get-Iperf3AggregatePorts と同じ規則）。
 # MultiConn 用シンクは iperf3 とは別ポートが必要（同一ポート共有は 2 本目が
 # 失敗する — VELO-27 で実機確認済み）。
-# RangeExceeded: 末尾ポートが 65535 を超える計画。実測側は Mode によらず拒否するため、
-# 事前診断はこの計画の iperf3 / シンクへ接続しない。
+# RangeExceeded: 末尾ポートが 65535 を超える計画。実測側が拒否するのは Aggregate / Both だけだが
+# （VELO-276）、事前診断は Mode によらず NIC 数ぶんの範囲で判定する。
+# 超過した計画の iperf3 / シンクへは接続しない。
 function Get-PreflightPortPlan {
     param(
         [Parameter(Mandatory = $true)][int]$ServerPort,

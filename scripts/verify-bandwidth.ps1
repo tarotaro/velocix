@@ -72,7 +72,7 @@
       - iperf3 が PATH 上にあること、または -Iperf3Path で指定すること。
       - LAN 内で許可された iperf3 サーバー。NIC 数ぶんのポートで起動する (VELO-27)。
         例 (2 NIC): iperf3 -s -p 5201 と iperf3 -s -p 5202
-        Single は -ServerPort、Aggregate は NIC i が -ServerPort + i に接続する
+        Single / MultiConn は -ServerPort のみ、Aggregate は NIC i が -ServerPort + i に接続する
         (標準 iperf3 サーバーは同時 1 テストのみ。同一ポート共有では 2 本目が失敗)。
       - MultiConn 用: -Sink モードを LAN 内サーバー側で実行 (tcp-sink 代替不要、本スクリプト単体)。
 
@@ -700,6 +700,10 @@ if ($Sink) {
 if (-not $ListOnly -and -not $ServerIp) {
     throw '-ServerIp は必須です（-ListOnly / -Sink の場合は不要）。'
 }
+# VELO-276: 範囲外のポートを「サーバーに接続できない」と誤って報告しない
+if (-not $ListOnly -and ($ServerPort -lt 1 -or $ServerPort -gt 65535)) {
+    throw "-ServerPort は 1〜65535 で指定してください: $ServerPort"
+}
 
 $needsIperf3 = (-not $ListOnly) -and ($Mode -in @('Single', 'Aggregate', 'Both'))
 if ($needsIperf3) {
@@ -763,8 +767,10 @@ $candidateIfIndexes = @($candidates | ForEach-Object { [int]$_.ifIndex })
 
 # VELO-27: 標準 iperf3 サーバーは同時に 1 テストのみ。Aggregate は NIC ごとに
 # ServerPort + i を使う（サーバー側で NIC 数ぶん iperf3 -s -p <port> を起動）。
-$aggregatePorts = @(Get-Iperf3AggregatePorts -BasePort $ServerPort -Count $candidates.Count)
+# VELO-276: Single / MultiConn は ServerPort だけを使うため割り当てない（レポートでは空配列）。
+$aggregatePorts = @()
 if ($runModes -contains 'Aggregate') {
+    $aggregatePorts = @(Get-Iperf3AggregatePorts -BasePort $ServerPort -Count $candidates.Count)
     $unreachable = @($aggregatePorts | Where-Object { -not (Test-ServerReachable -Ip $ServerIp -Port $_) })
     if ($unreachable.Count -gt 0) {
         throw ("Aggregate 用 iperf3 サーバーポートに接続できません: ${ServerIp}:" + ($unreachable -join ',') +
