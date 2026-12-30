@@ -110,7 +110,7 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
     {
         if (_sampler.Add(snapshot, virtualNics) is not { } sample) return;
 
-        _history.Add(sample);
+        _history.Add(sample with { TimestampUtc = snapshot.TimestampUtc });
         UpdateNicSlots(sample);
         Rebuild();
     }
@@ -154,7 +154,7 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
     }
 
     private ThroughputChart BuildChart(
-        IReadOnlyList<ThroughputSample> samples, IEnumerable<(int Slot, string Name)> nics, Func<ThroughputRate, double> direction)
+        IReadOnlyList<ThroughputSample> samples, IReadOnlyList<(int Slot, string Name)> nics, Func<ThroughputRate, double> direction)
     {
         // The total is drawn last, on top of the NIC lines.
         var lines = nics
@@ -162,8 +162,12 @@ public sealed class ThroughputViewModel : ObservableObject, IDisposable
                 s.PerNic.TryGetValue(n.Name, out ThroughputRate rate) ? direction(rate) : null)))
             .Append((ChartSeries.TotalSlot, s => s.Total is { } total ? direction(total) : null))
             .ToList();
+        var names = nics.ToDictionary(n => n.Slot, n => n.Name);
+        string totalName = _loc.Get("Throughput.Total");
         return ThroughputChart.Build(samples, _selectedRange.Range, lines,
-            (s, slot) => slot == ChartSeries.TotalSlot ? s.IsTotalPartial : s.PartialNics.Contains(_nicSlots[slot]));
+            (s, slot) => slot == ChartSeries.TotalSlot ? s.IsTotalPartial : s.PartialNics.Contains(names[slot]),
+            slot => slot == ChartSeries.TotalSlot ? totalName : names[slot],
+            ThroughputHistory.BucketLength(_selectedRange.Range));
     }
 
     /// <summary>Both directions of a measured rate, or the localized "not measured".</summary>

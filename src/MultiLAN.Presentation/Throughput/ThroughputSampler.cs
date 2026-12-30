@@ -18,6 +18,9 @@ public readonly record struct ThroughputRate(double ReceivedBitsPerSecond, doubl
 public sealed record ThroughputSample(
     TimeSpan Time, ThroughputRate? Total, IReadOnlyDictionary<string, ThroughputRate> PerNic)
 {
+    /// <summary>Snapshot time at the end of the interval, for display; geometry uses monotonic time.</summary>
+    public DateTimeOffset? TimestampUtc { get; init; }
+
     /// <summary>Length of the measured interval; zero when nothing was measured.</summary>
     public TimeSpan Duration { get; init; }
 
