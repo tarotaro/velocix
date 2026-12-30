@@ -3607,6 +3607,24 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
   ソリューション全体で 1266 件合格・1 件スキップ、Core は 585 件合格。
 - [Windows CI での Download 0 バイト](https://github.com/tarotaro/velocix/actions/runs/52613282165) はローカルで再現せず、原因は未特定。
 
+## VELO-270: 実プロセス観測のループバック試験が 0 バイトになる原因と対策
+
+- **原因（ローカルで再現）**: `ProcessResourceUsageTests` の計測枠は接続確立を含めて 1 秒で、スレッドプールを Core スイートの
+  他の試験と共有する。論理 CPU が少ない環境で並走すると、接続や受信の継続処理が締切までに実行されず 0 バイトになる。
+  失敗時の記録は 2 種類あった。接続 2/2・送信側 131,072 バイト送出・受信 0 と、接続 0/2・失敗 0。どちらも転送エラーはない。
+- **変更（試験のみ）**: このクラスを他の試験と並走しない xUnit コレクションに移した。1 秒の計測枠、実転送、実観測の検証は従来どおり。
+  VELO-247 の診断を同クラスのループバック試験で共用し、対向側のバイト数とスレッドプールの状態を加えた。
+- **比較**: Windows 11 非昇格・.NET SDK 10.0.405・Release、base `676cf3f`。2 論理 CPU の枠ごとに Core スイート 4 本を並走させ、
+  診断だけを加えた版と修正版を同時に各 72 回実行した。対象クラスの失敗は 11 件（うち `Benchmark_ObservesTheRealProcess` の
+  Download が 3 件）から 0 件になった。別プロセスの Core スイート 3 本を負荷にしてクラスだけを 44 回実行した対照でも失敗は 0 件で、
+  同じプロセス内の並走が条件と判断した。CPU を制限しない Core スイート 5 回では、修正前も再現しなかった。
+- **検証（`ed2df25`。以後の差分はコメントと本記録のみ）**: `scripts/build.ps1 -Configuration Release` は 1,298 件合格・1 件スキップ、
+  警告・エラー 0。8 論理 CPU に制限した Core スイート 3 回は各 596 件合格。
+  `--filter FullyQualifiedName~Benchmark_ObservesTheRealProcess`（Upload と Download）の 20 回もすべて合格。
+- **残る点**: [PR #200 の Windows CI](https://github.com/tarotaro/velocix/actions/runs/52744408077) のログには接続数も送受信量もなく、
+  同じ原因かは直接確認できない。同じ高負荷では `LoopbackBenchmarkTests.WeightedBidirectionalRun_RecordsUploadRetransmissionsPerSelectedNic`
+  など別クラスの試験も失敗し、修正後も残る。本件では変更していない。**実機ゲートの状態は変更なし。**
+
 ## VELO-116: 帯域検証の再送回数・損失率の欠測を保持し CSV に出力（スクリプト + テスト + 文書）
 
 - **不具合**: `verify-bandwidth.ps1` は iperf3 の `retransmits` を直接 `[long]` に変換し、キーがない場合や null を

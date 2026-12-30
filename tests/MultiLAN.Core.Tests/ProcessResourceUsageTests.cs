@@ -13,9 +13,9 @@ namespace MultiLAN.Core.Tests;
 /// readings are present and sane, never a specific value.
 ///
 /// The loopback runs have a 1 s window and share the thread pool with the rest of the
-/// assembly. On a machine with few processors, other tests can delay the receive
-/// continuations past that window, leaving 0 bytes on established connections (VELO-270),
-/// so this class does not run in parallel with other tests.
+/// assembly. On a machine with few processors, other tests can delay connects or receive
+/// continuations past that window, leaving 0 bytes transferred (VELO-270), so this class
+/// does not run in parallel with other tests.
 /// </summary>
 [Collection(NonParallelCollection)]
 public class ProcessResourceUsageTests
