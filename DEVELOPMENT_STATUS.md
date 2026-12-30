@@ -4291,7 +4291,7 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 
 ## VELO-271: 同一ホストの送受信スモーク試験にローカル IPv6 バインドを追加（スクリプト + テスト）
 
-- **変更**: `scripts/test-local-benchmark.ps1` は `-LocalIPv4`（既存）と `-LocalIPv6`（新規）のどちらか一方を必須にする。IPv6 は正規化して通し、リンクローカル・IPv4 マップ・スコープ付き（`%`）・`::`・IPv4 表記を拒否する。実行前に NIC の unicast アドレスを `list --json` から取得し、`NicBinding.FromAdapter` と同じ方針（IPv6 は先頭の利用可能なもの、IPv4 は先頭の非 APIPA）で指定アドレスがバインド対象と一致するか確認する。不一致は実行前にエラー終了する。
+- **変更**: `scripts/test-local-benchmark.ps1` は `-LocalIPv4`（既存）と `-LocalIPv6`（新規）のどちらか一方を必須にする。IPv6 は正規化して通し、リンクローカル・IPv4 マップ・スコープ付き・`::`・IPv4 表記を拒否する。スコープは生の入力に `%` がある時点で `[ipaddress]::Parse` の前に拒否する（Parse はスコープ ID 0 を受け付け `ToString()` が黙って除去するため、パース後の検査では `%0` が正規化で消えてしまう）。パラメーター順は元の `NicName`・`LocalIPv4`・`CliPath` の位置を保ち、`-LocalIPv6` を末尾に追加する（レガシーな位置引数呼び出しは従来どおり動作）。実行前に NIC の unicast アドレスを `list --json` から取得し、`NicBinding.FromAdapter` と同じ方針（IPv6 は先頭の利用可能なもの、IPv4 は先頭の非 APIPA）で指定アドレスがバインド対象と一致するか確認する。不一致は実行前にエラー終了する。
 - 検証: sink / source を指定アドレスの動的ポートで起動し、listen ラインの `Host:ポート` が指定アドレス（IPv6 は正規化形）と一致することを確認する。benchmark には IPv6 のときだけ `--ipv6` を渡す。レポートの `InterfaceIndex` は NIC の `IPv6InterfaceIndex` / `IPv4InterfaceIndex` と一致すること、`LocalAddress` が指定アドレスと一致すること、転送バイト数が正であること、方向別の合計が一致することを確認する（既存の IPv4 の表示・エラー文言はそのまま）。失敗時は両方向の相手側プロセスを終了する。
-- **検証（macOS・pwsh 7）**: `Test-LocalBenchmark.ps1`（合成レポート・CI に追加）は 128 項目合格 / 0 失敗。IPv4 の既存 104 項目は VELO-158 の期待値のまま合格する（後方互換）。IPv6 固有の 24 項目（引数・listen ライン・ifIndex・転送レポート・族違いの拒否・相手側プロセスの終了）を追加。合成データによる論理検証であり、実機での IPv6 通信の検証ではない。
+- **検証（macOS・pwsh 7）**: `Test-LocalBenchmark.ps1`（合成レポート・CI に追加）は 138 項目合格 / 0 失敗。IPv4 の既存 104 項目は VELO-158 の期待値のまま合格する（後方互換）。IPv6 固有の 24 項目（引数・listen ライン・ifIndex・転送レポート・族違いの拒否・相手側プロセスの終了）に加え、独立レビュー（Codex-win）の指摘に対する回帰 10 項目（位置引数のパラメーター順序 8 項目・スコープ ID 0/1 の拒否 2 項目）を追加。合成データによる論理検証であり、実機での IPv6 通信の検証ではない。
 - **未検証**: Windows での非昇格実行（CLI を起動しての同一ホスト TCP 通信と、実際のソケットへの NIC 指定・IPv6 バインド）。この環境は macOS のため未実施。物理 NIC の IPv6 送出、帯域合算、ネットワーク設定変更、WFP はこの変更の対象外。

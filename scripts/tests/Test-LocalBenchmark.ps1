@@ -8,8 +8,9 @@
     test-local-benchmark.ps1 から Test-Direction / Resolve-LocalAddress /
     Find-BindingAddress を取り出し、合成したベンチマーク JSON と合成アドレスを
     渡して、Upload / Download の出力とエラー、ローカルアドレス検証、
-    バインディング選択を検証する。CLI の起動は置き換える
-    （ネットワーク通信・プロセス起動なし、OS 中立）。
+    バインディング選択を検証する。あわせて param ブロックの順序
+    （位置引数の互換性）とスコープ ID 0 の拒否を検証する。
+    CLI の起動は置き換える（ネットワーク通信・プロセス起動なし、OS 中立）。
 
     スクリプト全体の実行、Windows でのソケットへの NIC 指定、物理帯域の検証ではない。
     IPv6 の実機（同一ホスト）での実行は Windows でのみ可能。
@@ -233,6 +234,10 @@ $resolveCases = @(
     @{ Name = 'IPv6 のリンクローカルは拒否'; Args = @($false, $true, $null, 'fe80::1'); Expected = $ipv6Error }
     @{ Name = 'IPv6 の IPv4 マップは拒否'; Args = @($false, $true, $null, '::ffff:192.0.2.10'); Expected = $ipv6Error }
     @{ Name = 'IPv6 のスコープ付きは拒否'; Args = @($false, $true, $null, 'fe80::1%12'); Expected = $ipv6Error }
+    # レビュー修正の回帰: %0 は [ipaddress]::Parse がスコープ ID 0 として受け付け
+    # ToString() が黙って除去するため、パース前の '%' 拒否が必要。
+    @{ Name = 'IPv6 のスコープ ID 0 (%0) は正規化前に拒否'; Args = @($false, $true, $null, '2001:db8::10%0'); Expected = $ipv6Error }
+    @{ Name = 'IPv6 のスコープ ID 1 (%1) は非リンクローカルでも拒否'; Args = @($false, $true, $null, 'fd00::11%1'); Expected = $ipv6Error }
     @{ Name = 'IPv6 の :: は拒否'; Args = @($false, $true, $null, '::'); Expected = $ipv6Error }
 )
 foreach ($case in $resolveCases) {
@@ -259,6 +264,51 @@ foreach ($case in $bindingCases) {
     $actual = if ($null -eq $binding) { $null } else { $binding.Address }
     Assert-Equal $case.Expected $actual "Find-BindingAddress: $($case.Name)"
 }
+
+Write-Host ''
+Write-Host '=== VELO-271 レビュー修正: パラメーター順序と位置引数の回帰 ===' -ForegroundColor Cyan
+
+# 元の（VELO-158）パラメーター順は NicName(0), LocalIPv4(1), CliPath(2)。
+# -LocalIPv6 を CliPath より前に入れると、レガシーな位置引数呼び出し
+# test-local-benchmark.ps1 'Ethernet 2' '192.0.2.10' 'missing-cli.exe' の
+# 第 3 引数が -LocalIPv6 にバインドされるため、LocalIPv6 は必ず CliPath の後。
+$paramBlock = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.ParamBlockAst]
+    }, $false)
+if (!$paramBlock) { throw 'test-local-benchmark.ps1 に param ブロックがありません。' }
+$order = @($paramBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+Assert-Equal 'NicName,LocalIPv4,CliPath,LocalIPv6' ($order -join ',') 'param の順序: NicName, LocalIPv4, CliPath, LocalIPv6'
+$byName = @{}
+foreach ($p in $paramBlock.Parameters) { $byName[$p.Name.VariablePath.UserPath] = $p }
+Assert-Equal $true ($byName['NicName'].Extent.Text -cmatch '\[Parameter\(Mandatory\)\]') 'NicName は Mandatory のまま'
+Assert-Equal $true ($byName['CliPath'].Extent.Text -cmatch '\$CliPath\s*=') 'CliPath はデフォルト値を保持'
+
+# 挙動: 実スクリプトの param ブロックそのものを scriptblock 化して呼び出し、
+# レガシーな位置引数 3 個呼び出しで第 3 引数が CliPath にバインドされることを確認する。
+# 順序が退行すると第 3 引数が LocalIPv6 にバインドされ、これらのアサーションが失敗する。
+$bindTemplate = @'
+__PARAMS__
+[pscustomobject]@{
+    NicName = $NicName
+    LocalIPv4 = $LocalIPv4
+    LocalIPv6 = $LocalIPv6
+    CliPath = $CliPath
+    HasIPv4 = $PSBoundParameters.ContainsKey('LocalIPv4')
+    HasIPv6 = $PSBoundParameters.ContainsKey('LocalIPv6')
+}
+'@
+$bindScript = [scriptblock]::Create($bindTemplate.Replace('__PARAMS__', $paramBlock.Extent.Text))
+
+$bound = & $bindScript 'Ethernet 2' '192.0.2.10' 'missing-cli.exe'
+Assert-Equal 'missing-cli.exe' $bound.CliPath 'レガシーの位置引数 3 個呼び出し: 第 3 引数は CliPath にバインド'
+Assert-Equal $false $bound.HasIPv6 'レガシーの位置引数 3 個呼び出し: LocalIPv6 は未設定のまま'
+Assert-Equal 'IPv4|192.0.2.10' (Resolve-Case @($bound.HasIPv4, $bound.HasIPv6, $bound.LocalIPv4, $bound.LocalIPv6)) `
+    'レガシーの位置引数 3 個呼び出し: IPv4 経路で解決される'
+
+$bound = & $bindScript -NicName 'Ethernet 2' -LocalIPv6 '2001:db8::10'
+Assert-Equal '2001:db8::10' $bound.LocalIPv6 '名前付き -LocalIPv6 呼び出し: LocalIPv6 にバインド'
+Assert-Equal $false $bound.HasIPv4 '名前付き -LocalIPv6 呼び出し: LocalIPv4 は未設定のまま'
 
 Write-Host ''
 Write-Host "=== 結果: PASS $script:Pass / FAIL $script:Fail ===" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })

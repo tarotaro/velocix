@@ -10,7 +10,8 @@
     (IPv4: first non-APIPA; IPv6: first that is not IPv4-mapped, link-local, or unspecified),
     matching NicBinding.FromAdapter. An IPv6 address is canonicalized before use
     (2001:0DB8::0010 and 2001:db8::10 are the same address); link-local, IPv4-mapped,
-    scoped, and :: addresses are rejected.
+    scoped (any '%...' suffix, including '%0'), and :: addresses are rejected before
+    canonicalization, so a scope ID is never silently normalized away.
 .EXAMPLE
     dotnet build src/MultiLAN.Cli -c Release
     .\src\MultiLAN.Cli\bin\Release\net10.0\multilan.exe list --json
@@ -27,8 +28,10 @@
 param(
     [Parameter(Mandatory)][string]$NicName,
     [string]$LocalIPv4,
-    [string]$LocalIPv6,
-    [string]$CliPath = "$PSScriptRoot/../src/MultiLAN.Cli/bin/Release/net10.0/multilan.exe"
+    # Keep -CliPath at its original position 2: legacy positional callers pass
+    # NicName, LocalIPv4, CliPath. -LocalIPv6 is appended after it.
+    [string]$CliPath = "$PSScriptRoot/../src/MultiLAN.Cli/bin/Release/net10.0/multilan.exe",
+    [string]$LocalIPv6
 )
 
 Set-StrictMode -Version Latest
@@ -74,13 +77,18 @@ function Resolve-LocalAddress($HasIPv4, $HasIPv6, $IPv4, $IPv6) {
             $IPv4 -eq '0.0.0.0') { throw 'Specify a local unicast IPv4 in dotted decimal.' }
         return [PSCustomObject]@{ Address = $IPv4; Family = 'InterNetwork'; FamilyName = 'IPv4' }
     }
+    # Reject '%' in the raw input before parsing: [ipaddress]::Parse accepts a
+    # scope ID of 0 ('2001:db8::10%0' parses with ScopeId 0) and ToString()
+    # drops it, so a post-parse check would silently normalize the scope away.
+    if ($IPv6.Contains('%')) {
+        throw 'Specify a local unicast IPv6 address (not link-local, IPv4-mapped, scoped, or ::).'
+    }
     try {
         $address = [ipaddress]::Parse($IPv6)
     } catch {
         throw 'Specify a local unicast IPv6 address (not link-local, IPv4-mapped, scoped, or ::).'
     }
-    # Canonical form first: scoped inputs either fail to parse or survive as a
-    # '%scope' suffix, both of which the checks below reject.
+    # Defense in depth: reject any scope form that still survives parsing.
     $canonical = $address.ToString()
     if ($address.AddressFamily -ne 'InterNetworkV6' -or $address.IsIPv4MappedToIPv6 -or
         $address.IsIPv6LinkLocal -or $canonical.Contains('%') -or
