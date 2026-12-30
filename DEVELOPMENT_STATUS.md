@@ -1,5 +1,29 @@
 # DEVELOPMENT_STATUS
 
+VELO-262 — CLI TCP ベンチマークの IPv6 対応
+
+`multilan benchmark --ipv6 --host <IPv6 リテラル|名前>` は、候補 NIC の使用可能な IPv6 アドレスと
+`IPv6InterfaceIndex` を使用する。自動選択、`--nic` の部分一致、`--nic-exact` の名前・ID・IPv6 インデックス指定で
+同じ候補ポリシーを適用する。IPv4 が既定。DNS の結果は選択したファミリに絞り、双方向の両レッグで同じ宛先アドレスを使う。
+該当する候補や宛先がなければ接続前にエラーを報告する。表は IPv6 アドレスに合わせて表示幅を広げ、CSV と JSON は既存の列・キーを使用する。
+
+2026-12-30、PR #193 統合済みの main `7fb124cac2d44ae88abc3560ef1ac81ae2f83e53` を起点とし、
+実装 SHA `94efd978914c5d6c013d43dc34978054edafc70e` を Windows 11 Home x64 (10.0.26300)、
+.NET SDK 10.0.405 / ランタイム 10.0.16、非昇格で検証した。
+
+| Release 検証 | 結果 |
+|---|---|
+| `dotnet build MultiLAN.sln -c Release --no-restore` | 警告・エラー 0 |
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release --no-build --filter FullyQualifiedName~BenchmarkIPv6Tests` | 20 件合格（IPv6 ループバック 4 件、スキップ 0） |
+| `dotnet test tests/MultiLAN.Core.Tests -c Release --no-build` | 596 件合格 |
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release --no-build` | 149 件合格 |
+
+模擬 NIC で IPv6 専用・デュアルスタック・IPv4 専用・リンクローカル・IPv4 射影アドレス・VPN 除外を検証した。
+`localhost` が `::1` と `127.0.0.1` の両方に解決される環境で IPv6 接続を確認した。
+実 TCP ソケットを `::1` にバインドし、upload・download・both の転送と表・CSV・JSON の方向別出力を確認した。
+IPv6 ソケットまたはループバックが無効な環境ではループバック試験に理由付きスキップを設定する。
+物理 NIC の IPv6 送出、`IPV6_UNICAST_IF` の物理 NIC での実効性、帯域合算は未検証。
+
 VELO-261 — Windows ループバックのネイティブ TCP RTT
 
 2026-12-30 に PR #189 取り込み後の main
