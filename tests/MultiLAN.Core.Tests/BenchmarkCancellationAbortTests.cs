@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.Time.Testing;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Net;
 using Xunit;
@@ -25,8 +26,9 @@ public class BenchmarkCancellationAbortTests
 {
     private static NicBinding LoopbackNic() => new("loopback", IPAddress.Loopback, 0);
 
-    private static MultiNicBenchmark Benchmark(ISocketTransfer socketIo) =>
-        new(new NicBoundConnector(applyUnicastInterface: false), new CurrentProcessResourceProbe(), socketIo: socketIo);
+    private static MultiNicBenchmark Benchmark(ISocketTransfer socketIo, TimeProvider? deadlineTimeProvider = null) =>
+        new(new NicBoundConnector(applyUnicastInterface: false), new CurrentProcessResourceProbe(),
+            socketIo: socketIo, deadlineTimeProvider: deadlineTimeProvider);
 
     /// <summary>
     /// Stands in for the transfer-phase socket operations: every operation blocks until
@@ -46,10 +48,8 @@ public class BenchmarkCancellationAbortTests
         public int AbortCount => Volatile.Read(ref _aborts);
 
         /// <summary>
-        /// Completes when the first transfer operation is entered — i.e. once the run has
-        /// established its connection and reached the transfer phase. Tests that must cancel
-        /// mid-transfer await this before cancelling, so the cancellation cannot land in the
-        /// connect phase instead, where no transfer operation — and no abort — ever happens.
+        /// Completes after the first transfer operation has registered its cancellation.
+        /// Tests can then trigger cancellation with the operation already pending.
         /// </summary>
         public TaskCompletionSource TransferStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -61,10 +61,11 @@ public class BenchmarkCancellationAbortTests
 
         private async ValueTask<int> BlockThenAbortAsync(CancellationToken cancellationToken)
         {
+            Task pendingTransfer = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             TransferStarted.TrySetResult();
             try
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                await pendingTransfer.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -136,18 +137,26 @@ public class BenchmarkCancellationAbortTests
         await using var source = new TcpSource(IPAddress.Loopback, 0);
         source.Start();
         var io = new DeadlineAbortIo();
+        var clock = new FakeTimeProvider();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
-        BenchmarkResult result = await Benchmark(io).RunAsync(
-            new[] { LoopbackNic() },
-            new BenchmarkOptions
-            {
-                Host = "127.0.0.1",
-                Port = source.Port,
-                ConnectionCount = 1,
-                DurationSeconds = 1,
-                Direction = BenchmarkDirection.Download,
-            })
-            .WaitAsync(TimeSpan.FromSeconds(20));
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = source.Port,
+            ConnectionCount = 1,
+            DurationSeconds = 1,
+            Direction = BenchmarkDirection.Download,
+        };
+        var run = Benchmark(io, clock).RunAsync(new[] { LoopbackNic() }, options, watchdog.Token);
+
+        // Let the real connection reach its pending receive before firing the internal deadline.
+        Task first = await Task.WhenAny(io.TransferStarted.Task, run).WaitAsync(watchdog.Token);
+        if (first == run)
+            await run; // Preserve any early benchmark exception in the test output.
+        Assert.True(io.TransferStarted.Task.IsCompletedSuccessfully, "The download completed before receiving.");
+        clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds));
+        BenchmarkResult result = await run.WaitAsync(watchdog.Token);
 
         Assert.Equal(1, io.AbortCount);
         var nic = Assert.Single(result.PerNic);
@@ -270,8 +279,6 @@ public class BenchmarkCancellationAbortTests
         // the transfer operation entered). A fixed timer instead could fire during the connect
         // phase on a slow runner: the run would still throw OperationCanceledException, but no
         // raw abort is ever injected and AbortCount stays 0 — the VELO-244 Windows CI flake.
-        // A cancel landing between this signal and the blocking delay is still safe: the
-        // Task.Delay over an already-cancelled token takes the same abort path.
         bool transferStarted;
         try
         {
