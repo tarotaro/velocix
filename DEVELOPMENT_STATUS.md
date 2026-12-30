@@ -4379,3 +4379,12 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **変えていない契約**: M1 全体では iperf3 サーバーとシンクの両方が必要なため、どのモードでも両方を確認し、同じポートの指定は FAIL とする。MultiConn の実測で使うのは `-SinkPort` の値で、ポート計画の PASS にはそのモードの実測で使うポートを表示する。候補数不明時の 1 ポート確認、M1-download の確認、`-SkipReachability` の BLOCKED、レポートの構造も同じ。
 - **検証（2026-12-31・Windows 11 ビルド 26300・非昇格）**: `Test-VelocixPreflight.ps1` は Windows PowerShell 5.1.26100.10248 と PowerShell 7.6.11 でそれぞれ 287 項目合格 / 0 失敗。モード別のポート数を変更前の計算に戻すと両方で 38 項目が失敗する。`Test-VerifyBandwidthPorts.ps1`（144）も両方で失敗 0。`Test-VelocixAcceptance.ps1`（331）と `Test-VelocixArtifactCheck.ps1`（324）は PowerShell 7 で失敗 0（5.1 は VELO-276 に記載の BOM の理由で対象外）。`scripts/build.ps1`（Release）は 1,325 件合格・1 件スキップ。
 - **未検証**: 合成 NIC とループバックによる結果で、LAN 内サーバーへの到達性、物理 NIC の送出、帯域は測定していない。M1 ゲートの状態は変更しない。
+
+## VELO-278: 受入ヘルパーと成果物検査の回帰テストを日本語 Windows PowerShell 5.1 で実行可能に変更（テストのみ）
+
+- **不具合**: `Test-VelocixAcceptance.ps1` と `Test-VelocixArtifactCheck.ps1` は BOM がなく、日本語 Windows の 5.1 が CP932 として読むため、それぞれ 23 件・158 件の構文エラーで実行できなかった。
+- **変更**: 両ファイルの先頭に UTF-8 BOM の 3 バイトを付けた。この変更では本文と改行（LF）は変えていない。
+- **併せて修正した試験データ**: BOM を付けると `Test-VelocixArtifactCheck.ps1` は 5.1 で 1 項目だけ失敗した（323 合格 / 1 失敗）。Aggregate 行を除いた JSON の配列に末尾カンマが残り、5.1 の `ConvertFrom-Json` が拒否するため、MODE_CONFLICT の判定に届いていなかった。PowerShell 7 は末尾カンマを許容するため合格していた。直前のカンマごと除くようにした。期待値と項目数、検査ライブラリは変えていない。
+- **検証（2026-12-31・Windows 11 ビルド 26300・非昇格）**: Windows PowerShell 5.1.26100.10248 での構文エラーは両ファイルとも 0 件。`Test-VelocixAcceptance.ps1` は 331 項目、`Test-VelocixArtifactCheck.ps1` は 324 項目が、5.1 と PowerShell 7.6.11 の両方で合格し、失敗 0・終了コード 0。改行を CRLF にした一時コピーでも同じ結果。`scripts/build.ps1`（.NET SDK 10.0.405・Release）は 1,325 件合格・1 件スキップ。
+- **CI の範囲**: CI はこの 2 ファイルを従来どおり PowerShell 7 だけで実行する。5.1 での結果は上記のローカル実行による。
+- **未検証**: 合成データによる試験で、実機測定は行っていない。M1 ゲートの状態は変更しない。

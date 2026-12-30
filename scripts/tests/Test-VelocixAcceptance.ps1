@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — lib/VelocixAcceptance.ps1 のロジック検証（クロスプラットフォーム・VELO-8）
 

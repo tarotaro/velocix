@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — lib/VelocixArtifactCheck.ps1 のロジック検証（クロスプラットフォーム・VELO-78）
 
@@ -290,9 +290,10 @@ $rIncomplete = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace('"RunsCompl
 Assert-True (Test-HasFinding $rIncomplete.Findings 'ERROR' 'INCONSISTENT_PASS') 'RunsComplete=false + PASS → INCONSISTENT_PASS'
 
 # 単独測定と合算測定の混同（Single のみの results にゲート PASS）
-# NOTE: 行頭 LFごと削除しないと直前行の末尾カンマが残し JSON が壊れる。
-$noAggLine = "`n" + '    { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 }'
-$rSingleOnly = Test-VelocixVerifyArtifact -Text ($verifyGood.Replace($noAggLine, ''))
+# NOTE: 直前行の末尾カンマごと削除する。残すと JSON として不正になり、Windows PowerShell 5.1 は
+#       解析に失敗する（PowerShell 7 は許容）。改行は LF / CRLF のどちらでもよい。
+$singleOnlyText = $verifyGood -replace ',\s*\{ "Mode": "Aggregate"[^}]*\}', ''
+$rSingleOnly = Test-VelocixVerifyArtifact -Text $singleOnlyText
 Assert-True (Test-HasFinding $rSingleOnly.Findings 'ERROR' 'MODE_CONFLICT') 'PASS + Single のみ → MODE_CONFLICT ERROR（単独/合算混同）'
 
 # verdict ↔ CandidateNicCount の整合（Get-M1GateVerdict: PASS は 2 本のみ）
