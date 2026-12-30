@@ -27,8 +27,11 @@
 | 10Gbps × 2 | 16〜18.8Gbps |
 
 - 最終目標は 2.5Gbps×2 で実効 4.0Gbps 以上（理想 4.5〜4.7Gbps）。
-  **この目標の実機検証（download・正本 iperf3 経路）は未完了** — 文書の記載によって
-  達成扱いにしてはならない。
+  **この目標の実機検証（download・正本 iperf3 経路）は 2026-12-22 に実施済み** —
+  4.744 Gbps・1.999x（15秒×3回・付録F）、30秒×5回反復は 2026-12-31 に両方向で
+  **download 4.742 Gbps・1.998x・CoV 0.0002**（定量中核 PASS — 付録H.6）であり、
+  4.0〜4.7Gbps 目標圏への到達は LAN 内リンク合算の実測記録であって保証値でも
+  インターネット速度の実証でもない — 文書の記載によって達成扱いにしてはならない。
 - **回線・ルーター・通信先の性能を超えられない**。リンク速度の単純加算は保証値ではない。
 - M1 ゲートの合算判定は相対条件（Aggregate >= 1.8x 最速単独 NIC・CoV <= 0.10）を優先する
   （上流帯域に依存しないため — `docs/VALIDATION_PLAN.md` §3.3 末尾）。
@@ -55,7 +58,7 @@
 
 | ツール | 用途 | 備考 |
 |---|---|---|
-| `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**2026-12-22 に実施・upload/download 両方向 定量中核 PASS（9 条件は PARTIAL — T2b/T7/30秒×5回未実施）** — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6 |
+| `scripts/verify-bandwidth.ps1` | **M1 正本定量ゲート**（Single / Aggregate / MultiConn・`-Reverse`・NIC カウンタ自動検証・CoV・定量ゲート判定） | iperf3 サーバー必要。**2026-12-22 に実施・upload/download 両方向 定量中核 PASS・30秒×5回反復は 2026-12-31 に両方向で実施済み（定量中核 PASS — upload 4.731 Gbps・1.993x / download 4.742 Gbps・1.998x）** — 9 条件は PARTIAL のまま（T2b/T7 は未実施）・`docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6/H.6 |
 | `scripts/export-iperf3-rtt.ps1` | 保存済み iperf3 JSON からストリーム別 RTT を CSV/JSON に出力（オフライン・読み取り専用） | iperf3 の Windows 版と受信方向（`-R`）は RTT を記録しないため `NOT_OBSERVED` になる。値が得られるのは送信側が Linux / BSD / macOS（新しい版）の JSON |
 | `scripts/accept-physical-nics.ps1` | 物理 NIC 受入（CLI `list`/`transfer` + NIC カウンタ検証・単独/複数 NIC 比較・JSON/CSV 永続化） | 2026-12-18 に **PASS（upload・CLI 受入経路のみ）** |
 | `scripts/nic-inventory.ps1` | 事前診断（読み取り専用・カウンタ差分・Tailscale 状態・既定ルート） | 実機完走済み（VELO-18） |
@@ -153,10 +156,12 @@ GUI/Service 経路、ブラウザ通信の合計帯域向上、長時間（B1〜
 
 1. ~~**download 方向の実効帯域・カウンタ整合・Tailscale 共存**（M1 実機ゲート — runbook §3）~~
    → **2026-12-22 に実施・定量中核 PASS**（runbook 付録F — Tailscale 非干渉含む・
-   マトリクス定義の 30秒×5回は 15秒×3回で実施 — 付録F.6）。
+   当日のマトリクス定義 30秒×5回は 15秒×3回で実施 — 付録F.6・**30秒×5回は
+   2026-12-31 に両方向で実施済み（定量中核 PASS）— 付録H.6**）。
 2. ~~**正本 iperf3 経路の 9 条件**（runbook §4）~~ → **2026-12-22 に実施・
-   定量中核 4 項目 PASS・9 条件は PARTIAL**（T2b/T7/30秒×5回未実施 —
-   付録F.2/F.6・pktmon は非管理者で NOT_OBSERVABLE・NIC カウンタフォールバック受理）。
+   定量中核 4 項目 PASS・9 条件は PARTIAL のまま**（T2b/T7 は未実施 —
+   付録F.2・30秒×5回反復は 2026-12-31 に実施済み — 付録H.6・
+   pktmon は非管理者で NOT_OBSERVABLE・NIC カウンタフォールバック受理）。
 3. **2.5Gbps を超える合計帯域**（ブラウザ・一般通信とも。許可済み測定先の確保が前提）。
 4. **長時間安定性**（5〜24 時間・B1〜B8 — 短時間観測の PASS は長時間安定性の証明ではない —
    `docs/BUILD_GUIDE.md` §11.1）。
