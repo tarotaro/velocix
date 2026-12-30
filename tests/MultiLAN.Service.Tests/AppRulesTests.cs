@@ -155,9 +155,11 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
             string atFailure = Assert.Single(snapshots);
             output.WriteLine(atFailure);
             Assert.Contains($"HResult=0x{cause.HResult:X8}", atFailure);
-            Assert.Matches(@"temporary: exclusiveRead=opened, exists=True, attributes=\w+", atFailure);
+            // Only the destination is held here. Another process can briefly open the two files just
+            // written (seen for the backup), so their probe results are recorded but not prescribed.
+            Assert.Matches(@"temporary: exclusiveRead=[^,]+, exists=True, attributes=\w+", atFailure);
             Assert.Matches(@"destination: exclusiveRead=IOException\(0x80070020\), exists=True, attributes=\w+", atFailure);
-            Assert.Matches(@"backup: exclusiveRead=opened, exists=True, attributes=\w+", atFailure);
+            Assert.Matches(@"backup: exclusiveRead=[^,]+, exists=True, attributes=\w+", atFailure);
             Assert.DoesNotContain(content, atFailure);
             Assert.False(File.Exists(temporary));
 
