@@ -1354,7 +1354,7 @@ pwsh -File scripts/preflight-acceptance.ps1 -Scope All -ServerIp <受信側 IPv4
 | NIC 候補 | 2 本以上（Up・IPv4・候補判定） | 1 本以下と確定 | 未収集 / クエリ失敗 |
 | 到達性 probe | 到達（TCP 接続成功・明示指定あてのみ） | 到達不能（remediation 付き） | スキップ / 未実行 / 結果不明 / ポート範囲超過 |
 | iperf3 / multilan CLI | 検出 | 不在と確定 | 未探索 |
-| ポート計画 | iperf3 ポート範囲が 65535 以下、かつシンクポートと非衝突 | 範囲が 65535 を超過（iperf3 / シンクへは接続しない） / 衝突（VELO-27: 同一ポート共有は 2 本目が失敗） | 入力揃わず |
+| ポート計画（iperf3 は Single / MultiConn で `-ServerPort` の 1 ポート、Aggregate / Both で NIC 数ぶん） | iperf3 ポートが 65535 以下、かつシンクポートと非衝突 | Aggregate / Both の範囲が 65535 を超過（iperf3 / シンクへは接続しない） / 衝突（VELO-27: 同一ポート共有は 2 本目が失敗） | 入力揃わず |
 | G2 / B の Windows 固有条件 | 管理者・MSI・.NET 10・サービス登録・Tailscale が要件充足 | 要件未充足と確定（MSI 不在・サービス未登録・Tailscale Down） | 権限不足 / 非 Windows / 未確認 |
 | 成果物ディレクトリ | 存在 + 書き込み可 | 存在しない / 書き込み不能（作成コマンドを remediation 提示） | 書き込み検査スキップ |
 
