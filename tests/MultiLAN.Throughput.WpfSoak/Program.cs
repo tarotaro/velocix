@@ -1,0 +1,290 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Principal;
+using System.Text.Json;
+
+namespace MultiLAN.Throughput.WpfSoak;
+
+internal static class Program
+{
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan GapLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MemoryInterval = TimeSpan.FromMinutes(1);
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private static int Main(string[] args)
+    {
+        try
+        {
+            Options options = Options.Parse(args);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (!Environment.UserInteractive ||
+                new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new InvalidOperationException("Use a non-elevated, interactive Windows desktop session.");
+
+            return Run(options);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private static int Run(Options options)
+    {
+        string directory = Path.GetFullPath(Path.Combine("artifacts", "wpf-throughput-soak",
+            $"{DateTime.UtcNow:yyyyMMddTHHmmss}-{Guid.NewGuid():N}"));
+        Directory.CreateDirectory(directory);
+        Console.WriteLine($"Evidence directory: {directory}");
+
+        using var memory = new StreamWriter(Path.Combine(directory, "memory.jsonl")) { AutoFlush = true };
+        using var process = Process.GetCurrentProcess();
+        using var interrupted = new ManualResetEventSlim();
+        using var stop = new CancellationTokenSource();
+
+        var progress = new Observation();
+        var errors = new ConcurrentQueue<string>();
+        var uiOutcome = new TaskCompletionSource<Outcome>();
+        var host = new DashboardHost(progress, options.PauseIpcAfter, stop.Token, uiOutcome, errors);
+        var ui = new Thread(host.Run) { IsBackground = true, Name = "WPF throughput dashboard" };
+        ui.SetApartmentState(ApartmentState.STA);
+
+        void Cancel(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            interrupted.Set();
+        }
+
+        Outcome outcome;
+        bool cleanupSucceeded = true;
+        DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            SampleMemory(memory, process, progress.Read());
+            ui.Start();
+
+            TimeSpan? nextMemory = null;
+            while (true)
+            {
+                Reading state = progress.Read();
+                if (state.Updates > 0 && (nextMemory is null || state.Elapsed >= nextMemory))
+                {
+                    SampleMemory(memory, process, state);
+                    nextMemory = state.Elapsed + MemoryInterval;
+                }
+
+                if (uiOutcome.Task.IsCompletedSuccessfully)
+                {
+                    outcome = uiOutcome.Task.Result;
+                    break;
+                }
+
+                if (interrupted.IsSet)
+                {
+                    outcome = new("interrupted", 2, "Ctrl+C received.");
+                    break;
+                }
+
+                if (state.DisplayElapsed is null && state.Elapsed >= StartupTimeout)
+                {
+                    outcome = new("error", 1, "The dashboard did not become ready before the startup timeout.");
+                    break;
+                }
+
+                if (state.DisplayElapsed is { } displayed)
+                {
+                    if (state.MaxGap >= GapLimit)
+                    {
+                        outcome = new("stalled", 3, "The gap between measured RX/TX chart updates reached the limit.");
+                        break;
+                    }
+
+                    if (displayed >= options.Duration)
+                    {
+                        outcome = state.Updates >= 2
+                            ? new("completed", 0, "Requested display duration reached.")
+                            : new("stalled", 3, "Fewer than two measured RX/TX chart updates arrived.");
+                        break;
+                    }
+                }
+
+                interrupted.Wait(100);
+            }
+        }
+        catch (Exception error)
+        {
+            errors.Enqueue(error.ToString());
+            outcome = new("error", 1, "Observation failed.");
+        }
+        finally
+        {
+            Reading final = progress.Freeze();
+            try
+            {
+                SampleMemory(memory, process, final);
+            }
+            catch (IOException error)
+            {
+                errors.Enqueue(error.ToString());
+            }
+            finally
+            {
+                stop.Cancel();
+            }
+            // A wedged UI cannot run its shutdown callback. The background STA and in-process
+            // mock then exit with this process, after the console thread writes the result.
+            if (ui.IsAlive && !ui.Join(TimeSpan.FromSeconds(5)))
+            {
+                cleanupSucceeded = false;
+                errors.Enqueue("The WPF thread did not shut down within five seconds.");
+            }
+
+            Console.CancelKeyPress -= Cancel;
+        }
+
+        Reading result = progress.Read();
+        if (outcome.ExitCode == 0 && !errors.IsEmpty)
+            outcome = new("error", 1, "The dashboard reported an error during observation or shutdown.");
+
+        using var output = File.Create(Path.Combine(directory, "summary.json"));
+        JsonSerializer.Serialize(output, new
+        {
+            outcome.Status,
+            outcome.ExitCode,
+            outcome.Reason,
+            cleanupSucceeded,
+            startedUtc,
+            finishedUtc = DateTimeOffset.UtcNow,
+            os = Environment.OSVersion.Version.ToString(),
+            runtime = Environment.Version.ToString(),
+            rangeHours = 24,
+            requestedSeconds = options.Duration.TotalSeconds,
+            pauseIpcAfterSeconds = options.PauseIpcAfter?.TotalSeconds,
+            gapLimitSeconds = GapLimit.TotalSeconds,
+            memoryIntervalSeconds = MemoryInterval.TotalSeconds,
+            elapsedSeconds = result.Elapsed.TotalSeconds,
+            displaySeconds = result.DisplayElapsed?.TotalSeconds,
+            chartUpdates = result.Updates,
+            firstUpdateSeconds = result.FirstUpdate?.TotalSeconds,
+            lastUpdateSeconds = result.LastUpdate?.TotalSeconds,
+            maxUpdateGapSeconds = result.MaxGap.TotalSeconds,
+            ipcPauseObserved = host.IpcPauseObserved,
+            errors = errors.ToArray(),
+        }, Json);
+        Console.WriteLine($"{outcome.Status}: {outcome.Reason} ({result.Updates} updates, " +
+            $"max gap {result.MaxGap.TotalSeconds:F2}s, clean shutdown {cleanupSucceeded})");
+        return outcome.ExitCode;
+    }
+
+    private static void SampleMemory(StreamWriter output, Process process, Reading reading)
+    {
+        process.Refresh();
+        output.WriteLine(JsonSerializer.Serialize(new
+        {
+            utc = DateTimeOffset.UtcNow,
+            elapsedSeconds = reading.Elapsed.TotalSeconds,
+            displaySeconds = reading.DisplayElapsed?.TotalSeconds,
+            chartUpdates = reading.Updates,
+            maxUpdateGapSeconds = reading.MaxGap.TotalSeconds,
+            workingSetBytes = process.WorkingSet64,
+            privateBytes = process.PrivateMemorySize64,
+            managedHeapBytes = GC.GetTotalMemory(forceFullCollection: false),
+        }, Json));
+    }
+
+    private sealed record Options(TimeSpan Duration, TimeSpan? PauseIpcAfter)
+    {
+        public static Options Parse(string[] args)
+        {
+            const string usage = "Usage: [--duration-seconds 5..86400] " +
+                "[--pause-ipc-after-seconds 3..(duration minus 6)]";
+            int duration = 12;
+            int? pause = null;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < args.Length; i += 2)
+            {
+                if (i + 1 == args.Length || !seen.Add(args[i]) ||
+                    !int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int seconds))
+                    throw new ArgumentException(usage);
+
+                switch (args[i])
+                {
+                    case "--duration-seconds":
+                        duration = seconds;
+                        break;
+                    case "--pause-ipc-after-seconds":
+                        pause = seconds;
+                        break;
+                    default:
+                        throw new ArgumentException(usage);
+                }
+            }
+
+            if (duration is < 5 or > 86_400 || pause is < 3 || pause > duration - 6)
+                throw new ArgumentException(usage);
+
+            return new(TimeSpan.FromSeconds(duration), pause is { } value ? TimeSpan.FromSeconds(value) : null);
+        }
+    }
+}
+
+internal sealed record Outcome(string Status, int ExitCode, string Reason);
+
+internal sealed record Reading(TimeSpan Elapsed, TimeSpan? DisplayElapsed, long Updates,
+    TimeSpan? FirstUpdate, TimeSpan? LastUpdate, TimeSpan MaxGap);
+
+internal sealed class Observation
+{
+    private readonly object _gate = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private TimeSpan? _ready;
+    private TimeSpan? _firstUpdate;
+    private TimeSpan? _lastUpdate;
+    private TimeSpan _maxGap;
+    private long _updates;
+    private Reading? _final;
+
+    public void DisplayReady()
+    {
+        lock (_gate)
+            _ready = _clock.Elapsed;
+    }
+
+    public void ChartUpdated()
+    {
+        lock (_gate)
+        {
+            if (_ready is not { } ready || _final is not null) return;
+            TimeSpan elapsed = _clock.Elapsed - ready;
+            _maxGap = Max(_maxGap, elapsed - (_lastUpdate ?? TimeSpan.Zero));
+            _firstUpdate ??= elapsed;
+            _lastUpdate = elapsed;
+            _updates++;
+        }
+    }
+
+    public Reading Read()
+    {
+        lock (_gate)
+            return _final ?? ReadAt(_clock.Elapsed);
+    }
+
+    public Reading Freeze()
+    {
+        lock (_gate)
+            return _final = ReadAt(_clock.Elapsed);
+    }
+
+    private Reading ReadAt(TimeSpan now)
+    {
+        TimeSpan? displayed = now - _ready;
+        return new(now, displayed, _updates, _firstUpdate, _lastUpdate,
+            displayed is { } elapsed ? Max(_maxGap, elapsed - (_lastUpdate ?? TimeSpan.Zero)) : TimeSpan.Zero);
+    }
+
+    private static TimeSpan Max(TimeSpan left, TimeSpan right) => left > right ? left : right;
+}
