@@ -924,18 +924,20 @@ internal static class Program
         output.WriteLine($"Host {r.Host}:{r.Port}  strategy={r.Strategy}  direction={r.Direction}  duration={r.DurationSeconds:F2}s");
         output.WriteLine($"Basis: {r.MeasurementBasis}");
         string mbCol = r.Direction == BenchmarkDirection.Download ? "MB recv" : "MB sent";
-        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10} {"Peak Mbps",10}  TCP retrans B (observed/established)");
+        output.WriteLine($"{"NIC",-24} {"IPv4",-16} {"ifIdx",6} {"conn",5} {"unicastIF",10} {mbCol,10} {"Mbps",10} {"Peak Mbps",10}  TCP retrans B (observed/established)  TCP RTT (ms, samples/established)");
         foreach (var n in r.PerNic)
         {
             output.WriteLine($"{Trim(n.NicName, 24),-24} {n.LocalAddress,-16} {n.InterfaceIndex,6} " +
                               $"{n.ConnectionsEstablished,5} {(n.UnicastInterfaceApplied ? "yes" : "no"),10} " +
                               $"{n.TransferredBytes / 1_000_000.0,10:F1} {n.MbitsPerSecond,10:F1} {OrNotMeasured(n.PeakMbitsPerSecond, "F1"),10}  " +
-                              RetransmissionCell(r.Direction, n.ObservedRetransmittedBytes, n.RetransmissionObservations, n.ConnectionsEstablished));
+                              RetransmissionCell(r.Direction, n.ObservedRetransmittedBytes, n.RetransmissionObservations, n.ConnectionsEstablished) + "  " +
+                              RttCell(n.AverageTcpRtt, n.TcpRttSamples, n.ConnectionsEstablished));
             foreach (var e in n.Errors.Take(2)) output.WriteLine($"    ! {e}");
         }
         output.WriteLine($"{"TOTAL",-24} {"",-16} {"",6} {r.TotalConnectionsEstablished,5} {"",10} " +
                           $"{r.TotalTransferredBytes / 1_000_000.0,10:F1} {r.TotalMbitsPerSecond,10:F1} {OrNotMeasured(r.TotalPeakMbitsPerSecond, "F1"),10}  " +
-                          RetransmissionCell(r.Direction, r.ObservedRetransmittedBytes, r.RetransmissionObservations, r.TotalConnectionsEstablished));
+                          RetransmissionCell(r.Direction, r.ObservedRetransmittedBytes, r.RetransmissionObservations, r.TotalConnectionsEstablished) + "  " +
+                          RttCell(r.AverageTcpRtt, r.TcpRttSamples, r.TotalConnectionsEstablished));
         if (r.ProcessUsage is not { } u) return;
         // Whole-process values, hence below TOTAL and not in the NIC rows.
         output.WriteLine($"Process CPU: {OrNotMeasured(u.CpuTime?.TotalMilliseconds, "F0")} ms = " +
@@ -952,6 +954,21 @@ internal static class Program
         string coverage = $"({observed}/{established})";
         if (bytes is null) return $"unavailable {coverage}";
         return observed < established ? $"{bytes} subtotal {coverage}" : $"{bytes} {coverage}";
+    }
+
+    /// <summary>
+    /// VELO-256: the OS-measured connection RTT with its sample coverage, e.g. "1.23 ms (14/16)".
+    /// The average covers only the sampled connections — the count next to it says how many, so a
+    /// partial sample is not mistaken for full coverage. An OS that cannot report RTT (or nothing
+    /// measurable) reads "not measured", never 0. This is the TCP stack's own estimate, not the
+    /// connect latency the client times itself.
+    /// </summary>
+    private static string RttCell(TimeSpan? average, int samples, int established)
+    {
+        string coverage = $"({samples}/{established})";
+        return average is { } rtt
+            ? $"{rtt.TotalMilliseconds:F2} ms {coverage}"
+            : $"not measured {coverage}";
     }
 
     internal static void PrintEngineStats(EngineStatistics r, double seconds, IReadOnlyList<string> sendErrors, TextWriter? output = null)

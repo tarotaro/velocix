@@ -30,6 +30,7 @@ public sealed class MultiNicBenchmark
     private readonly Func<Socket, uint?> _sampleRetransmittedBytes;
     private readonly ISocketTransfer _socketIo;
     private readonly TimeProvider _deadlineTimeProvider;
+    private readonly ITcpRttSampler _rttSampler;
 
     public MultiNicBenchmark(INicBoundConnector? connector = null)
         : this(connector, new CurrentProcessResourceProbe())
@@ -38,13 +39,14 @@ public sealed class MultiNicBenchmark
 
     internal MultiNicBenchmark(INicBoundConnector? connector, IProcessResourceProbe resourceProbe,
         Func<Socket, uint?>? sampleRetransmittedBytes = null, ISocketTransfer? socketIo = null,
-        TimeProvider? deadlineTimeProvider = null)
+        TimeProvider? deadlineTimeProvider = null, ITcpRttSampler? rttSampler = null)
     {
         _connector = connector ?? new NicBoundConnector();
         _resourceProbe = resourceProbe;
         _socketIo = socketIo ?? new SocketTransfer();
         _deadlineTimeProvider = deadlineTimeProvider ?? TimeProvider.System;
         _sampleRetransmittedBytes = sampleRetransmittedBytes ?? new TcpInfoRetransmissionSampler().TrySample;
+        _rttSampler = rttSampler ?? new TcpInfoRttSampler();
     }
 
     public async Task<BenchmarkResult> RunAsync(
@@ -109,40 +111,61 @@ public sealed class MultiNicBenchmark
                 bool applied = conn.UnicastInterfaceApplied;
                 run.UnicastByNic.AddOrUpdate(binding.NicName, applied, (_, all) => all && applied);
 
-                if (run.Direction == BenchmarkDirection.Download)
+                try
                 {
-                    // Download: read bytes streamed by the remote 'source' and count them.
-                    // Each connection needs its own read buffer (unlike the shared, read-only
-                    // upload payload) because the reads run concurrently.
-                    var recvBuffer = new byte[options.BufferSizeBytes];
-                    while (!deadlineToken.IsCancellationRequested)
+                    if (run.Direction == BenchmarkDirection.Download)
                     {
-                        int n = await _socketIo.ReceiveAsync(conn.Socket, recvBuffer, deadlineToken).ConfigureAwait(false);
-                        if (n == 0)
-                        {
-                            if (sourcePort.HasValue && !deadlineToken.IsCancellationRequested)
-                                throw new IOException("Source closed before the deadline.");
-                            break;
-                        }
-                        counter.Publish(transferred += n);
-                    }
-                }
-                else
-                {
-                    try
-                    {
+                        // Download: read bytes streamed by the remote 'source' and count them.
+                        // Each connection needs its own read buffer (unlike the shared, read-only
+                        // upload payload) because the reads run concurrently.
+                        var recvBuffer = new byte[options.BufferSizeBytes];
                         while (!deadlineToken.IsCancellationRequested)
                         {
-                            int n = await _socketIo.SendAsync(conn.Socket, payload, deadlineToken).ConfigureAwait(false);
-                            if (n <= 0) break;
+                            int n = await _socketIo.ReceiveAsync(conn.Socket, recvBuffer, deadlineToken).ConfigureAwait(false);
+                            if (n == 0)
+                            {
+                                if (sourcePort.HasValue && !deadlineToken.IsCancellationRequested)
+                                    throw new IOException("Source closed before the deadline.");
+                                break;
+                            }
                             counter.Publish(transferred += n);
                         }
                     }
-                    finally
+                    else
                     {
-                        if (_sampleRetransmittedBytes(conn.Socket) is uint bytes)
-                            run.RetransmissionsByNic.AddOrUpdate(binding.NicName, (bytes, 1),
-                                (_, previous) => (previous.Bytes + bytes, previous.Count + 1));
+                        try
+                        {
+                            while (!deadlineToken.IsCancellationRequested)
+                            {
+                                int n = await _socketIo.SendAsync(conn.Socket, payload, deadlineToken).ConfigureAwait(false);
+                                if (n <= 0) break;
+                                counter.Publish(transferred += n);
+                            }
+                        }
+                        finally
+                        {
+                            if (_sampleRetransmittedBytes(conn.Socket) is uint bytes)
+                                run.RetransmissionsByNic.AddOrUpdate(binding.NicName, (bytes, 1),
+                                    (_, previous) => (previous.Bytes + bytes, previous.Count + 1));
+                        }
+                    }
+                }
+                finally
+                {
+                    // VELO-256: sample the OS-measured RTT while the socket is still established,
+                    // i.e. before the 'using' above disposes it when the connection task ends —
+                    // in both directions, since each direction owns separate connections.
+                    // Observability only: a sampler failure (or an unsupported OS) must never
+                    // affect the transfer path, so the connection just contributes no RTT sample.
+                    try
+                    {
+                        if (_rttSampler.TrySample(conn.Socket) is { } rtt && rtt > TimeSpan.Zero)
+                            run.RttByNic.AddOrUpdate(binding.NicName, (rtt.Ticks, 1),
+                                (_, previous) => (previous.Ticks + rtt.Ticks, previous.Count + 1));
+                    }
+                    catch (Exception)
+                    {
+                        // Fail open, same contract as the engine's RTT sampling (VELO-102).
                     }
                 }
             }
@@ -208,6 +231,7 @@ public sealed class MultiNicBenchmark
                 if (sourcePort.HasValue && run.EstablishedByNic.IsEmpty && planned > 0 && errs.Length == 0)
                     errs = new[] { "No connection established before the measurement ended." };
                 run.RetransmissionsByNic.TryGetValue(n.NicName, out var observed);
+                run.RttByNic.TryGetValue(n.NicName, out var rtt);
                 return new NicBenchmarkResult
                 {
                     NicName = n.NicName,
@@ -223,6 +247,10 @@ public sealed class MultiNicBenchmark
                     Direction = run.Direction,
                     ObservedRetransmittedBytes = observed.Count > 0 ? observed.Bytes : null,
                     RetransmissionObservations = observed.Count,
+                    // VELO-256: average only over the connections that yielded a sample; the
+                    // count says how many, so coverage is readable against ConnectionsEstablished.
+                    AverageTcpRtt = rtt.Count > 0 ? TimeSpan.FromTicks(rtt.Ticks / rtt.Count) : null,
+                    TcpRttSamples = rtt.Count,
                     Seconds = elapsed,
                     Errors = errs,
                 };
@@ -256,6 +284,9 @@ public sealed class MultiNicBenchmark
         public BenchmarkDirection Direction { get; } = direction;
         public IPEndPoint Remote { get; } = new(address, port);
         public ConcurrentDictionary<string, (long Bytes, int Count)> RetransmissionsByNic { get; } = new();
+        // VELO-256: accumulated RTT ticks and sample count per NIC, from connections that were
+        // still established when their transfer ended (sampled before socket disposal).
+        public ConcurrentDictionary<string, (long Ticks, int Count)> RttByNic { get; } = new();
         public ConnectionCounter[] Connections { get; } = plan.Select(n => new ConnectionCounter(n)).ToArray();
         public IntervalPeaks Peaks { get; } = new();
 
