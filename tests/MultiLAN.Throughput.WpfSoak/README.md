@@ -54,3 +54,5 @@ $LASTEXITCODE
 WPF 観測の起動前サンプルは、起動処理でメモリが数 MiB 単位で動いている最中なので、この比較から除いた。
 
 取得に失敗すると `Win32Exception` を `summary.json` の `errors` に残し、`error`（1）で終わる。失敗したサンプルの行は書かない。終了時のサンプルで失敗した場合も `summary.json` を書く。
+
+終了時の記録の失敗は、`completed`、`interrupted`、`stalled` より優先して `error`（1）とする。元の観測結果は `reason` に `Observed result: stalled (3): …` の形で残り、更新数、最大更新空白、`ipcPauseObserved` も通常どおり記録する。メモリ記録以外の終了処理のエラー（WPF スレッドが終わらない場合など）では、`interrupted`（2）と `stalled`（3）を変えずに `errors` へ追記する。

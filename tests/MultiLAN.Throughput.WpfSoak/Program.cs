@@ -61,6 +61,7 @@ internal static class Program
 
         Outcome outcome;
         bool cleanupSucceeded = true;
+        bool finalSampleFailed = false;
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
         Console.CancelKeyPress += Cancel;
         try
@@ -130,6 +131,7 @@ internal static class Program
             }
             catch (Exception error) when (error is IOException or Win32Exception)
             {
+                finalSampleFailed = true;
                 errors.Enqueue(error.ToString());
             }
             finally
@@ -148,6 +150,10 @@ internal static class Program
         }
 
         Reading result = progress.Read();
+        // An incomplete memory log outranks the observed result, which stays in the reason.
+        if (finalSampleFailed && outcome.Status != "error")
+            outcome = new("error", 1, "The final memory sample failed. " +
+                $"Observed result: {outcome.Status} ({outcome.ExitCode}): {outcome.Reason}");
         if (outcome.ExitCode == 0 && !errors.IsEmpty)
             outcome = new("error", 1, "The dashboard reported an error during observation or shutdown.");
 
