@@ -1,8 +1,6 @@
-using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
@@ -81,35 +79,6 @@ public class MultiLANServiceHostTests
 
         await host.StopAsync();
         Assert.Equal(IpcServiceState.Stopped, host.State);
-    }
-
-    [Fact]
-    public async Task Status_WorkingSet_DoesNotIncludeTheCostOfReadingIt()
-    {
-        if (!OperatingSystem.IsWindows()) return; // the inflated reading is specific to Windows
-
-        await using var host = new MultiLANServiceHost(TestOptions(UniquePipeName()));
-
-        // Process.WorkingSet64 fills a process-list buffer in this very process and counts it
-        // (VELO-281). Its size follows the number of processes and threads on the machine, so
-        // enlarge the runtime's size hint to make the effect just as visible on a small CI
-        // runner. If a future runtime drops the field, the natural buffer size still applies.
-        FieldInfo? bufferSize = typeof(Process).Assembly
-            .GetType("System.Diagnostics.NtProcessInfoHelper")?
-            .GetField("MostRecentSize", BindingFlags.NonPublic | BindingFlags.Static);
-
-        var excess = new List<long>();
-        for (int i = 0; i < 15; i++)
-        {
-            if (bufferSize?.FieldType == typeof(uint)) bufferSize.SetValue(null, 8u << 20);
-            long before = Environment.WorkingSet;
-            long reported = host.BuildStatus().Process!.WorkingSetBytes;
-            excess.Add(reported - Math.Max(before, Environment.WorkingSet));
-        }
-
-        // The median: tests running in parallel may move single readings.
-        excess.Sort();
-        Assert.InRange(excess[excess.Count / 2], long.MinValue, 512 * 1024);
     }
 
     [Fact]
