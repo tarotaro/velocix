@@ -152,8 +152,22 @@ function Invoke-Script {
         [string]$Url = 'https://example.invalid/file',
         [int]$ProxyPort = 18080,
         [int]$SingleNicProxyPort = 18081,
-        [string]$Finding
+        [string]$Finding,
+        $CurlReads
     )
+    if ($null -ne $CurlReads) {
+        # Capture the exact output read by the calculation before it removes or reuses the files.
+        function Get-Content {
+            param([string]$Path, [string]$LiteralPath, [string]$Encoding, [switch]$Raw)
+
+            $content = Microsoft.PowerShell.Management\Get-Content @PSBoundParameters
+            if ($Raw -and $Path -and (Split-Path -Leaf $Path) -like 'curl-*.txt') {
+                # An empty file returns null with -Raw. Keep it distinct from a read that never happened.
+                $CurlReads.Add([pscustomobject]@{ Path = $Path; Output = "$content" })
+            }
+            $content
+        }
+    }
     $fakeQueue.Clear()
     $fakeModes.Clear()
     if (-not $fakeUseRealCurl) { foreach ($run in $Runs) { foreach ($mode in 1..3) { foreach ($c in $run.Connections) { $fakeQueue.Enqueue($c) } } } }
@@ -168,6 +182,56 @@ function Invoke-Script {
     }
     Assert-Equal 0 $fakeQueue.Count "${Name}: 全接続を起動した"
     $text | ConvertFrom-Json
+}
+
+function Write-SyntheticCurlDiagnostics {
+    param([string]$Name, [int]$ConnectionCount, $CurlReads, $Report)
+
+    Write-Host "Synthetic curl diagnostics for $Name (PowerShell $($PSVersionTable.PSVersion))"
+    for ($i = 0; $i -lt $fakeRedirects.Count; $i++) {
+        # Launch and collection order is repeat, mode, then connection.
+        $runIndex = [int][math]::Floor($i / $ConnectionCount)
+        $repeat = 1 + [int][math]::Floor($runIndex / $modeNames.Count)
+        $mode = $modeNames[$runIndex % $modeNames.Count]
+        $connection = 1 + ($i % $ConnectionCount)
+        $row = @($Report.Results | Where-Object { $_.Mode -eq $mode -and $_.Repeat -eq $repeat })[0]
+        $failure = @($row.Failures | Where-Object Connection -eq $connection)[0]
+
+        $entry = [ordered]@{
+            Repeat = $repeat; Mode = $mode; Connection = $connection
+            ExitCode = $null; HttpStatus = $null; Bytes = $null; Reason = $null; Output = $null
+        }
+        if ($i -lt $CurlReads.Count -and $CurlReads[$i].Path -eq $fakeRedirects[$i]) {
+            $entry.Output = $CurlReads[$i].Output
+            if ($entry.Output -match '^\s*([0-9]{3}),([0-9]{1,18})\s*$') {
+                $entry.HttpStatus = $Matches[1]
+                $entry.Bytes = [int64]$Matches[2]
+            }
+        }
+        if ($null -ne $failure) {
+            $entry.ExitCode = $failure.ExitCode
+            $entry.HttpStatus = $failure.HttpStatus
+            $entry.Bytes = $failure.Bytes
+            $entry.Reason = $failure.Reason
+        }
+        elseif ($null -ne $row) {
+            # The report includes only failed connections. Successful ones have exit code zero.
+            $entry.ExitCode = 0
+        }
+        elseif ($i -lt $fakeProcs.Count) {
+            # If the script threw before writing a report, the child may still have an exit code.
+            try { $entry.ExitCode = $fakeProcs[$i].ExitCode } catch { }
+        }
+        Write-Host "  connection $($entry | ConvertTo-Json -Compress)"
+    }
+    if ($null -eq $Report) {
+        Write-Host '  results null'
+        Write-Host '  summary null'
+    }
+    else {
+        Write-Host "  results $(ConvertTo-Json -InputObject $Report.Results -Depth 6 -Compress)"
+        Write-Host "  summary $(ConvertTo-Json -InputObject $Report.Summary -Depth 6 -Compress)"
+    }
 }
 
 # --- 観測用エンドポイント（ループバックのみ）--------------------------------
@@ -296,28 +360,43 @@ try {
         @{ Name = 'zero-bytes'; Curl = @{ Http = '200'; Size = 0; Exit = 0 }; Reason = 'no bytes downloaded'; ExitCode = 0; Http = '200'; Bytes = 0 }
     )
     foreach ($case in $failures) {
-        $report = Invoke-Script $case.Name @(@{ Connections = @($ok, $case.Curl) }, @{ Connections = @($ok, $ok) }) -Finding 'WARN FAILED_RUNS'
-        foreach ($mode in $modeNames) {
-            $label = "$($case.Name) $mode"
-            $rows = @($report.Results | Where-Object { $_.Mode -eq $mode })
-            Assert-Equal $false $rows[0].Valid "${label}: 失敗反復は Valid=false"
-            Assert-Equal $null $rows[0].Mbps "${label}: 失敗反復の Mbps は null"
-            Assert-Equal (1000000 + [int64]$case.Bytes) $rows[0].AppBytes "${label}: 受信済みバイトは残す"
-            Assert-Equal 1 @($rows[0].Failures).Count "${label}: 失敗は 1 接続"
-            $f = @($rows[0].Failures)[0]
-            Assert-Equal 2 $f.Connection "${label}: 失敗した接続の番号"
-            Assert-Equal $case.ExitCode $f.ExitCode "${label}: 終了コード"
-            Assert-Equal $case.Http $f.HttpStatus "${label}: HTTP ステータス"
-            Assert-Equal $case.Bytes $f.Bytes "${label}: 接続の受信バイト"
-            Assert-Equal $true ("$($f.Reason)".Contains($case.Reason)) "${label}: 理由に '$($case.Reason)' を含む（実際: $($f.Reason)）"
-            Assert-Equal $true $rows[1].Valid "${label}: 次の反復は有効"
+        $caseRuns = @(@{ Connections = @($ok, $case.Curl) }, @{ Connections = @($ok, $ok) })
+        $curlReads = New-Object 'System.Collections.Generic.List[object]'
+        $fakeRedirects.Clear()
+        $fakeProcs.Clear()
+        $report = $null
+        $failuresBefore = $script:Fail
+        $completed = $false
+        try {
+            $report = Invoke-Script $case.Name $caseRuns -Finding 'WARN FAILED_RUNS' -CurlReads $curlReads
+            foreach ($mode in $modeNames) {
+                $label = "$($case.Name) $mode"
+                $rows = @($report.Results | Where-Object { $_.Mode -eq $mode })
+                Assert-Equal $false $rows[0].Valid "${label}: 失敗反復は Valid=false"
+                Assert-Equal $null $rows[0].Mbps "${label}: 失敗反復の Mbps は null"
+                Assert-Equal (1000000 + [int64]$case.Bytes) $rows[0].AppBytes "${label}: 受信済みバイトは残す"
+                Assert-Equal 1 @($rows[0].Failures).Count "${label}: 失敗は 1 接続"
+                $f = @($rows[0].Failures)[0]
+                Assert-Equal 2 $f.Connection "${label}: 失敗した接続の番号"
+                Assert-Equal $case.ExitCode $f.ExitCode "${label}: 終了コード"
+                Assert-Equal $case.Http $f.HttpStatus "${label}: HTTP ステータス"
+                Assert-Equal $case.Bytes $f.Bytes "${label}: 接続の受信バイト"
+                Assert-Equal $true ("$($f.Reason)".Contains($case.Reason)) "${label}: 理由に '$($case.Reason)' を含む（実際: $($f.Reason)）"
+                Assert-Equal $true $rows[1].Valid "${label}: 次の反復は有効"
 
-            $s = @($report.Summary | Where-Object { $_.Mode -eq $mode })[0]
-            Assert-Equal 1 $s.Runs "${label}: Runs は有効反復だけ"
-            Assert-Equal 1 $s.FailedRuns "${label}: FailedRuns"
-            Assert-Equal $rows[1].Mbps $s.AvgMbps "${label}: 平均は有効反復の値"
-            Assert-Equal $rows[1].Mbps $s.MedianMbps "${label}: 中央値は有効反復の値"
-            Assert-Equal 0 $s.StdDevMbps "${label}: 標準偏差は有効反復の値"
+                $s = @($report.Summary | Where-Object { $_.Mode -eq $mode })[0]
+                Assert-Equal 1 $s.Runs "${label}: Runs は有効反復だけ"
+                Assert-Equal 1 $s.FailedRuns "${label}: FailedRuns"
+                Assert-Equal $rows[1].Mbps $s.AvgMbps "${label}: 平均は有効反復の値"
+                Assert-Equal $rows[1].Mbps $s.MedianMbps "${label}: 中央値は有効反復の値"
+                Assert-Equal 0 $s.StdDevMbps "${label}: 標準偏差は有効反復の値"
+            }
+            $completed = $true
+        }
+        finally {
+            if (-not $completed -or $script:Fail -gt $failuresBefore) {
+                Write-SyntheticCurlDiagnostics $case.Name $caseRuns[0].Connections.Count $curlReads $report
+            }
         }
     }
 
