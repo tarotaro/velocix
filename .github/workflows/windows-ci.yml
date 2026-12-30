@@ -188,6 +188,12 @@ jobs:
       - name: Bandwidth ratio precision tests (scripts/tests/Test-VerifyBandwidthRatio.ps1)
         shell: pwsh
         run: ./scripts/tests/Test-VerifyBandwidthRatio.ps1
+
+      # VELO-267: 3 NIC 構成のケースを含む同じ試験を Windows PowerShell 5.1 でも実行する。
+      - name: Bandwidth ratio precision tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VerifyBandwidthRatio.ps1
+
       # VELO-152: publish-components.ps1 が出力先の既存ファイルを消去しないことの回帰テスト。
       #   dotnet publish を模擬関数に置き換え、一時ディレクトリだけを使う。
       - name: Publish output protection tests (scripts/tests/Test-PublishComponents.ps1)
