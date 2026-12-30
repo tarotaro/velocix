@@ -150,13 +150,13 @@
   確認して決定し、代替ライブラリは ADR に理由を記録する（実績: .NET 10 — `docs/adr/0001`）。
 - フェーズ構成（Phase 0〜8）は `docs/ROADMAP.md` の Milestone M0〜M8 に対応づけて管理する。
 
-## 8. 要求 ↔ 現行状況の対応（2026-12-21 時点のスナップショット・正本は runbook）
+## 8. 要求 ↔ 現行状況の対応（スナップショット・記載日は各行に従う・正本は runbook）
 
 **この節は参照ポインタであり、状態の正本ではない。** 最新状態は必ず
 `docs/ACCEPTANCE_RUNBOOK.md` §0.1 と `DEVELOPMENT_STATUS.md`「実機受入ゲート」節・付録B/C/D/E/F を
 参照すること（このスナップショットは正本より劣後する — 陳腐化しうる）。
 
-| 要求領域 | 現行状況（2026-12-21・runbook §0.1 と整合） |
+| 要求領域 | 現行状況（記載日は各行に従う・runbook §0.1 と整合） |
 |---|---|
 | 物理 NIC 検出・NIC 指定 TCP・CLI 計測（§2/§3） | コードレベル実装済み。upload 方向の CLI 受入ゲートは **PASS**（2026-12-18・VELO-10/26・合算比 1.967x/2.00x — upload 記録の範囲は CLI 受入経路） |
 | 帯域合算の正本定量ゲート（M1・§6） | **PARTIAL（2026-12-22 に実施・定量中核 PASS — VELO-10・runbook 付録F・30秒×5回反復は 2026-12-31 に両方向で実施済み（定量中核 PASS）— 付録H.6）** — 正本 `verify-bandwidth.ps1` upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x（2026-12-22・15秒×3回）、30秒×5回 upload 4.731 Gbps・1.993x・CoV 0.0070 / download 4.742 Gbps・1.998x・CoV 0.0002（2026-12-31・NIC カウンタ PASS 20/FAIL 0）— 両方向 `Verdict=PASS`・pktmon は非管理者で NOT_OBSERVABLE → フォールバック受理 — ただし **T2b（MultiConn）・T7（スリープ復帰後）は未実施（9 条件は未充足・付録F.2）**。4.0〜4.7Gbps 目標圏への到達は LAN 内実測の記録であって保証値ではない |
