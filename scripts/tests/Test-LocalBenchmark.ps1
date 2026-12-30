@@ -9,7 +9,9 @@
     Find-BindingAddress を取り出し、合成したベンチマーク JSON と合成アドレスを
     渡して、Upload / Download の出力とエラー、ローカルアドレス検証、
     バインディング選択を検証する。あわせて param ブロックの順序
-    （位置引数の互換性）とスコープ ID 0 の拒否を検証する。
+    （位置引数の互換性）、スコープ ID 0 の拒否、listen ラインの
+    ポート直後の実 CLI 区切りまでの照合（前方一致アドレスを
+    benchmark 起動前に拒否する回帰）を検証する。
     CLI の起動は置き換える（ネットワーク通信・プロセス起動なし、OS 中立）。
 
     スクリプト全体の実行、Windows でのソケットへの NIC 指定、物理帯域の検証ではない。
@@ -88,7 +90,9 @@ function Start-Cli([string[]]$Arguments) {
         # （Test-Direction が正しいアドレスをバインドしていないと一致しない）
         $verb = if ($Arguments[0] -eq 'sink') { 'listening' } else { 'streaming' }
         $bind = if ($Arguments[1] -eq '--bind') { $Arguments[2] } else { '?' }
-        $line = "TCP $($Arguments[0]) $verb on ${bind}:50000"
+        # ポート直後の尾部も実 CLI の出力どおり（sink: '. Press...'、source: ' (download...'）
+        $tail = if ($Arguments[0] -eq 'sink') { '. Press Ctrl+C to stop.' } else { " (download peer for 'benchmark --direction down'). Press Ctrl+C to stop." }
+        $line = "TCP $($Arguments[0]) $verb on ${bind}:50000$tail"
     }
     $reader = [System.IO.StringReader]::new($line)
     [PSCustomObject]@{ StandardError = $reader; HasExited = $false }
@@ -194,16 +198,39 @@ $benchCall = @($script:CliCalls | Where-Object { $_[0] -eq 'benchmark' })[0]
 Assert-Equal $false ($benchCall -contains '--ipv6') 'IPv4 Upload: benchmark 引数に --ipv6 なし'
 
 # listen ラインのファミリー不一致・不正ライン・不正ポート
-$wrongFamilyLine = 'TCP sink listening on 192.0.2.10:50000'
+# （ポート直後の尾部は実 CLI の出力どおり — 照合はポート直後の実 CLI の区切りまで）
+$wrongFamilyLine = 'TCP sink listening on 192.0.2.10:50000. Press Ctrl+C to stop.'
 Assert-Equal "ERROR: Unexpected sink startup: $wrongFamilyLine" `
     (Invoke-Case $ipv6 'Upload' { } $wrongFamilyLine) 'IPv6 Upload: IPv4 の listen ラインは拒否'
-$wrongFamilyLine = 'TCP source streaming on 2001:db8::10:50000'
+$wrongFamilyLine = "TCP source streaming on 2001:db8::10:50000 (download peer for 'benchmark --direction down'). Press Ctrl+C to stop."
 Assert-Equal "ERROR: Unexpected source startup: $wrongFamilyLine" `
     (Invoke-Case $ipv4 'Download' { } $wrongFamilyLine) 'IPv4 Download: IPv6 の listen ラインは拒否'
 Assert-Equal 'ERROR: Unexpected sink startup: garbage' `
     (Invoke-Case $ipv6 'Upload' { } 'garbage') 'IPv6 Upload: 不正な listen ラインは拒否'
 Assert-Equal 'ERROR: Invalid port 99999.' `
-    (Invoke-Case $ipv6 'Upload' { } 'TCP sink listening on 2001:db8::10:99999') 'IPv6 Upload: ポート範囲外は拒否'
+    (Invoke-Case $ipv6 'Upload' { } 'TCP sink listening on 2001:db8::10:99999. Press Ctrl+C to stop.') `
+    'IPv6 Upload: ポート範囲外は拒否'
+
+# 回帰（VELO-271 レビュー指摘）: アドレスが指定アドレスの前方一致になる listen ライン
+# （2001:db8::10 に対する 2001:db8::10:5000:50000）は、ポート直後の区切り
+# （sink: '.'、source: ' ('）まで照合して benchmark 起動前に拒否する。
+# 旧実装はポート直後の \b が ':' にも境界として一致したため、このラインの
+# ポートを 5000 と誤読し、レポートの Port を書き換えると誤って成功扱いだった。
+$prefixLine = 'TCP sink listening on 2001:db8::10:5000:50000. Press Ctrl+C to stop.'
+Assert-Equal "ERROR: Unexpected sink startup: $prefixLine" `
+    (Invoke-Case $ipv6 'Upload' { } $prefixLine) 'IPv6 Upload: 前方一致アドレスの listen ラインは拒否'
+Assert-Equal 0 @(@($script:CliCalls | Where-Object { $_[0] -eq 'benchmark' })).Count `
+    'IPv6 Upload: 前方一致アドレスで benchmark を起動しない'
+Assert-Equal "ERROR: Unexpected sink startup: $prefixLine" `
+    (Invoke-Case $ipv6 'Upload' { param($r, $n) $r.Port = 5000 } $prefixLine) `
+    'IPv6 Upload: レポートの Port を誤読値にしても前方一致アドレスは拒否'
+Assert-Equal 0 @(@($script:CliCalls | Where-Object { $_[0] -eq 'benchmark' })).Count `
+    'IPv6 Upload: レポートの Port を書き換えても benchmark を起動しない'
+$prefixSourceLine = "TCP source streaming on 2001:db8::10:5000:50000 (download peer for 'benchmark --direction down'). Press Ctrl+C to stop."
+Assert-Equal "ERROR: Unexpected source startup: $prefixSourceLine" `
+    (Invoke-Case $ipv6 'Download' { } $prefixSourceLine) 'IPv6 Download: 前方一致アドレスの listen ラインは拒否'
+Assert-Equal 0 @(@($script:CliCalls | Where-Object { $_[0] -eq 'benchmark' })).Count `
+    'IPv6 Download: 前方一致アドレスで benchmark を起動しない'
 
 # レポートの Host が別ファミリー（IPv4 アドレス）のときは拒否
 Assert-Equal 'ERROR: Unexpected endpoint, direction or NIC count in Upload report.' `

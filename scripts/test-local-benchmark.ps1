@@ -126,7 +126,13 @@ function Test-Direction($Direction, $PeerCommand, $ByteField) {
         $line = $ready.Result
         # The CLI prints the endpoint without brackets for IPv6 (e.g. fd00::10:50000);
         # anchoring on the literal local address keeps the port capture unambiguous.
-        $endpointPattern = [regex]::Escape($LocalAddress) + ':(\d+)\b'
+        # Match through the real CLI delimiter after the port (sink: '.', source: ' (').
+        # ':' is also a \b boundary, so ':(\d+)\b' would read the port of a listen line
+        # whose address merely starts with the local address (e.g. 2001:db8::10:5000:50000
+        # for 2001:db8::10) as port 5000; the delimiter anchor makes such a line fail to
+        # match, so it is rejected below before the benchmark starts.
+        $portDelimiter = if ($PeerCommand -eq 'sink') { '\.' } else { ' \(' }
+        $endpointPattern = [regex]::Escape($LocalAddress) + ':' + '(\d+)' + $portDelimiter
         if (!$line -or $line -notmatch "^TCP $PeerCommand (?:listening|streaming) on $endpointPattern") {
             throw "Unexpected $PeerCommand startup: $line"
         }
