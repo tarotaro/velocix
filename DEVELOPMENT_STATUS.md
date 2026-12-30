@@ -1,5 +1,37 @@
 # DEVELOPMENT_STATUS
 
+VELO-261 — Windows ループバックのネイティブ TCP RTT
+
+2026-12-30 に PR #189 取り込み後の main
+`c21fa71a7b9c268d377317a0dd0cb16658cb7a37` に検証テストを追加して実行した。
+Windows 11 Home x64 (10.0.26300)、.NET SDK 10.0.405、.NET ランタイム 10.0.16。
+通常のツール起動は provisioning service unavailable で失敗したため、自動承認経由で起動し、
+`whoami /groups` で Medium Integrity (`S-1-16-8192`) を確認した。
+
+CLI の OS アダプター選択はループバックを除外する。このため、Core の
+`MultiNicBenchmark.RunAsync` / `RunBidirectionalAsync` に `127.0.0.1` のバインディングを渡し、
+`TcpSink` / `TcpSource` の一時ポートに接続した。実ソケットと既定の `TcpInfoRttSampler` を使用し、
+単方向は CLI の `WriteSingleDirectionResult`、双方向は CLI と同じ表・CSV・JSON のフォーマッターで、
+NIC 行と合計行の RTT・標本数を照合した。無標本の表「not measured」・CSV 空欄・JSON null は
+既存の決定論的なテストで確認した。ネイティブ検証は各方向の正の RTT と 1 以上かつ確立接続数以下の
+標本数を要求し、RTT の絶対値を合否基準にしない。
+
+| モード | 方向 | 転送バイト | RTT 標本 / 確立接続 | 平均 RTT (ms) | 表 / CSV / JSON |
+|---|---|---:|---:|---:|---|
+| upload | upload | 10,813,571,072 | 2 / 2 | 0.019 | 合格 |
+| download | download | 13,068,730,368 | 2 / 2 | 0.174 | 合格 |
+| both | upload | 10,821,632,000 | 2 / 2 | 0.028 | 合格 |
+| both | download | 10,866,393,088 | 2 / 2 | 0.213 | 合格 |
+
+```powershell
+dotnet test tests/MultiLAN.Cli.Tests -c Release --filter 'FullyQualifiedName~NativeBenchmarkRttTests|FullyQualifiedName~RttReachesAllThreeFormats_WithCoverageAndNotMeasured' --logger 'console;verbosity=detailed'
+dotnet test tests/MultiLAN.Core.Tests -c Release
+dotnet test tests/MultiLAN.Cli.Tests -c Release
+```
+
+対象 4 件、Core 596 件、CLI 129 件が合格。通常の CLI の OS アダプター選択からの実行、
+物理 NIC 上の RTT 値の妥当性、および帯域受入は今回未実施。
+
 VELO-260 の Windows Service 保存テストは、失敗時の例外型・HResult、一時ディレクトリ・保存先・バックアップの属性、
 保存先とバックアップに対する排他的読み取りオープンの結果をテスト出力に記録する。
 診断はテスト専用のパスで保存処理の後始末後に行うため、記録した共有状態はその時点のもので、ハンドルの所有者は取得しない。
