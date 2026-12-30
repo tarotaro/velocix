@@ -59,7 +59,7 @@
 | `scripts/export-iperf3-rtt.ps1` | 保存済み iperf3 JSON からストリーム別 RTT を CSV/JSON に出力（オフライン・読み取り専用） | iperf3 の Windows 版と受信方向（`-R`）は RTT を記録しないため `NOT_OBSERVED` になる。値が得られるのは送信側が Linux / BSD / macOS（新しい版）の JSON |
 | `scripts/accept-physical-nics.ps1` | 物理 NIC 受入（CLI `list`/`transfer` + NIC カウンタ検証・単独/複数 NIC 比較・JSON/CSV 永続化） | 2026-12-18 に **PASS（upload・CLI 受入経路のみ）** |
 | `scripts/nic-inventory.ps1` | 事前診断（読み取り専用・カウンタ差分・Tailscale 状態・既定ルート） | 実機完走済み（VELO-18） |
-| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・`benchmark` はプロセス自身の CPU/メモリも記録・JSON/CSV） | download は 2026-12-22 に実測（CLI 経路 9-run マトリクス合算 2.000x — runbook 付録F） |
+| `multilan benchmark` / `transfer` | アプリ転送量側測定（upload 既定 / `--direction down`・per-NIC 統計・`benchmark` はプロセス自身の CPU/メモリも記録・JSON/CSV・TCP 再送量と RTT — §3.1〜3.3） | download は 2026-12-22 に実測（CLI 経路 9-run マトリクス合算 2.000x — runbook 付録F） |
 | `multilan sink` / `source` | 生 TCP 受信側 / 送出側（iperf3 とは非互換 — `docs/ACCEPTANCE_RUNBOOK.md` §0.3） | |
 | `scripts/verify-browser-proxy.ps1` | ブラウザプロキシの direct / 1NIC / 2NIC 比較 + NIC カウンター | 結果は宛先依存（§5） |
 | `scripts/observe-longrun.ps1` | 長時間観測ハーネス（B1〜B8・読み取り専用 IPC サンプリング） | 解析ロジックは macOS で検証済み・実機未実施 |
@@ -88,6 +88,24 @@ Single は run の行、Aggregate は NIC 別 CSV（`velocix-verify_pernic_*.csv
 CSV の末尾 2 列は順に `ObservedRetransmittedBytes`（B）、`RetransmissionObservations`（接続数）。観測範囲の分母には NIC 行・`TOTAL` 行とも `ConnectionsEstablished` を使う。JSON でも再送量と観測数の名前は同じで、分母は `PerNic[]` の `ConnectionsEstablished`、`Totals` の `TotalConnectionsEstablished` に入る。部分観測の数値には CSV/JSON 上で `subtotal` が付かないため、必ず観測数と分母を併記する。全件欠測と対象外はともにバイト欄が CSV で空、JSON で `null`、観測数は 0。両者は `Direction` で区別する。
 
 VELO-217 の Windows 統合回帰（tree `eacc8fc`）の添付 `integration-loopback.log` では、127.0.0.1 の各方向 1 接続で NIC 行と合計行が一致した。Upload は表が `0 (1/1)`、CSV 末尾が `0,1`、JSON が順に `0` と `1`。Download は表が `not applicable`、CSV 末尾が `,,0`（バイト欄は空）、JSON が `null` と `0` だった。表中の全件観測の非ゼロ例・部分観測例・全件欠測例は CLI 回帰テストの入力に基づく。ループバックで確認したのは出力と観測範囲の対応であり、物理 NIC の受入値は §4 の実機測定を参照する。
+
+### 3.3 CLI ベンチマークの TCP RTT（接続の往復時間 — VELO-256）
+
+表の `TCP RTT (ms, samples/established)` は、**OS（TCP スタック）が計測した接続の平均 RTT（ms）** を示す。括弧の左は RTT サンプルを取得できた接続数、右は確立した接続数。NIC 行はその NIC の接続、`TOTAL` 行は全 NIC の接続が対象になる。実装はエンジン統計と同じ [TcpInfoRttSampler](../src/MultiLAN.Core/Net/TcpInfoRttSampler.cs)（`TCP_INFO` の `tcpi_rtt`）を [MultiNicBenchmark](../src/MultiLAN.Core/Benchmark/MultiNicBenchmark.cs) で再利用し、**転送完了後・ソケット破棄前に接続ごとに 1 回**サンプリングする。
+
+**RTT と接続確立時間（connect latency）は別物**: connect latency はクライアント自身が SYN 送信から確立完了までを計測した値、RTT は確立後の接続について TCP スタックが ACK から動的に推定する往復時間。ベンチマークの connect 所要時間と RTT を混同して報告しないこと。
+
+| ケース | 表の表示例 | 読み方 |
+|---|---|---|
+| 全件サンプル | `1.23 ms (16/16)` | 確立 16 接続すべてから RTT を取り、平均 1.23 ms。 |
+| 部分サンプル | `2.50 ms (3/16)` | 取できた 3 接続の平均。カバレッジが狭いことを必ず併記する。 |
+| 全件欠測（非対応 OS 等） | `not measured (0/16)` | 1 接続も測定できなかった。**0 ms として扱わない**。 |
+
+- **双方向**: upload leg と download leg はそれぞれ独立した接続集合であり、**各方向が自分の RTT を報告する**（方向をまたいで値を合成しない）。
+- **TOTAL 行の加重**: NIC ごとに等加重ではなく、**接続数（サンプル数）で加重した平均**（`Σ(平均ᵢ × サンプルᵢ) / Σサンプルᵢ`）。サンプル 0 の NIC は重みも 0 に貢献しない。
+- **サンプリングは fail-open**: RTT の取得失敗（非対応 OS・例外）は転送経路を壊さず、その接続はサンプルに寄与しないだけ。`0` 以下の値も未測定として棄却する。
+- **CSV** の末尾 2 列は順に `AvgTcpRttMs`（ms・F3・InvariantCulture）、`TcpRttSamples`（接続数）。未測定は RTT 欄が空・サンプル数 0。**JSON** は `PerNic[]` と `Totals` の両方に `AverageTcpRttMs`（未測定は `null` — `0` ではない）と `TcpRttSamples` が入り、エンジン統計の DTO と同じ命名。
+- RTT は OS と経路依存の接続状態の参照値であり、ループバックと物理 NIC で値は異なる。**物理 NIC の受入基準は変わらない**（§4・`docs/ACCEPTANCE_RUNBOOK.md`）。
 
 ## 4. 実測済み（範囲を限定して — 正本は `DEVELOPMENT_STATUS.md` VELO-10 節）
 

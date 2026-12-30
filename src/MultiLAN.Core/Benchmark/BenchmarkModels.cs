@@ -74,6 +74,20 @@ public sealed class NicBenchmarkResult
     /// <summary>Number of established upload connections contributing a counter.</summary>
     public int RetransmissionObservations { get; init; }
 
+    /// <summary>
+    /// Average of the OS-measured round-trip times (TCP_INFO, VELO-256) over the successfully
+    /// sampled connections of this NIC in this direction. Null when none could be sampled
+    /// (unsupported OS, or nothing measurable). This is the TCP stack's own estimate for the
+    /// established connection — distinct from the connect latency a client times itself.
+    /// </summary>
+    public TimeSpan? AverageTcpRtt { get; init; }
+
+    /// <summary>
+    /// Number of established connections in this direction that contributed an RTT sample to
+    /// <see cref="AverageTcpRtt"/>. Compare with <see cref="ConnectionsEstablished"/> for coverage.
+    /// </summary>
+    public int TcpRttSamples { get; init; }
+
     /// <summary>Direction this result was measured in.</summary>
     public BenchmarkDirection Direction { get; init; } = BenchmarkDirection.Upload;
 
@@ -125,6 +139,28 @@ public sealed class BenchmarkResult
 
     /// <summary>Failed connections in this direction; see <see cref="NicBenchmarkResult.ConnectionsFailed"/>.</summary>
     public int TotalConnectionsFailed => PerNic.Sum(n => n.ConnectionsFailed);
+
+    /// <summary>
+    /// Connection-weighted average of the per-NIC RTT averages (VELO-256): every successfully
+    /// sampled connection contributes equally, regardless of how connections are distributed
+    /// across NICs — not an equal average of the NIC averages. Null when no connection was sampled.
+    /// </summary>
+    public TimeSpan? AverageTcpRtt
+    {
+        get
+        {
+            int samples = TcpRttSamples;
+            if (samples == 0) return null;
+            double totalTicks = 0;
+            foreach (NicBenchmarkResult n in PerNic)
+                if (n.AverageTcpRtt is { } rtt) totalTicks += rtt.Ticks * n.TcpRttSamples;
+            return TimeSpan.FromTicks((long)(totalTicks / samples));
+        }
+    }
+
+    /// <summary>Connections behind <see cref="AverageTcpRtt"/>; 0 when it is null. Compare with
+    /// <see cref="TotalConnectionsEstablished"/> for coverage.</summary>
+    public int TcpRttSamples => PerNic.Sum(n => n.TcpRttSamples);
 
     /// <summary>
     /// Application-level throughput only. NOT verified against NIC counters or packet capture,
