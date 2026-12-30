@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     VELOCIX — 受入ゲート実行前 preflight（読み取り専用診断・VELO-78）
 
@@ -69,7 +69,7 @@
     必要環境: PowerShell 5.1 以上（7 推奨）。Windows 以外でも実行可能 —
       Windows 固有条件は BLOCKED として報告される（診断は完走する）。
     エビデンス保存形式とブロッカー解除条件は docs/ACCEPTANCE_RUNBOOK.md §11 を参照。
-    エンコーディング: UTF-8 (BOM なし) / LF — scripts/build.ps1 と同じ規約。
+    エンコーディング: UTF-8 (BOM あり) / LF — 日本語 Windows の PowerShell 5.1 は BOM なしを CP932 として読む。
 #>
 
 [CmdletBinding()]
@@ -161,6 +161,7 @@ function Get-PreflightFacts {
     # --- NIC 候補（Windows のみ・verify-bandwidth.ps1 の候補判定と同一の除外ロジック） ---
     $nicCandidates = $null
     $nicQueryError = $null
+    $foundNics = [System.Collections.Generic.List[object]]::new()
     if ($script:IsWindowsPlatform) {
         try {
             if (-not (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue)) {
@@ -182,15 +183,15 @@ function Get-PreflightFacts {
                     if (-not $reason) {
                         $linkMbps = 0
                         try { $linkMbps = Convert-LinkSpeedToMbps -LinkSpeed $a.LinkSpeed } catch { $linkMbps = 0 }
-                        $nicCandidates += [PSCustomObject]@{
-                            Name          = $a.Name
-                            IfIndex       = $a.ifIndex
-                            IPv4          = $ipv4
-                            LinkSpeedMbps = $linkMbps
-                        }
+                        $foundNics.Add([PSCustomObject]@{
+                                Name          = $a.Name
+                                IfIndex       = $a.ifIndex
+                                IPv4          = $ipv4
+                                LinkSpeedMbps = $linkMbps
+                            })
                     }
                 }
-                if ($null -eq $nicCandidates) { $nicCandidates = @() }
+                $nicCandidates = $foundNics.ToArray()
             }
         }
         catch {
@@ -314,12 +315,15 @@ function Get-PreflightFacts {
     $isM1 = ($gatesNow -contains 'M1-download') -or ($gatesNow -contains 'M1-iperf3')
     if ($isM1 -and $ServerIp) {
         $probes = [System.Collections.Generic.List[object]]::new()
-        $nicCount = if ($null -ne $nicCandidates) { [math]::Max(@($nicCandidates).Count, 1) } else { 1 }
+        # 判定側（New-PreflightReport）と同じポート計画を使う（候補数が不明なら 1 ポートのみ）
+        $knownNicCount = if ($null -ne $nicCandidates) { @($nicCandidates).Count } else { 0 }
+        $plan = Get-PreflightPortPlan -ServerPort $ServerPort -SinkPort $SinkPort -NicCount $knownNicCount
 
-        if ($gatesNow -contains 'M1-iperf3') {
-            # Aggregate は NIC i が ServerPort + i へ接続（候補数が不明なら 1 ポートのみ）
+        # 範囲超過の計画は実測側が拒否する。接続せず、判定側が設定エラーとして報告する。
+        if (($gatesNow -contains 'M1-iperf3') -and -not $plan.RangeExceeded) {
+            $nicCount = $plan.Iperf3Ports.Count
             for ($i = 0; $i -lt $nicCount; $i++) {
-                $port = $ServerPort + $i
+                $port = $plan.Iperf3Ports[$i]
                 $label = if ($nicCount -gt 1) { "iperf3 サーバー (NIC $i ・ポート $port)" } else { "iperf3 サーバー (ポート $port)" }
                 $probes.Add((New-PreflightProbe -ServerIp $ServerIp -Port $port -Label $label `
                         -Remediation "サーバー側で iperf3 -s -p $port を起動する（NIC 数ぶん別ポート — runbook §4.1）" `
@@ -336,7 +340,7 @@ function Get-PreflightFacts {
                     -Skip:([bool]$SkipReachability) -TimeoutSec $ProbeTimeoutSec))
         }
     }
-    $facts['ReachabilityProbes'] = if ($null -ne $probes) { @($probes) } else { $null }
+    $facts['ReachabilityProbes'] = if ($null -ne $probes -and $probes.Count -gt 0) { @($probes) } else { $null }
 
     # --- 成果物ディレクトリ（スコープ内のゲートのみ・読み取り + 任意の書き込み probe） ---
     $dirMap = [ordered]@{
