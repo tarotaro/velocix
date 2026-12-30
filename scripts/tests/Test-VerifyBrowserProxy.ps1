@@ -73,15 +73,13 @@ function Get-ItemProperty {
 }
 function Get-NetRoute { [CmdletBinding()] param($DestinationPrefix) }
 function Get-DnsClientServerAddress { [CmdletBinding()] param() }
-function Start-Process {
-    param($FilePath, $ArgumentList, $RedirectStandardOutput, [switch]$PassThru, $WindowStyle)
-    if ($FilePath -ne 'curl.exe') { throw "unexpected Start-Process $FilePath" }
+function Start-TestCurlProcess {
+    param($FilePath, $ArgumentList, $OutputPath)
+    if ($FilePath -ne 'curl.exe') { throw "unexpected curl executable $FilePath" }
+    $launch = Get-Command Start-CurlProcess -CommandType Function
     if ($fakeUseRealCurl) {
-        # 引数は配列のまま渡し、引用符の扱いも本番と同じにする（出力先の NUL だけ OS に合わせる）
-        $real = @{ FilePath = $realCurl; RedirectStandardOutput = $RedirectStandardOutput; PassThru = $true }
-        $real.ArgumentList = @($ArgumentList | ForEach-Object { if ($_ -eq 'NUL') { $nullDevice } else { $_ } }) + @('--max-time', '20')
-        if ($fakeOnWindows) { $real.WindowStyle = $WindowStyle }
-        return Microsoft.PowerShell.Management\Start-Process @real
+        $realArgs = @($ArgumentList | ForEach-Object { if ($_ -eq 'NUL') { $nullDevice } else { $_ } }) + @('--max-time', '20')
+        return & $launch -FilePath $realCurl -ArgumentList $realArgs -OutputPath $OutputPath
     }
     $proxyAt = [array]::IndexOf($ArgumentList, '-x')
     [void]$fakeModes.Add($(if ($proxyAt -lt 0) { 'direct' } else { $ArgumentList[$proxyAt + 1] }))
@@ -90,23 +88,27 @@ function Start-Process {
     $text = if ($fake.ContainsKey('Raw')) { $fake.Raw } else {
         $ArgumentList[[array]::IndexOf($ArgumentList, '-w') + 1].Replace('%{http_code}', $fake.Http).Replace('%{size_download}', [string]$fake.Size)
     }
-    [void]$fakeRedirects.Add($RedirectStandardOutput)
+    [void]$fakeRedirects.Add($OutputPath)
     # ThrowLaunch: 決定論的なメッセージでの起動失敗の模擬（VELO-151 の二重障害試験で使用）。
     if ($fake.ContainsKey('ThrowLaunch')) { throw $fake.ThrowLaunch }
     if ($fake.Deferred) {
         # The exit code and output become visible together when this child completes.
-        [System.IO.File]::WriteAllText($RedirectStandardOutput, '')
-        $child = [pscustomobject]@{ Path = $RedirectStandardOutput; Text = $text; ExitCode = $null }
+        $stdout = [pscustomobject]@{ Completion = [System.Threading.Tasks.TaskCompletionSource[string]]::new() }
+        $stdout | Add-Member ScriptMethod ReadToEndAsync { $this.Completion.Task }
+        $child = [pscustomobject]@{ StandardOutput = $stdout; Text = $text; ExitCode = $null; HasExited = $false }
         $child | Add-Member ScriptMethod WaitForExit {
-            [System.IO.File]::WriteAllText($this.Path, $this.Text)
+            if ($this.HasExited) { return $true }
+            $this.StandardOutput.Completion.SetResult($this.Text)
             $this.ExitCode = 0
+            $this.HasExited = $true
         }
-        return $child
+        $child | Add-Member ScriptMethod Dispose {}
+        return [pscustomobject]@{ Process = $child; OutputPath = $OutputPath; Output = $null; ExitCode = $null }
     }
     $textFile = Join-Path $fakeRoot "output-$($fakeModes.Count).txt"
     [System.IO.File]::WriteAllText($textFile, $text)
     # DelaySec（秒）を指定すると子プロセスが出力の前に待機する（VELO-151: 起動中に生存している
-    # 子プロセスを再現するため。Windows の ping は 1 回で即時なため +1 して渡す）。
+    # 子プロセスを再現するため）。
     $delaySec = if ($fake.ContainsKey('DelaySec')) { [int]$fake.DelaySec } else { 0 }
     # Windows で待機が必要なときは単一プロセスにする（cmd + ping では孫プロセスの ping が標準出力の
     # ハンドルを握り続け、親だけを停止してもスクラッチの削除がブロックされる）。
@@ -116,12 +118,20 @@ function Start-Process {
     }
     elseif ($fakeOnWindows) { $childHost = 'cmd.exe'; $childArgs = "/d /s /c `"`"$fakeChild`" $($fake.Exit) `"$textFile`" $($delaySec + 1)`"" }
     else { $childHost = '/bin/sh'; $childArgs = "`"$fakeChild`" $($fake.Exit) `"$textFile`" $delaySec" }
-    $proc = Microsoft.PowerShell.Management\Start-Process -FilePath $childHost -ArgumentList $childArgs -RedirectStandardOutput $RedirectStandardOutput -PassThru -NoNewWindow
-    [void]$fakeProcs.Add($proc)
-    $proc
+    $transfer = & $launch -FilePath $childHost -ArgumentList $childArgs -OutputPath $OutputPath
+    [void]$fakeProcs.Add($transfer)
+    if ($fake.ExitBeforeCollection) {
+        # Observe by PID without touching the process object returned to the measurement.
+        Wait-Process -Id $transfer.Id -Timeout 10 -ErrorAction SilentlyContinue
+        if (Get-Process -Id $transfer.Id -ErrorAction SilentlyContinue) {
+            throw "synthetic curl process $($transfer.Id) did not exit before collection"
+        }
+    }
+    $transfer
 }
+Set-Alias -Name Start-CurlProcess -Value Start-TestCurlProcess -Scope Script
 
-# 模擬 Start-Process が実際に起動した子プロセスと、本体が指定したリダイレクト先。
+# 模擬で実際に起動した子プロセスと、本体が指定したリダイレクト先。
 # VELO-151 の試験が「起動中の子プロセスの回収」と「リダイレクト先の probe 内検査」に使う。
 $fakeProcs = New-Object System.Collections.ArrayList
 $fakeRedirects = New-Object System.Collections.ArrayList
@@ -400,6 +410,24 @@ try {
         }
     }
 
+    # Force the child to exit before the measurement can inspect its process handle.
+    $fastOk = @{ Http = '200'; Size = 1000000; Exit = 0; ExitBeforeCollection = $true }
+    $fastRefused = @{ Http = '000'; Size = 0; Exit = 7; ExitBeforeCollection = $true }
+    $fastReport = Invoke-Script 'already-exited' @(
+        @{ Connections = @($fastOk, $fastRefused) }
+        @{ Connections = @($fastOk, $fastOk) }
+    ) -Finding 'WARN FAILED_RUNS'
+    foreach ($mode in $modeNames) {
+        $rows = @($fastReport.Results | Where-Object Mode -eq $mode)
+        $summary = @($fastReport.Summary | Where-Object Mode -eq $mode)[0]
+        Assert-Equal 1 @($rows[0].Failures).Count "$mode / 終了済みの正常接続は失敗に含めない"
+        Assert-Equal 7 @($rows[0].Failures)[0].ExitCode "$mode / 終了済みの拒否接続は終了コード 7"
+        Assert-Equal $true $rows[1].Valid "$mode / 終了済みの正常接続だけなら有効"
+        Assert-Equal 2000000 $rows[1].AppBytes "$mode / 終了済みの2接続の標準出力を回収"
+        Assert-Equal 1 $summary.Runs "$mode / 終了済みの接続の集計"
+        Assert-Equal 1 $summary.FailedRuns "$mode / 拒否を含む反復だけが無効"
+    }
+
     # --- 一時ファイルの安全（VELO-151）: 実行ごとの一時ディレクトリと後始末 -------
     # curl の出力先は OutDir の外の実行固有ディレクトリであること。OutDir に既存の
     # curl-*.txt（利用者のファイルとみなす）があってもバイト単位で保全され、この実行が
@@ -480,7 +508,7 @@ try {
         Assert-Equal ($scratchBefore -join ',') ((Get-RunScratchDirs) -join ',') '一時ファイル 正常: 今回の一時ディレクトリは削除済み'
 
         # 反復境界での失敗: 1 反復目だけ成功し、2 反復目の起動で失敗する（キューを空にする）。
-        # 1 反復目の子プロセスは Wait-Process で終了済みのため、後始末の検証が決定論的になる。
+        # 1 反復目の子プロセスは終了待ち済みのため、後始末の検証が決定論的になる。
         $failOut = Join-Path $fakeRoot 'scratch-fail'
         Set-UserFiles $failOut
         $fakeQueue.Clear()
@@ -525,7 +553,7 @@ try {
         Assert-Equal $true $threw '一時ファイル 起動途中失敗: スクリプトは例外で終了する'
         Assert-Equal 'direct,direct' (@($fakeModes) -join ',') '一時ファイル 起動途中失敗: 2 本目の起動が試行された'
         Assert-Equal 1 @($fakeProcs).Count '一時ファイル 起動途中失敗: 起動した子プロセスは 1 本目だけ'
-        Assert-Equal 0 @(@($fakeProcs) | Where-Object { -not $_.HasExited }).Count '一時ファイル 起動途中失敗: 生存中の子プロセスは停止・終了待ち済み'
+        Assert-Equal 0 @(@($fakeProcs) | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }).Count '一時ファイル 起動途中失敗: 生存中の子プロセスは停止・終了待ち済み'
         Assert-RedirectsUnderProbe '一時ファイル 起動途中失敗'
         Assert-Equal $false (Test-Path -LiteralPath (Split-Path -Parent $fakeRedirects[0])) '一時ファイル 起動途中失敗: 標準出力に使った実際のディレクトリは削除済み'
         Assert-UserFiles $midOut '一時ファイル 起動途中失敗'
@@ -569,7 +597,7 @@ try {
         $dblWarnFlat = "$dblWarnText" -replace '\s', ''
         Assert-Equal $true ($dblWarnFlat.Contains('couldnotremovescratchdirectory')) '一時ファイル 二重障害: 削除失敗は警告として記録される'
         Assert-Equal $true ($dblWarnFlat.Contains('simulatedscratchdeletionfailure')) '一時ファイル 二重障害: 警告に削除失敗の理由を含む'
-        Assert-Equal 0 @(@($fakeProcs) | Where-Object { -not $_.HasExited }).Count '一時ファイル 二重障害: 削除前に生存中の子プロセスが停止・終了待ち済み'
+        Assert-Equal 0 @(@($fakeProcs) | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }).Count '一時ファイル 二重障害: 削除前に生存中の子プロセスが停止・終了待ち済み'
         Assert-Equal $true (Test-Path -LiteralPath (Split-Path -Parent $fakeRedirects[0])) '一時ファイル 二重障害: 削除失敗のためスクラッチディレクトリは残留（模擬が有効）'
         Assert-UserFiles $dblOut '一時ファイル 二重障害'
         Assert-OutDirListing $dblOut @() '一時ファイル 二重障害'
