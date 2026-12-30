@@ -194,6 +194,16 @@ jobs:
         shell: pwsh
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VerifyBandwidthRatio.ps1
 
+      # VELO-276: 測定モード別のポート割り当ての回帰テスト。NIC・接続・iperf3 を置き換える
+      #   （ネットワーク通信なし）。実機での帯域計測の検証ではない。
+      - name: Bandwidth port plan tests (scripts/tests/Test-VerifyBandwidthPorts.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VerifyBandwidthPorts.ps1
+
+      - name: Bandwidth port plan tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VerifyBandwidthPorts.ps1
+
       # VELO-152: publish-components.ps1 が出力先の既存ファイルを消去しないことの回帰テスト。
       #   dotnet publish を模擬関数に置き換え、一時ディレクトリだけを使う。
       - name: Publish output protection tests (scripts/tests/Test-PublishComponents.ps1)

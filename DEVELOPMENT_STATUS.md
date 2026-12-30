@@ -4337,3 +4337,12 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - 最初の 100 回はスイートの一部と同時に実行した。自然な拒否 5 回はすべて `DamagedFile_KeepsWhatIsUsable_…` で起き、例外は `UnauthorizedAccessException`（`0x80070005`）。5 回とも、移動の失敗直後に始めた 0.3〜2.4 ms の確認で、3 ファイルはいずれも存在し、属性は Archive、排他的読み取りオープンは成功した。
 - 別の 1 回では、ハンドル保持の試験で、試験が開いていない `.bak` の排他的オープンが `0x80070020` になった。当初の試験は `.bak` が必ず開けると仮定していたため不合格になり、`e2a9097` で保存先以外の結果を固定しないよう修正した。
 - **断定できる範囲**: 失敗直後の時点で一時ファイルや保存先の消失、読み取り専用属性、続いている共有の競合はなかった。`.bak` の 1 回は、書いた直後のファイルを試験以外の何かが短時間開く場合があることを示す。移動の拒否も同様の短いハンドルによる可能性はあるが、移動の瞬間の状態は観測できておらず、**根本原因は未確定**。開いた主体も特定していない。この変更は発生を防がないため、同試験は今後も断続的に失敗し得る。実機受入ゲートの状態は不変。
+
+## VELO-276: M1 帯域実測のポート割り当てを測定モード別に限定（スクリプト + テスト + CI）
+
+- **不具合**: `verify-bandwidth.ps1` は測定モードによらず候補 NIC 分の連続ポートを算出していた。2 NIC で `-ServerPort 65535` を指定すると、1 ポートしか使わない Single / MultiConn も範囲超過の例外で計測に進めなかった。
+- **変更**: 連続ポートの割り当てと到達性確認を Aggregate / Both に限定した。1〜65535 以外の `-ServerPort` は、接続確認と出力先の作成より前に拒否する（`-ListOnly` と `-Sink` は `-ServerPort` を使わないため対象外）。Aggregate / Both の NIC 別ポート、範囲超過の拒否、既定ポート 5201 は変えていない。
+- **レポート**: Single / MultiConn の `Parameters.AggregateServerPorts` は、使わないポートの一覧ではなく空配列になる。キーと配列型は残る。リポジトリ内にこの値を読む処理はなく、成果物検査の結果も変わらない。
+- **検証（2026-12-31・Windows 11 ビルド 26300・非昇格）**: 追加した `Test-VerifyBandwidthPorts.ps1` は Windows PowerShell 5.1.26100.10248 と PowerShell 7.6.11 でそれぞれ 144 項目合格 / 0 失敗。スクリプトを変更前に戻すと両方で 49 項目が失敗する。既存の `Test-VerifyBandwidthTransport.ps1`（2,253）、`Test-VerifyBandwidthRatio.ps1`（936）、`Test-VelocixPreflight.ps1`（220）も両方で失敗 0。`Test-VelocixAcceptance.ps1`（331）と `Test-VelocixArtifactCheck.ps1`（324）は PowerShell 7 で失敗 0（この 2 ファイルは変更前から BOM がなく、日本語 Windows の 5.1 では構文エラーになる）。`scripts/build.ps1`（.NET SDK 10.0.405・Release）は 1,324 件合格・1 件スキップ。
+- **事前診断との差**: `preflight-acceptance.ps1` は Mode によらず NIC 数ぶんの範囲で判定するため、Single / MultiConn の 65535 を引き続き範囲超過とする。この変更では判定を変えず、コメントだけを現状に合わせた。
+- **未検証**: 上記は合成 NIC と模擬 iperf3 / MultiConn による結果で、実サーバーへの接続、物理 NIC の送出、帯域は測定していない。M1 ゲートの状態は変更しない。
