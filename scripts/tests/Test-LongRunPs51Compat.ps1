@@ -88,6 +88,14 @@ $targets = @(
     # VELO-160: 長時間観測ではないが、同じ読み込み規則で検査する
     'export-iperf3-rtt.ps1'
     'tests/Test-ExportIperf3Rtt.ps1'
+    # VELO-279: 長時間観測ではないが、同じ読み込み規則で検査する（VELO-278 / PR #211 で
+    #   受入ヘルパーと成果物検査のテストの 5.1 互換を修正済み。CI でも 5.1 で実行する）。
+    #   lib/VelocixArtifactCheck.ps1 は Test-VelocixArtifactCheck.ps1 が dot-source する
+    #   ライブラリ — VELO-166 の慣習どおり、スクリプトと dot-source ライブラリを対で
+    #   検査する（lib/VelocixAcceptance.ps1 と lib/VelocixLongRun.ps1 は上記にある）。
+    'tests/Test-VelocixAcceptance.ps1'
+    'tests/Test-VelocixArtifactCheck.ps1'
+    'lib/VelocixArtifactCheck.ps1'
 )
 
 $cp932 = Get-Ps51SourceEncoding
