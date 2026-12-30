@@ -89,7 +89,8 @@ public partial class App : Application
             settings: settings,
             applyUpdateInterval: interval => service.PollInterval = interval,
             pickExecutable: PickExecutable,
-            defer: action => dispatcher.BeginInvoke(DispatcherPriority.Background, action));
+            defer: action => dispatcher.BeginInvoke(DispatcherPriority.Background, action),
+            startupRegistration: WindowsGuiStartupRegistration.Create());
 
         // VELO-241 crash recovery: a previous run that crashed (or was killed / lost power) may
         // have left the Windows proxy pointing at a loopback proxy nobody listens on, which cuts
@@ -98,6 +99,7 @@ public partial class App : Application
         RestoreSystemProxyBestEffort();
 
         var window = new MainWindow { DataContext = viewModel };
+        window.Activated += (_, _) => viewModel.Settings.RefreshStartupRegistration();
         // The mini monitor must not keep the process alive after the main window has closed.
         MainWindow = window;
         ShutdownMode = ShutdownMode.OnMainWindowClose;

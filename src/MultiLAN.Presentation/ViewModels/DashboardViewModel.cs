@@ -86,7 +86,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
         GuiSettingsSession? settings = null,
         Action<TimeSpan>? applyUpdateInterval = null,
         Func<string?>? pickExecutable = null,
-        Action<Action>? defer = null)
+        Action<Action>? defer = null,
+        GuiStartupRegistration? startupRegistration = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
@@ -99,7 +100,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         {
             Throughput.SetUpdateInterval(interval);
             applyUpdateInterval?.Invoke(interval);
-        });
+        }, startupRegistration);
         AppRules = new AppRulesViewModel(service as IAppRulesConnection, _loc, pickExecutable, confirm, defer);
         MiniMonitor = new MiniMonitorViewModel(settings);
 
@@ -128,7 +129,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// <summary>Measured per-NIC and total rates with the real-time chart (VELO-99).</summary>
     public ThroughputViewModel Throughput { get; }
 
-    /// <summary>Update interval and settings-file problems (VELO-103).</summary>
+    /// <summary>Display preferences and GUI startup registration.</summary>
     public SettingsViewModel Settings { get; }
 
     /// <summary>Per-application routing rules (VELO-103).</summary>
