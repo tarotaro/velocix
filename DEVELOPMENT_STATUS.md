@@ -421,7 +421,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   Windows 実機での再確認（Claude-win・`ed287ec`・100% と 200% のモニター）は、移動・再起動後の復元・初期化・
   境界でのドロップのすべてで合格。境界をまたいで保存した位置は、復元時に少しずれることがある（内容は欠けない）。本体画面の同じ問題は VELO-114 で対応した。
 - **テスト**: Core / Service / Presentation のクロスプラットフォームテスト。WPF の動作は自動テストの対象外。
-- **実機確認**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（一部実施）。
+- **実機確認**: `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行（一部実施）。 速度グラフのサンプル到着間隔は VELO-257 で既定 1 秒と変更後 0.5 秒を計測した（同 §2.7）。
 - **残課題（VELO-110 / PR #93 の統合で解消）**: MSI が `config` ディレクトリを作成し、一般ユーザーが書き換えられない ACL を設定する（下記 VELO-110 節）。実機での確認は VELO-113 の G2-e が待ち。
 
 ## VELO-114: 本体画面の DPI 変更と最小サイズ（コードレベル）
