@@ -241,17 +241,17 @@ public class EngineSessionStatisticsTests : IAsyncLifetime
     [Fact]
     public async Task Rebuild_CarriesFailureDetails_WithUniqueSessionWideIds()
     {
-        int closedPort;
+        // Keep the port reserved across both rebuilds. Without Listen, connections are refused.
+        using var reservedSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
         {
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            closedPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop(); // nothing listens there: connects are refused immediately
-        }
+            ExclusiveAddressUse = true,
+        };
+        reservedSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var refusedEndpoint = (IPEndPoint)reservedSocket.LocalEndPoint!;
 
         _session.Rebuild(new[] { Nic("NIC-A") }, NoSpeeds("NIC-A"));
         await Assert.ThrowsAsync<ConnectionOpenFailedException>(() =>
-            _session.Current.Engine!.OpenAsync(new IPEndPoint(IPAddress.Loopback, closedPort)));
+            _session.Current.Engine!.OpenAsync(refusedEndpoint));
 
         EngineStatistics first = _session.Snapshot();
         Assert.Equal(1, first.Failed);
@@ -261,7 +261,7 @@ public class EngineSessionStatisticsTests : IAsyncLifetime
         // carried failure's id — the merged report keeps every id unique.
         _session.Rebuild(new[] { Nic("NIC-B") }, NoSpeeds("NIC-B"));
         await Assert.ThrowsAsync<ConnectionOpenFailedException>(() =>
-            _session.Current.Engine!.OpenAsync(new IPEndPoint(IPAddress.Loopback, closedPort)));
+            _session.Current.Engine!.OpenAsync(refusedEndpoint));
 
         EngineStatistics merged = _session.Snapshot();
         Assert.Equal(2, merged.Failed);
