@@ -93,12 +93,17 @@ function Start-TestCurlProcess {
     if ($fake.ContainsKey('ThrowLaunch')) { throw $fake.ThrowLaunch }
     if ($fake.Deferred) {
         # The exit code and output become visible together when this child completes.
-        $stdout = [pscustomobject]@{ Completion = [System.Threading.Tasks.TaskCompletionSource[string]]::new() }
-        $stdout | Add-Member ScriptMethod ReadToEndAsync { $this.Completion.Task }
+        $stdout = [pscustomobject]@{ Result = $null }
+        $stdout | Add-Member ScriptMethod ReadToEndAsync { $this }
+        $stdout | Add-Member ScriptMethod GetAwaiter { $this }
+        $stdout | Add-Member ScriptMethod GetResult {
+            if ($null -eq $this.Result) { throw 'synthetic curl output read before the child exited' }
+            $this.Result
+        }
         $child = [pscustomobject]@{ StandardOutput = $stdout; Text = $text; ExitCode = $null; HasExited = $false }
         $child | Add-Member ScriptMethod WaitForExit {
             if ($this.HasExited) { return $true }
-            $this.StandardOutput.Completion.SetResult($this.Text)
+            $this.StandardOutput.Result = $this.Text
             $this.ExitCode = 0
             $this.HasExited = $true
         }
