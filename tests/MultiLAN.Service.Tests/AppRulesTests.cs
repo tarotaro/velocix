@@ -26,7 +26,10 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
 
     public void Dispose() => _directory.Delete(recursive: true);
 
-    private AppRulesStore Store(string? path) => new(path, NullLogger.Instance, () => new[] { "Tailscale" });
+    private AppRulesStore Store(string? path) => Store(path, ObservedMove(output.WriteLine));
+
+    private static AppRulesStore Store(string? path, AppRulesFileOperations files)
+        => new(path, NullLogger.Instance, () => new[] { "Tailscale" }, files);
 
     private static IpcAppRulesSetParams Edit(string? revision, params AppRouteRule?[] rules)
         => new() { BaseRevision = revision, Rules = rules, UserConsent = true };
@@ -120,7 +123,23 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         const string content = "{ not json";
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         File.WriteAllText(FilePath, content);
-        AppRulesStore store = Store(FilePath);
+        var snapshots = new List<string>();
+        Exception? moveError = null;
+        string? temporary = null;
+        var real = new AppRulesFileOperations();
+        AppRulesStore store = Store(FilePath, ObservedMove(snapshots.Add, (source, destination) =>
+        {
+            temporary = source;
+            try
+            {
+                real.Replace(source, destination);
+            }
+            catch (Exception ex)
+            {
+                moveError = ex;
+                throw;
+            }
+        }));
         IpcAppRulesResult previous = store.Get();
         Assert.NotEmpty(previous.Detail);
 
@@ -130,6 +149,18 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
                 () => store.Set(Edit(previous.Revision, Pinned)));
             Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
             Exception cause = Assert.IsAssignableFrom<Exception>(error.InnerException);
+            Assert.Same(moveError, cause);
+
+            // Taken while the temporary file still existed; it is gone once the save has returned.
+            string atFailure = Assert.Single(snapshots);
+            output.WriteLine(atFailure);
+            Assert.Contains($"HResult=0x{cause.HResult:X8}", atFailure);
+            Assert.Matches(@"temporary: exclusiveRead=opened, exists=True, attributes=\w+", atFailure);
+            Assert.Matches(@"destination: exclusiveRead=IOException\(0x80070020\), exists=True, attributes=\w+", atFailure);
+            Assert.Matches(@"backup: exclusiveRead=opened, exists=True, attributes=\w+", atFailure);
+            Assert.DoesNotContain(content, atFailure);
+            Assert.False(File.Exists(temporary));
+
             string diagnostic = SaveFailureDiagnostic(cause);
             output.WriteLine(diagnostic);
             Assert.Contains(nameof(File.Move), cause.StackTrace);
@@ -149,6 +180,96 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         store.Set(Edit(previous.Revision, Pinned));
         Assert.Equal(new[] { Pinned }, Store(FilePath).Get().Rules);
         Assert.Equal(content, File.ReadAllText(FilePath + ".bak"));
+    }
+
+    /// <summary>VELO-275: a diagnosis that fails must not hide why the move failed, nor prevent the cleanup.</summary>
+    [Fact]
+    public void FailedMove_KeepsTheOriginalException_AlsoWhenItCannotBeRecorded()
+    {
+        var moveError = new UnauthorizedAccessException("move denied");
+        int attempts = 0;
+        AppRulesStore store = Store(FilePath, ObservedMove(
+            _ =>
+            {
+                attempts++;
+                throw new InvalidOperationException("no active test");
+            },
+            (_, _) => throw moveError));
+
+        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+            () => store.Set(Edit(store.Get().Revision, Pinned)));
+
+        Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
+        Assert.Same(moveError, error.InnerException);
+        Assert.Equal(1, attempts);
+        Assert.Empty(store.Get().Rules);
+        Assert.Empty(Directory.GetFileSystemEntries(Path.GetDirectoryName(FilePath)!));
+    }
+
+    /// <summary>
+    /// The product's file operations, except that a failed move is described to <paramref name="record"/>
+    /// before the store cleans up (VELO-275). The move's own exception always propagates unchanged.
+    /// </summary>
+    private static AppRulesFileOperations ObservedMove(Action<string> record, Action<string, string>? move = null)
+    {
+        move ??= new AppRulesFileOperations().Replace;
+        return new AppRulesFileOperations
+        {
+            Replace = (temporary, destination) =>
+            {
+                try
+                {
+                    move(temporary, destination);
+                }
+                catch (Exception error)
+                {
+                    try
+                    {
+                        record(MoveFailureSnapshot(error, temporary, destination));
+                    }
+                    catch (Exception)
+                    {
+                        // Best effort: only the move's exception matters to the caller.
+                    }
+                    throw;
+                }
+            },
+        };
+    }
+
+    /// <summary>
+    /// The files right after a failed move. They are probed one after another, so a handle that was
+    /// closed in the meantime is missed; no contents are read and no handle owner is identified.
+    /// </summary>
+    private static string MoveFailureSnapshot(Exception error, string temporary, string destination)
+    {
+        // Sharing is the most short-lived state, so it is probed before anything else.
+        DateTimeOffset started = DateTimeOffset.UtcNow;
+        string[] paths = { destination, temporary, destination + ".bak" };
+        string[] sharing = paths.Select(ExclusiveReadProbe).ToArray();
+        DateTimeOffset probed = DateTimeOffset.UtcNow;
+        string State(int i) => $"{sharing[i]}, exists={ExistenceOf(paths[i])}, {FileAttributesAt(paths[i])}";
+        return $"AppRules move failure, before cleanup: {error.GetType().Name}, HResult=0x{error.HResult:X8}, "
+            + $"UTC={started:O}, probes took {(probed - started).TotalMilliseconds:F1} ms, test PID={Environment.ProcessId}; "
+            + $"destination: {State(0)}; temporary: {State(1)}; backup: {State(2)}";
+    }
+
+    // File.Exists would also answer false when access is denied.
+    private static string ExistenceOf(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return "True";
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return "False";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "unknown";
+        }
     }
 
     private string SaveFailureDiagnostic(Exception error)
@@ -343,7 +464,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         string file = File.ReadAllText(FilePath);
 
         string[] virtualNics = { };
-        var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics);
+        var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics, ObservedMove(output.WriteLine));
         IpcAppRulesResult physical = store.Get();
         Assert.Equal(new[] { Pinned, Excluded }, physical.Rules);
 
@@ -380,7 +501,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         {
             if (File.Exists(FilePath)) File.Delete(FilePath);
             virtualNics = Array.Empty<string>();
-            var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics);
+            var store = new AppRulesStore(FilePath, NullLogger.Instance, () => virtualNics, ObservedMove(output.WriteLine));
             store.Set(Edit(store.Get().Revision, Pinned, Excluded));
             virtualNics = new[] { Pinned.NicName! };
             foreach (AppRouteRule[] rules in edits)
