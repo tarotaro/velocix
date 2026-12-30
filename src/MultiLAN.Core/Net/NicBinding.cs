@@ -34,7 +34,7 @@ public sealed record NicBinding(string NicName, IPAddress LocalAddress, int Inte
 
         foreach (var addr in adapter.Descriptor.UnicastAddresses)
         {
-            if (addr.Address.AddressFamily != family)
+            if (addr.Address.AddressFamily != family || addr.Address.IsIPv4MappedToIPv6)
                 continue;
             if (!addr.IsUsableSource)
                 continue;
