@@ -26,6 +26,9 @@
   preflight は `NOT_READY`、サービス観測は IPC 成功 0 件。**新たに PASS したゲートはない**)
 更新: Claude-mac (Multica) / 2026-12-24 (VELO-101 — §6.1 追加: B3 の再起動中サンプルの扱いと可用性下限を
   実施前に固定。**B3 は未実施のまま・ゲート状態の変更なし**)
+更新: Claude-win (Multica) / 2026-12-31 (VELO-91 追試 — **付録H.6 追加**: M1 正本 iperf3 経路の 30秒×5回を
+  両方向で実施し定量中核 PASS。§0.1〜§0.3/§3.5/§4/§4.5/付録F.2/H.4 の「30秒×5回 未実施」を更新。
+  **T2b / T7 は未実施で M1 は PARTIAL のまま。他のゲートの状態は変更なし**)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -36,8 +39,9 @@ VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わ
 **2026-12-23 更新（VELO-82 レビュー修正）**: 上記の残存ゲートのうち **M1 download /
 M1 正本 iperf3 経路は 2026-12-22 に実施済み**（VELO-10 — 付録F）— ただし正本ゲート
 （9 条件）の判定は **PARTIAL**: 定量中核 4 項目（合算比・CoV・run 完了・送出検証）は
-両方向 PASS（`-Mode Both`・15秒×3回）だが、**T2b（MultiConn）・T7（スリープ復帰後）・
-30秒×5回反復 CoV は未実施**（詳細と解除条件は付録F.2/F.6）。残る未実施ゲートは
+両方向 PASS（`-Mode Both`・15秒×3回）だが、**T2b（MultiConn）・T7（スリープ復帰後）は
+未実施**（詳細と解除条件は付録F.2/F.6）。当時未実施だった 30秒×5回反復 CoV は
+**2026-12-31 に両方向で実施済み**（VELO-91 — 付録H.6）。残る未実施ゲートは
 G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サブケース（実スリープ発火含む）—
 現状の一覧は §0.1 が正本。
 
@@ -54,13 +58,13 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
 
 ## 0. スコープと現状（誠実な報告 — 未検証を成功と書かない）
 
-### 0.1 統合対象（本 runbook がカバーする残存ゲート — 現状は 2026-12-22 時点・実施記録は付録B/C/D/E/F。2026-12-23 の VELO-88 試行（付録G）と 2026-12-24 の VELO-91 試行（付録H）で状態が変わったゲートはない）
+### 0.1 統合対象（本 runbook がカバーする残存ゲート — 現状は 2026-12-22 時点・実施記録は付録B/C/D/E/F。2026-12-23 の VELO-88 試行（付録G）と 2026-12-24 の VELO-91 試行（付録H）で状態が変わったゲートはない。M1 の 2 行は 2026-12-31 の追試（付録H.6）を反映）
 
 | ゲート | 内容 | 現状 | 手順 |
 |---|---|---|---|
 | G2 | 実機インストール / サービス登録（MSI、SCM 登録・開始/停止/復旧、イベントログ、パイプ ACL、GUI⇄サービス実接続） | **PARTIAL**（2026-12-19 VELO-49: インストール/サービス開始/GUI接続を確認。G2-b/c 等は未実施 — 付録B） | §2 |
-| M1 download | download 方向の実機検証（CLI 経路 + 正本 iperf3 `-Reverse` 経路） | **PARTIAL**（2026-12-22 に実施・定量中核 PASS — VELO-10: 正本 `verify-bandwidth.ps1` download（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・CoV 0.0001）+ CLI `benchmark --direction down` 9-run マトリクス合算 4736.5 Mbps = 2.000x（CoV 0.0002）— **付録F**。ただし T1d/T2d のマトリクス定義は 30秒×5回であり実施は 15秒×3回（パラメータ差異・付録F.6）。T2b/T7 は正本経路で未実施（M1 iperf3 行参照）。2026-12-21 VELO-72 時点では受信側リスナ不在で TCP 全 closed だった（付録E — 当該日の記録として保持）が、本実施時点で受信側リスナが起動していた（PID 記録あり — 付録F.1）） | §3 |
-| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **PARTIAL**（2026-12-22 に実施・**定量中核 4 項目は両方向 PASS・9 条件は未充足** — VELO-10: `-Mode Both`（upload 合算 4.746 Gbps・2.000x・CoV 0.0001）+ `-Reverse`（download 合算 4.744 Gbps・1.999x）とも `Evaluated=true, Verdict=PASS`・NIC カウンタ二系統 24 checks PASS（if26=`NetAdapterStatistics` / if18=`PerfCounterRaw`）— **付録F**。**未実施: T2b（MultiConn・条件4）・T7（スリープ復帰後）・30秒×5回反復 CoV（条件6・T1/T2 は 15秒×3回実施）** — スクリプトの `Verdict=PASS` は合算比・CoV・run 完了・送出検証の 4 項目のみを判定し、T2b/T7/反復回数は判定しない（PR #70 独立レビュー・Claude-mac 2026-12-23 — 付録F.2/F.6・解除条件あり）。**pktmon は NOT_OBSERVABLE（非管理者・恒常）** — ゲートオーナー（Codex-mac）が NIC カウンタフォールバックを裏付けとして受入（2026-12-18 upload PASS の pktmon 独立確認は別記録）。歴史的 BLOCKED（受信側 iperf3 サーバー不在 → 2026-12-21 VELO-72 確認: 受信 Mac は ping 到達も LAN 側 TCP 22/5201/5202/8080 全 closed・`verify-bandwidth.ps1 -ListOnly` は exit 0 で候補 NIC 2 本検出 — 付録E）は 2026-12-22 の受信側リスナ起動で解消） | §4 |
+| M1 download | download 方向の実機検証（CLI 経路 + 正本 iperf3 `-Reverse` 経路） | **PARTIAL**（2026-12-22 に実施・定量中核 PASS — VELO-10: 正本 `verify-bandwidth.ps1` download（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・CoV 0.0001）+ CLI `benchmark --direction down` 9-run マトリクス合算 4736.5 Mbps = 2.000x（CoV 0.0002）— **付録F**。この日の実施は 15秒×3回だったが、**T1d/T2d の定義どおりの 30秒×5回を 2026-12-31 に実施し定量中核 PASS**（合算 4.742 Gbps・1.998x・CoV 0.0002 — **付録H.6**）。T2b/T7 は正本経路で未実施（M1 iperf3 行参照）。2026-12-21 VELO-72 時点では受信側リスナ不在で TCP 全 closed だった（付録E — 当該日の記録として保持）が、本実施時点で受信側リスナが起動していた（PID 記録あり — 付録F.1）） | §3 |
+| M1 iperf3 | 正本定量ゲート `verify-bandwidth.ps1`（T1/T2/T2b 等・9 条件） | **PARTIAL**（2026-12-22 に実施・**定量中核 4 項目は両方向 PASS・9 条件は未充足** — VELO-10: `-Mode Both`（upload 合算 4.746 Gbps・2.000x・CoV 0.0001）+ `-Reverse`（download 合算 4.744 Gbps・1.999x）とも `Evaluated=true, Verdict=PASS`・NIC カウンタ二系統 24 checks PASS（if26=`NetAdapterStatistics` / if18=`PerfCounterRaw`）— **付録F**。**30秒×5回反復 CoV（条件6）は 2026-12-31 に両方向で実施**（upload 合算 4.731 Gbps・1.993x・CoV 0.0070 / download 合算 4.742 Gbps・1.998x・CoV 0.0002 — **付録H.6**）。**未実施: T2b（MultiConn・条件4）・T7（スリープ復帰後）** — スクリプトの `Verdict=PASS` は合算比・CoV・run 完了・送出検証の 4 項目のみを判定し、T2b/T7/反復回数は判定しない（PR #70 独立レビュー・Claude-mac 2026-12-23 — 付録F.2/F.6・解除条件あり）。**pktmon は NOT_OBSERVABLE（非管理者・恒常）** — ゲートオーナー（Codex-mac）が NIC カウンタフォールバックを裏付けとして受入（2026-12-18 upload PASS の pktmon 独立確認は別記録）。歴史的 BLOCKED（受信側 iperf3 サーバー不在 → 2026-12-21 VELO-72 確認: 受信 Mac は ping 到達も LAN 側 TCP 22/5201/5202/8080 全 closed・`verify-bandwidth.ps1 -ListOnly` は exit 0 で候補 NIC 2 本検出 — 付録E）は 2026-12-22 の受信側リスナ起動で解消） | §4 |
 | ブラウザプロキシ残項目 | 物理 NIC 抜去中の通信継続、2.5Gbps 超の合算実証、SCM サービス経由のプロキシ経路 | **PARTIAL / BLOCKED**（2026-12-19 VELO-49: §5.3 の基本転送+統計表示を確認。§5.1 未実施・§5.2 は受信側2経路不足で BLOCKED — 付録B） | §5 |
 | ブラウザ高速化（WinINET ワンクリック） | §5.4 ゲート A〜E（VELO-54/56: 同意導線・トレイ・復元・NIC 表示/選択） | **PARTIAL**（2026-12-20 VELO-58・PR #50 コードが対象: WPAD 競合拒否 PASS / トレイ常駐・終了時フック PARTIAL / Apply・Restore ラウンドトリップ・ストレス・サービス停止/アンインストール・ブラウザ実通信 BLOCKED — 付録C。**NIC 選択（PR #52 コード）の実機検証: §9.4 を 2026-12-21 に実施（サービス側サブケース PASS・GUI/ケーブルサブケース BLOCKED — 付録D）**） | §5.4 |
 | VELO-60/56 統合後差分 | イベント駆動の即時再検出（OS 通知実発火・レイテンシ）・エンジン再構築またぎの統計保持境界・`nics.select` 実サービス経路（GUI 明示/自動選択） | **PARTIAL / BLOCKED**（2026-12-21 Qwen4-win 実機実施・main `373c6d3`・コンソールモード: V1 BLOCKED（ケーブル作業要）・V2/V3 PARTIAL（サービス側サブケース PASS・ケーブル/GUI サブケース BLOCKED）・V4 部分 PASS — **付録D**。独立レビュー VELO-65: 準備 PR #55 APPROVED（Codex-mac）+ 実機証跡 APPROVED WITH LIMITATIONS（Codex-win・FAIL 証拠なし）。SCM 固有用語はコンソールモードでも免除されず G2-b/c は BLOCKED のまま。**2026-12-21 VELO-72: §9 サービス側サブケースを現 main `ef12350`（VELO-69 マージ後）で回帰実施 — 全 PASS・退行なし（付録E）**） | §9・付録D/E |
@@ -80,8 +84,9 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
   VELO-27 判定修正）は実施済み。**M1 正本ゲート（iperf3 経路）は 2026-12-22 に実施済み**
   （upload + download 両方向 — 付録F。それまでの「未実行」は置き換え）— ただし正本ゲート
   （9 条件）の判定は **PARTIAL**: 定量中核 4 項目（合算比・CoV・run 完了・送出検証）は
-  両方向 PASS だが、**T2b（MultiConn）・T7（スリープ復帰後）・30秒×5回反復 CoV は未実施**
-  （付録F.2/F.6 — PR #70 独立レビュー・Claude-mac 2026-12-23）。
+  両方向 PASS だが、**T2b（MultiConn）・T7（スリープ復帰後）は未実施**
+  （付録F.2/F.6 — PR #70 独立レビュー・Claude-mac 2026-12-23）。30秒×5回反復 CoV は
+  2026-12-31 に実施済み（付録H.6）。
 - CI の MSI ビルド + 静的検査（VELO-22/41）は実施済み。**インストールの成功ではない**。
 
 ### 0.3 混同禁止の 3 つの分離
@@ -97,7 +102,7 @@ G2 残項目・ブラウザプロキシ残項目・B1〜B8・§9/§10 の残サ�
    生 TCP シンク）経路による。M1 帯域合算の**正本**は `verify-bandwidth.ps1`（iperf3 ベース・
    `docs/VALIDATION_PLAN.md` §3.3）であり **2026-12-22 に実施**（§4・付録F —
    upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x・定量中核は両方向 PASS・
-   9 条件は PARTIAL: T2b/T7/30秒×5回未実施 — 付録F.2/F.6）。両経路の実測記録は互いを
+   9 条件は PARTIAL: T2b/T7 未実施 — 付録F.2/F.6。30秒×5回は 2026-12-31 に実施 — 付録H.6）。両経路の実測記録は互いを
    補強する別記録であり、代替関係ではない。iperf3 は `multilan transfer` /
    `multilan benchmark` の生 TCP フレーミングと制御プロトコルが互換ではなく、受信側に
    iperf3 を使えない（`docs/BUILD_GUIDE.md` §9.1 の注記）。受信側に使うのは**生 TCP シンク**
@@ -480,7 +485,8 @@ Get-NetAdapterStatistics | Select-Object Name, ReceivedBytes, SentBytes |
 `verify-bandwidth.ps1` の download（`-Reverse`）判定 PASS（合算 4.744 Gbps・1.999x・
 CoV 0.0001）+ CLI `benchmark --direction down` 9-run マトリクス合算
 4736.5 Mbps = 2.000x（CoV 0.0002）。ただし T1d/T2d のマトリクス定義は 30秒×5回であり
-実施は 15秒×3回（パラメータ差異・付録F.6）、T2b/T7 は正本経路で未実施（§0.1 の M1 iperf3 行・
+この日の実施は 15秒×3回だった（付録F.6）。**30秒×5回は 2026-12-31 に実施し定量中核 PASS**（合算
+4.742 Gbps・1.998x・CoV 0.0002 — 付録H.6）。T2b/T7 は正本経路で未実施（§0.1 の M1 iperf3 行・
 付録F.2/F.6）。その前の状態: VELO-35/36 は測定コード（CLI `--direction down` + `source`）と
 macOS 上のユニット/ループバックテストのみだった。2026-12-21 VELO-72 は受信側リスナ不在で
 BLOCKED（付録E）→ 2026-12-22 に受信側リスナ起動により実施（定量中核 PASS）。pktmon は
@@ -495,9 +501,9 @@ VELO-10・付録F）**: `-Mode Both`（upload 合算 4.746 Gbps・2.000x・CoV 0
 `-Reverse`（download 合算 4.744 Gbps・1.999x）とも `Evaluated=true, Verdict=PASS`・
 NIC カウンタ二系統 24 checks PASS。ただしスクリプトの `Verdict=PASS` が判定するのは
 **合算比・CoV・run 完了・送出検証の 4 項目のみ**（`Get-M1GateVerdict`）であり、
-**T2b（MultiConn・条件4）・T7（スリープ復帰後）・30秒×5回反復 CoV（条件6・T1/T2 は
-15秒×3回実施）は未実施**（PR #70 独立レビュー・Claude-mac 2026-12-23 — 差異と解除条件は
-付録F.2/F.6）。歴史的 BLOCKED（VELO-27 時点で LAN 内 iperf3 サーバー不在 → 2026-12-21
+**T2b（MultiConn・条件4）・T7（スリープ復帰後）は未実施**（PR #70 独立レビュー・
+Claude-mac 2026-12-23 — 差異と解除条件は付録F.2/F.6）。**30秒×5回反復 CoV（条件6）は
+2026-12-31 に両方向で実施済み**（VELO-91 — 付録H.6）。歴史的 BLOCKED（VELO-27 時点で LAN 内 iperf3 サーバー不在 → 2026-12-21
 VELO-72 でも受信側 TCP 全 closed — 付録E）は 2026-12-22 の受信側リスナ起動
 （192.168.0.53・iperf3 5301/5302 + multilan sink/source）で解消。スクリプト欠陥は
 VELO-27 で修正・独立レビュー済み。CLI 受入経路（§0.2 の upload PASS 2026-12-18）とは
@@ -691,9 +697,10 @@ VELO-93 以前の成果物（`Acceptance` なし）は WARN のみ
 
 **PARTIAL（2026-12-22 に実施・定量中核 PASS — VELO-10・付録F）**: `-Mode Both`
 （15秒×3回）の upload/download 両方向 `Verdict=PASS`（合算 4.746/4.744 Gbps・
-2.000x/1.999x・CoV 0.0001・送出検証 24 checks PASS）— ただし **T2b（MultiConn・条件4）・
-T7（スリープ復帰後）・30秒×5回反復 CoV（条件6）は未実施**（9 条件は未充足・
-解除条件は付録F.2/F.6）。上流帯域に依存しない相対条件（5–7）がゲート判定の正本。
+2.000x/1.999x・CoV 0.0001・送出検証 24 checks PASS）。**30秒×5回は 2026-12-31 に実施し、
+両方向 `Verdict=PASS`**（合算 4.731/4.742 Gbps・1.993x/1.998x・CoV 0.0070/0.0002・送出検証
+40 checks PASS — VELO-91・付録H.6）。ただし **T2b（MultiConn・条件4）・T7（スリープ復帰後）は
+未実施**（9 条件は未充足・解除条件は付録F.2/F.6）。上流帯域に依存しない相対条件（5–7）がゲート判定の正本。
 最終目標（4.0〜4.7 Gbps）は保証値ではない。
 
 ## 5. ブラウザプロキシ 残受入ゲート
@@ -2017,6 +2024,8 @@ cumulative は 2 回の engine rebuild + stop/start をまたいで消失なし
   （`validate-artifacts.ps1` の偽 PASS 検出 + 構成チェック・§11.2）が実装済み。
   実機での再実施自体は**未実施**のまま — 本付録の記録（15秒×3回・T2b/T7 未実施）は
   変更なし。新スキーマの成果物による再実施と独立レビュー（§7.5）が解除の経路。
+  ※ **追補（2026-12-31・VELO-91）**: 解除条件 (b) の再実施は両方向で完了した（付録H.6）。
+  (a) T2b と (c) T7 は未実施で、M1 正本ゲートは PARTIAL のまま。
 
 ### F.3 CLI 経路（download 補助エビデンス・`multilan benchmark --direction down`）
 
@@ -2209,13 +2218,15 @@ pwsh -File scripts/observe-longrun.ps1 -Attach -ServicePid 7832 -DurationSec 35 
 
 ### H.4 ゲート別の状態
 
+> 下表は 2026-12-24 時点の判定。30秒 × 5回 CoV だけは 2026-12-31 の追試で実施した（H.6）。他の行は変わらない。
+
 受信側 Mac（`192.168.0.53`・承認済み）は使用可能である。レビュー時（02:47 JST 頃）に iperf3 が `:5201` / `:5202` で
 待ち受けており、起動は 12-23 19:24 JST なので今回の実施中も稼働していた。不足しているのは `:5301` のシンクだけである。
 
 | ゲート | 今回の判定 | ブロッカー | 解除条件 |
 |---|---|---|---|
 | T2b（MultiConn） | **BLOCKED** | NIC 列挙の拒否 + シンク `:5301` 不在 | `Get-NetAdapter` が動く非管理者の対話セッション + 受信側で `verify-bandwidth.ps1 -Sink -ListenPort 5301` |
-| 30秒 × 5回 CoV（T1/T2/T1d/T2d） | **BLOCKED** | NIC 列挙の拒否（正本スクリプトが `Get-NetAdapter` に依存） | 同セッションで `-ServerIp 192.168.0.53 -ServerPort 5201 -Mode Both -DurationSec 30 -Runs 5`、続けて `-Reverse`。シンクは不要 |
+| 30秒 × 5回 CoV（T1/T2/T1d/T2d） | **BLOCKED** | NIC 列挙の拒否（正本スクリプトが `Get-NetAdapter` に依存） | 同セッションで `-ServerIp 192.168.0.53 -ServerPort 5201 -Mode Both -DurationSec 30 -Runs 5`、続けて `-Reverse`。シンクは不要。**追補: 2026-12-31 に両方向で実施済み（H.6）** |
 | B2（NIC 抜き差し） | **BLOCKED** | IPC 接続不可 + ケーブル操作者なし | IPC に接続できるセッション + 人による各 NIC 3〜5 回の抜き差し |
 | B4（Tailscale 併存） | **BLOCKED** | IPC 接続不可 + Tailscale 状態の読み取り拒否 | 両方を読める対話セッション + `multilan transfer` の送信先シンク |
 | B6（多数接続） | **BLOCKED** | IPC 接続不可 + シンク不在 | IPC に接続できるセッション + 受信側シンクへ `multilan transfer --connections 100` |
@@ -2232,3 +2243,83 @@ B1 / B3 / B5 / B7、G1、G2、G3 は対象外または管理者権限が必要�
   余分なオプションを無視する。既定の bind が全インターフェースのため、意図せず LAN に公開される。
 - 最小修正案: `Main` でサブコマンドの振り分け前に `--help` / `-h` を検査し、使用方法を表示して 0 を返す。
   修正は別 Issue の判断とする。それまでヘルプは `multilan --help` で確認する。
+
+### H.6 追試: M1 正本 iperf3 経路の 30秒 × 5回（2026-12-31 JST・非昇格・Claude-win）
+
+> **結論: upload / download とも定量中核 4 項目は PASS。M1 全体は T2b と T7 が未実施のため PARTIAL。**
+> 結果は LAN 内の受信機に対するリンク合算の実証で、インターネット速度が倍になる実証ではない。
+
+**環境**: H.1 と同じ Windows 機（10.0.26300）。候補はイーサネット 2（Killer E3100G・ifIndex 26・`192.168.0.152`）と
+イーサネット 8（USB Ethernet・ifIndex 19・`192.168.0.105`）、いずれも Up・2.5 Gbps。USB 側の ifIndex は H.1 の 18 から
+変わっている。受信側は承認済み Mac `192.168.0.53` の iperf3 `:5201` / `:5202`。Windows 側の iperf3 は 3.22.1。
+昇格、設定変更、インストールは行っていない。
+
+**測定**（対象 `13d21e0fb5e6`・upload 02:14〜02:23、download 02:23〜02:32）:
+
+```powershell
+pwsh -NoProfile -File scripts/verify-bandwidth.ps1 -ServerIp 192.168.0.53 -ServerPort 5201 -Mode Both -ParallelStreams 4 -DurationSec 30 -Runs 5 -OutputDir <証跡先>\upload
+pwsh -NoProfile -File scripts/verify-bandwidth.ps1 -ServerIp 192.168.0.53 -ServerPort 5201 -Mode Both -Reverse -ParallelStreams 4 -DurationSec 30 -Runs 5 -OutputDir <証跡先>\download
+```
+
+| 方向 | 区分 | 反復 | 平均 Gbps | 最小〜最大 Gbps | CoV |
+|---|---|---|---|---|---|
+| upload | 単独 ifIndex 26 | 5/5 | 2.373 | 2.373〜2.373 | 0.00003 |
+| upload | 単独 ifIndex 19 | 5/5 | 2.373 | 2.372〜2.374 | 0.0003 |
+| upload | **合算** | 5/5 | **4.731** | 4.671〜4.746 | 0.0070 |
+| download | 単独 ifIndex 26 | 5/5 | 2.373 | 2.371〜2.373 | 0.0005 |
+| download | 単独 ifIndex 19 | 5/5 | 2.361 | 2.329〜2.370 | 0.0077 |
+| download | **合算** | 5/5 | **4.742** | 4.740〜4.742 | 0.0002 |
+
+- **判定**: 両方向とも `Gate.Verdict=PASS`、`Acceptance.Verdict=PARTIAL`（T2b / T7 が `NOT_EXECUTED`、反復は充足）。
+  最速単独 NIC 比は upload 1.993x、download 1.998x（基準 1.8x 以上）。
+- **測定回数**: 各方向で単独 10 回と合算 5 回、計 30 回。合算は NIC ごとに iperf3 を起動するため、生 JSON は 40 件。
+- **NIC カウンタ**: 各方向 PASS 20 / FAIL 0 / NOT_OBSERVABLE 0。カウンタ増分 ÷ アプリ転送量は下表（基準 0.9 以上）。
+  カウンタは iperf3 の集計から除かれる最初の 3 秒とヘッダーも含むため、1 を超える。単独測定中の対象外 NIC の増分は
+  最大 3.79 MB（有効閾値は約 42 MB）。
+
+| 方向 | ifIndex 26（`NetAdapterStatistics`） | ifIndex 19（`PerfCounterRaw`） |
+|---|---|---|
+| upload | 1.100〜1.104 | 1.139〜1.143 |
+| download | 1.141〜1.142 | 1.139〜1.141 |
+
+- **再送**: download は送信側（Mac）の値で iperf3 1 回あたり 2,014〜5,439。upload は iperf3 の JSON に値がなく欠測で、0 ではない。
+
+**測定前の確認（何が何を確認したか）**:
+
+| 確認 | 結果 | 範囲 |
+|---|---|---|
+| `verify-bandwidth.ps1 -ListOnly` | exit 0・候補 2 本 | **NIC の列挙だけ**。TCP ポートへは接続しない |
+| 測定スクリプト自身の接続確認 | `:5201` / `:5202` へ接続でき、全測定が完了 | 到達性の証跡はこれによる。測定前に別途行った TCP 接続も成功したが、出力は証跡に含まれない |
+| preflight（`13d21e0fb5e6`・M1-iperf3） | `NOT_READY` / exit 1（PASS 6 / FAIL 1 / BLOCKED 1） | FAIL は T2b 用シンク `:5301` の不在。BLOCKED は候補 NIC が 2 本以上のとき起きる `op_Addition` エラーで、アクセス拒否ではない |
+
+preflight は `NOT_READY` のまま測定した。NIC の条件は `-ListOnly` で確認でき、`:5301` はこの測定で使わないためである。
+
+**検査と独立再計算（別の確認）**:
+
+- `validate-artifacts.ps1`: 47 ファイル、ERROR 0 / WARN 42（exit 0）。WARN はすべて `UNKNOWN_ARTIFACT` で、
+  iperf3 生 JSON 40 件と集計 CSV 2 件は形式が未対応のため**中身を検査していない**。
+- 独立レビュー（Qwen4-macbook）が生 JSON 40 件から平均・合算比・CoV を再計算し、上の表と一致した。検査器の WARN が
+  解消したわけではない。集計 CSV 2 件を個別に照合したかは、レビューの記載からは確定できない。
+- upload のカウンタ比は、レビューの記載（1.104 / 1.142〜1.143）より下限が低い。上の表は合算 1 回目を含む全 10 回の範囲。
+
+**preflight の追試**（03:32 JST・対象 `c79604c5eea1`・非昇格。測定の再実行ではない）:
+
+```powershell
+pwsh -NoProfile -File scripts/preflight-acceptance.ps1 -Scope M1-iperf3 -ServerIp 192.168.0.53 -ServerPort 5201 -Mode Both -SkipReachability -ArtifactRoot <証跡先> -ReportPath <証跡先>\preflight-m1-iperf3.json
+```
+
+`PARTIALLY_EVALUATED` / exit 2（PASS 6 / FAIL 0 / BLOCKED 3）。NIC 候補 2 本を列挙して PASS となり、`op_Addition` は
+VELO-274（PR #205）の修正後に再発しなかった。BLOCKED の 3 件（`:5201` / `:5202` / `:5301`）は `-SkipReachability` で
+**確認しなかった**もので、到達できたとも、できなかったとも言えない。この JSON 1 件の成果物検査は ERROR 0 / WARN 0。
+
+**証跡**（issue VELO-91 の添付）:
+
+| ファイル | 添付 ID | SHA-256 |
+|---|---|---|
+| `velo91-h4-evidence-20261231.zip`（測定一式・元の preflight・検査結果） | `01a2c803-5b32-7d24-89e7-95281767c483` | `9075d9035d3fbd050486066e96a83211fc7403927da72d2691fe90f88f89e5d8` |
+| `velo91-preflight-recheck-c79604c.zip`（preflight 追試） | `01a2c83a-b42a-7688-8284-bd3e4f027440` | `23e973a25bff4ffc36ad744c3ddd34a4aa38e1c1fefe6a245d16a70525beed5a` |
+
+出典コメント: 測定結果 `01a2c803-5b49-7b20-a4e8-8cb1946a3a37`、独立レビュー `01a2c834-7442-71dc-8d1f-4a2d594de863`、
+訂正と preflight 追試 `01a2c83a-b43f-7d1f-8883-eae6ee77ac18`。
+
+**残り**: T2b（受信側で `:5301` のシンクが必要）と T7（人によるスリープ→復帰が必要）。解除条件は付録F.2。
