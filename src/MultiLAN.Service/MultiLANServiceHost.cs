@@ -275,7 +275,9 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                 CpuTimeMilliseconds = process.TotalProcessorTime.TotalMilliseconds,
                 ClockMilliseconds = Stopwatch.GetElapsedTime(0).TotalMilliseconds,
                 ProcessorCount = Environment.ProcessorCount,
-                WorkingSetBytes = process.WorkingSet64,
+                // Not process.WorkingSet64: that lists every process on the machine into a buffer
+                // of our own, and the reading then includes that buffer (~1.6 MiB, VELO-281).
+                WorkingSetBytes = Environment.WorkingSet,
             };
         }
         catch (Exception ex)
