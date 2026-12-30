@@ -37,10 +37,15 @@ param(
     [int] $Connections = 8,
     [int] $Repeat = 3,
     [string] $OutDir = "artifacts/velo29",
-    # Whole-transfer limit per connection (curl --max-time). The upper bound is the largest number of
+    # Whole-transfer limit per connection (curl --max-time), in whole seconds. It is a string because
+    # [int] would round 1.5 to 2 before any validation could reject it. The upper bound is the largest number of
     # seconds curl accepts on Windows (its milliseconds must fit in 32 bits). Keep this parameter last:
     # the ones above are also used by position.
-    [ValidateRange(1, 2147483)] [int] $TransferTimeoutSec = 600
+    [ValidateScript({
+        if ($_ -match '^[0-9]{1,7}\z' -and [int]$_ -ge 1 -and [int]$_ -le 2147483) { return $true }
+        throw "'$_' is not a whole number of seconds from 1 to 2147483."
+    })]
+    [string] $TransferTimeoutSec = '600'
 )
 
 $ErrorActionPreference = "Stop"

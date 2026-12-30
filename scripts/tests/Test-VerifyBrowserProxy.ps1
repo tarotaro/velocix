@@ -264,7 +264,7 @@ function Write-SyntheticCurlDiagnostics {
 # --- 観測用エンドポイント（ループバックのみ）--------------------------------
 # 接続を受けた場所と要求の種類を Log に残し、中継せずその場で HTTP 200 を返す。
 $observerCode = {
-    param($Listener, $Name, $Log)
+    param($Listener, $Name, $Log, $HoldSeconds)
     function Read-Bytes($Stream, [int]$Count) {
         $buffer = New-Object byte[] $Count
         $read = 0
@@ -276,7 +276,16 @@ $observerCode = {
         , $buffer
     }
     $stalled = @{}
+    $held = New-Object System.Collections.Queue
     while ($true) {
+        # 止めた接続は HoldSeconds 秒後にこちらから閉じる。curl の期限が効かなくても試験は終了する。
+        try {
+            while ($held.Count -and -not $Listener.Pending()) {
+                if ($held.Peek().Clock.Elapsed.TotalSeconds -ge $HoldSeconds) { $held.Dequeue().Client.Close() }
+                else { Start-Sleep -Milliseconds 20 }
+            }
+        }
+        catch { return }
         try { $client = $Listener.AcceptTcpClient() } catch { return }
         $hold = $false
         try {
@@ -305,7 +314,8 @@ $observerCode = {
             $body = 'x' * 1000
             # /stall-*: このエンドポイントへの最初の要求だけ、接続を開いたまま送信を止める。
             if ($request -match '^GET \S*/stall-(headers|body) ' -and -not $stalled.ContainsKey($Matches[1])) {
-                $stalled[$Matches[1]] = $client
+                $stalled[$Matches[1]] = $true
+                $held.Enqueue(@{ Client = $client; Clock = [Diagnostics.Stopwatch]::StartNew() })
                 $hold = $true
                 if ($Matches[1] -eq 'body') {
                     $part = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 1000`r`n`r`n" + 'x' * 400)
@@ -326,7 +336,7 @@ function Start-Observer {
     $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $shell = [powershell]::Create()
-    [void]$shell.AddScript($observerCode.ToString()).AddArgument($listener).AddArgument($Name).AddArgument($observed)
+    [void]$shell.AddScript($observerCode.ToString()).AddArgument($listener).AddArgument($Name).AddArgument($observed).AddArgument($stallGuard)
     [void]$shell.BeginInvoke()
     [PSCustomObject]@{ Name = $Name; Port = $listener.LocalEndpoint.Port; Listener = $listener; Shell = $shell }
 }
@@ -338,6 +348,10 @@ function Read-Observed {
 }
 
 $modeNames = @('direct', 'proxy-1nic', 'proxy')
+
+# 応答停止の試験（秒）: 本体に渡す期限と、それとは独立に観測用エンドポイントが接続を閉じる時間
+$stallLimit = 3
+$stallGuard = 20
 
 # curl が読むプロキシ関係の環境変数と、既定の設定ファイルの場所
 $routeVariables = @('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'CURL_HOME')
@@ -391,7 +405,7 @@ try {
     Assert-Equal '9,9,9' ($fakeTimeouts -join ',') '期限: 位置引数では OutDir の次'
     Assert-Equal $true (Test-Path -LiteralPath (Join-Path $positionalOut 'verify-browser-proxy.json')) '期限: 位置引数の OutDir に出力'
 
-    foreach ($bad in 0, -1, 2147484, '', 'abc', 'NaN') {
+    foreach ($bad in 0, -1, 2147484, 0.6, 1.5, '1.5', '600.0', '99999999999', '', 'abc', 'NaN') {
         $badOut = Join-Path $fakeRoot 'timeout-invalid'
         $fakeModes.Clear()
         $fakeQueue.Clear()
@@ -735,7 +749,7 @@ try {
 
     # --- 応答停止（VELO-273）: 実際の curl が期限で終了し、後続のモードと反復を測定する ---
     # 各モードの最初の接続だけが止まる。body は 1000 バイト中 400 バイトを送った後に止まる。
-    $stallLimit = 3
+    # 期限が効かなければ、$stallGuard 秒後に接続が閉じて終了コード 28 以外になり、下の検査が失敗する。
     foreach ($case in @(
             @{ Name = 'stall-headers'; Http = '000'; Bytes = 0 }
             @{ Name = 'stall-body'; Http = '200'; Bytes = 400 }
@@ -750,8 +764,7 @@ try {
             $rows = @($report.Results | Where-Object { $_.Mode -eq $mode })
             Assert-Equal $false $rows[0].Valid "${label}: 停止した反復は無効"
             Assert-Equal $null $rows[0].Mbps "${label}: 停止した反復の Mbps は null"
-            # 上限は負荷の高い CI での起動遅延を見込む。期限がなければ curl は終了しない。
-            Assert-Equal $true ($rows[0].Seconds -ge ($stallLimit - 0.5) -and $rows[0].Seconds -lt ($stallLimit + 15)) "${label}: 期限で終了（実際: $($rows[0].Seconds) 秒）"
+            Assert-Equal $true ($rows[0].Seconds -ge ($stallLimit - 0.5) -and $rows[0].Seconds -lt $stallGuard) "${label}: 期限で終了（実際: $($rows[0].Seconds) 秒）"
             Assert-Equal 1 @($rows[0].Failures).Count "${label}: 失敗は停止した接続だけ"
             $f = @($rows[0].Failures)[0]
             Assert-Equal 28 $f.ExitCode "${label}: 終了コード"
