@@ -13,7 +13,14 @@ public sealed record ChartSeries(int Slot, IReadOnlyList<IReadOnlyList<ChartPoin
     public const int TotalSlot = -1;
 }
 
-/// <summary>Resolution-independent chart geometry; the WPF control only scales and strokes it.</summary>
+/// <summary>One line's measured value and whether it covers only part of the bucket.</summary>
+public sealed record ChartInspectionValue(string Name, double? BitsPerSecond, bool IsPartial);
+
+/// <summary>The existing sample or bucket selected at a plot position.</summary>
+public sealed record ChartInspection(
+    double X, DateTimeOffset? TimestampUtc, IReadOnlyList<ChartInspectionValue> Values);
+
+/// <summary>Resolution-independent chart geometry and lookup of the samples used to draw it.</summary>
 public sealed record ThroughputChart(double MaxBitsPerSecond, IReadOnlyList<ChartSeries> Series)
 {
     /// <summary>Smallest axis maximum, so an idle link does not magnify noise to full height.</summary>
@@ -23,6 +30,45 @@ public sealed record ThroughputChart(double MaxBitsPerSecond, IReadOnlyList<Char
 
     public bool HasData => Series.Any(s => s.Segments.Count > 0);
 
+    public TimeSpan? BucketLength { get; private init; }
+
+    private TimeSpan Start { get; init; }
+    private TimeSpan Range { get; init; }
+    private IReadOnlyList<ThroughputSample> Samples { get; init; } = Array.Empty<ThroughputSample>();
+    private Func<ThroughputSample, IReadOnlyList<ChartInspectionValue>>? InspectSample { get; init; }
+
+    /// <summary>
+    /// Selects the interval containing X, with each endpoint belonging to the interval ending
+    /// there. Returns null for gaps with no sample or positions outside the plot.
+    /// </summary>
+    public ChartInspection? Inspect(double x)
+    {
+        if (!double.IsFinite(x) || x < 0 || x > 1 || InspectSample is null) return null;
+
+        // Find the first visible sample at or to the right of the pointer.
+        int lo = 0, hi = Samples.Count;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (PlotX(Samples[mid].Time) < x) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == Samples.Count) return null;
+
+        ThroughputSample sample = Samples[lo];
+        double end = PlotX(sample.Time);
+        // A tier can omit whole buckets. Its Duration is the sum of measured time, so
+        // use the bucket boundary for lookup and report partial coverage per line.
+        TimeSpan from = BucketLength is { } length
+            ? length * (Math.Ceiling(sample.Time / length) - 1)
+            : sample.Time - sample.Duration;
+        if (x != end && x <= PlotX(from)) return null;
+
+        return new ChartInspection(end, sample.TimestampUtc, InspectSample(sample));
+    }
+
+    private double PlotX(TimeSpan time) => (time - Start) / Range;
+
     /// <param name="samples">Samples in time order; the last one marks "now".</param>
     /// <param name="range">Visible time span.</param>
     /// <param name="series">Per line: color slot and value selector (null = not measured).</param>
@@ -30,11 +76,15 @@ public sealed record ThroughputChart(double MaxBitsPerSecond, IReadOnlyList<Char
     /// True when the line's value covers only part of the sample's interval. The value is then
     /// drawn as a separate point, so the unmeasured part still shows as a break.
     /// </param>
+    /// <param name="nameForSlot">Display names for inspection, including the total line.</param>
+    /// <param name="bucketLength">The grid interval for an averaged range.</param>
     public static ThroughputChart Build(
         IReadOnlyList<ThroughputSample> samples,
         TimeSpan range,
         IReadOnlyList<(int Slot, Func<ThroughputSample, double?> Value)> series,
-        Func<ThroughputSample, int, bool>? isPartial = null)
+        Func<ThroughputSample, int, bool>? isPartial = null,
+        Func<int, string>? nameForSlot = null,
+        TimeSpan? bucketLength = null)
     {
         if (samples.Count == 0) return Empty;
 
@@ -62,7 +112,18 @@ public sealed record ThroughputChart(double MaxBitsPerSecond, IReadOnlyList<Char
             }
             lines.Add(new ChartSeries(slot, segments));
         }
-        return new ThroughputChart(max, lines);
+        // Put the total first in inspection. Draw order keeps it on top of the NIC lines.
+        var inspectionLines = series.OrderBy(line => line.Slot).ToArray();
+        return new ThroughputChart(max, lines)
+        {
+            Start = start,
+            Range = range,
+            Samples = visible,
+            BucketLength = bucketLength,
+            InspectSample = nameForSlot is null ? null : sample => inspectionLines.Select(line =>
+                new ChartInspectionValue(nameForSlot(line.Slot), line.Value(sample),
+                    isPartial?.Invoke(sample, line.Slot) ?? false)).ToArray(),
+        };
     }
 
     /// <summary>Rounds up to 1, 2 or 5 × 10ⁿ so the axis labels stay readable.</summary>

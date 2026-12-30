@@ -151,6 +151,7 @@ public sealed class ThroughputHistory
         private readonly Mean _total = new();
         private int _samples;
         private TimeSpan _time, _duration;
+        private DateTimeOffset? _timestampUtc;
 
         public long Index => index;
 
@@ -161,6 +162,7 @@ public sealed class ThroughputHistory
         {
             _samples++;
             _time = end;
+            _timestampUtc = sample.TimestampUtc - (sample.Time - end);
             _duration += overlap;
             if (sample.Total is { } total) _total.Add(total, overlap);
             foreach ((string name, ThroughputRate rate) in sample.PerNic)
@@ -175,6 +177,7 @@ public sealed class ThroughputHistory
             _total.Count > 0 ? _total.Rate : null,
             _nics.ToDictionary(n => n.Key, n => n.Value.Rate, StringComparer.Ordinal))
         {
+            TimestampUtc = _timestampUtc,
             Duration = _duration,
             IsTotalPartial = _total.Count > 0 && _total.Count < _samples,
             PartialNics = _nics.Where(n => n.Value.Count < _samples).Select(n => n.Key).ToHashSet(StringComparer.Ordinal),
