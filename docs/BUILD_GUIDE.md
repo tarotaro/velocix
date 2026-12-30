@@ -156,7 +156,8 @@ RESULT: OK
 - Phase 1 実際のプロジェクトのビルド/テスト:（VELO-4 時点ではプロジェクト未存在。）VELO-2 ソリューションはマージ済みで、`MultiLAN.sln` のビルド/テストは windows-latest CI で実行される — 結果は `DEVELOPMENT_STATUS.md` 参照。
 - 実機帯域検証（M1 ゲート）: Windows 11 x64 実機 + LAN 内 10GbE サーバーが必要。未実施。
   （更新: 2026-12-22 に VELO-10 で実施済み・upload/download 両方向 定量中核 PASS・
-  9 条件は PARTIAL — T2b/T7/30秒×5回未実施・`docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6 参照。）
+  30秒×5回反復は 2026-12-31 に両方向で実施済み（定量中核 PASS — 付録H.6）・
+  9 条件は PARTIAL のまま — T2b/T7 は未実施・`docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6/H.6 参照。）
 
 ### 6.1 VELO-8 受入ツールの検証状況（2026-12-17、macOS / pwsh 7.7.1 / .NET SDK 10.0.405）
 
@@ -280,7 +281,8 @@ RESULT: OK
   同機構 + PASS/FAIL/NOT_OBSERVABLE の三値判定に結線済み（PR #23）。M1 ゲート
   （正本 iperf3 経路）自体は当時 LAN 内 iperf3 サーバー不在のため**未実行**だった
   （更新: 2026-12-22 に VELO-10 で受信側リスナ起動ののち実施済み・両方向 定量中核 PASS・
-  9 条件は PARTIAL — T2b/T7/30秒×5回未実施・`docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）。
+  30秒×5回反復は 2026-12-31 に両方向で実施済み（定量中核 PASS — 付録H.6）・
+  9 条件は PARTIAL のまま — T2b/T7 は未実施・`docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6/H.6）。
 
 ## 7. Phase 4: Windows サービスの実行と登録（`MultiLAN.Service`）
 

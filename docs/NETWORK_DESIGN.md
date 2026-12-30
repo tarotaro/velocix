@@ -166,8 +166,11 @@
 5. UDP/QUIC: UDP seam + relay はコードレベル（実機未検証・診断用）。QUIC 非採用。
 6. 帯域合算の**正本定量ゲート（iperf3 経路）は 2026-12-22 に実施済み** —
    定量中核 4 項目（合算比・CoV・run 完了・送出検証）は upload/download 両方向 PASS・
-   upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x だが、9 条件は **PARTIAL**
-   （T2b/T7/30秒×5回反復 CoV は未実施 — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）。
+   upload 4.746 Gbps・2.000x / download 4.744 Gbps・1.999x（当日は 15秒×3回）。
+   マトリクス定義の 30秒×5回反復は **2026-12-31 に両方向で実施済み（定量中核 PASS —
+   upload 4.731 Gbps・1.993x・CoV 0.0070 / download 4.742 Gbps・1.998x・CoV 0.0002 —
+   `docs/ACCEPTANCE_RUNBOOK.md` 付録H.6）** だが、9 条件は **PARTIAL のまま**
+   （T2b/T7 は未実施 — 付録F.2）。
    download 方向は検証済み（定量中核）。**ブラウザ・一般通信の 2.5Gbps 超の合計帯域
    向上実証は依然 BLOCKED**（測定先未確保）。upload・CLI 受入経路の PASS と
    混同しないこと（`docs/ACCEPTANCE_RUNBOOK.md` §0.3）。

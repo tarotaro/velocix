@@ -55,11 +55,13 @@ VELOCIX の開発・検証・安全運用ルール（このリポジトリを直
 - **モックと実測を区別**し、未検証は未検証と明示する。TODO だけを残して実装済みとしない。
   **GUI 表示だけで成功と判断しない**（定量判定は `docs/VALIDATION_PLAN.md` が正本 —
   NIC カウンタ/pktmon による送出検証、同一条件の複数回測定と CoV 比較を含む）。
-- 現在の境界の概要（2026-12-22 時点 — **最新状態は必ず SSOT を参照**）:
+- 現在の境界の概要（2026-12-31 時点 — **最新状態は必ず SSOT を参照**）:
   - upload 方向の CLI 受入ゲートは PASS（2026-12-18・`accept-physical-nics.ps1` 経路）。
     download 方向と正本 iperf3 経路（`scripts/verify-bandwidth.ps1`）も **2026-12-22 に
-    実機実施（定量中核 PASS・9 条件は PARTIAL — T2b/T7/30秒×5回未実施**・
-    両方向 `Verdict=PASS` — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）。
+    実機実施（定量中核 PASS・両方向 `Verdict=PASS` — `docs/ACCEPTANCE_RUNBOOK.md` 付録F.2/F.6）**。
+    マトリクス定義の 30秒×5回反復は **2026-12-31 に両方向で実施済み（定量中核 PASS —
+    upload 4.731 Gbps・1.993x・CoV 0.0070 / download 4.742 Gbps・1.998x・CoV 0.0002 —
+    付録H.6）**。9 条件は **PARTIAL のまま**（T2b/T7 は未実施 — 付録F.2）。
     **いずれも「リンク合算の実証」（LAN 内測定）であり、インターネット速度の向上保証ではない**。
     GUI/Service ゲート（G2）、コード署名（G1）、WFP live（G3）、長時間運転ゲート B1〜B8 は
     未実施 / PARTIAL / BLOCKED のまま。
