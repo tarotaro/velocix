@@ -40,8 +40,8 @@ public class AdapterMtuTests
 
         string[] cells = OutputFormatter.AdaptersToCsv(rows).TrimEnd('\r', '\n').Split('\n')[1].Split(',');
         Assert.Equal(expected.ToString(CultureInfo.InvariantCulture), cells[7]);
-        Assert.Equal(unchecked((uint?)v4)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[^3]);
-        Assert.Equal(unchecked((uint?)v6)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[^2]);
+        Assert.Equal(unchecked((uint?)v4)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[19]);
+        Assert.Equal(unchecked((uint?)v6)?.ToString(CultureInfo.InvariantCulture) ?? "", cells[20]);
     }
 
     private sealed class FakeNic(int managedV4) : NetworkInterface

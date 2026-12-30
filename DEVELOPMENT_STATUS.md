@@ -1,5 +1,12 @@
 # DEVELOPMENT_STATUS
 
+VELO-248: `multilan list --csv` は既存の22列に続けて `IPv4Prefixes` と `IPv6Prefixes` を出力する。
+各 NIC のユニキャストアドレスを `アドレス/プレフィックス長` で記録し、IPv6 のスコープ ID（`%番号`）を保持する。
+同じ系統に複数ある場合は取得順に `|` で連結し、対象アドレスがなければ空欄とする。
+Windows の Release テストは Core 589 件、CLI 125 件が合格。非昇格 Windows で通常一覧 2 件、
+`--all` 60 件のアドレス・プレフィックス長・空欄を JSON と照合した。
+スコープ ID 付き IPv6 は合成テストで確認し、実機の一覧では該当アドレスがなかった。
+
 VELO-159: NIC 統計診断は、累積カウンターが減少した方向の増分を欠測として扱う。反対方向の増分と実測ゼロは保持する。
 欠測理由は画面と JSON の `ShippedPath.Deltas[].DeltaReason` に記録する。比較前後の取得失敗、記録欠落、取得元変更も欠測理由に含む。
 Windows PowerShell 5.1 と PowerShell 7 の合成スナップショット試験で各 136 項目合格。実機カウンターは未検証。

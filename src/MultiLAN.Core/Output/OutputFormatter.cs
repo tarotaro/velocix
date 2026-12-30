@@ -52,10 +52,12 @@ public static class OutputFormatter
     {
         var sb = new StringBuilder();
         // Append diagnostic columns to preserve existing field positions. Empty means unavailable.
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid");
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes");
         foreach (var a in adapters)
         {
-            string ipv4 = string.Join("|", a.Descriptor.UnicastAddresses.Where(u => u.IsIPv4).Select(u => u.Address.ToString()));
+            var addresses = a.Descriptor.UnicastAddresses;
+            var ipv4 = addresses.Where(u => u.IsIPv4);
+            var ipv6 = addresses.Where(u => u.IsIPv6);
             sb.AppendLine(string.Join(",",
                 Csv(a.Name), Csv(a.Description),
                 a.Descriptor.IPv4InterfaceIndex.ToString(CultureInfo.InvariantCulture),
@@ -65,7 +67,7 @@ public static class OutputFormatter
                 a.Descriptor.Mtu.ToString(CultureInfo.InvariantCulture),
                 Csv(a.Descriptor.MacAddress),
                 a.IsCandidate ? "true" : "false", a.IsVirtual ? "true" : "false",
-                Csv(ipv4), Csv(a.ExclusionReason),
+                Csv(string.Join("|", ipv4.Select(u => u.Address.ToString()))), Csv(a.ExclusionReason),
                 Counter(a.Descriptor.ErrorCounters.ReceiveErrors),
                 Counter(a.Descriptor.ErrorCounters.ReceiveDiscards),
                 Counter(a.Descriptor.ErrorCounters.TransmitErrors),
@@ -73,10 +75,14 @@ public static class OutputFormatter
                 Counter(a.Descriptor.ReceivePackets),
                 Counter(a.Descriptor.TransmitPackets),
                 Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu),
-                Optional(a.Descriptor.NetLuid)));
+                Optional(a.Descriptor.NetLuid),
+                Csv(Prefixes(ipv4)), Csv(Prefixes(ipv6))));
         }
         return sb.ToString();
     }
+
+    private static string Prefixes(IEnumerable<IpAddressInfo> addresses) =>
+        string.Join("|", addresses.Select(u => $"{u.Address}/{u.PrefixLength.ToString(CultureInfo.InvariantCulture)}"));
 
     private static string Counter(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
 
