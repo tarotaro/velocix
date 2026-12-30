@@ -37,6 +37,7 @@ public sealed class AppRulesStore : IAppRulesControl
     private readonly string? _path;
     private readonly ILogger _logger;
     private readonly Func<IEnumerable<string>> _virtualNics;
+    private readonly AppRulesFileOperations _files;
     private readonly object _lock = new();
     private IReadOnlyList<AppRouteRule> _stored = Array.Empty<AppRouteRule>();
     private string _loadProblem = string.Empty;
@@ -46,7 +47,14 @@ public sealed class AppRulesStore : IAppRulesControl
     /// <param name="path">The rules file; null = memory only.</param>
     /// <param name="virtualNics">Names of the current virtual/VPN adapters, which no rule may name.</param>
     public AppRulesStore(string? path, ILogger logger, Func<IEnumerable<string>> virtualNics)
+        : this(path, logger, virtualNics, new AppRulesFileOperations())
     {
+    }
+
+    /// <summary>Tests replace single file operations to make them fail at a known point.</summary>
+    internal AppRulesStore(string? path, ILogger logger, Func<IEnumerable<string>> virtualNics, AppRulesFileOperations files)
+    {
+        _files = files;
         _path = path;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _virtualNics = virtualNics ?? throw new ArgumentNullException(nameof(virtualNics));
@@ -112,7 +120,7 @@ public sealed class AppRulesStore : IAppRulesControl
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogWarning(ex, "Per-application rules could not be saved; the previous rules stay in effect");
+                TryLogWarning(ex, "Per-application rules could not be saved; the previous rules stay in effect");
                 throw new AppRulesRejectedException(IpcErrorCode.OperationFailed, "The rules file could not be written (see service log).", ex);
             }
             _stored = rules;
@@ -189,20 +197,64 @@ public sealed class AppRulesStore : IAppRulesControl
         Directory.CreateDirectory(directory);
         if (_backUpBeforeSave && File.Exists(_path)) File.Copy(_path, _path + ".bak", overwrite: true);
         string temporary = Path.Combine(directory, Path.GetRandomFileName());
-        var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        Stream stream = _files.CreateTemporary(temporary);
         try
         {
             using (stream)
                 JsonSerializer.Serialize(stream, new RulesFile(CurrentSchema, rules), Json);
-            File.Move(temporary, _path, overwrite: true);
+            _files.Replace(temporary, _path);
         }
         catch
         {
-            File.Delete(temporary);
+            RemoveTemporary(temporary);
             throw;
         }
         _backUpBeforeSave = false;
     }
 
+    /// <summary>
+    /// Cleans up after a failed save. Never throws: that would replace the exception which says why the
+    /// save failed (VELO-269), so a failure here is only logged.
+    /// </summary>
+    private void RemoveTemporary(string temporary)
+    {
+        try
+        {
+            _files.DeleteTemporary(temporary);
+        }
+        catch (Exception ex)
+        {
+            TryLogWarning(ex, "The temporary per-application rules file {File} could not be removed after a failed save", Path.GetFileName(temporary));
+        }
+    }
+
+    /// <summary>
+    /// Logs while a failed save is being reported. Best effort: loggers may throw (a provider's
+    /// failure arrives as an <see cref="AggregateException"/>), which must not replace the save's exception.
+    /// </summary>
+    private void TryLogWarning(Exception error, string message, params object?[] args)
+    {
+        try
+        {
+            _logger.LogWarning(error, message, args);
+        }
+        catch (Exception)
+        {
+            // Nowhere left to report it; the caller still gets the save's own failure.
+        }
+    }
+
     private sealed record RulesFile(int Schema, IReadOnlyList<AppRouteRule?>? Rules);
+}
+
+/// <summary>The file operations of a save that work on its temporary file.</summary>
+internal sealed class AppRulesFileOperations
+{
+    public Func<string, Stream> CreateTemporary { get; init; } =
+        path => new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+    public Action<string, string> Replace { get; init; } =
+        (temporary, destination) => File.Move(temporary, destination, overwrite: true);
+
+    public Action<string> DeleteTemporary { get; init; } = File.Delete;
 }

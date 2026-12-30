@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.AppRouting;
 using MultiLAN.Core.Engine;
@@ -193,6 +194,145 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         AppRulesStore store = Store(FilePath);
         Assert.Equal(IpcErrorCode.OperationFailed, Rejected(store, Edit(store.Get().Revision, Pinned)));
         Assert.Empty(store.Get().Rules);
+    }
+
+    /// <summary>VELO-269: a cleanup that fails as well must not hide why the save failed.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void FailedSave_KeepsTheOriginalException_AlsoWhenCleanupFails(bool failWriting, bool failCleanup)
+    {
+        const string damaged = "{ not json";
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        File.WriteAllText(FilePath, damaged);
+
+        Exception saveError = failWriting ? new IOException("disk full") : new UnauthorizedAccessException("replace denied");
+        var cleanupError = new IOException("cleanup denied");
+        bool failing = true;
+        string? temporary = null;
+        var real = new AppRulesFileOperations();
+        var files = new AppRulesFileOperations
+        {
+            CreateTemporary = path =>
+            {
+                temporary = path;
+                Stream stream = real.CreateTemporary(path);
+                return failing && failWriting ? new FailingWriteStream(stream, saveError) : stream;
+            },
+            Replace = (source, destination) =>
+            {
+                if (failing) throw saveError;
+                real.Replace(source, destination);
+            },
+            DeleteTemporary = path =>
+            {
+                Assert.Equal(temporary, path);
+                if (failCleanup) throw cleanupError;
+                real.DeleteTemporary(path);
+            },
+        };
+        using var log = new CapturingLoggerFactory();
+        var store = new AppRulesStore(FilePath, log.CreateLogger("rules"), () => new[] { "Tailscale" }, files);
+        IpcAppRulesResult previous = store.Get();
+        int loadEntries = log.Entries.Count;
+
+        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+            () => store.Set(Edit(previous.Revision, Pinned)));
+
+        CapturedLogEntry[] logged = log.Entries.Skip(loadEntries).ToArray();
+        Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
+        Assert.Same(saveError, error.InnerException);
+        Assert.Equal(failCleanup ? new[] { cleanupError, saveError } : new[] { saveError }, logged.Select(e => e.Exception));
+        Assert.All(logged, e =>
+        {
+            Assert.Equal(LogLevel.Warning, e.Level);
+            Assert.DoesNotContain(Pinned.ExecutablePath, e.Message);
+            Assert.DoesNotContain(Pinned.NicName!, e.Message);
+        });
+        if (failCleanup) Assert.Contains(Path.GetFileName(temporary!), logged[0].Message);
+
+        // Neither the rules in memory nor the published file changed; only a failed cleanup leaves a file behind.
+        Assert.Equal(previous.Rules, store.Get().Rules);
+        Assert.Equal(previous.Revision, store.Get().Revision);
+        Assert.Equal(previous.Detail, store.Get().Detail);
+        Assert.Equal(damaged, File.ReadAllText(FilePath));
+        Assert.Equal(damaged, File.ReadAllText(FilePath + ".bak"));
+        Assert.Equal(failCleanup, File.Exists(temporary));
+
+        // The next save still backs up first and succeeds, whatever was left behind.
+        failing = false;
+        File.Delete(FilePath + ".bak");
+        store.Set(Edit(previous.Revision, Pinned));
+        Assert.Equal(new[] { Pinned }, Store(FilePath).Get().Rules);
+        Assert.Equal(damaged, File.ReadAllText(FilePath + ".bak"));
+    }
+
+    /// <summary>VELO-269: neither may a logger that throws while the failure is being reported.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedSave_KeepsTheOriginalException_AlsoWhenLoggingFails(bool failCleanup)
+    {
+        var saveError = new UnauthorizedAccessException("replace denied");
+        var files = new AppRulesFileOperations
+        {
+            Replace = (_, _) => throw saveError,
+            DeleteTemporary = path =>
+            {
+                if (failCleanup) throw new IOException("cleanup denied");
+                File.Delete(path);
+            },
+        };
+        var logger = new ThrowingLogger();
+        var store = new AppRulesStore(FilePath, logger, () => new[] { "Tailscale" }, files);
+        IpcAppRulesResult previous = store.Get();
+
+        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+            () => store.Set(Edit(previous.Revision, Pinned)));
+        Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
+        Assert.Same(saveError, error.InnerException);
+        Assert.Equal(failCleanup ? 2 : 1, logger.Attempts); // both warnings were attempted
+
+        Assert.Equal(IpcErrorCode.OperationFailed, Send(store, IpcMethods.AppRulesSet, Edit(previous.Revision, Pinned)).Error!.Code);
+        Assert.Equal(previous.Rules, store.Get().Rules);
+        Assert.Equal(previous.Revision, store.Get().Revision);
+        Assert.False(File.Exists(FilePath));
+    }
+
+    /// <summary>Fails like <c>LoggerFactory</c>'s loggers do when a provider throws.</summary>
+    private sealed class ThrowingLogger : ILogger
+    {
+        public int Attempts { get; private set; }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Attempts++;
+            throw new AggregateException("logging failed", new IOException("log unavailable"));
+        }
+    }
+
+    private sealed class FailingWriteStream(Stream inner, Exception error) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw error;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     [Fact]
