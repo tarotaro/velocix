@@ -249,4 +249,236 @@ public class CliExitCodeTests
         Assert.Equal(2, exitCode);
         Assert.Contains("No candidate NICs with a usable IPv4 address were found.", stderr, StringComparison.Ordinal);
     }
+
+    // VELO-285: per-command required arguments plus a --nic-exact marker that matches nothing
+    // on any machine. Together they make the ordering assertions environment-independent: if
+    // the entry validation were ever removed, the command would proceed and fail at NIC
+    // resolution with "did not match any adapter" instead of the option error, so the tests
+    // below would fail — proving the checks run before NIC enumeration.
+    private static readonly (string Command, string[] Required)[] Velo285NicOrderCommands =
+    [
+        ("benchmark", ["--host", "127.0.0.1", "--port", "1"]),
+        ("transfer", ["--host", "127.0.0.1", "--port", "1"]),
+        ("relay", ["--listen-port", "1", "--upstream-host", "127.0.0.1", "--upstream-port", "1"]),
+        ("relay-udp", ["--listen-port", "1", "--upstream-host", "127.0.0.1", "--upstream-port", "1"]),
+        ("proxy", []),
+    ];
+
+    public static TheoryData<string[]> StrategyBlankValueOptions()
+    {
+        string[] marker = ["--nic-exact", "__velo285_no_such_adapter__"];
+        var cases = new TheoryData<string[]>();
+        foreach ((string command, string[] required) in Velo285NicOrderCommands)
+        {
+            // No value, empty, whitespace-only, or the value slot taken by the next option.
+            cases.Add([command, .. required, "--strategy", .. marker]);
+            cases.Add([command, .. required, "--strategy", "", .. marker]);
+            cases.Add([command, .. required, "--strategy", "  ", .. marker]);
+            cases.Add([command, .. required, "--strategy", "--include-wireless", .. marker]);
+            // A blank occurrence must not hide behind a valid duplicate — in either order,
+            // and case-insensitively (option keys are matched OrdinalIgnoreCase).
+            cases.Add([command, .. required, "--strategy", "", "--strategy", "rr", .. marker]);
+            cases.Add([command, .. required, "--strategy", "rr", "--strategy", "  ", .. marker]);
+            cases.Add([command, .. required, "--STRATEGY", "  ", "--strategy", "rr", .. marker]);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(StrategyBlankValueOptions))]
+    public void StrategyBlankValue_Exits2BeforeAnyWork(string[] args)
+    {
+        // VELO-285: a valueless/blank --strategy must be an entry error (exit 2), never a
+        // silent run with the default RoundRobin strategy.
+        var result = RunCli(args);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: --strategy requires a non-empty <rr|weighted|leastconn|adaptive> value.",
+            result.StdErr.Trim());
+        Assert.DoesNotContain("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    public static TheoryData<string[]> StrategyInvalidValueOptions()
+    {
+        string[] marker = ["--nic-exact", "__velo285_no_such_adapter__"];
+        var cases = new TheoryData<string[]>();
+        foreach ((string command, string[] required) in Velo285NicOrderCommands)
+        {
+            // Every occurrence is validated: an invalid spec cannot hide behind a valid
+            // duplicate in either order (the command-side parse uses last-wins Value() and
+            // would otherwise accept '--strategy bogus --strategy rr').
+            cases.Add([command, .. required, "--strategy", "bogus", .. marker]);
+            cases.Add([command, .. required, "--strategy", "bogus", "--strategy", "rr", .. marker]);
+            cases.Add([command, .. required, "--strategy", "rr", "--strategy", "bogus", .. marker]);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(StrategyInvalidValueOptions))]
+    public void StrategyInvalidValue_Exits2BeforeAnyWork(string[] args)
+    {
+        var result = RunCli(args);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: Unknown strategy 'bogus'.", result.StdErr.Trim());
+        Assert.DoesNotContain("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    public static TheoryData<string[]> BenchmarkDirectionBlankValueOptions()
+    {
+        string[] pre = ["--host", "127.0.0.1", "--port", "1"];
+        string[] marker = ["--nic-exact", "__velo285_no_such_adapter__"];
+        var cases = new TheoryData<string[]>();
+        cases.Add(["benchmark", .. pre, "--direction", .. marker]);
+        cases.Add(["benchmark", .. pre, "--direction", "", .. marker]);
+        cases.Add(["benchmark", .. pre, "--direction", "  ", .. marker]);
+        cases.Add(["benchmark", .. pre, "--direction", "--connections", "1", .. marker]);
+        cases.Add(["benchmark", .. pre, "--direction", "", "--direction", "up", .. marker]);
+        cases.Add(["benchmark", .. pre, "--direction", "up", "--direction", "  ", .. marker]);
+        cases.Add(["benchmark", .. pre, "--DIRECTION", "  ", "--direction", "up", .. marker]);
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BenchmarkDirectionBlankValueOptions))]
+    public void Benchmark_DirectionBlankValue_Exits2BeforeAnyWork(string[] args)
+    {
+        // VELO-285: a valueless/blank --direction must be an entry error (exit 2), never a
+        // silent run as the default upload direction.
+        var result = RunCli(args);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: --direction requires a non-empty <up|down|both> value.",
+            result.StdErr.Trim());
+        Assert.DoesNotContain("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("--direction", "bogus")]
+    [InlineData("--direction", "bogus", "--direction", "up")]
+    [InlineData("--direction", "up", "--direction", "bogus")]
+    public void Benchmark_DirectionInvalidValue_Exits2BeforeAnyWork(params string[] options)
+    {
+        var result = RunCli(
+            ["benchmark", "--host", "127.0.0.1", "--port", "1", .. options,
+             "--nic-exact", "__velo285_no_such_adapter__"]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: Unknown --direction 'bogus' (use up|down).", result.StdErr.Trim());
+        Assert.DoesNotContain("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("benchmark", "--direction=up")]
+    [InlineData("benchmark", "--DIRECTION=")]
+    [InlineData("benchmark", "--strategy=rr")]
+    [InlineData("benchmark", "--STRATEGY=adaptive")]
+    [InlineData("benchmark", "--strategy=")]
+    [InlineData("transfer", "--strategy=rr")]
+    [InlineData("transfer", "--STRATEGY=")]
+    [InlineData("relay", "--STRATEGY=weighted")]
+    [InlineData("relay-udp", "--strategy=")]
+    [InlineData("proxy", "--strategy=lc")]
+    public void StrategyDirection_EqualsForm_Exits2(string command, string option)
+    {
+        // VELO-285: the '=' form would store the whole 'option=value' token as one unknown key,
+        // leaving Value("strategy"/"direction") unset and silently falling through to the
+        // default — so it is rejected like the integer options. The option name is echoed with
+        // its original casing. The throw happens while ArgMap is built, before any required
+        // argument or NIC work, so no other options are needed here.
+        var result = RunCli(command, option);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal($"error: {option.Split('=')[0]} requires a separate value argument.",
+            result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("rr")]
+    [InlineData("roundrobin")]
+    [InlineData("weighted")]
+    [InlineData("wrr")]
+    [InlineData("lc")]
+    [InlineData("leastconn")]
+    [InlineData("adaptive")]
+    public void StrategyValidValuesAndAliases_StillProceedPastValidation(string strategy)
+    {
+        // VELO-285 preservation: every valid value and alias must reach the command exactly as
+        // before — the '--nic-exact' marker proves this by failing later, at NIC resolution.
+        var result = RunCli(
+            "transfer", "--host", "127.0.0.1", "--port", "1",
+            "--strategy", strategy, "--nic-exact", "__velo285_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("up")]
+    [InlineData("upload")]
+    [InlineData("send")]
+    [InlineData("tx")]
+    [InlineData("down")]
+    [InlineData("download")]
+    [InlineData("recv")]
+    [InlineData("rx")]
+    [InlineData("UP")]
+    public void Benchmark_DirectionValidValuesAndAliases_StillProceedPastValidation(string direction)
+    {
+        var result = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--direction", direction, "--nic-exact", "__velo285_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Benchmark_DirectionBoth_StillProceedsToNicResolution()
+    {
+        // VELO-285 preservation: 'both' stays owned by CmdBenchmark (two-port validation);
+        // the entry only passes it through. Distinct in-range ports clear that check, so the
+        // command reaches NIC resolution.
+        var result = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--direction", "both", "--source-port", "2",
+            "--nic-exact", "__velo285_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OmittedStrategyAndDirection_KeepDefaults()
+    {
+        // VELO-285 preservation: omitting the options entirely keeps the previous behaviour —
+        // no entry error; the command proceeds and fails only at NIC resolution.
+        var result = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--nic-exact", "__velo285_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("benchmark", "--strategy")]
+    [InlineData("benchmark", "--direction")]
+    [InlineData("transfer", "--strategy")]
+    public void HelpFlagAfterValuelessOption_StillExits0(string command, string option)
+    {
+        // VELO-285 preservation: the help check runs ahead of ArgMap, so a valueless option
+        // followed by --help still shows usage and exits 0 — help priority is unchanged.
+        var result = RunCli(command, option, "--help");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains($"multilan {command} ", result.StdOut, StringComparison.Ordinal);
+        Assert.Equal("", result.StdErr);
+    }
 }

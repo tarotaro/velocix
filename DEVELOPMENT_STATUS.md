@@ -1,5 +1,36 @@
 # DEVELOPMENT_STATUS
 
+VELO-285 — CLI の `--strategy` / `--direction` 値なし指定をエントリで拒否
+
+`multilan benchmark --direction`（値なし）は既定の upload で、`--strategy`（値なし）は既定の
+RoundRobin でサイレントに実行されていた。`ArgMap.Value` は「未指定」と「フラグはあるが値なし」を
+どちらも null で返すため区別できなかった。
+
+CLI エントリ（NIC 列挙・DNS・接続・リスンより前）で検証する。対象は benchmark / transfer /
+relay / relay-udp / proxy の `--strategy` と benchmark の `--direction`。値なし、空文字、
+空白のみ、値スロットに後続の独立オプションが入る指定は、問題のオプション名を stderr に
+出して終了コード 2 で拒否する。`--option=value` 形は整数オプションと同じく
+「requires a separate value argument.」で拒否し、既定値へのサイレントな落下を防ぐ。
+全出現を検証するため、誤った指定が有効値の重複指定で隠れない
+（`--strategy bogus --strategy rr` も `--strategy rr --strategy bogus` も拒否）。
+`both` と benchmark の Adaptive 拒否は CmdBenchmark の所有のまま、省略時の既定値と
+ヘルプフラグの優先順位（`--strategy --help` は終了 0）も従来どおり。
+
+回帰テスト 91 件を追加（`tests/MultiLAN.Cli.Tests/CliExitCodeTests.cs`）。どのアダプターにも
+一致しない `--nic-exact` マーカーを使い、NIC 解決エラーではなくオプションエラーが返ることで
+検証順序を確認する。エントリ検証を一時的に除去すると 56 件が失敗し、テストが有効であることを確認した。
+
+2026-12-31、main `290a0d3a882031cbcc7d6f1e017d0ba01eca3c7b` を起点に macOS
+（.NET SDK 10.0.405 / ランタイム 10.0.16、非昇格）でローカル検証した。
+24 時間観測用の Windows ホストは不使用。
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet build MultiLAN.sln -c Release` | 警告・エラー 0 |
+| `dotnet test MultiLAN.sln -c Release` | 全合格 — Cli 237 + スキップ 1、Core 596、Presentation 321、Service 209、Wfp.Windows 52 |
+
+Windows 実機での最終 diff の検証は本地では未実施で、既存の CI（`.github/workflows/windows-ci.yml`）に委譲する。
+
 VELO-262 — CLI TCP ベンチマークの IPv6 対応
 
 `multilan benchmark --ipv6 --host <IPv6 リテラル|名前>` は、候補 NIC の使用可能な IPv6 アドレスと
