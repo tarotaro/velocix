@@ -50,6 +50,17 @@ internal static class Program
                 && options.HasBlankValue("nic"))
                 return Fail("--nic requires a non-empty <substr> value.");
 
+            // A missing/blank --nic-exact is rejected here as well, at the same entry point
+            // as --nic (VELO-287), before NIC enumeration, DNS resolution, connections, or
+            // listening — not only after discovery inside SelectNicBindings /
+            // SelectDatagramBindings. HasBlankValue checks EVERY occurrence, so a missing
+            // value cannot hide behind a later valid duplicate: '--nic-exact --nic-exact
+            // Ethernet' would otherwise resolve the duplicate's value and silently proceed
+            // with selection instead of erroring.
+            if (commandName is ("benchmark" or "transfer" or "relay" or "relay-udp" or "proxy")
+                && options.HasBlankValue("nic-exact"))
+                return Fail("--nic-exact requires a non-empty <name|id|ifIndex> value.");
+
             // Validate --strategy/--direction at the entry, before any command work (NIC
             // enumeration, DNS resolution, connections, listening): a valueless flag must be an
             // error, not a silent run with the default strategy/direction (VELO-285). Every
@@ -1233,11 +1244,12 @@ internal sealed class ArgMap
         // Options that only accept their value as a separate argument ('--option value'). The
         // '=' form would store the whole 'option=value' token as one key, leaving Value("option")
         // unset and silently falling through to the default, so reject it like the integer
-        // options above (VELO-285).
+        // options above (VELO-285). --nic/--nic-exact join them (VELO-287): an equals-form NIC
+        // spec would silently skip selection and start traffic on unselected adapters.
         string[] separateValueOptions = command switch
         {
-            "benchmark" => ["direction", "strategy"],
-            "transfer" or "relay" or "relay-udp" or "proxy" => ["strategy"],
+            "benchmark" => ["direction", "strategy", "nic", "nic-exact"],
+            "transfer" or "relay" or "relay-udp" or "proxy" => ["strategy", "nic", "nic-exact"],
             _ => [],
         };
         for (int i = 0; i < args.Length; i++)

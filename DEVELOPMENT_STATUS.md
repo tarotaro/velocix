@@ -1,5 +1,49 @@
 # DEVELOPMENT_STATUS
 
+VELO-287 — `=` 形の `--nic` / `--nic-exact` を拒否し、`--nic-exact` の値なしをエントリで拒否
+
+`multilan transfer --nic=Ethernet`（`--nic-exact=Ethernet` も同様）の `=` 形指定は、ArgMap が
+`--nic=Ethernet` トークン全体を別のキーとして保存し、`Value("nic")` に値が入らなかった。NIC
+選択はサイレントにスキップされ、未選択の NIC で通信が始まる可能性があった。加えて値なしの
+`--nic-exact` は NIC 選択内のコマンド側でのみ拒否されており、後続の有効な重複指定が空白を隠せた
+（`--nic-exact --nic-exact <valid>` はそのまま選択へ進行）。
+
+ArgMap の構築中（必須引数検証・NIC 列挙・DNS 解決・接続・リスンより前）で、benchmark /
+transfer / relay / relay-udp / proxy の `--nic` / `--nic-exact` の `=` 形を既存の診断
+（"requires a separate value argument."）と終了コード 2 で拒否する。オプション名は元の綴りの
+ままエコーする（VELO-285 の `--strategy` / `--direction` と同じパターン）。CLI エントリ
+（NIC 列挙より前）では `--nic` と同じエントリポイントで `--nic-exact` の値なし・空・空白のみ・
+値スロットに後続オプションが入る指定を拒否する。全出現を検査しキーは大文字小文字を問わない
+ため、空白は後続の有効な重複指定で隠れない（`--NIC-EXACT <blank> --nic-exact <valid>` も拒否）。
+NIC 選択コマンド側の空白チェックは defense-in-depth として維持する。
+
+回帰テスト 93 件を追加（`tests/MultiLAN.Cli.Tests/CliExitCodeTests.cs`）。5 コマンド × `=` 形の
+6 バリアント（有効値・空値・両オプションの大文字小文字）、separate 形との混在時の位置非依存
+（前・後・値スロット）、マスキングケースを含む空白値 5 形（どのアダプターにも一致しない
+`--nic-exact` マーカーで NIC 解決より前の拒否を検証）、ヘルプの優先順位（`=` 形 + `--help` は
+終了 0 のまま）をカバーする。保存テストとして、空白を含む有効な NIC 名が exact 解決まで進むこと
+（"did not match any adapter"）、従来 `--nic` 部分一致経路が既存の "No candidate NICs" エラーを
+維持すること、空白含む名前がエントリ検証を通過してコマンド側の必須チェックに到達することを確認
+する。ミューテーション検証: ArgMap の拒否を一時的に戻すと `=` 形拒否テスト 50 件すべてが失敗（ヘルプ優先の
+10 件は期待どおり通過）、エントリチェックを一時的に除去すると空白値テスト 25 件のうち 23 件が
+失敗（残り 2 件は proxy の素の空白ケースで、コマンド側の防御チェックが同一メッセージで引き続き
+発火）。
+
+2026-12-31、main `3dd3d648c4d9b1ea1ffc8f57b2eee845b3832deb` を起点に macOS（.NET SDK
+11.0.101・11.0.1 ランタイムのみ → net10.0 のテストホストは `DOTNET_ROLL_FORWARD=Major` で実行、
+非昇格）でローカル検証した。VELO-284 が使用中の Windows 実機は不使用。
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 355 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 596 合格 |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 321 合格 |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 209 合格 |
+
+Windows 専用プロジェクト（`net10.0-windows`）は本地ではビルド・テストできず、既存の CI
+（`.github/workflows/windows-ci.yml`）に委譲する。Windows 実機での最終 diff の検証は本地では
+未実施。
+
 VELO-286 — benchmark の `--strategy` Adaptive 拒否を全出現に適用
 
 `multilan benchmark --strategy adaptive --strategy rr` は、Adaptive の指定が後続の有効指定に
