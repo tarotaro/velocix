@@ -205,6 +205,13 @@ internal static class Program
             return Fail("--connections must be >= 1.", error);
         if (o.Values("duration").Any(v => int.TryParse(v, out int duration) && duration < 1))
             return Fail("--duration must be >= 1.", error);
+        // VELO-290: --duration is also capped at the .NET timer maximum
+        // (BenchmarkOptions.MaxDurationSeconds seconds). A larger value cannot be armed as the
+        // run deadline and would throw ArgumentOutOfRangeException from the CancellationTokenSource
+        // only after discovery, DNS, and buffer allocation had run — reject it here instead,
+        // scanning every occurrence like the checks above, before any preparation work.
+        if (o.Values("duration").Any(v => int.TryParse(v, out int duration) && duration > BenchmarkOptions.MaxDurationSeconds))
+            return Fail($"--duration must be <= {BenchmarkOptions.MaxDurationSeconds}.", error);
         if (o.Values("buffer").Any(v => int.TryParse(v, out int buffer) && buffer <= 0))
             return Fail("--buffer must be > 0.", error);
         if (o.Values("port").Any(v => int.TryParse(v, out int candidate) && candidate is < 1 or > 65535))
@@ -1134,6 +1141,8 @@ Usage:
       remote and counts bytes received (requires a 'source' peer below, or an
       iperf3 reverse-mode server, iperf3 -R). Use --duration or a large enough
       transfer so connect/ramp overhead does not dominate the reported rate.
+      --duration must be from 1 to 4294967 seconds (the .NET timer maximum);
+      out-of-range values are rejected before any discovery or connection work.
       For simultaneous upload and download, start sink and source on distinct
       ports of the same host. Use --direction both --port <sink> --source-port
       <source>. Connections are per direction. Both reports share one interval

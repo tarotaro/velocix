@@ -24,6 +24,18 @@ public sealed class BenchmarkOptions
     public required int Port { get; init; }
     public int ConnectionCount { get; init; } = 4;
     public int DurationSeconds { get; init; } = 10;
+
+    /// <summary>
+    /// Largest <see cref="DurationSeconds"/> the run deadline can represent: the
+    /// <see cref="System.Threading.CancellationTokenSource(TimeSpan, TimeProvider)"/> built from
+    /// it caps the delay at uint.MaxValue milliseconds, so the ceiling is
+    /// floor(uint.MaxValue / 1000) = 4294967 seconds. A larger value throws
+    /// <see cref="ArgumentOutOfRangeException"/> only once the deadline is armed — after planning,
+    /// resolution, and buffer allocation — so the CLI and <see cref="MultiNicBenchmark"/> reject
+    /// out-of-range values before any preparation work (VELO-290). Zero stays valid
+    /// (<see cref="TimeSpan.Zero"/> is settable); negative values throw the same way.
+    /// </summary>
+    public const int MaxDurationSeconds = 4_294_967;
     public LoadBalancingStrategy Strategy { get; init; } = LoadBalancingStrategy.RoundRobin;
     /// <summary>Link speeds in bits per second by binding. Missing or nonpositive speeds use weight one.</summary>
     public IReadOnlyDictionary<NicBinding, long>? LinkSpeeds { get; init; }

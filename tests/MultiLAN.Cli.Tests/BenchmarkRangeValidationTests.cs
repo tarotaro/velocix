@@ -35,6 +35,9 @@ public class BenchmarkRangeValidationTests
     private const string BothPortsMessage = "--direction both requires distinct --port and --source-port values from 1 to 65535.";
     private const string ConnectionsMessage = "--connections must be >= 1.";
     private const string DurationMessage = "--duration must be >= 1.";
+    // VELO-290: upper bound — BenchmarkOptions.MaxDurationSeconds (4294967) seconds is the
+    // largest value the .NET deadline timer can represent (uint.MaxValue milliseconds).
+    private const string DurationUpperMessage = "--duration must be <= 4294967.";
     private const string BufferMessage = "--buffer must be > 0.";
     private const string PortMessage = "--port must be from 1 to 65535.";
     private const string DirectionMessage = "Unknown --direction 'sideways' (use up|down).";
@@ -303,6 +306,138 @@ public class BenchmarkRangeValidationTests
         // unaffected by the new range checks.
         (int exitCode, _, _) = CliExitCodeTests.RunCli("benchmark", "--help");
         Assert.Equal(0, exitCode);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // VELO-290: --duration is also bounded ABOVE by the .NET timer maximum. '--duration'
+    // parses as int, so any value past BenchmarkOptions.MaxDurationSeconds (4294967 —
+    // floor(uint.MaxValue / 1000), the CancellationTokenSource(TimeSpan, ...) millisecond
+    // cap) is reachable from the CLI and would otherwise throw ArgumentOutOfRangeException
+    // only once the run deadline is armed — after discovery, DNS, and buffer allocation.
+    // The upper-bound scan sits directly behind the existing lower-bound scan, keeps its
+    // every-occurrence semantics, and rejects before any preparation work.
+    // ---------------------------------------------------------------------------------
+
+    public static TheoryData<string[], string> DurationUpperBoundOptions()
+    {
+        var cases = new TheoryData<string[], string>();
+        cases.Add(["--duration", "4294968"], DurationUpperMessage);      // ceiling + 1 second
+        cases.Add(["--duration", "2147483647"], DurationUpperMessage);   // int.MaxValue
+        // Every occurrence is scanned, not just the last-wins value — an out-of-range
+        // duration hidden behind a valid duplicate is caught in either direction.
+        cases.Add(["--duration", "4294968", "--duration", "10"], DurationUpperMessage);
+        cases.Add(["--duration", "10", "--duration", "4294968"], DurationUpperMessage);
+        cases.Add(["--duration", "2147483647", "--duration", "1"], DurationUpperMessage);
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(DurationUpperBoundOptions))]
+    public async Task DurationUpperBound_FailsBeforeDiscoveryAndTraffic(string[] flags, string message)
+    {
+        var source = new CountingAdapterSource();
+        var connector = new RecordingConnector();
+        using var error = new StringWriter();
+
+        int exit = await Program.CmdBenchmark(new ArgMap(["--host", "127.0.0.1", .. flags], "benchmark"),
+            source, new MultiNicBenchmark(connector), TextWriter.Null, error);
+
+        Assert.Equal(2, exit);
+        Assert.Equal("error: " + message, error.ToString().TrimEnd());
+        Assert.Equal(0, source.Calls); // validation runs before NIC discovery
+        Assert.Empty(connector.Attempts); // and before any connection attempt
+    }
+
+    [Theory]
+    [MemberData(nameof(DurationUpperBoundOptions))]
+    public void Entry_DurationUpperBound_Exits2WithOptionNamedDiagnostic(string[] flags, string message)
+    {
+        // The same contract through the real CLI entry: the option-named diagnostic is
+        // the ONLY stderr line, and the marker proves NIC resolution was never reached.
+        var result = CliExitCodeTests.RunCli(
+            ["benchmark", "--host", "127.0.0.1", .. flags, MarkerFlag, MarkerValue]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: " + message, result.StdErr.Trim());
+        Assert.DoesNotContain(NicMismatchFragment, result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    [Fact]
+    public async Task DurationLowerBound_KeepsPrecedence_OverUpperBound()
+    {
+        // VELO-290 ordering: the existing lower-bound scan runs first, so an out-of-range
+        // LOW value still produces the '<= 1' diagnostic even when a too-large duplicate
+        // follows it — the new check only ever sees values the lower bound let through.
+        var source = new CountingAdapterSource();
+        var connector = new RecordingConnector();
+        using var error = new StringWriter();
+
+        int exit = await Program.CmdBenchmark(new ArgMap(
+            ["--host", "127.0.0.1", "--duration", "0", "--duration", "4294968"], "benchmark"),
+            source, new MultiNicBenchmark(connector), TextWriter.Null, error);
+
+        Assert.Equal(2, exit);
+        Assert.Equal("error: " + DurationMessage, error.ToString().TrimEnd());
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(connector.Attempts);
+    }
+
+    [Fact]
+    public async Task ValidDuration_UpperBoundary_StillProceedsToBenchmark()
+    {
+        // VELO-290 preservation: the exact timer ceiling (4294967 seconds) passes
+        // validation and reaches the benchmark; the recorder fails each connection
+        // fast, so exit 1 proves the run was attempted against the fake adapters.
+        var source = new CountingAdapterSource();
+        var connector = new RecordingConnector();
+
+        int exit = await Program.CmdBenchmark(new ArgMap(
+            ["--host", "127.0.0.1", "--connections", "1", "--duration", "4294967"], "benchmark"),
+            source, new MultiNicBenchmark(connector), TextWriter.Null, TextWriter.Null);
+
+        Assert.Equal(1, exit); // the recorder intentionally fails each connection
+        Assert.Equal(1, source.Calls); // validation passed, so discovery ran
+        Assert.NotEmpty(connector.Attempts);
+    }
+
+    [Fact]
+    public void Entry_DurationUpperBoundary_ProceedsToNicResolution()
+    {
+        // VELO-290 preservation at the entry: the ceiling value still reaches NIC
+        // resolution — the marker proves it by failing later there, and neither
+        // duration diagnostic may appear.
+        var result = CliExitCodeTests.RunCli(
+            ["benchmark", "--host", "127.0.0.1", "--connections", "1", "--duration", "4294967",
+             MarkerFlag, MarkerValue]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains(NicMismatchFragment, result.StdErr, StringComparison.Ordinal);
+        Assert.DoesNotContain(DurationMessage, result.StdErr, StringComparison.Ordinal);
+        Assert.DoesNotContain(DurationUpperMessage, result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OmittedDuration_DefaultsToTenSeconds_AndReachesConnecting()
+    {
+        // VELO-290 review fix: with --duration omitted, the CLI default of 10 seconds
+        // (o.Int("duration", 10)) flows through the new upper-bound scan untouched —
+        // the start diagnostic names the effective default, discovery runs, and the
+        // recorder proves connections were attempted. No real time or network: the
+        // deadline is a cap, never a wait, and the scripted connector fails every
+        // connection at once.
+        var source = new CountingAdapterSource();
+        var connector = new RecordingConnector();
+        using var error = new StringWriter();
+
+        int exit = await Program.CmdBenchmark(new ArgMap(["--host", "127.0.0.1"], "benchmark"),
+            source, new MultiNicBenchmark(connector), TextWriter.Null, error);
+
+        Assert.Equal(1, exit); // the recorder intentionally fails each connection
+        Assert.Equal(1, source.Calls); // the omitted option passed validation, so discovery ran
+        Assert.NotEmpty(connector.Attempts);
+        // The start diagnostic's duration slot reads exactly '10s' for the default.
+        Assert.Contains(", 10s,", error.ToString(), StringComparison.Ordinal);
     }
 
     private static AdapterDescriptor Adapter(string name, int index, params string[] addresses) => new()
