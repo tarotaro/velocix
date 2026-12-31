@@ -739,4 +739,221 @@ public class CliExitCodeTests
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("transfer requires --host", result.StdErr, StringComparison.Ordinal);
     }
+
+    // VELO-288: the '=' form of sink/source '--bind' stored the whole 'option=value' token as
+    // one unknown key, leaving Value("bind") unset — the listener silently bound IPAddress.Any
+    // instead of the requested address. Missing/empty/whitespace values slipped through to
+    // IPAddress.Any (or surfaced a generic parse error) as well. The '=' form is now rejected
+    // while ArgMap is built (option name echoed with its original casing), and blank
+    // occurrences are rejected at entry via HasBlankValue("bind") — which checks EVERY
+    // occurrence, so a blank cannot hide behind a later valid duplicate — both before
+    // CmdSink/CmdSource start listening.
+
+    public static TheoryData<string, string> BindEqualsFormSpecs()
+    {
+        var cases = new TheoryData<string, string>();
+        foreach (string command in new[] { "sink", "source" })
+        {
+            cases.Add(command, "--bind=127.0.0.1");
+            cases.Add(command, "--bind=");
+            cases.Add(command, "--BIND=127.0.0.1");
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BindEqualsFormSpecs))]
+    public void BindEqualsForm_Exits2BeforeListening(string command, string option)
+    {
+        // VELO-288: rejected while ArgMap is built — before port/bind work or listening (no
+        // --port needed here). The option name is echoed with its original casing.
+        var result = RunCli(command, option);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal($"error: {option.Split('=')[0]} requires a separate value argument.",
+            result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    public static TheoryData<string[]> BindEqualsFormMixedSpecs()
+    {
+        var cases = new TheoryData<string[]>();
+        foreach (string command in new[] { "sink", "source" })
+        {
+            // The '=' form error wins regardless of position: a valid separate-form duplicate
+            // cannot mask it, and an '=' token never fills a preceding option's value slot
+            // (value slots only consume tokens that do not start with '--').
+            cases.Add([command, "--bind", "127.0.0.1", "--bind=10.0.0.1"]);
+            cases.Add([command, "--bind=127.0.0.1", "--bind", "10.0.0.1"]);
+            cases.Add([command, "--bind", "--bind=10.0.0.1"]);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BindEqualsFormMixedSpecs))]
+    public void BindEqualsFormMixedWithSeparateForm_Exits2(string[] args)
+    {
+        var result = RunCli(args);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: --bind requires a separate value argument.", result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    public static TheoryData<string, string[]> BindBlankValueSpecs()
+    {
+        var cases = new TheoryData<string, string[]>();
+        foreach (string command in new[] { "sink", "source" })
+        {
+            // No value, empty, whitespace-only, or the value slot taken by the next option.
+            cases.Add(command, ["--bind"]);
+            cases.Add(command, ["--bind", ""]);
+            cases.Add(command, ["--bind", "   "]);
+            cases.Add(command, ["--bind", "--port", "1"]);
+            // The core masking case: a blank occurrence must not hide behind a later valid
+            // duplicate — in either order and casing (option keys match OrdinalIgnoreCase),
+            // so '--BIND <blank> --bind <valid>' also errors.
+            cases.Add(command, ["--bind", "--bind", "127.0.0.1"]);
+            cases.Add(command, ["--bind", "", "--bind", "127.0.0.1"]);
+            cases.Add(command, ["--BIND", "  ", "--bind", "127.0.0.1"]);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BindBlankValueSpecs))]
+    public void BindBlankValue_Exits2AtEntry(string command, string[] bindOptions)
+    {
+        // VELO-288: a missing/blank --bind must be an entry error (exit 2) — never masked by
+        // a later valid duplicate, never silently proceeding to IPAddress.Any. The valid
+        // duplicate keeps the regression path observable: if the entry check were ever
+        // removed, the command would proceed on the duplicate's value and start listening —
+        // the test would then fail on RunCli's 60s timeout (or on a different error for
+        // values that fail to parse) instead of this assertion.
+        var result = RunCli([command, .. bindOptions]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: --bind requires a non-empty <ip> value.", result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("sink", "--bind=127.0.0.1")]
+    [InlineData("sink", "--bind")]
+    [InlineData("source", "--bind=127.0.0.1")]
+    [InlineData("source", "--bind")]
+    public void BindWithHelpFlag_StillExits0(string command, string option)
+    {
+        // VELO-288 preservation: the help check runs ahead of ArgMap, so an equals-form or
+        // valueless --bind followed by --help still shows usage and exits 0 — help priority
+        // is unchanged.
+        var result = RunCli(command, option, "--help");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains($"multilan {command} ", result.StdOut, StringComparison.Ordinal);
+        Assert.Equal("", result.StdErr);
+    }
+
+    [Fact]
+    public void Source_ValidBind_StillReachesBufferCheck()
+    {
+        // VELO-288 preservation: a valid separate-form --bind passes the new entry check
+        // unchanged and reaches CmdSource's existing work — failing on the pre-existing
+        // --buffer validation (after bind parsing, before TcpSource is constructed), which
+        // proves the spec was neither swallowed nor altered. (CliHelpTests carries a
+        // Contains-based variant of this path; this asserts the exact diagnostic.)
+        var result = RunCli("source", "--bind", "127.0.0.1", "--port", "0", "--buffer", "0");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: --buffer must be > 0.", result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    [Fact]
+    public void Sink_UnparseableBind_StillReachesAddressParse()
+    {
+        // VELO-288 preservation: an unparseable but non-blank --bind is not an entry error —
+        // it passes the blank check and reaches CmdSink's existing IPAddress.Parse, which
+        // rejects it (exit 2 with the generic parse diagnostic), proving the value flows to
+        // the command instead of being swallowed. Dedicated parse diagnostics for malformed
+        // IPs remain out of scope: the pre-existing FormatException behaviour is unchanged.
+        var result = RunCli("sink", "--bind", "not-an-ip");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.StartsWith("error: ", result.StdErr.Trim(), StringComparison.Ordinal);
+        Assert.Contains("invalid", result.StdErr, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("listening", result.StdErr, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("requires a non-empty", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    [Fact]
+    public void BindArgMap_ValidSeparateForm_IsResolvedAndNotBlank()
+    {
+        var options = new ArgMap(["--bind", "127.0.0.1"], "sink");
+
+        Assert.Equal("127.0.0.1", options.Value("bind"));
+        Assert.False(options.HasBlankValue("bind"));
+    }
+
+    [Fact]
+    public void BindArgMap_DuplicateLastValueWins_BlankOccurrenceStillTracked()
+    {
+        var valid = new ArgMap(["--bind", "10.0.0.1", "--bind", "127.0.0.1"], "source");
+        Assert.Equal("127.0.0.1", valid.Value("bind"));
+        Assert.False(valid.HasBlankValue("bind"));
+
+        // A blank occurrence is tracked even when a later valid duplicate supplies the
+        // resolved value — the entry check rejects on HasBlankValue, not on Value.
+        var masked = new ArgMap(["--bind", "", "--bind", "127.0.0.1"], "source");
+        Assert.Equal("127.0.0.1", masked.Value("bind"));
+        Assert.True(masked.HasBlankValue("bind"));
+    }
+
+    [Theory]
+    [InlineData("--bind=127.0.0.1", "--bind")]
+    [InlineData("--bind=", "--bind")]
+    [InlineData("--BIND=127.0.0.1", "--BIND")]
+    public void BindArgMap_EqualsForm_ThrowsWithOriginalCasing(string token, string expectedOption)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new ArgMap([token], "sink"));
+
+        Assert.Equal($"{expectedOption} requires a separate value argument.", ex.Message);
+    }
+
+    public static TheoryData<string[]> BindArgMapBlankTokens()
+    {
+        var cases = new TheoryData<string[]>();
+        cases.Add(["--bind"]);
+        cases.Add(["--bind", ""]);
+        cases.Add(["--bind", "   "]);
+        cases.Add(["--bind", "--port", "1"]);
+        cases.Add(["--bind", "127.0.0.1", "--bind"]);
+        cases.Add(["--BIND", "  "]);
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BindArgMapBlankTokens))]
+    public void BindArgMap_BlankOccurrences_AreTracked(string[] args)
+    {
+        var options = new ArgMap(args, "sink");
+
+        Assert.True(options.HasBlankValue("bind"));
+    }
+
+    [Fact]
+    public void BindArgMap_EqualsFormRejection_IsScopedToSinkAndSource()
+    {
+        // VELO-288 scope: only sink/source list 'bind' among their separate-value options —
+        // other commands keep their existing handling (the '=' token is stored as one unknown
+        // key and never resolves 'bind').
+        foreach (string command in new[] { "benchmark", "transfer", "relay", "relay-udp", "proxy" })
+        {
+            var options = new ArgMap(["--bind=127.0.0.1"], command);
+
+            Assert.False(options.Has("bind"));
+        }
+    }
 }

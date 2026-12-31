@@ -61,6 +61,15 @@ internal static class Program
                 && options.HasBlankValue("nic-exact"))
                 return Fail("--nic-exact requires a non-empty <name|id|ifIndex> value.");
 
+            // Reject missing/blank --bind at the entry, before CmdSink/CmdSource parse it and
+            // start listening (VELO-288): a valueless '--bind' left Value("bind") unset so the
+            // listener silently bound IPAddress.Any, and empty/whitespace values surfaced a
+            // generic parse error instead of a specific diagnostic. HasBlankValue checks EVERY
+            // occurrence, so a blank cannot hide behind a later valid duplicate: '--bind --bind
+            // 127.0.0.1' would otherwise proceed on the duplicate's value.
+            if (commandName is ("sink" or "source") && options.HasBlankValue("bind"))
+                return Fail("--bind requires a non-empty <ip> value.");
+
             // Validate --strategy/--direction at the entry, before any command work (NIC
             // enumeration, DNS resolution, connections, listening): a valueless flag must be an
             // error, not a silent run with the default strategy/direction (VELO-285). Every
@@ -1246,10 +1255,13 @@ internal sealed class ArgMap
         // unset and silently falling through to the default, so reject it like the integer
         // options above (VELO-285). --nic/--nic-exact join them (VELO-287): an equals-form NIC
         // spec would silently skip selection and start traffic on unselected adapters.
+        // sink/source --bind joins them too (VELO-288): `--bind=127.0.0.1` left Value("bind")
+        // unset and the listener silently bound IPAddress.Any instead of the given address.
         string[] separateValueOptions = command switch
         {
             "benchmark" => ["direction", "strategy", "nic", "nic-exact"],
             "transfer" or "relay" or "relay-udp" or "proxy" => ["strategy", "nic", "nic-exact"],
+            "sink" or "source" => ["bind"],
             _ => [],
         };
         for (int i = 0; i < args.Length; i++)
