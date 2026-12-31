@@ -15,10 +15,10 @@ VELO-291 — トレイ「高速化を停止」が stop-only 経路でサービ�
 - **構成上 stop-only**: 既存の stop-only IPC 経路 `IProxyControlConnection.StopProxyAsync` のみ
   を呼び、明示同意を要する `StartProxyAsync` を決して呼ばない — 古いスナップショットでも連続
   クリックでも停止が開始に転換しない。
-- **ゲートはダッシュボードのトグル（`CanToggleProxy`）と同じ**: スナップショットが
-  `Availability == Connected && ProxyControlSupported` のときのみ停止を送る。接続中は何でも
-  送る（停止は冪等で、スナップショットが古く実際にリッスンしている場合がある）。それ以外は
-  `Skipped`（失敗ではない）。
+- **ゲートはダッシュボードのトグル（`CanToggleProxy`）と同じ**: `Skipped`（失敗ではない）は
+  `Availability == Connected && ProxyControlSupported: false` のときのみ。それ以外の状態は
+  すべて停止を送る（レビュー指摘①: 停止は冪等で、スナップショットが古く実際にリッスンしている
+  場合があるため、未知・切断中などの状態が非常停止を黙ってスキップしてはならない）。
 - **WinINET 復元（`Disable()`）は IPC 結果に関わらず常に試行** — ブラウザを死んだエンドポイントを
  向けたままにしない。サービス未接続でも失敗時も同様。
 - **成功はサービス側失敗なし かつ 復元が `Restored`/`NothingToRestore` のときのみ**。
@@ -32,19 +32,22 @@ VELO-291 — トレイ「高速化を停止」が stop-only 経路でサービ�
 fire-and-forget; 失敗時はダッシュボードと同じ `Proxy.CommandFailed` 文言でバルーンチップを
 表示（VELO-57 L2 の無通知を解消）+ Debug ログ、成功時は UI なし、本体ウィンドウを開かない。
 `App.xaml.cs` はコーディネーターを `service.Current` スナップショット、`IpcServiceConnection`
-（プロキシ制御面）、`systemProxyControl` に結線。
+（プロキシ制御面）、`systemProxyControl` に結線。同一の `ProxyControlGate` インスタンスを
+`DashboardViewModel` にも渡す（レビュー指摘 P2-2 / ③ — GUI のプロキシ制御は直列化）。
 
 `scripts/tests/TrayLanguageSmoke.cs` を更新: 実コーディネーターを `() => null` スナップショット +
-全呼び出しでスローする tripwire `UnusedProxyControl`（未接続経路が IPC に触れないことの証明）+
+`UnusedProxyControl`（start メソッドは tripwire — stop-only 経路は何があってもプロキシを開始
+しない。stop メソッドは完了済みの成功を返す — 未知の状態でも停止は試行される、レビュー指摘①）+
 WinINET 用の `RecordingProxy` で構築。メニュークリック後の `StopCount == 1` をアサート —
-未接続経路は最初の await までに同期なので決定論的。
+未知状態の経路は最初の await までに同期なので決定論的。
 
-`tests/MultiLAN.Presentation.Tests/AccelerationStopCoordinatorTests.cs` に新規 9 件:
-Connected 時の stop-only/never-start、サービス失敗 → 成功扱いにしないが復元は試行、未接続 →
-停止送信なし + 復元試行、Connected だが非対応 → Skipped、復元失敗は決して成功にならない、
-理由の優先順位（サービス理由 > 復元メッセージ）、連続 2 回目のクリック → `Duplicate()` で停止
-・復元はちょうど 1 回（`TaskCompletionSource` でゲート）、完了後は新しい停止が再び実行、
-コンストラクタの null 拒否。
+`tests/MultiLAN.Presentation.Tests/AccelerationStopCoordinatorTests.cs` に 10 件:
+Connected 時の stop-only/never-start、サービス失敗 → 成功扱いにしないが復元は試行、未知の状態
+（null スナップショット）→ 停止はそれでも試行 + 復元試行（レビュー指摘①）、未知の状態での
+停止失敗 → 「停止未確認」として報告 + 復元は試行、Connected だが非対応 → Skipped、復元失敗は
+決して成功にならない、理由の優先順位（サービス理由 > 復元メッセージ）、連続 2 回目のクリック →
+`Duplicate()` で停止・復元はちょうど 1 回（`TaskCompletionSource` でゲート）、完了後は新しい
+停止が再び実行、コンストラクタの null 拒否。
 
 2026-12-31、main `478dcfe`（PR #223 マージ済み・VELO-290 含む）を起点に macOS（.NET SDK
 11.0.101・11.0.1 ランタイムのみ → net10.0 のテストホストは `DOTNET_ROLL_FORWARD=Major` で
@@ -64,6 +67,45 @@ Windows 専用プロジェクト（`MultiLAN.Desktop`・`net10.0-windows`）は�
 ビルド/テストの PASS はコードレベル検証であり Windows 実機受入ではない。トレイの実挙動
 （バルーン・メニュー・停止ラウンドトリップ）の実機受入は VELO-56/57 のランブック範囲に残る。
 本変更はネットワーク設定・スループット・権限昇格に影響しない。
+
+### 2027-01-01 — PR #224 レビュー修正（Codex-win レビューラウンド）
+
+Codex-win の PR #224 レビューで指摘された P2 2 件と統合指摘 3 点を同一 PR 内で修正した:
+
+- **P2-1（Restore の検証読み取り）**: `SystemProxyManager.Restore()` の検証用 `_store.Read()`
+  が例外処理の外にあり、読み取り例外が `Disable()` の外へ伝播し得た。`SystemProxyStoreException`
+  を捕捉して `VerifyFailed`（`Restored: original`・`Current: null`）として報告 — 退避設定は
+  保持（`TryClearBackup` しない）・決してスローせず・再試行を促す文言。指摘②: トレイは
+  ダッシュボードと同じ文言で失敗バルーンを出し、退避は再試行用に残る。
+  `SystemProxyManagerTests.cs` に新規 2 件（検証読み取り失敗の経路 + その後の再試行成功）。
+  `InMemorySystemProxyStore` に `FailReads` ノブを追加。
+- **P2-2 / 指摘③（トレイ停止とダッシュボードの競合）**: 新規 `ProxyControlGate`
+  （`SemaphoreSlim(1,1)`・`finally` で解放・待ちの取り消しなし — 非常停止はキューが
+  ドレインされる間に捨てられない）。1 インスタンスを `DashboardViewModel.ToggleProxyAsync`
+  と `AccelerationStopCoordinator.StopAsync` で共有（`App.xaml.cs` で結線）。コーディネーターは
+  スナップショットをゲート内で読むため、start と stop はインターリーブしない — ダッシュボードの
+  start 実行中の非常停止はその start 完了直後に適用される。新規テスト
+  （`DashboardProxyToggleTests.cs`）は start の IPC 応答を `TaskCompletionSource` で保持した
+  ままコーディネーターの停止を呼び、サービスが着信順に `["start", "stop"]` でしか到達しない
+  ことをアサート（`ProxyControlGate` に結果なしオーバーロードを追加）。
+- **指摘①（未知の状態）**: コーディネーターはスナップショットが未知 / null でも停止を
+  スキップしなくなった — スキップするのは `Connected && ProxyControlSupported: false` のみ。
+  それ以外の状態は冪等な停止を試行し、失敗は「停止未確認」として報告（決して成功を隠さない）。
+  WinINET 復元は常に試行。`Skipped` のドキュメントとテストを更新（上記 10 件の内訳参照）。
+
+mac ローカル（2026-12-31 と同じ環境・非昇格）で再検証:
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 605 合格（P2-1 の新規 2 件を含む） |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 全 332 合格（P2-2 ゲート 1 件 + 指摘①の失敗系 1 件を含む） |
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 470 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 全 209 合格 |
+
+Windows 専用プロジェクト（`MultiLAN.Desktop` — `App.xaml.cs` の結線と `ProxyControlGate` を含む）
+は本地ではビルドできず、従来どおり Windows CI に委譲。ビルド/テストの PASS はコードレベル検証
+であり Windows 実機受入ではない — トレイの実挙動の実機受入は VELO-56/57 のランブック範囲に
+残る。本修正もネットワーク設定・スループット・権限昇格に影響しない。
 
 VELO-290 — benchmark --duration の .NET タイマー表現不能値を検出・接続・メモリ確保の前に拒否
 

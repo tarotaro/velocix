@@ -33,6 +33,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
     private readonly IProxyControlConnection? _proxyControl;
     private readonly INicSelectionConnection? _nicSelection;
     private readonly Func<string, string, bool>? _confirm;
+    private readonly ProxyControlGate _gate;
 
     private readonly ProcessUsageSampler _processUsage = new();
 
@@ -74,6 +75,11 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// <param name="settings">Stored GUI settings (VELO-103); null = defaults, kept in memory only.</param>
     /// <param name="applyUpdateInterval">Changes how often <paramref name="service"/> is polled.</param>
     /// <param name="pickExecutable">File dialog for the per-application rules; null = typing only.</param>
+    /// <param name="gate">
+    /// The shared GUI proxy-control gate (VELO-291 review P2-2) serializing this toggle
+    /// against the tray's stop-only coordinator; null = a private gate (nothing else to
+    /// serialize against).
+    /// </param>
     public DashboardViewModel(
         INicInventory inventory,
         IServiceConnection service,
@@ -87,7 +93,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
         Action<TimeSpan>? applyUpdateInterval = null,
         Func<string?>? pickExecutable = null,
         Action<Action>? defer = null,
-        GuiStartupRegistration? startupRegistration = null)
+        GuiStartupRegistration? startupRegistration = null,
+        ProxyControlGate? gate = null)
     {
         _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         _service = service ?? throw new ArgumentNullException(nameof(service));
@@ -109,6 +116,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         _proxyControl = proxyControl ?? service as IProxyControlConnection;
         _nicSelection = nicSelection ?? service as INicSelectionConnection;
         _confirm = confirm;
+        _gate = gate ?? new ProxyControlGate();
         ToggleProxyCommand = new RelayCommand(() => _ = ToggleProxyAsync(), () => CanToggleProxy);
         ApplyNicSelectionCommand = new RelayCommand(() => _ = ApplyNicSelectionAsync(), () => CanApplyNicSelection);
         UseAutoNicSelectionCommand = new RelayCommand(() => _ = ApplyAutoNicSelectionAsync(), () => CanUseAutoNicSelection);
@@ -296,7 +304,10 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Toggles the proxy. Enabling first asks the user via the confirm callback (explaining
     /// that only explicitly configured apps are affected and no Windows setting changes);
-    /// declining, or having no way to ask, sends nothing. Never throws.
+    /// declining, or having no way to ask, sends nothing. The IPC command itself runs on the
+    /// shared proxy-control gate (VELO-291 review P2-2), so a dashboard toggle and a tray
+    /// stop are never in flight at the same time — whichever reaches the gate first owns it
+    /// until its command completes. Never throws.
     /// </summary>
     public async Task ToggleProxyAsync()
     {
@@ -319,25 +330,43 @@ public class DashboardViewModel : ObservableObject, IDisposable
             }
         }
 
-        IsProxyBusy = true;
-        ProxyMessage = string.Empty;
-        try
+        // The direction was decided at click time; the gate only serializes the two commands.
+        await _gate.RunAsync(async () =>
         {
-            ProxyCommandResult result = enable
-                ? await _proxyControl.StartProxyAsync(ProxyPort)
-                : await _proxyControl.StopProxyAsync();
-            ProxyMessage = result.Success
-                ? string.Empty
-                : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), result.Error);
-        }
-        catch (Exception ex)
-        {
-            ProxyMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), ex.Message);
-        }
-        finally
-        {
-            IsProxyBusy = false;
-        }
+            // State may have changed while waiting for the gate (a tray stop could have
+            // landed in between). Only re-check what the gate could have invalidated;
+            // never re-read IsProxyEnabled — the user confirmed this direction.
+            if (_snapshot.Availability != Services.ServiceAvailability.Connected)
+            {
+                ProxyMessage = _loc.Get("State.Unknown");
+                return;
+            }
+            if (!_snapshot.ProxyControlSupported)
+            {
+                ProxyMessage = _loc.Get("Proxy.Unsupported");
+                return;
+            }
+
+            IsProxyBusy = true;
+            ProxyMessage = string.Empty;
+            try
+            {
+                ProxyCommandResult result = enable
+                    ? await _proxyControl.StartProxyAsync(ProxyPort)
+                    : await _proxyControl.StopProxyAsync();
+                ProxyMessage = result.Success
+                    ? string.Empty
+                    : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), result.Error);
+            }
+            catch (Exception ex)
+            {
+                ProxyMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), ex.Message);
+            }
+            finally
+            {
+                IsProxyBusy = false;
+            }
+        }).ConfigureAwait(true);
     }
 
     // ---- NIC selection (VELO-56) -------------------------------------------------------------

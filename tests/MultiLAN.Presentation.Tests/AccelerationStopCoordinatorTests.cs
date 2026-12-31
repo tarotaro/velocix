@@ -116,8 +116,13 @@ public sealed class AccelerationStopCoordinatorTests
         Assert.Equal(1, systemProxy.DisableCount); // restore runs even when the stop failed
     }
 
+    /// <summary>
+    /// VELO-291 review point ①: an unknown connection state (no snapshot) must never silently
+    /// skip the emergency stop — the stop is attempted anyway (it is idempotent), and the
+    /// WinINET restore still runs.
+    /// </summary>
     [Fact]
-    public async Task Disconnected_SendsNoStop_RestoreIsStillAttempted()
+    public async Task UnknownConnection_StillAttemptsStop_RestoreIsStillAttempted()
     {
         var proxyControl = new FakeProxyControl();
         var systemProxy = new FakeSystemProxy();
@@ -126,10 +131,34 @@ public sealed class AccelerationStopCoordinatorTests
         AccelerationStopResult result = await coordinator.StopAsync();
 
         Assert.True(result.Succeeded);
-        Assert.Equal(AccelerationStopServiceOutcome.Skipped, result.ServiceStop);
-        Assert.Equal(0, proxyControl.StopCount);
-        Assert.Empty(proxyControl.StartedPorts);
+        Assert.Equal(AccelerationStopServiceOutcome.Stopped, result.ServiceStop);
+        Assert.Equal(1, proxyControl.StopCount);
+        Assert.Empty(proxyControl.StartedPorts); // stop-only: the start path is never touched
         Assert.Equal(1, systemProxy.DisableCount);
+    }
+
+    /// <summary>
+    /// VELO-291 review point ①: when the stop cannot be confirmed in an unknown state, the run
+    /// reports "stop unconfirmed" (a failure, never a hidden success) and the WinINET restore is
+    /// still attempted so the browser is not left pointing at a dead endpoint.
+    /// </summary>
+    [Fact]
+    public async Task UnknownConnection_StopFails_IsReportedAsUnconfirmed_RestoreStillAttempted()
+    {
+        var proxyControl = new FakeProxyControl
+        {
+            NextStopResult = ProxyCommandResult.Fail("OperationFailed: the service did not confirm the stop", IpcErrorCode.OperationFailed),
+        };
+        var systemProxy = new FakeSystemProxy();
+        var coordinator = new AccelerationStopCoordinator(() => null, proxyControl, systemProxy);
+
+        AccelerationStopResult result = await coordinator.StopAsync();
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(AccelerationStopServiceOutcome.Failed, result.ServiceStop);
+        Assert.Equal("OperationFailed: the service did not confirm the stop", result.Error);
+        Assert.Equal(1, proxyControl.StopCount);
+        Assert.Equal(1, systemProxy.DisableCount); // restore runs even when the stop is unconfirmed
     }
 
     [Fact]

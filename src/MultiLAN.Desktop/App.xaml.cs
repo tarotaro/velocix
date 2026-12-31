@@ -66,6 +66,12 @@ public partial class App : Application
         var systemProxyControl = new SystemProxyManagerControl(systemProxyManager);
         _systemProxyControl = systemProxyControl;
 
+        // VELO-291 review P2-2: ONE shared gate for every GUI proxy-control operation — the
+        // dashboard's enable/disable toggle and the tray's stop-only coordinator. A start and
+        // a stop can never be in flight at the same time; a stop queued behind a running
+        // dashboard start is applied right after it finishes.
+        var proxyControlGate = new ProxyControlGate();
+
         DashboardViewModel viewModel = null!;
         var browserAcceleration = new BrowserAccelerationViewModel(
             systemProxyControl,
@@ -90,7 +96,9 @@ public partial class App : Application
             applyUpdateInterval: interval => service.PollInterval = interval,
             pickExecutable: PickExecutable,
             defer: action => dispatcher.BeginInvoke(DispatcherPriority.Background, action),
-            startupRegistration: WindowsGuiStartupRegistration.Create());
+            startupRegistration: WindowsGuiStartupRegistration.Create(),
+            // VELO-291 review P2-2: shared with the tray's stop-only coordinator below.
+            gate: proxyControlGate);
 
         // VELO-241 crash recovery: a previous run that crashed (or was killed / lost power) may
         // have left the Windows proxy pointing at a loopback proxy nobody listens on, which cuts
@@ -110,7 +118,8 @@ public partial class App : Application
         // VELO-291: the tray's "stop acceleration" goes through one stop-only coordinator: it
         // stops the service-hosted loopback proxy via the existing stop IPC path (never the start
         // path) and restores the Windows proxy — the same two steps the dashboard performs.
-        var trayStopCoordinator = new AccelerationStopCoordinator(() => service.Current, service, systemProxyControl);
+        var trayStopCoordinator = new AccelerationStopCoordinator(
+            () => service.Current, service, systemProxyControl, proxyControlGate);
         _trayIcon = new VelocixTrayIcon(window, trayStopCoordinator, LocalizationProvider.Current, viewModel.MiniMonitor);
         _miniMonitor = new MiniMonitorController(viewModel, _trayIcon.ShowWindow);
 

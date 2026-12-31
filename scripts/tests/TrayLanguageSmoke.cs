@@ -7,6 +7,7 @@
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Desktop.Tray;
 using MultiLAN.Presentation.Localization;
@@ -25,9 +26,10 @@ internal static class TrayLanguageSmoke
         var loc = new LocalizationManager();
         var proxy = new RecordingProxy();
         using var mini = new MiniMonitorViewModel(new GuiSettingsSession());
-        // VELO-291: the tray stops through the coordinator. The disconnected snapshot (null)
-        // means the coordinator skips the service stop and runs the WinINET restore
-        // synchronously, so the StopCount check below stays deterministic after PerformClick().
+        // VELO-291: the tray stops through the coordinator. An unknown connection state (null
+        // snapshot) still attempts the (idempotent, stop-only) service stop — review point ① —
+        // and then runs the WinINET restore synchronously, so the StopCount check below stays
+        // deterministic after PerformClick().
         var stopCoordinator = new AccelerationStopCoordinator(() => null, new UnusedProxyControl(), proxy);
         using var tray = new VelocixTrayIcon(window, stopCoordinator, loc, mini);
         var icon = (NotifyIcon)typeof(VelocixTrayIcon)
@@ -96,9 +98,10 @@ internal static class TrayLanguageSmoke
     }
 
     /// <summary>
-    /// Tripwire fake for the coordinator's service side: the disconnected snapshot means no
-    /// service stop is sent, and the stop-only tray path must never start the proxy. Both
-    /// methods fail the smoke test loudly if they are ever reached.
+    /// Fake for the coordinator's service side. The start method is a tripwire: the stop-only
+    /// tray path must NEVER start the proxy, however stale the snapshot is. The stop method
+    /// answers with a completed success — an unknown connection state still attempts the stop
+    /// (review point ①), and the stop is idempotent (an already-stopped proxy counts too).
     /// </summary>
     private sealed class UnusedProxyControl : IProxyControlConnection
     {
@@ -106,6 +109,6 @@ internal static class TrayLanguageSmoke
             => throw new NotSupportedException("The tray stop path must never start the proxy.");
 
         public Task<ProxyCommandResult> StopProxyAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("The disconnected snapshot means no service stop is sent.");
+            => Task.FromResult(ProxyCommandResult.Ok(new IpcProxyStatusResult { State = IpcProxyState.Disabled, Port = 0 }));
     }
 }

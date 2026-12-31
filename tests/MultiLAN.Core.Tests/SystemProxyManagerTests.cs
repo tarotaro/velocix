@@ -226,6 +226,41 @@ public class SystemProxyManagerTests
     }
 
     [Fact]
+    public void Restore_WhenVerifyReadFails_ReportsUnverifiedKeepsBackupAndNeverThrows()
+    {
+        (SystemProxyManager mgr, InMemorySystemProxyStore store) = New(WinInetProxySettings.Direct);
+        mgr.Apply(VelocixProxy, userConsent: true);
+
+        // VELO-291 review P2-1: the restore write lands, but the verifying re-read itself
+        // fails (a transient Win32 / P/Invoke error). Restore must never throw, must not
+        // claim a success it cannot confirm, and must keep the backup for a retry.
+        store.FailReads = true;
+
+        SystemProxyRestoreResult r = mgr.Restore();
+
+        Assert.Equal(SystemProxyRestoreOutcome.VerifyFailed, r.Outcome);
+        Assert.True(r.NeedsRetry);
+        Assert.NotNull(store.Load());   // backup kept for the retry
+        Assert.Null(r.Current);         // no confirmed live state to report
+        Assert.Equal(WinInetProxySettings.Direct, r.Restored);  // what the retry will write
+    }
+
+    [Fact]
+    public void Restore_RetryAfterVerifyReadFailure_Succeeds()
+    {
+        (SystemProxyManager mgr, InMemorySystemProxyStore store) = New(WinInetProxySettings.Direct);
+        mgr.Apply(VelocixProxy, userConsent: true);
+        store.FailReads = true;
+        Assert.Equal(SystemProxyRestoreOutcome.VerifyFailed, mgr.Restore().Outcome);
+
+        store.FailReads = false;
+        SystemProxyRestoreResult retry = mgr.Restore();
+
+        Assert.Equal(SystemProxyRestoreOutcome.Restored, retry.Outcome);
+        Assert.Null(store.Load());
+    }
+
+    [Fact]
     public void Restore_WriteFailure_KeepsBackupForRetry()
     {
         (SystemProxyManager mgr, InMemorySystemProxyStore store) = New(WinInetProxySettings.Direct);
