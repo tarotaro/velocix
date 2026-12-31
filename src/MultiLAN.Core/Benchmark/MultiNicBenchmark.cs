@@ -72,6 +72,18 @@ public sealed class MultiNicBenchmark
         if (nics.Any(nic => nic.Family != family || nic.LocalAddress.IsIPv4MappedToIPv6))
             throw new ArgumentException("Benchmark NIC bindings must use one IP address family.", nameof(nics));
 
+        // VELO-290: reject durations the .NET deadline timer cannot represent before ANY
+        // preparation work runs — otherwise the ArgumentOutOfRangeException from the
+        // CancellationTokenSource(TimeSpan, ...) construction below (duration beyond
+        // BenchmarkOptions.MaxDurationSeconds, or negative) surfaces only after planning,
+        // DNS resolution, payload allocation, and resource observation have all executed.
+        // This throws synchronously, before the first await, so direct Core callers get an
+        // already-faulted task and no connection is ever attempted. Zero stays allowed
+        // (TimeSpan.Zero is settable and fires the deadline immediately).
+        if (options.DurationSeconds < 0 || options.DurationSeconds > BenchmarkOptions.MaxDurationSeconds)
+            throw new ArgumentOutOfRangeException(nameof(options.DurationSeconds), options.DurationSeconds,
+                $"Duration must be between 0 and {BenchmarkOptions.MaxDurationSeconds} seconds.");
+
         var planner = ConnectionPlanner.ForBindings(nics, options.LinkSpeeds);
         IReadOnlyList<NicBinding> plan = planner.Plan(options.ConnectionCount, options.Strategy);
 

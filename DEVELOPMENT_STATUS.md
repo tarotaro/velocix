@@ -1,5 +1,53 @@
 # DEVELOPMENT_STATUS
 
+VELO-290 — benchmark --duration の .NET タイマー表現不能値を検出・接続・メモリ確保の前に拒否
+
+`--duration` は int としてパースされるため 4294968〜Int32.MaxValue が CLI から到達可能で、
+負値は直接呼び出しから到達可能だった。実行期限の CancellationTokenSource(TimeSpan, ...) は
+遅延を uint.MaxValue ミリ秒上限として扱うため、上限を超える値（および負値）は
+ArgumentOutOfRangeException を投げる — ただし期限は計画・DNS 解決・バッファ確保のすべてを
+通過した後に構築されるため、その例外は準備処理のすべてが終わってから表面化していた。
+上限は floor(uint.MaxValue / 1000) = 4294967 秒。
+
+共有定数 BenchmarkOptions.MaxDurationSeconds = 4294967（Core）を追加し、CLI と Core の両方が
+これを参照する。CmdBenchmark では既存の下限スキャン（`--duration must be >= 1.`、VELO-289 の
+まま変更なし）の直後に上限スキャンを置き、`--duration must be <= 4294967.` のオプション名を
+挙げる終了コード 2 の診断で拒否する。VELO-289 と同じく全出現を検査するため、無効値は有効な
+重複指定の後ろにも前にいても隠せない。MultiNicBenchmark.RunDirectionsAsync では家族チェックの
+直後・ConnectionPlanner の前で 0 未満または MaxDurationSeconds 超を ArgumentOutOfRangeException
+（ParamName "DurationSeconds"）で拒否する — 最初の await より前の同期ガードなので、呼び出しが
+返る時点でタスクは既に faulted になっており、準備処理は一度も実行されない。0 は従来どおり有効
+（TimeSpan.Zero は表現可能；CLI 側では下限が引き続き 0 を拒否）。既存の下限メッセージと
+チェック順序は不変で、`benchmark` 以外のコマンドの契約も不変。`benchmark --help` に上限と
+事前拒否の説明を追加。
+
+回帰テスト 20 件を追加（CLI 13 + Core 7）。CLI 側は GetAdapters 呼び出し数をカウントする
+フェイクアダプターソースと接続を記録するフェイクコネクタを使い、上限 + 1 秒 / Int32.MaxValue /
+無効値が有効重複の後ろ・前に隠れる両方向の計 5 ケースで、終了 2・オプション名診断の完全一致・
+検出呼び出し 0・通信試行 0 をホストの NIC に依存せず証明する（直接呼び出し 5 + エントリレベル
+5 — 後者はビルド済み multilan.dll を起動し、常に不一致になる `--nic-exact` マーカーで検証
+通過後の失敗をどのホストでも決定的かつ無通信にする）。保全: 低値の無効では下限が優先
+（`--duration 0 --duration 4294968` は下限診断）、上限ちょうど 4294967 は検証を通過して
+検出・通信へ進行する（直接 1 + エントリレベル 1）。Core 側は 4294968 / Int32.MaxValue / -1 /
+Int32.MinValue でタスクが RunAsync 返却時に既に faulted（ParamName "DurationSeconds"・接続
+試行 0）ことを証明し（4 + 双方向エントリ 1）、境界 0 と 4294967 はガードを通過して
+即座に失敗するスクリプトコネクタで通常の（接続失敗）結果として完了すること — 実時間の経過も
+ネットワークもなし — を証明する（2）。
+
+2026-12-31、main `c450251`（VELO-289 マージ済み）を起点に macOS（.NET SDK 11.0.101・
+11.0.1 ランタイムのみ → net10.0 のテストホストは `DOTNET_ROLL_FORWARD=Major` で実行、
+非昇格）でローカル検証した。VELO-284/288 観測用の Windows 実機は不使用。
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 469 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 603 合格 |
+
+Windows 専用プロジェクト（`net10.0-windows`）は本地ではビルド・テストできず、既存の CI
+（`.github/workflows/windows-ci.yml`）に委譲する。本変更は CLI の入力検証と Core の
+ガードのみでスループットや実機 NIC 動作に影響しないため、実機受入ゲートは本 issue の
+スコープ外（未実施のまま）。
+
 VELO-289 — benchmark の数値オプションの範囲外値をNIC検出・DNS・通信の前に拒否
 
 `multilan benchmark --connections 0` / `--duration 0` / `--buffer 0` のような範囲外値は、
