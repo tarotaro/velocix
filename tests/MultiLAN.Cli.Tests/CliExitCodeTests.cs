@@ -570,4 +570,173 @@ public class CliExitCodeTests
         Assert.Contains($"multilan {command} ", result.StdOut, StringComparison.Ordinal);
         Assert.Equal("", result.StdErr);
     }
+
+    // VELO-287: the '=' form of --nic/--nic-exact stored the whole 'option=value' token as one
+    // unknown key, leaving Value("nic"/"nic-exact") unset — NIC selection silently skipped the
+    // requested adapter and traffic could start on unselected NICs. The equals form is now
+    // rejected while ArgMap is built, before required-argument validation, NIC enumeration,
+    // DNS, connections, or listening; the option name is echoed with its original casing.
+    public static TheoryData<string, string> NicEqualsFormSpecs()
+    {
+        var cases = new TheoryData<string, string>();
+        foreach ((string command, _) in Velo285NicOrderCommands)
+        {
+            cases.Add(command, "--nic=Ethernet");
+            cases.Add(command, "--nic=");
+            cases.Add(command, "--NIC=Ethernet");
+            cases.Add(command, "--nic-exact=Ethernet");
+            cases.Add(command, "--nic-exact=");
+            cases.Add(command, "--NIC-EXACT=Ethernet");
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(NicEqualsFormSpecs))]
+    public void NicEqualsForm_Exits2BeforeAnyWork(string command, string option)
+    {
+        // VELO-287: rejected while ArgMap is built — before required-argument validation (no
+        // --host needed here), NIC enumeration, DNS, connections, or listening.
+        var result = RunCli(command, option);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal($"error: {option.Split('=')[0]} requires a separate value argument.",
+            result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    public static TheoryData<string[], string> NicEqualsFormMixedSpecs()
+    {
+        var cases = new TheoryData<string[], string>();
+        foreach ((string command, _) in Velo285NicOrderCommands)
+        {
+            // The equals-form error wins regardless of position: a valid separate-form
+            // duplicate cannot mask it, and an equals token never fills a preceding option's
+            // value slot (value slots only consume tokens that do not start with '--').
+            cases.Add([command, "--nic", "Ethernet", "--nic=Foo"], "--nic");
+            cases.Add([command, "--nic=Foo", "--nic", "Ethernet"], "--nic");
+            cases.Add([command, "--nic", "--nic=Bar"], "--nic");
+            cases.Add([command, "--nic-exact", "--nic-exact=Foo"], "--nic-exact");
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(NicEqualsFormMixedSpecs))]
+    public void NicEqualsFormMixedWithSeparateForm_Exits2(string[] args, string expectedOption)
+    {
+        var result = RunCli(args);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal($"error: {expectedOption} requires a separate value argument.",
+            result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    public static TheoryData<string, string[]> NicExactBlankValueSpecs()
+    {
+        string[] marker = ["--nic-exact", "__velo287_no_such_adapter__"];
+        var cases = new TheoryData<string, string[]>();
+        foreach ((string command, _) in Velo285NicOrderCommands)
+        {
+            // No value, empty, whitespace-only, or the value slot taken by the next option.
+            cases.Add(command, ["--nic-exact"]);
+            cases.Add(command, ["--nic-exact", ""]);
+            cases.Add(command, ["--nic-exact", "  ", .. marker]);
+            // The core masking case: a blank occurrence must not hide behind a later valid
+            // duplicate — in either order-independent casing (option keys match
+            // OrdinalIgnoreCase), so '--NIC-EXACT <blank> --nic-exact <valid>' also errors.
+            cases.Add(command, ["--nic-exact", "--nic-exact", "__velo287_no_such_adapter__"]);
+            cases.Add(command, ["--NIC-EXACT", "--nic-exact", "__velo287_no_such_adapter__"]);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(NicExactBlankValueSpecs))]
+    public void NicExactBlankValue_Exits2AtEntry(string command, string[] nicOptions)
+    {
+        // VELO-287: a missing/blank --nic-exact must be an entry error (exit 2) — never masked
+        // by a later valid duplicate, never silently proceeding to selection. The marker
+        // duplicate keeps the regression path deterministic: if the entry check were ever
+        // removed, the command would proceed and fail at NIC resolution with "did not match
+        // any adapter" instead of the blank-value error.
+        var result = RunCli([command, .. nicOptions]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: --nic-exact requires a non-empty <name|id|ifIndex> value.",
+            result.StdErr.Trim());
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("benchmark", "--nic=Ethernet")]
+    [InlineData("benchmark", "--nic-exact=Ethernet")]
+    [InlineData("transfer", "--nic=Ethernet")]
+    [InlineData("transfer", "--nic-exact=Ethernet")]
+    [InlineData("relay", "--nic=Ethernet")]
+    [InlineData("relay", "--nic-exact=Ethernet")]
+    [InlineData("relay-udp", "--nic=Ethernet")]
+    [InlineData("relay-udp", "--nic-exact=Ethernet")]
+    [InlineData("proxy", "--nic=Ethernet")]
+    [InlineData("proxy", "--nic-exact=Ethernet")]
+    public void NicEqualsFormWithHelpFlag_StillExits0(string command, string option)
+    {
+        // VELO-287 preservation: the help check runs ahead of ArgMap, so an equals-form NIC
+        // spec followed by --help still shows usage and exits 0 — help priority is unchanged.
+        var result = RunCli(command, option, "--help");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains($"multilan {command} ", result.StdOut, StringComparison.Ordinal);
+        Assert.Equal("", result.StdErr);
+    }
+
+    [Fact]
+    public void Transfer_NicExactWithSpaces_StillReachesAdapterResolution()
+    {
+        // VELO-287 preservation: a valid NIC name containing spaces must pass entry validation
+        // unchanged and reach exact resolution, failing there with the "did not match" error —
+        // spaces are not treated as blank.
+        var result = RunCli(
+            "transfer", "--host", "127.0.0.1", "--port", "1",
+            "--nic-exact", "__velo287 no such adapter");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string, string[]> Velo287NicOrderCommands()
+    {
+        var cases = new TheoryData<string, string[]>();
+        foreach ((string command, string[] required) in Velo285NicOrderCommands)
+            cases.Add(command, required);
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(Velo287NicOrderCommands))]
+    public void NicSubstringNoMatch_KeepsPreExistingError(string command, string[] required)
+    {
+        // VELO-287 preservation: the legacy --nic substring path keeps its existing behaviour —
+        // a specifier that matches nothing ends in the pre-existing "no candidate NICs" error
+        // (exit 2), message and code unchanged.
+        var result = RunCli([command, .. required, "--nic", "__velo287 no such nic__"]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("No candidate NICs with a usable", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--nic", "My NIC")]
+    [InlineData("--nic-exact", "My NIC")]
+    public void NicWithSpaces_PassesEntryValidationToCommandSide(string option, string value)
+    {
+        // VELO-287 preservation: a valid name containing spaces is not blank — entry validation
+        // passes it through and the command-side required-argument check fires as before,
+        // proving the spec reached the command unchanged.
+        var result = RunCli("transfer", option, value);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("transfer requires --host", result.StdErr, StringComparison.Ordinal);
+    }
 }
