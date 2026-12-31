@@ -50,6 +50,32 @@ internal static class Program
                 && options.HasBlankValue("nic"))
                 return Fail("--nic requires a non-empty <substr> value.");
 
+            // Validate --strategy/--direction at the entry, before any command work (NIC
+            // enumeration, DNS resolution, connections, listening): a valueless flag must be an
+            // error, not a silent run with the default strategy/direction (VELO-285). Every
+            // occurrence is checked, so a bad spec cannot hide behind a valid duplicate.
+            if (commandName is ("benchmark" or "transfer" or "relay" or "relay-udp" or "proxy"))
+            {
+                if (options.HasBlankValue("strategy"))
+                    return Fail("--strategy requires a non-empty <rr|weighted|leastconn|adaptive> value.");
+                foreach (string? strategySpec in options.Values("strategy"))
+                    if (strategySpec is not null)
+                        try { ParseStrategy(strategySpec); }
+                        catch (ArgumentException ex) { return Fail(ex.Message); }
+                // Invalid --direction values are also rejected before discovery in CmdBenchmark,
+                // which owns the 'both' form and its two-port requirements; the entry rejects
+                // blanks and unambiguous typos in every occurrence, leaving 'both' to the command.
+                if (commandName == "benchmark")
+                {
+                    if (options.HasBlankValue("direction"))
+                        return Fail("--direction requires a non-empty <up|down|both> value.");
+                    foreach (string? directionSpec in options.Values("direction"))
+                        if (directionSpec is not null && !directionSpec.Equals("both", StringComparison.OrdinalIgnoreCase))
+                            try { ParseDirection(directionSpec); }
+                            catch (ArgumentException ex) { return Fail(ex.Message); }
+                }
+            }
+
             return await command(options).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -1172,6 +1198,7 @@ internal sealed class ArgMap
 {
     private readonly Dictionary<string, string?> _map = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _keysWithBlankValues = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string?>> _allValues = new(StringComparer.OrdinalIgnoreCase);
 
     public ArgMap(string[] args, string command)
     {
@@ -1187,6 +1214,16 @@ internal sealed class ArgMap
             "source" => ["port", "buffer"],
             _ => [],
         };
+        // Options that only accept their value as a separate argument ('--option value'). The
+        // '=' form would store the whole 'option=value' token as one key, leaving Value("option")
+        // unset and silently falling through to the default, so reject it like the integer
+        // options above (VELO-285).
+        string[] separateValueOptions = command switch
+        {
+            "benchmark" => ["direction", "strategy"],
+            "transfer" or "relay" or "relay-udp" or "proxy" => ["strategy"],
+            _ => [],
+        };
         for (int i = 0; i < args.Length; i++)
         {
             if (!args[i].StartsWith("--", StringComparison.Ordinal)) continue;
@@ -1197,11 +1234,15 @@ internal sealed class ArgMap
             bool isLong = command == "transfer" && option.Equals("bytes", StringComparison.OrdinalIgnoreCase);
             if (equalsIndex >= 0 && (isInt || isLong))
                 throw new ArgumentException($"--{option} requires a separate integer argument.");
+            if (equalsIndex >= 0 && separateValueOptions.Contains(option, StringComparer.OrdinalIgnoreCase))
+                throw new ArgumentException($"--{option} requires a separate value argument.");
 
             string? value = null;
             if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                 value = args[++i];
             _map[key] = value;
+            if (!_allValues.TryGetValue(key, out var values)) _allValues[key] = values = [];
+            values.Add(value);
             if (string.IsNullOrWhiteSpace(value))
                 _keysWithBlankValues.Add(key);
             if (isInt) Int(key, 0);
@@ -1212,6 +1253,8 @@ internal sealed class ArgMap
     public bool Has(string key) => _map.ContainsKey(key);
     public bool HasBlankValue(string key) => _keysWithBlankValues.Contains(key);
     public string? Value(string key) => _map.TryGetValue(key, out var v) ? v : null;
+    /// <summary>Every value seen for <paramref name="key"/> in argument order (last-wins for <see cref="Value"/>).</summary>
+    public IReadOnlyList<string?> Values(string key) => _allValues.TryGetValue(key, out var v) ? v : [];
     public int Int(string key, int dflt) => Number(key, dflt);
     public long Long(string key, long dflt) => Number(key, dflt);
 
