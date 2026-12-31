@@ -417,6 +417,29 @@ public class BenchmarkRangeValidationTests
         Assert.DoesNotContain(DurationUpperMessage, result.StdErr, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task OmittedDuration_DefaultsToTenSeconds_AndReachesConnecting()
+    {
+        // VELO-290 review fix: with --duration omitted, the CLI default of 10 seconds
+        // (o.Int("duration", 10)) flows through the new upper-bound scan untouched —
+        // the start diagnostic names the effective default, discovery runs, and the
+        // recorder proves connections were attempted. No real time or network: the
+        // deadline is a cap, never a wait, and the scripted connector fails every
+        // connection at once.
+        var source = new CountingAdapterSource();
+        var connector = new RecordingConnector();
+        using var error = new StringWriter();
+
+        int exit = await Program.CmdBenchmark(new ArgMap(["--host", "127.0.0.1"], "benchmark"),
+            source, new MultiNicBenchmark(connector), TextWriter.Null, error);
+
+        Assert.Equal(1, exit); // the recorder intentionally fails each connection
+        Assert.Equal(1, source.Calls); // the omitted option passed validation, so discovery ran
+        Assert.NotEmpty(connector.Attempts);
+        // The start diagnostic's duration slot reads exactly '10s' for the default.
+        Assert.Contains(", 10s,", error.ToString(), StringComparison.Ordinal);
+    }
+
     private static AdapterDescriptor Adapter(string name, int index, params string[] addresses) => new()
     {
         Id = $"adapter-{index}",

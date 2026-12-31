@@ -21,18 +21,26 @@ ArgumentOutOfRangeException を投げる — ただし期限は計画・DNS 解�
 チェック順序は不変で、`benchmark` 以外のコマンドの契約も不変。`benchmark --help` に上限と
 事前拒否の説明を追加。
 
-回帰テスト 20 件を追加（CLI 13 + Core 7）。CLI 側は GetAdapters 呼び出し数をカウントする
+回帰テスト 21 件を追加（CLI 14 + Core 7）。CLI 側は GetAdapters 呼び出し数をカウントする
 フェイクアダプターソースと接続を記録するフェイクコネクタを使い、上限 + 1 秒 / Int32.MaxValue /
 無効値が有効重複の後ろ・前に隠れる両方向の計 5 ケースで、終了 2・オプション名診断の完全一致・
 検出呼び出し 0・通信試行 0 をホストの NIC に依存せず証明する（直接呼び出し 5 + エントリレベル
 5 — 後者はビルド済み multilan.dll を起動し、常に不一致になる `--nic-exact` マーカーで検証
 通過後の失敗をどのホストでも決定的かつ無通信にする）。保全: 低値の無効では下限が優先
 （`--duration 0 --duration 4294968` は下限診断）、上限ちょうど 4294967 は検証を通過して
-検出・通信へ進行する（直接 1 + エントリレベル 1）。Core 側は 4294968 / Int32.MaxValue / -1 /
+検出・通信へ進行する（直接 1 + エントリレベル 1）。加えて `--duration` 省略時は CLI 既定の
+10 秒が上限スキャンを無変更で通過して接続試行まで到達することを証明する（開始診断の
+`10s`・GetAdapters 1 回・接続試行の記録 — スクリプトコネクタが全接続を即失敗させるため
+実時間・実ネットワークはかからない）。Core 側は 4294968 / Int32.MaxValue / -1 /
 Int32.MinValue でタスクが RunAsync 返却時に既に faulted（ParamName "DurationSeconds"・接続
 試行 0）ことを証明し（4 + 双方向エントリ 1）、境界 0 と 4294967 はガードを通過して
 即座に失敗するスクリプトコネクタで通常の（接続失敗）結果として完了すること — 実時間の経過も
-ネットワークもなし — を証明する（2）。
+ネットワークもなし — を証明する（2）。無効値テストは読み取り回数を記録する LinkSpeeds
+辞書の読み取り 0 も同時に証明する — ConnectionPlanner のコンストラクタはこれを即時に読む
+ため計画が一度も実行されなかったことが示せる（ホストは IP リテラルで DNS 解決は同期完了
+するため、already-faulted 単独ではガードが計画の後へ移っても検出できない）。境界テストは
+同じ辞書の読み取り > 0 をアサートし、読み取り 0 アサーションが空振りにならない正向の
+対照とする。
 
 2026-12-31、main `c450251`（VELO-289 マージ済み）を起点に macOS（.NET SDK 11.0.101・
 11.0.1 ランタイムのみ → net10.0 のテストホストは `DOTNET_ROLL_FORWARD=Major` で実行、
@@ -40,7 +48,7 @@ Int32.MinValue でタスクが RunAsync 返却時に既に faulted（ParamName "
 
 | Release 検証（mac ローカル） | 結果 |
 |---|---|
-| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 469 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 470 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
 | `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 603 合格 |
 
 Windows 専用プロジェクト（`net10.0-windows`）は本地ではビルド・テストできず、既存の CI
