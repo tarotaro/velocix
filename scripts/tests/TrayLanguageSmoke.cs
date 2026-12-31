@@ -5,6 +5,8 @@
 #:project ../../src/MultiLAN.Desktop/MultiLAN.Desktop.csproj
 
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Desktop.Tray;
 using MultiLAN.Presentation.Localization;
@@ -23,7 +25,11 @@ internal static class TrayLanguageSmoke
         var loc = new LocalizationManager();
         var proxy = new RecordingProxy();
         using var mini = new MiniMonitorViewModel(new GuiSettingsSession());
-        using var tray = new VelocixTrayIcon(window, proxy, loc, mini);
+        // VELO-291: the tray stops through the coordinator. The disconnected snapshot (null)
+        // means the coordinator skips the service stop and runs the WinINET restore
+        // synchronously, so the StopCount check below stays deterministic after PerformClick().
+        var stopCoordinator = new AccelerationStopCoordinator(() => null, new UnusedProxyControl(), proxy);
+        using var tray = new VelocixTrayIcon(window, stopCoordinator, loc, mini);
         var icon = (NotifyIcon)typeof(VelocixTrayIcon)
             .GetField("_icon", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tray)!;
         using var menu = icon.ContextMenuStrip!;
@@ -87,5 +93,19 @@ internal static class TrayLanguageSmoke
             StopCount++;
             return new(SystemProxyRestoreOutcome.NothingToRestore, null, null, "");
         }
+    }
+
+    /// <summary>
+    /// Tripwire fake for the coordinator's service side: the disconnected snapshot means no
+    /// service stop is sent, and the stop-only tray path must never start the proxy. Both
+    /// methods fail the smoke test loudly if they are ever reached.
+    /// </summary>
+    private sealed class UnusedProxyControl : IProxyControlConnection
+    {
+        public Task<ProxyCommandResult> StartProxyAsync(int port, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("The tray stop path must never start the proxy.");
+
+        public Task<ProxyCommandResult> StopProxyAsync(CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("The disconnected snapshot means no service stop is sent.");
     }
 }

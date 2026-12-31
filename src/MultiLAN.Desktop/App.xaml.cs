@@ -107,7 +107,11 @@ public partial class App : Application
 
         // VELO-56 tray residency: keep running in the notification area so acceleration stays
         // active while the window is closed; "Exit" from the tray is the only real shutdown path.
-        _trayIcon = new VelocixTrayIcon(window, systemProxyControl, LocalizationProvider.Current, viewModel.MiniMonitor);
+        // VELO-291: the tray's "stop acceleration" goes through one stop-only coordinator: it
+        // stops the service-hosted loopback proxy via the existing stop IPC path (never the start
+        // path) and restores the Windows proxy — the same two steps the dashboard performs.
+        var trayStopCoordinator = new AccelerationStopCoordinator(() => service.Current, service, systemProxyControl);
+        _trayIcon = new VelocixTrayIcon(window, trayStopCoordinator, LocalizationProvider.Current, viewModel.MiniMonitor);
         _miniMonitor = new MiniMonitorController(viewModel, _trayIcon.ShowWindow);
 
         // Watchdog: if VELOCIX manages the Windows proxy but the loopback proxy is no longer
