@@ -59,9 +59,21 @@ internal static class Program
                 if (options.HasBlankValue("strategy"))
                     return Fail("--strategy requires a non-empty <rr|weighted|leastconn|adaptive> value.");
                 foreach (string? strategySpec in options.Values("strategy"))
-                    if (strategySpec is not null)
-                        try { ParseStrategy(strategySpec); }
-                        catch (ArgumentException ex) { return Fail(ex.Message); }
+                {
+                    if (strategySpec is null) continue;
+                    try { ParseStrategy(strategySpec); }
+                    catch (ArgumentException ex) { return Fail(ex.Message); }
+                    // benchmark rejects Adaptive at the entry as well (VELO-286): the static
+                    // planner has no runtime feedback, and the rejection covers EVERY occurrence
+                    // regardless of order, so an Adaptive spec cannot hide behind a valid
+                    // duplicate ('--strategy rr --strategy adaptive') or vice versa.
+                    if (commandName == "benchmark" &&
+                        (strategySpec.Equals("adaptive", StringComparison.OrdinalIgnoreCase) ||
+                         strategySpec.Equals("ad", StringComparison.OrdinalIgnoreCase)))
+                        return Fail("benchmark does not support --strategy adaptive (it is a static planner " +
+                                    "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
+                                    "choose rr|weighted|leastconn here.");
+                }
                 // Invalid --direction values are also rejected before discovery in CmdBenchmark,
                 // which owns the 'both' form and its two-port requirements; the entry rejects
                 // blanks and unambiguous typos in every occurrence, leaving 'both' to the command.
@@ -128,9 +140,13 @@ internal static class Program
         // ConnectionPlanner directly, which has no runtime feedback for Adaptive (it would
         // silently run the weighted prior and still label the report "Adaptive"). Reject it
         // rather than emit a misleading report; Adaptive is a runtime-feedback strategy
-        // exposed on the engine-backed 'transfer'/'relay' commands.
+        // exposed on the engine-backed 'transfer'/'relay' commands. Every occurrence is
+        // checked (VELO-286), matching the entry validation, so an Adaptive spec hidden
+        // behind a valid duplicate is rejected here too for direct callers of this method.
         LoadBalancingStrategy strategy = ParseStrategy(o.Value("strategy"));
-        if (strategy == LoadBalancingStrategy.Adaptive)
+        if (o.Values("strategy").Any(s => s is not null &&
+                (s.Equals("adaptive", StringComparison.OrdinalIgnoreCase) ||
+                 s.Equals("ad", StringComparison.OrdinalIgnoreCase))))
             return Fail("benchmark does not support --strategy adaptive (it is a static planner " +
                         "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
                         "choose rr|weighted|leastconn here.", error);
