@@ -4449,6 +4449,14 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
   WPF 観測の起動前サンプルは、メモリが数 MiB 単位で動いている最中なので除いた。
 - **取得に失敗したとき**: 例外を `summary.json` の `errors` に残し、`error`（1）で終わる。以前は、最後の採取で `Win32Exception` が起きると `summary.json` が書かれなかった。最後の採取の失敗は `completed` / `interrupted` / `stalled` より優先し、元の観測結果は `reason` に残す。
 - **検証**: `2e6ad8a` と同じコードの Release ビルドは警告・エラー 0。正常完了・ウィンドウを閉じて中断・IPC 停止の 3 通りは終了コード 0 / 2 / 3、一時コピーで最後の採取だけを失敗させた 3 通りはすべて 1 で、6 件とも終了処理は成功した。Codex-win も `2e6ad8a` で同じ 6 通りを独立に確認した。
-- **CI の範囲**: このハーネスは `MultiLAN.sln` に含まれず、CI ではビルドされない。上記はローカルの実行による。
+- **CI の範囲**: このハーネスは `MultiLAN.sln` に含まれず、この時点の CI ではビルドされない（VELO-283 で追加）。上記はローカルの実行による。
 - **過去の記録との比較**: 修正前の `memory.jsonl` は約 1.7 MiB 大きいので、修正後の値と直接比べない。
 - **未検証**: 実時間 24 時間の実走は未実施で、長時間のメモリ傾向は未検証。**実機受入ゲートの状態は変更しない**。
+
+## VELO-283: WPF 24 時間観測ハーネスの Release ビルドを Windows CI に追加（CI のみ）
+
+- **背景**: `tests/MultiLAN.Throughput.WpfSoak` は `MultiLAN.sln` に含まれず、共通ビルド（`scripts/build.ps1`）の対象外だった。製品の WPF 側の変更でハーネスがコンパイルできなくなっても、PR では分からなかった。
+- **変更**: `windows-ci.yml` の build-test ジョブで、共通ビルドの直後に `dotnet build tests/MultiLAN.Throughput.WpfSoak/MultiLAN.Throughput.WpfSoak.csproj -c Release` を実行する。ビルドに失敗するとジョブも失敗する。ハーネスは `TreatWarningsAsErrors` を設定しているので、ハーネス自体のコンパイラ警告でも失敗する。`MultiLAN.sln`、既存のステップ、MSI ジョブは変えていない。
+- **検証（2026-12-31・Windows 11 ビルド 26300・非昇格・.NET SDK 10.0.405）**: 起点は main の `97acbe9`。同じコマンドは終了コード 0、警告・エラー 0。`Program.cs` に未定義の名前を一時的に加えると CS0103 で終了コード 1 になり、元に戻すと 0 に戻った。
+- **CI の範囲**: 確認するのはコンパイルだけで、ハーネスは起動しない。
+- **未検証**: 実時間 24 時間の実走、画面表示、物理 NIC は対象外。**実機受入ゲートの状態は変更しない**。
