@@ -1,5 +1,44 @@
 # DEVELOPMENT_STATUS
 
+VELO-286 — benchmark の `--strategy` Adaptive 拒否を全出現に適用
+
+`multilan benchmark --strategy adaptive --strategy rr` は、Adaptive の指定が後続の有効指定に
+隠れており、last-wins の `rr` でそのまま測定が始まっていた。原因は CmdBenchmark が最後の出現
+（`ArgMap.Value`）だけを見ていたことと、CLI エントリ検証が解析可能性しか確認していなかったこと
+（Adaptive は transfer/relay では解析可能な有効値）。
+
+CLI エントリ（NIC 列挙・DNS 解決・接続より前）で、benchmark の全 `--strategy` 出現について
+`adaptive` / `ad`（大文字小文字を問わない）を指定順に関係なく、既存の診断と終了コード 2 で
+拒否する。CmdBenchmark の内部チェックも全出現にスキャンするため、テストからの直接呼び出しでも
+同じ挙動になる。`--strategy` 省略時の既定値、有効な複数指定の last-wins 優先順位、`--help` の
+優先順位、transfer / relay / relay-udp / proxy の Adaptive 受け入れは従来どおり維持する。
+
+回帰テスト 25 件を追加（`tests/MultiLAN.Cli.Tests/CliExitCodeTests.cs`）。両綴りの任意の大文字
+小文字、オプションキー自体の大文字小文字、Adaptive が有効指定の後・前・間に隠れる順序、重複
+指定を確認する。どのアダプターにも一致しない `--nic-exact` マーカーで NIC 解決より前の拒否
+であることを検証する。保存テストとして、有効値と別名は引き続き NIC 解決まで進むこと、有効な
+重複指定は last-wins のまま進むこと、transfer が adaptive/ad を受け入れ続けることを確認する。
+両拒否を一時的に元の挙動（エントリ無検証 + CmdBenchmark の last-wins）に戻すと順序依存の
+14 件のうち 3 件が失敗し（CLI が NIC 解決エラーまで進行）、テストが有効であることを確認した。
+
+2026-12-31、main `7e69a4c7fd993424ff6c779cf981be06b5896bf7`（PR #218 統合済み・VELO-285 含む）
+を起点に macOS（.NET SDK 11.0.101・11.0.1 ランタイムのみ → net10.0 のテストホストは
+`DOTNET_ROLL_FORWARD=Major` で実行、非昇格）でローカル検証した。VELO-284 が使用中の
+Windows 実機は不使用。
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 262 合格 + スキップ 1 |
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 596 合格 |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 321 合格 |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 209 合格 |
+| `git diff --check` | 警告なし |
+
+Windows 専用プロジェクト（MultiLAN.Wfp.Windows・MultiLAN.Desktop・WPF smoke/soak の
+`net10.0-windows`）は本地ではビルド・テストできず、既存の CI
+（`.github/workflows/windows-ci.yml`）に委譲する。Windows 実機での最終 diff の検証は
+本地では未実施。
+
 VELO-285 — CLI の `--strategy` / `--direction` 値なし指定をエントリで拒否
 
 `multilan benchmark --direction`（値なし）は既定の upload で、`--strategy`（値なし）は既定の

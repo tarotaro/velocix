@@ -195,6 +195,95 @@ public class CliExitCodeTests
         Assert.Contains("does not support --strategy adaptive", stderr, StringComparison.Ordinal);
     }
 
+    // VELO-286: benchmark rejects Adaptive in EVERY --strategy occurrence — regardless of
+    // order, casing, or valid duplicates hiding it — at the entry, before NIC enumeration,
+    // DNS, or connections. The '--nic-exact' marker that matches nothing keeps the ordering
+    // assertion environment-independent: if the entry check regressed, NIC resolution would
+    // surface a different error instead of the Adaptive diagnostic.
+    public static TheoryData<string[]> BenchmarkAdaptiveStrategyOptions()
+    {
+        string[] pre = ["benchmark", "--host", "127.0.0.1", "--port", "1"];
+        string[] marker = ["--nic-exact", "__velo286_no_such_adapter__"];
+        var cases = new TheoryData<string[]>();
+        // Single occurrence: both spellings in any casing, plus option-key casing variants.
+        foreach (string spec in new[] { "adaptive", "ADAPTIVE", "Adaptive", "aDaPtIvE", "ad", "AD", "Ad" })
+            cases.Add([.. pre, "--strategy", spec, .. marker]);
+        cases.Add([.. pre, "--STRATEGY", "adaptive", .. marker]);
+        cases.Add([.. pre, "--Strategy", "ad", .. marker]);
+        // Hidden behind or before valid duplicates — either order, in the middle, doubled.
+        cases.Add([.. pre, "--strategy", "rr", "--strategy", "adaptive", .. marker]);
+        cases.Add([.. pre, "--strategy", "adaptive", "--strategy", "rr", .. marker]);
+        cases.Add([.. pre, "--strategy", "rr", "--strategy", "ad", "--strategy", "rr", .. marker]);
+        cases.Add([.. pre, "--strategy", "weighted", "--strategy", "ADAPTIVE", "--strategy", "leastconn", .. marker]);
+        cases.Add([.. pre, "--strategy", "adaptive", "--strategy", "adaptive", .. marker]);
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BenchmarkAdaptiveStrategyOptions))]
+    public void Benchmark_StrategyAdaptive_EveryOccurrence_Exits2BeforeAnyWork(string[] args)
+    {
+        var result = RunCli(args);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("error: benchmark does not support --strategy adaptive (it is a static planner " +
+                     "with no runtime feedback). Use 'transfer' or 'relay' for adaptive, or " +
+                     "choose rr|weighted|leastconn here.", result.StdErr.Trim());
+        Assert.DoesNotContain("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("rr")]
+    [InlineData("roundrobin")]
+    [InlineData("weighted")]
+    [InlineData("wrr")]
+    [InlineData("lc")]
+    [InlineData("leastconn")]
+    [InlineData("RR")]
+    public void Benchmark_StrategyValidValues_StillProceedPastValidation(string strategy)
+    {
+        // VELO-286 preservation: only Adaptive is rejected — every valid value and alias
+        // still reaches NIC resolution (the marker proves it by failing later there).
+        var result = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--strategy", strategy, "--nic-exact", "__velo286_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Benchmark_StrategyValidDuplicates_KeepLastWinsPriority()
+    {
+        // VELO-286 preservation: multiple valid specs keep the existing last-wins priority —
+        // the command proceeds (to NIC resolution) exactly as before.
+        var result = RunCli(
+            "benchmark", "--host", "127.0.0.1", "--port", "1",
+            "--strategy", "rr", "--strategy", "weighted",
+            "--nic-exact", "__velo286_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("ad")]
+    [InlineData("Adaptive")]
+    [InlineData("AD")]
+    public void Transfer_StrategyAdaptiveAliases_StillProceedPastValidation(string strategy)
+    {
+        // VELO-286 preservation: the Adaptive rejection is benchmark-only — transfer keeps
+        // accepting adaptive/ad (any casing), including behind a valid duplicate.
+        var result = RunCli(
+            "transfer", "--host", "127.0.0.1", "--port", "1",
+            "--strategy", "rr", "--strategy", strategy,
+            "--nic-exact", "__velo285_no_such_adapter__");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("did not match any adapter", result.StdErr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Benchmark_UnknownDirection_Exits2WithDistinctError()
     {
