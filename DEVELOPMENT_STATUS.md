@@ -1,5 +1,55 @@
 # DEVELOPMENT_STATUS
 
+VELO-288 — sink / source の `=` 形 `--bind` を拒否し、`--bind` の値なし・空白をエントリで拒否
+
+`multilan sink --bind=127.0.0.1`（`source` も同様）の `=` 形指定は、ArgMap が
+`--bind=127.0.0.1` トークン全体を別のキーとして保存し、`Value("bind")` に値が入らなかった。
+リスンは要求されたアドレスではなく IPAddress.Any（0.0.0.0）へサイレントにバインドしていた。
+加えて値なし・空・空白のみの `--bind` も IPAddress.Any へ流れる（または汎用パースエラーになる）
+ままであり、後続の有効な重複指定が空白を隠せた（`--bind --bind <valid>` は重複の値でそのまま
+進行）。
+
+ArgMap の構築中（ポート／バインド処理・リスンより前）で、sink / source の `--bind` の `=` 形を
+既存の診断（"requires a separate value argument."）と終了コード 2 で拒否する。オプション名は
+元の綴りのままエコーする（VELO-285 の `--strategy` / `--direction`、VELO-287 の
+`--nic` / `--nic-exact` と同じパターン）。CLI エントリ（既存の `--nic-exact` 空白チェックの隣、
+`--strategy` / `--direction` 検証やコマンド処理より前）では `--bind` の値なし・空・空白のみ・
+値スロットに後続オプションが入る指定を拒否する。全出現を検査しキーは大文字小文字を問わない
+ため、空白は後続の有効な重複指定で隠れない（`--BIND <blank> --bind <valid>` も拒否）。
+解析不能な非空白値は既存の IPAddress.Parse の挙動（終了コード 2・汎用診断）を維持する —
+専用パース診断は本 issue のスコープ外。`--help` の優先順位は不変（`--bind=... --help` は
+終了 0 のまま）。
+
+回帰テスト 44 件を追加（`tests/MultiLAN.Cli.Tests/CliExitCodeTests.cs`）。2 コマンド × `=` 形の
+3 バリアント（有効値・空値・両オプションの大文字小文字）、separate 形との混在時の位置非依存
+（前・後・値スロット）、マスキングケースを含む空白値 7 形（値なし・空・空白のみ・`--port` が
+値スロットを占有・空白が有効重複の後ろに隠れる順序／大文字小文字 3 形）、ヘルプの優先順位
+（`=` 形・値なし + `--help` は終了 0 のまま）、保存テスト（有効な `--bind` は既存の `--buffer`
+検証まで進む、解析不能な `--bind` は IPAddress.Parse まで進む）に加え、プロセス内 ArgMap
+ユニットチェック（解決と空白追跡、`=` 形拒否時の元の綴りのエコー、sink / source 限定の
+スコープ）を含む。ミューテーション検証: ArgMap の拒否を一時的に戻すと `=` 形ユニットテスト
+4 件のうち 3 件が失敗（残り 1 件は他コマンドへの非影響のみを検証するスコープテストで、
+期待どおり通過）、かつ変更後バイナリは `sink/source --bind=127.0.0.1` で終了 2 にならず
+0.0.0.0:5201 でリスンした（ウォッチドッグプローブで確認 — 対応するプロセスレベルテストは
+リスンでハングし RunCli の 60 秒タイムアウトで失敗する）。エントリチェックを一時的に除去すと
+空白値テスト 14 件すべてが失敗した（値なし・マスキングケースはリスンのまま RunCli の 60 秒
+タイムアウトまでハング、空・空白ケースは汎用パースエラー）。
+
+2026-12-31、main `2ec995b190e087cd6157549c71698f40fb4b03d1` を起点に macOS（.NET SDK
+11.0.101・11.0.1 ランタイムのみ → net10.0 のテストホストは `DOTNET_ROLL_FORWARD=LatestMajor`
+で実行、非昇格）でローカル検証した。VELO-284 が使用中の Windows 実機は不使用。
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 399 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 596 合格 |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 全 321 合格 |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 全 209 合格 |
+
+Windows 専用プロジェクト（`net10.0-windows`）は本地ではビルド・テストできず、既存の CI
+（`.github/workflows/windows-ci.yml`）に委譲する。Windows 実機での最終 diff の検証は本地では
+未実施。
+
 VELO-287 — `=` 形の `--nic` / `--nic-exact` を拒否し、`--nic-exact` の値なしをエントリで拒否
 
 `multilan transfer --nic=Ethernet`（`--nic-exact=Ethernet` も同様）の `=` 形指定は、ArgMap が
