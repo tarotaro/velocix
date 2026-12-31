@@ -112,7 +112,10 @@ public sealed class AccelerationStopCoordinator
     /// Stops acceleration: the service-side stop (attempted for every snapshot state except
     /// "connected and explicitly without proxy control"), followed by the Windows proxy restore
     /// (always). The whole run is serialized through the shared <see cref="ProxyControlGate"/>,
-    /// so a dashboard proxy toggle in flight finishes before this stop touches the service.
+    /// so a dashboard proxy toggle in flight finishes before this stop touches the service, and
+    /// the stop is announced on the gate's stop mark before queueing (VELO-291 review P2,
+    /// round 2), so a browser-acceleration apply waiting on the gate skips itself instead of
+    /// re-pointing the browsers at the listener this stop takes down.
     /// Never throws for service-side or WinINET problems — outcomes are returned; only caller
     /// cancellation propagates.
     /// </summary>
@@ -123,6 +126,12 @@ public sealed class AccelerationStopCoordinator
 
         try
         {
+            // VELO-291 review P2 (round 2): announce the stop BEFORE queueing on the gate. A
+            // browser-acceleration apply already waiting on the gate compares this mark when it
+            // acquires the gate and skips itself, so a stop clicked while an apply is pending
+            // can never leave the browsers pointed at the listener this stop takes down.
+            _gate.BeginStop();
+
             // VELO-291 review P2-2: serialized against the dashboard's proxy toggle through the
             // shared gate. The snapshot is read INSIDE the gate so it is as fresh as this run
             // can get, and neither the stop IPC nor the WinINET restore can interleave with a

@@ -81,7 +81,11 @@ public partial class App : Application
             // VELO-56 review M1: only enable the Windows proxy integration while the VELOCIX
             // loopback proxy is actually listening — never point browsers at a dead endpoint.
             isLocalProxyRunning: () => service.Current.Proxy is { State: MultiLAN.Core.Ipc.IpcProxyState.Running },
-            dispatch: action => dispatcher.Invoke(action));
+            dispatch: action => dispatcher.Invoke(action),
+            // VELO-291 review P2 (round 2): share the SAME gate as the dashboard toggle and the
+            // tray stop coordinator, so a browser-acceleration apply is ordered against a tray
+            // stop and skips itself when a stop is announced while the apply waits.
+            gate: proxyControlGate);
 
         viewModel = new DashboardViewModel(
             inventory,

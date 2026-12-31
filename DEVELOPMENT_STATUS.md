@@ -107,6 +107,56 @@ Windows 専用プロジェクト（`MultiLAN.Desktop` — `App.xaml.cs` の結�
 であり Windows 実機受入ではない — トレイの実挙動の実機受入は VELO-56/57 のランブック範囲に
 残る。本修正もネットワーク設定・スループット・権限昇格に影響しない。
 
+### 2027-01-01 — PR #224 レビュー修正ラウンド 2（Codex-win 2 回目のレビュー P2 2 件）
+
+Codex-win の 2 回目のレビュー（起点 `480ecda`）で指摘された P2 2 件を同一 PR 内で修正した:
+
+- **P2-A（ブラウザ高速化の適用とトレイ停止の競合）**: `BrowserAccelerationViewModel.EnableAsync`
+  が共有ゲートを通さず適用していたため、適用待ちの間にトレイ停止が入ると停止済み
+  リスナーへブラウザを設定し直しかねなかった。`ProxyControlGate` に停止マーク
+  （`StopGeneration` プロパティ + `BeginStop()` — ブロックしない `Interlocked.Increment`）を
+  追加。トレイコーディネーターはゲート取得前に `BeginStop()` を呼ぶ。enable はキューに入る
+  前にマークを取り、ゲート内待機中にマークが進んでいれば適用をスキップして
+  `BrowserAccel.GateBlocked`（既存キーを再利用 — 新規ロケールキーなし）を報告。
+  `_gate` が無い構築（既存の呼び出し箇所）では従来どおり直接適用。
+- **P2-B（ゲート待ち中のダッシュボード多重クリック）**: `DashboardViewModel.ToggleProxyAsync`
+  の `IsProxyBusy` がゲート取得後に設定されており、ゲート待ち中 `CanToggleProxy` が true の
+  ままで、連続クリックが同一方向の IPC を重複キューイングし得た。busy フラグの設定をゲート取得の
+  前へ移動（エントリガード `CanToggleProxy` は busy を含む）し、外側の `finally` で解放 —
+  ゲート内の早期 return 経路が busy を張り付かせない。
+
+新規テスト 3 件:
+
+- `BrowserAccelerationViewModelTests.SharedGate_StopAnnouncedWhileApplyWaits_ApplySkips`:
+  ゲートを `TaskCompletionSource` で保持したまま enable をキューに入れた後に `BeginStop()` →
+  適用スキップ（`store.WriteCount == 0`・未管理・`GateBlocked` 文言・busy 解放）をアサート。
+- `BrowserAccelerationViewModelTests.SharedGate_NoStopAnnounced_ApplyProceeds`（対照）:
+  同じゲート保持で停止なし → 適用が進行しちょうど 1 回書き込むことをアサート。
+- `DashboardProxyToggleTests.ToggleProxyAsync_RepeatedClicksWhileGateHeld_SingleIpc`:
+  start の IPC 応答を `FakeProxyService.StartGate` で保持したまま `ToggleProxyAsync()` を
+  2 回さらに呼ぶ → ガードが拒否（確認ダイアログ 1 回・`"start"` IPC ちょうど 1 回・
+  解放後に busy 解除）をアサート。
+
+**残る狭い窓（文書化・今ラウンドのスコープ外）**: 停止クリックが enable クリックより先で、
+停止が enable のゲート取得完了前に完全に終わり、かつ enable 側の `IsLocalProxyRunning`
+スナップショットが古い場合、古いスナップショットが適用を通し得る。既存の
+`IsLocalProxyRunning` ガードが部分的にカバーする。完全に塞ぐにはゲート内の状態再読みの
+設計が必要で、後続 issue に残す。
+
+mac ローカル（2026-12-31 と同じ環境・非昇格）で再検証:
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 605 合格 |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 全 335 合格（ラウンド 2 の新規 3 件を含む） |
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 470 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 全 209 合格 |
+
+Windows 専用プロジェクト（`MultiLAN.Desktop` — `App.xaml.cs` の結線を含む）は本地ではビルド
+できず、従来どおり Windows CI に委譲。ビルド/テストの PASS はコードレベル検証であり Windows
+実機受入ではない — トレイの実挙動の実機受入は VELO-56/57 のランブック範囲に残る。本修正も
+ネットワーク設定・スループット・権限昇格に影響しない。
+
 VELO-290 — benchmark --duration の .NET タイマー表現不能値を検出・接続・メモリ確保の前に拒否
 
 `--duration` は int としてパースされるため 4294968〜Int32.MaxValue が CLI から到達可能で、

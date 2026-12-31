@@ -272,4 +272,48 @@ public sealed class DashboardProxyToggleTests
         Assert.Equal(SystemProxyRestoreOutcome.NothingToRestore, stop.Restore);
         Assert.Equal(1, systemProxy.DisableCount); // WinINET restore always attempted
     }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 2): IsProxyBusy is set BEFORE the gate acquisition, so the
+    /// double-click guard (CanToggleProxy) is already effective while a toggle waits on the
+    /// gate. Repeated clicks during the wait must be rejected at the guard — never queued as
+    /// duplicate same-direction IPC.
+    /// </summary>
+    [Fact]
+    public async Task ToggleProxyAsync_RepeatedClicksWhileGateHeld_SingleIpc()
+    {
+        var fake = new FakeProxyService { StartGate = new TaskCompletionSource<ProxyCommandResult>() };
+        int confirmCount = 0;
+        using var vm = Build(fake, (_, _) => { confirmCount++; return true; }, gate: new ProxyControlGate());
+
+        // 1. First click: passes the guard, marks busy BEFORE the gate, then waits inside the
+        //    gate on the held start response.
+        Task first = vm.ToggleProxyAsync();
+        await Task.Yield(); // let the first toggle reach the gate and its held IPC
+
+        Assert.True(vm.IsProxyBusy);
+        Assert.False(vm.CanToggleProxy); // the guard is already effective during the gate wait
+
+        // 2. Repeated clicks while the first toggle is pending: all rejected by the guard —
+        //    no second gate queueing, no second confirmation, no second IPC.
+        await vm.ToggleProxyAsync();
+        await vm.ToggleProxyAsync();
+
+        Assert.Equal(1, confirmCount);
+        Assert.Equal(new[] { "start" }, fake.Commands);
+
+        // 3. Release the held response; the first toggle completes and clears busy.
+        fake.StartGate!.SetResult(ProxyCommandResult.Ok(new IpcProxyStatusResult
+        {
+            State = IpcProxyState.Running,
+            Enabled = true,
+            Port = 18080,
+            ListenEndPoint = "127.0.0.1:18080",
+        }));
+        await first;
+
+        Assert.Equal(new[] { "start" }, fake.Commands); // still exactly one IPC in total
+        Assert.False(vm.IsProxyBusy);
+        Assert.True(vm.CanToggleProxy);
+    }
 }

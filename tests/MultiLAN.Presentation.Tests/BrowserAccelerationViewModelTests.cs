@@ -20,12 +20,13 @@ public sealed class BrowserAccelerationViewModelTests
         WinInetProxySettings? initial = null,
         Func<string, string, bool>? confirm = null,
         AppLanguage language = AppLanguage.Japanese,
-        Func<bool>? isLocalProxyRunning = null)
+        Func<bool>? isLocalProxyRunning = null,
+        ProxyControlGate? gate = null)
     {
         var store = new InMemorySystemProxyStore(initial ?? WinInetProxySettings.Direct);
         var control = new SystemProxyManagerControl(new SystemProxyManager(store, store));
         var loc = new LocalizationManager(language);
-        var vm = new BrowserAccelerationViewModel(control, loc, () => Endpoint, confirm ?? ((_, _) => true), isLocalProxyRunning);
+        var vm = new BrowserAccelerationViewModel(control, loc, () => Endpoint, confirm ?? ((_, _) => true), isLocalProxyRunning, gate: gate);
         return (vm, store);
     }
 
@@ -248,5 +249,67 @@ public sealed class BrowserAccelerationViewModelTests
         var control = new SystemProxyManagerControl(new SystemProxyManager(store, store));
         var vmEn = new BrowserAccelerationViewModel(control, new LocalizationManager(AppLanguage.English), () => Endpoint, (_, _) => true, () => false);
         Assert.Contains("local proxy", vmEn.GateBlockedText);
+    }
+
+    // ---- VELO-291 review P2 (round 2): the apply is ordered against the tray stop ---------------
+
+    /// <summary>
+    /// VELO-291 review P2 (round 2): a tray stop announced while the enable's apply waits on the
+    /// shared gate must make the apply skip — the stop already took the listener down, and
+    /// applying now would re-point the browsers at a dead endpoint.
+    /// </summary>
+    [Fact]
+    public async Task SharedGate_StopAnnouncedWhileApplyWaits_ApplySkips()
+    {
+        var gate = new ProxyControlGate();
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(gate: gate);
+
+        // Hold the gate with an in-flight operation (models the tray stop already running).
+        var release = new TaskCompletionSource();
+        Task holder = gate.RunAsync(() => release.Task);
+
+        // The enable click queues on the gate: it captures the stop mark BEFORE waiting, then
+        // suspends while the gate is held.
+        Task enable = vm.EnableAsync();
+        Assert.False(enable.IsCompleted); // waiting on the gate — nothing applied yet
+        Assert.Equal(0, store.WriteCount);
+
+        // The tray coordinator announces its stop while the apply waits (BeginStop runs before
+        // the stop's own gate acquisition, so the mark advances inside the wait).
+        gate.BeginStop();
+        release.SetResult();
+        await holder;
+        await enable;
+
+        Assert.Equal(0, store.WriteCount); // the apply skipped: nothing was written
+        Assert.False(vm.IsManaged);
+        Assert.False(vm.IsBusy);
+        Assert.Equal(LocalizationManager.Get(AppLanguage.Japanese, "BrowserAccel.GateBlocked"), vm.Message);
+    }
+
+    /// <summary>
+    /// Control for <see cref="SharedGate_StopAnnouncedWhileApplyWaits_ApplySkips"/>: the same
+    /// held gate with NO stop announced — once the apply owns the gate it proceeds and writes
+    /// exactly once.
+    /// </summary>
+    [Fact]
+    public async Task SharedGate_NoStopAnnounced_ApplyProceeds()
+    {
+        var gate = new ProxyControlGate();
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(gate: gate);
+
+        var release = new TaskCompletionSource();
+        Task holder = gate.RunAsync(() => release.Task);
+
+        Task enable = vm.EnableAsync();
+        Assert.False(enable.IsCompleted);
+
+        release.SetResult();
+        await holder;
+        await enable;
+
+        Assert.Equal(1, store.WriteCount); // applied exactly once
+        Assert.True(vm.IsManaged);
+        Assert.False(vm.IsBusy);
     }
 }

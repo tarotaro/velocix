@@ -307,7 +307,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
     /// declining, or having no way to ask, sends nothing. The IPC command itself runs on the
     /// shared proxy-control gate (VELO-291 review P2-2), so a dashboard toggle and a tray
     /// stop are never in flight at the same time — whichever reaches the gate first owns it
-    /// until its command completes. Never throws.
+    /// until its command completes. IsProxyBusy is set before the gate wait (review P2,
+    /// round 2), so repeated clicks during the wait cannot queue duplicate toggles.
+    /// Never throws.
     /// </summary>
     public async Task ToggleProxyAsync()
     {
@@ -331,42 +333,50 @@ public class DashboardViewModel : ObservableObject, IDisposable
         }
 
         // The direction was decided at click time; the gate only serializes the two commands.
-        await _gate.RunAsync(async () =>
+        // VELO-291 review P2 (round 2): IsProxyBusy is set BEFORE the gate acquisition, so the
+        // double-click guard (CanToggleProxy) is already effective while a toggle waits on the
+        // gate — repeated clicks during the wait can never queue duplicate same-direction
+        // toggles. Cleared in the finally so the early-return paths inside the gate cannot
+        // wedge the toggle busy.
+        IsProxyBusy = true;
+        try
         {
-            // State may have changed while waiting for the gate (a tray stop could have
-            // landed in between). Only re-check what the gate could have invalidated;
-            // never re-read IsProxyEnabled — the user confirmed this direction.
-            if (_snapshot.Availability != Services.ServiceAvailability.Connected)
+            await _gate.RunAsync(async () =>
             {
-                ProxyMessage = _loc.Get("State.Unknown");
-                return;
-            }
-            if (!_snapshot.ProxyControlSupported)
-            {
-                ProxyMessage = _loc.Get("Proxy.Unsupported");
-                return;
-            }
+                // State may have changed while waiting for the gate (a tray stop could have
+                // landed in between). Only re-check what the gate could have invalidated;
+                // never re-read IsProxyEnabled — the user confirmed this direction.
+                if (_snapshot.Availability != Services.ServiceAvailability.Connected)
+                {
+                    ProxyMessage = _loc.Get("State.Unknown");
+                    return;
+                }
+                if (!_snapshot.ProxyControlSupported)
+                {
+                    ProxyMessage = _loc.Get("Proxy.Unsupported");
+                    return;
+                }
 
-            IsProxyBusy = true;
-            ProxyMessage = string.Empty;
-            try
-            {
-                ProxyCommandResult result = enable
-                    ? await _proxyControl.StartProxyAsync(ProxyPort)
-                    : await _proxyControl.StopProxyAsync();
-                ProxyMessage = result.Success
-                    ? string.Empty
-                    : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), result.Error);
-            }
-            catch (Exception ex)
-            {
-                ProxyMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), ex.Message);
-            }
-            finally
-            {
-                IsProxyBusy = false;
-            }
-        }).ConfigureAwait(true);
+                ProxyMessage = string.Empty;
+                try
+                {
+                    ProxyCommandResult result = enable
+                        ? await _proxyControl.StartProxyAsync(ProxyPort)
+                        : await _proxyControl.StopProxyAsync();
+                    ProxyMessage = result.Success
+                        ? string.Empty
+                        : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), result.Error);
+                }
+                catch (Exception ex)
+                {
+                    ProxyMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), ex.Message);
+                }
+            }).ConfigureAwait(true);
+        }
+        finally
+        {
+            IsProxyBusy = false;
+        }
     }
 
     // ---- NIC selection (VELO-56) -------------------------------------------------------------
