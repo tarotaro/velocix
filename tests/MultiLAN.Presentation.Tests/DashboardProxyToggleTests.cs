@@ -274,45 +274,53 @@ public sealed class DashboardProxyToggleTests
     }
 
     /// <summary>
-    /// VELO-291 review P2 (round 2): IsProxyBusy is set BEFORE the gate acquisition, so the
-    /// double-click guard (CanToggleProxy) is already effective while a toggle waits on the
-    /// gate. Repeated clicks during the wait must be rejected at the guard — never queued as
-    /// duplicate same-direction IPC.
+    /// VELO-291 review P2 (round 3, reworked): the gate is held by a DIFFERENT in-flight
+    /// operation — NOT by the toggle's own IPC — so the pre-fix code (IsProxyBusy set only
+    /// AFTER the gate was acquired, inside the gate body) left the double-click guard wide
+    /// open for the whole wait. The first toggle must set busy synchronously BEFORE the gate
+    /// wait; every click while the gate is still held (and still zero IPCs sent) must be
+    /// rejected at the guard — exactly one confirmation and one start IPC in total.
     /// </summary>
     [Fact]
-    public async Task ToggleProxyAsync_RepeatedClicksWhileGateHeld_SingleIpc()
+    public async Task ToggleProxyAsync_GateHeldByAnotherOperation_RepeatedClicks_SingleIpc()
     {
-        var fake = new FakeProxyService { StartGate = new TaskCompletionSource<ProxyCommandResult>() };
+        var fake = new FakeProxyService(); // no held IPC of its own — the gate is held outside
         int confirmCount = 0;
-        using var vm = Build(fake, (_, _) => { confirmCount++; return true; }, gate: new ProxyControlGate());
+        var gate = new ProxyControlGate();
+        using var vm = Build(fake, (_, _) => { confirmCount++; return true; }, gate: gate);
 
-        // 1. First click: passes the guard, marks busy BEFORE the gate, then waits inside the
-        //    gate on the held start response.
+        // 1. Hold the gate with a different operation: the first toggle can only queue.
+        //    Nothing has reached the service yet.
+        var release = new TaskCompletionSource();
+        Task holder = gate.RunAsync(() => release.Task);
+
+        // 2. First click: passes the guard, confirms, and marks busy BEFORE the gate wait —
+        //    busy must already be set while the toggle merely waits for the outer holder.
         Task first = vm.ToggleProxyAsync();
-        await Task.Yield(); // let the first toggle reach the gate and its held IPC
-
         Assert.True(vm.IsProxyBusy);
         Assert.False(vm.CanToggleProxy); // the guard is already effective during the gate wait
 
-        // 2. Repeated clicks while the first toggle is pending: all rejected by the guard —
-        //    no second gate queueing, no second confirmation, no second IPC.
-        await vm.ToggleProxyAsync();
-        await vm.ToggleProxyAsync();
+        // 3. Spam clicks while the gate is still held and the IPC count is still 0: each one
+        //    must be rejected at the guard synchronously — never confirmed, never queued.
+        //    (Pre-fix: busy was unset, so every click passed the guard, re-ran the confirm
+        //    and queued a duplicate start behind the holder.)
+        Task[] spam = new Task[5];
+        for (int i = 0; i < spam.Length; i++)
+            spam[i] = vm.ToggleProxyAsync();
+        foreach (Task s in spam)
+            Assert.True(s.IsCompleted); // rejected at the guard — did not queue on the gate
 
-        Assert.Equal(1, confirmCount);
-        Assert.Equal(new[] { "start" }, fake.Commands);
+        Assert.Equal(1, confirmCount); // only the first click ever reached the confirmation
+        Assert.Empty(fake.Commands);   // still zero IPCs — the gate is held by the outer operation
 
-        // 3. Release the held response; the first toggle completes and clears busy.
-        fake.StartGate!.SetResult(ProxyCommandResult.Ok(new IpcProxyStatusResult
-        {
-            State = IpcProxyState.Running,
-            Enabled = true,
-            Port = 18080,
-            ListenEndPoint = "127.0.0.1:18080",
-        }));
+        // 4. Release the outer holder; the first toggle now enters the gate and sends start.
+        release.SetResult();
+        await holder;
         await first;
+        foreach (Task s in spam)
+            await s; // already completed — awaited so nothing dangles past the test
 
-        Assert.Equal(new[] { "start" }, fake.Commands); // still exactly one IPC in total
+        Assert.Equal(new[] { "start" }, fake.Commands); // exactly one IPC in total
         Assert.False(vm.IsProxyBusy);
         Assert.True(vm.CanToggleProxy);
     }

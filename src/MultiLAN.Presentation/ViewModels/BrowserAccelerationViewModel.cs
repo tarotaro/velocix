@@ -211,7 +211,11 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
     /// on the shared proxy-control gate when one is wired (VELO-291 review P2, round 2), so it
     /// can never overtake or land after a tray stop; a stop announced while the apply waits on
     /// the gate makes the apply skip instead of re-pointing the browsers at a stopped listener.
-    /// Declining, or having no way to ask, changes nothing. Never throws.
+    /// VELO-291 review P2 (round 3) closes the two orders the stop mark alone cannot see — a
+    /// stop announced BEFORE the click captured its mark (its IPC response still in flight) and
+    /// a stop that completed during the consent dialog: right before the apply writes, the LIVE
+    /// running state is re-checked, and the apply skips when the local proxy is no longer
+    /// listening. Declining, or having no way to ask, changes nothing. Never throws.
     /// </summary>
     public async Task EnableAsync()
     {
@@ -256,10 +260,19 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
             // announced while the apply waits (the mark advanced), the apply skips itself — the
             // user already stopped acceleration, and enabling now would leave the browsers pointed
             // at a dead endpoint.
+            //
+            // VELO-291 review P2 (round 3): the mark alone cannot see every stop. A stop announced
+            // BEFORE this click captured its mark (its stop IPC response still in flight, the gate
+            // held by the coordinator) leaves the mark unchanged at capture time, and a stop that
+            // completed during the consent dialog leaves no trace on the mark either — in both
+            // orders the apply reaches the gate believing no stop is pending. So the LIVE running
+            // state is re-checked right before the write (ApplyIfStillListeningAsync below): when
+            // the local proxy is no longer listening, the apply skips instead of pointing the
+            // browsers at a dead endpoint.
             long stopMark = _gate?.StopGeneration ?? 0;
             if (_gate is null)
             {
-                await ApplyAsync();
+                await ApplyIfStillListeningAsync();
             }
             else
             {
@@ -271,13 +284,28 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
                         return;
                     }
 
-                    await ApplyAsync();
+                    await ApplyIfStillListeningAsync();
                 });
             }
         }
         finally
         {
             IsBusy = false;
+        }
+
+        async Task ApplyIfStillListeningAsync()
+        {
+            // VELO-291 review P2 (round 3): the last line of defence before the WinINET write —
+            // whatever happened between the entry check, the consent dialog and the gate wait, a
+            // stop that took the local proxy down must never be followed by a write pointing the
+            // browsers at it.
+            if (!IsLocalProxyRunning)
+            {
+                Message = _loc.Get("BrowserAccel.GateBlocked");
+                return;
+            }
+
+            await ApplyAsync();
         }
 
         async Task ApplyAsync()

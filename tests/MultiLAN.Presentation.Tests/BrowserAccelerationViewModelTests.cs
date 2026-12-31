@@ -1,3 +1,4 @@
+using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Services;
@@ -311,5 +312,172 @@ public sealed class BrowserAccelerationViewModelTests
         Assert.Equal(1, store.WriteCount); // applied exactly once
         Assert.True(vm.IsManaged);
         Assert.False(vm.IsBusy);
+    }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 3): holds the REAL stop coordinator's response mid-stop —
+    /// the tray stop has been sent and is in flight, the service still reports Running —
+    /// then enables browser acceleration. The stop completes after the click; the apply must
+    /// then see the stopped state it just observed and write nothing. The stop mark alone
+    /// cannot catch this order (the click captures the mark AFTER BeginStop already ran),
+    /// so this test drives the live running-state re-check inside the gate.
+    /// </summary>
+    [Fact]
+    public async Task EnableWhileTrayStopIsInFlight_ServiceReportsStoppedWhenApplyRuns_NothingWritten()
+    {
+        var service = new HeldStopProxyService();
+        var systemProxy = new CountingSystemProxy();
+        var gate = new ProxyControlGate();
+        var coordinator = new AccelerationStopCoordinator(() => service.Current, service, systemProxy, gate);
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(
+            isLocalProxyRunning: () => service.Current.Proxy?.State == IpcProxyState.Running,
+            gate: gate);
+
+        // 1. Tray stop starts and its service response is held: "stop" reached the service,
+        //    the coordinator has announced the stop (mark advanced), but the listener is
+        //    still up — the snapshot still says Running.
+        Task<AccelerationStopResult> stop = coordinator.StopAsync();
+        await Task.Yield(); // let the coordinator reach the held StopProxyAsync await
+        Assert.Equal(["stop"], service.Commands);
+        Assert.True(vm.IsLocalProxyRunning);
+        Assert.True(gate.StopGeneration > 0);
+
+        // 2. Enable while the stop is in flight: entry passes (still Running), the confirm
+        //    is granted, and the apply queues behind the held stop on the shared gate.
+        Task enable = vm.EnableAsync();
+        Assert.False(enable.IsCompleted);
+        Assert.Equal(0, store.WriteCount);
+
+        // 3. Release the stop; it completes (listener down, WinINET restored).
+        service.StopGate.SetResult(ProxyCommandResult.Ok(new IpcProxyStatusResult
+        {
+            State = IpcProxyState.Disabled,
+            Enabled = false,
+            Port = 18080,
+        }));
+        AccelerationStopResult stopResult = await stop;
+        Assert.Equal(AccelerationStopServiceOutcome.Stopped, stopResult.ServiceStop);
+        Assert.Equal(SystemProxyRestoreOutcome.NothingToRestore, stopResult.Restore);
+        Assert.True(stopResult.Succeeded);
+        Assert.Equal(1, systemProxy.DisableCount);
+
+        // 4. The queued apply now runs: it re-checks the live state, sees the proxy stopped,
+        //    and skips itself — no WinINET write can point the browsers at a dead listener.
+        await enable;
+        Assert.Equal(0, store.WriteCount);
+        Assert.False(vm.IsManaged);
+        Assert.False(vm.IsBusy);
+        Assert.Equal(LocalizationManager.Get(AppLanguage.Japanese, "BrowserAccel.GateBlocked"), vm.Message);
+    }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 3), consent-dialog variant: the enable click opens its
+    /// confirmation dialog WHILE the tray stop is in flight, and the user only confirms
+    /// after the stop has completed. The apply then runs against a stopped listener and
+    /// must still write nothing — the re-check sits after the dialog wait, so the answer
+    /// "yes" can never resurrect a stopped acceleration.
+    /// </summary>
+    [Fact]
+    public async Task EnableConfirmDialogAnsweredAfterStopCompleted_NothingWritten()
+    {
+        var service = new HeldStopProxyService();
+        var systemProxy = new CountingSystemProxy();
+        var gate = new ProxyControlGate();
+        var coordinator = new AccelerationStopCoordinator(() => service.Current, service, systemProxy, gate);
+
+        // 1. Tray stop starts and its response is held BEFORE the user even clicks enable.
+        Task<AccelerationStopResult> stop = coordinator.StopAsync();
+        await Task.Yield(); // let the coordinator reach the held StopProxyAsync await
+        Assert.Equal(["stop"], service.Commands);
+
+        // 2. The user clicks enable; the confirm callback holds until the stop completes,
+        //    then answers "yes" — the classic "dialog open while stop arrives" order.
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(
+            isLocalProxyRunning: () => service.Current.Proxy?.State == IpcProxyState.Running,
+            gate: gate,
+            confirm: (_, _) =>
+            {
+                service.StopGate.SetResult(ProxyCommandResult.Ok(new IpcProxyStatusResult
+                {
+                    State = IpcProxyState.Disabled,
+                    Enabled = false,
+                    Port = 18080,
+                }));
+                Assert.True(stop.Wait(TimeSpan.FromSeconds(10)));
+                return true;
+            });
+
+        await vm.EnableAsync();
+
+        // 3. The stop completed; the apply re-checks, sees the stopped state, writes nothing.
+        AccelerationStopResult stopResult = await stop;
+        Assert.True(stopResult.Succeeded);
+        Assert.Equal(0, store.WriteCount);
+        Assert.False(vm.IsManaged);
+        Assert.False(vm.IsBusy);
+    }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 3): a service double whose stop response is held by a
+    /// TaskCompletionSource, so a test can pin the window between "stop announced" and
+    /// "stop completed". Start is never called here; the state flips to Disabled only when
+    /// the held stop response is released (before StopProxyAsync returns).
+    /// </summary>
+    private sealed class HeldStopProxyService : IProxyControlConnection
+    {
+        public List<string> Commands { get; } = new();
+        public TaskCompletionSource<ProxyCommandResult> StopGate { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private volatile ServiceSnapshot _snapshot = new()
+        {
+            Availability = ServiceAvailability.Connected,
+            ProxyControlSupported = true,
+            Proxy = new IpcProxyStatusResult { State = IpcProxyState.Running, Enabled = true, Port = 18080 },
+        };
+
+        public ServiceSnapshot Current => _snapshot;
+
+        public Task<ServiceSnapshot> GetStatusAsync(CancellationToken ct = default) => Task.FromResult(Current);
+
+        public Task<ProxyCommandResult> StartProxyAsync(int port, CancellationToken ct = default) =>
+            throw new NotSupportedException("The held-stop tests must never start the proxy.");
+
+        public async Task<ProxyCommandResult> StopProxyAsync(CancellationToken ct = default)
+        {
+            Commands.Add("stop");
+            ProxyCommandResult result = await StopGate.Task.ConfigureAwait(false);
+            // The listener is down the moment the held stop response lands, BEFORE the
+            // coordinator resumes — any apply that runs after this point must see it.
+            _snapshot = new ServiceSnapshot
+            {
+                Availability = ServiceAvailability.Connected,
+                ProxyControlSupported = true,
+                Proxy = new IpcProxyStatusResult { State = IpcProxyState.Disabled, Enabled = false, Port = 18080 },
+            };
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 3): counts WinINET restore attempts for the held-stop
+    /// tests. GetStatus/Enable are tripwires — the stop-only coordinator must never call
+    /// them; Disable is the coordinator's restore and must run exactly once.
+    /// </summary>
+    private sealed class CountingSystemProxy : ISystemProxyControl
+    {
+        public int DisableCount { get; private set; }
+        public bool IsSupported => true;
+
+        public SystemProxyStatus GetStatus() => throw new NotSupportedException("The stop path must not read the system proxy status.");
+
+        public SystemProxyApplyResult Enable(string proxyServer, bool userConsent) =>
+            throw new NotSupportedException("The stop path must never enable the system proxy.");
+
+        public SystemProxyRestoreResult Disable()
+        {
+            DisableCount++;
+            return new(SystemProxyRestoreOutcome.NothingToRestore, null, null, string.Empty);
+        }
     }
 }
