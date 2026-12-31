@@ -188,6 +188,28 @@ internal static class Program
             return Fail(ex.Message, error);
         }
 
+        // VELO-289: Range-check the numeric options at entry — before NIC discovery, DNS, or
+        // any connection attempt — so an out-of-range value (zero, negative, or a port outside
+        // 1..65535) is a clear diagnostic naming the option with exit 2, instead of surfacing
+        // later as a misleading failure. Every occurrence is checked, not just the last-wins
+        // value (matching the VELO-286 strategy scan above), so an invalid value hidden behind
+        // a valid duplicate is rejected too. '--source-port' keeps its existing rules — the
+        // --direction both check above owns it, last-wins included — and that check keeps
+        // precedence for --port under 'both'; hidden invalid duplicates are still caught here.
+        // ArgMap already rejects non-integer and blank values at construction, so the TryParse
+        // guards only skip what cannot occur. The checks live inside CmdBenchmark rather than
+        // duplicated at the Main entry: the ordering proof (a fake adapter source counting
+        // GetAdapters calls) needs this level, and direct callers get the same contract.
+        // Only 'benchmark' is affected — other commands keep their own rules.
+        if (o.Values("connections").Any(v => int.TryParse(v, out int connections) && connections < 1))
+            return Fail("--connections must be >= 1.", error);
+        if (o.Values("duration").Any(v => int.TryParse(v, out int duration) && duration < 1))
+            return Fail("--duration must be >= 1.", error);
+        if (o.Values("buffer").Any(v => int.TryParse(v, out int buffer) && buffer <= 0))
+            return Fail("--buffer must be > 0.", error);
+        if (o.Values("port").Any(v => int.TryParse(v, out int candidate) && candidate is < 1 or > 65535))
+            return Fail("--port must be from 1 to 65535.", error);
+
         var discovery = new AdapterDiscovery(adapterSource,
             new AdapterFilterOptions { IncludeWireless = o.Has("include-wireless") });
         IReadOnlyList<AdapterInfo> adapters = discovery.GetAll();
