@@ -88,6 +88,13 @@ jobs:
         shell: pwsh
         run: ./scripts/build.ps1 -Configuration Release
 
+      # VELO-283: WPF 24 時間観測ハーネスは MultiLAN.sln に含まれないため、個別にビルドする。
+      #   コンパイルの検証のみ（警告もエラー扱い）。ハーネスは起動しない。
+      #   実時間 24 時間の実走や UI の動作の検証ではない。
+      - name: Build WPF soak harness (tests/MultiLAN.Throughput.WpfSoak)
+        shell: pwsh
+        run: dotnet build tests/MultiLAN.Throughput.WpfSoak/MultiLAN.Throughput.WpfSoak.csproj -c Release
+
       # VELO-18: nic-inventory の統計互換ロジック検証（docs/BUILD_GUIDE.md セクション 6.3）。
       #   scripts/lib/VelocixAcceptance.ps1 の Get-NetAdapterStatisticsPlan /
       #   Invoke-AdapterStatisticsSnapshot を合成データ + モックガッターで検証する
