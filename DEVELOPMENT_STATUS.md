@@ -1,5 +1,57 @@
 # DEVELOPMENT_STATUS
 
+VELO-289 — benchmark の数値オプションの範囲外値をNIC検出・DNS・通信の前に拒否
+
+`multilan benchmark --connections 0` / `--duration 0` / `--buffer 0` のような範囲外値は、
+NIC 検出・DNS・接続試行をすべて通過した後に（または NIC が 1 台もないホストでは
+「No candidate NICs」や意味の不明確なバインド失敗として）表面化していた。`--port` の
+範囲外値（0 / 負 / 65536 以上）も同様で、エラーにどのオプションが原因か示らない。
+加えて値は重複指定で隠せた（`--port 0 --port 5201` は最後の有効値で進行し、無効な
+`--port 0` は検査されなかった）。
+
+`CmdBenchmark` 内で（NIC 検出より前、`--host` → `--strategy`（adaptive 拒否 VELO-286）→
+`--direction both` の 2 ポート規則 → `--direction` 解析の後ろ）`--connections` /
+`--duration` / `--buffer` は正の値、`--port` は 1〜65535 をオプション名を挙げる
+終了コード 2 の診断で拒否する。全出現を検査するため、無効値は後続の有効な重複の
+後ろにも前にいても捕捉される（VELO-286 の `--strategy` スキャンと同じパターン）。
+`--source-port` は既存の規則を維持 — `--direction both` の検査のみが所有する（both なし
+の範囲外 `--source-port` は従来どおり無視され進行する）。ArgMap は構築時に非整数値と
+空白を拒否するため、TryParse ガードは到達しない値をスキップするだけ。
+チェックを `CmdBenchmark` 内に置く理由: 順序の証明（GetAdapters 呼び出しをカウントする
+フェイクアダプターソース）はこのレベルが必要で、直接呼び出し元にも同じ契約が与えられる。
+`benchmark` 以外のコマンドは各自の規則を維持。`--help` の優先順位は不変。
+
+回帰テスト 57 件を追加（`tests/MultiLAN.Cli.Tests/BenchmarkRangeValidationTests.cs`）。
+直接呼び出しテストは GetAdapters 呼び出し数をカウントするフェイクソースと接続を記録する
+フェイクコネクタを使い、無効値で終了 2・オプション名診断の完全一致・検出呼び出し 0・
+通信試行 0 をホストの NIC に依存せず証明する（18 件: 0 / 負 / Int32 最小、ポート境界
+65536 / 99999、キーの大文字小文字、無効値が有効重複の後ろ・前に隠れる重複、both 形式の
+隠れ重複）。既存検査の順序（host / adaptive / both 2 ポート / direction 解析）の保全 5 件。
+有効値の保全（ポート 1 / 65535 / 既定 5201 が期待リモートポートへ到達、both の両端が
+`--port` と `--source-port` へ接続、マーカー未一致で検出 1 回・通信 0 の終了 2、
+both 外の `--source-port 0` は従来どおり進行）7 件。エントリレベルテストはビルド済み
+multilan.dll を起動し、常に不一致になる `--nic-exact` マーカーで検証通過後の失敗を
+どのホストでも決定的かつ無通信にする（無効範囲 18 件 = 診断の完全一致 + マーカー断片の
+不在、有効範囲 4 件 = マーカー不一致まで進行し範囲外診断の不在、既存検査の順序 5 件、
+`--help` は終了 0 のまま 1 件）。ミューテーション検証: 4 つの範囲スキャンを一時的に
+コメントアウトすると 57 件のうち 36 件（直接 18 + エントリ 18）が失敗し、復元すると
+57 件すべて合格。
+
+2026-12-31、main `6cf9120`（VELO-288 マージ済み）を起点に macOS（.NET SDK 11.0.101・
+11.0.1 ランタイムのみ → net10.0 のテストホストは `DOTNET_ROLL_FORWARD=Major` で実行、
+非昇格）でローカル検証した。VELO-288 が使用中の Windows 実機は不使用。
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 456 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 596 合格 |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 全 321 合格 |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 全 209 合格 |
+
+Windows 専用プロジェクト（`net10.0-windows`）は本地ではビルド・テストできず、既存の CI
+（`.github/workflows/windows-ci.yml`）に委譲する。本変更は CLI の入力検証のみでスループット
+や実機 NIC 動作に影響しないため、実機受入ゲートは本 issue のスコープ外（未実施のまま）。
+
 VELO-288 — sink / source の `=` 形 `--bind` を拒否し、`--bind` の値なし・空白をエントリで拒否
 
 `multilan sink --bind=127.0.0.1`（`source` も同様）の `=` 形指定は、ArgMap が
