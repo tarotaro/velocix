@@ -79,6 +79,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     private readonly IpcServer _ipcServer;
     private readonly NicSelectionPolicy _selection = new();
     private readonly AppRulesStore _appRules;
+    private readonly EngineStrategyStore _engineStrategy;
     private readonly Stopwatch _uptime = new();
     private readonly INicChangeSignal? _changeSignal; // VELO-60; owned by the creator, never disposed here
     private readonly IPowerResumeSignal? _powerResumeSignal; // VELO-69; owned by the creator, never disposed here
@@ -156,7 +157,10 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         // health state only shapes new-connection selection (docs/adr/0008).
         _healthMonitor = new NicHealthMonitor(_options.NicHealth, timeProvider);
 
-        _engineSession = new EngineSession(_options.Engine,
+        // VELO-294: the saved strategy is applied here only, i.e. once per service start.
+        _engineStrategy = new EngineStrategyStore(_options.EngineStrategyFile, _options.Engine,
+            factories.CreateLogger<EngineStrategyStore>());
+        _engineSession = new EngineSession(_engineStrategy.EffectiveOptions,
             factories.CreateLogger<EngineSession>(), engineFactory, _healthMonitor.Tracker);
 
         _proxy = new ProxyController(_engineSession, factories.CreateLogger<ProxyController>(), proxyPolicyFactory);
@@ -166,7 +170,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
 
         var processor = new IpcRequestProcessor(
             BuildStatus, BuildNicList, () => _engineSession.Snapshot(),
-            factories.CreateLogger<IpcRequestProcessor>(), _proxy, this, _appRules);
+            factories.CreateLogger<IpcRequestProcessor>(), _proxy, this, _appRules, _engineStrategy);
         _ipcServer = new IpcServer(_options, processor,
             factories.CreateLogger<IpcServer>(), pipeFactory, acceptRetryDelay);
         _ipcServer.FatalError += OnIpcFatalError;

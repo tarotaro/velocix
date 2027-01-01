@@ -108,6 +108,9 @@
 | `leastconn` | 最少接続数 | エンジンオプション未指定時の既定（`EngineOptions.Strategy` = LeastConnections・Service 経路）。M1〜M2 では決定論的方式を既定とする方針（`docs/ROADMAP.md` M2・Rev 2 レビュー反映） |
 | `adaptive` | ランタイム観測（EWMA 速度・接続レイテンシ・失敗率）による分散・ヒステリシス付き | **opt-in**（`transfer`/`relay` 限定。静的プランナーの `benchmark` は拒否） |
 
+サービスでは、利用者が 4 方式から明示的に選んで保存できる（VELO-294・`docs/USER_MANUAL.md` §5.9）。次回の
+サービス起動から使われ、起動中のエンジンは作り直さない。保存がなければ `EngineOptions.Strategy` の値を使う。
+
 固定則: **確立済み TCP は同一 NIC に固定**（再接続時のみ再割当）。異常 NIC は新規接続を他 NIC へ、
 復旧後はヘルスチェック通過で再参加（`docs/adr/0008`）。Adaptive の重みは M1 実測データでの
 フィッティング + ADR 化が前提（`docs/ARCHITECTURE.md` §6 — 未確定事項のまま）。

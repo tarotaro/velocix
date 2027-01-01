@@ -26,8 +26,8 @@
 #   有限上限として再利用する。
 #
 # 位置づけ（誠実な報告）:
-#   - このライブラリは**読み取り専用 IPC メソッドのラウンドトリップ**のみを
-#     扱う。サービス自体のライフサイクル・Windows のパイプ ACL 実強制・SCM・
+#   - 観測・受入スクリプトは**読み取り専用 IPC メソッドのラウンドトリップ**のみに
+#     使う（書き込みに使うのは select-service-strategy.ps1 だけ — VELO-294）。サービス自体のライフサイクル・Windows のパイプ ACL 実強制・SCM・
 #     物理 NIC 挙動は検証しない（実機ゲートは docs/BUILD_GUIDE.md §11）。
 #   - タイムアウト経路は macOS/Linux の合成テスト
 #     （scripts/tests/Test-VelocixIpc.ps1・Unix ドメインソケット上の
@@ -230,8 +230,8 @@ function Invoke-VelocixIpcMethods {
         （GUI 実装と同じ短命接続方針）。
 
     .DESCRIPTION
-        リクエストは {id, method, protocol} のみ — 書き込みメソッドは
-        Phase 4 のプロトコルに存在しない。戻り値: メソッド名 → result。
+        リクエストは {id, method, protocol}。-Parameters にメソッド名 → params を
+        渡したメソッドだけ params を付ける（VELO-294）。戻り値: メソッド名 → result。
 
         VELO-74: レスポンス読み（ヘッダ 4 バイト + ボディ）に
         -ReadTimeoutMs をスルーする（無期限ハング防止 — 付録E.2-F4）。
@@ -256,6 +256,8 @@ function Invoke-VelocixIpcMethods {
         [ValidateRange(1, 2147483647)]
         [int]$MaxResponseBytes = 1048576,
 
+        [hashtable]$Parameters = @{},
+
         [switch]$PreserveStatusUptimeText
     )
 
@@ -269,6 +271,7 @@ function Invoke-VelocixIpcMethods {
         foreach ($m in $Methods) {
             $script:IpcRequestId++
             $req = [PSCustomObject]@{ id = $script:IpcRequestId; method = $m; protocol = 1 }
+            if ($Parameters.ContainsKey($m)) { $req | Add-Member -NotePropertyName params -NotePropertyValue $Parameters[$m] }
             $body = [System.Text.Encoding]::UTF8.GetBytes(($req | ConvertTo-Json -Compress))
             $len = $body.Length
             # LittleEndian 長さ前置（プラットフォームのエンディアンに依存しない明示的な変換）

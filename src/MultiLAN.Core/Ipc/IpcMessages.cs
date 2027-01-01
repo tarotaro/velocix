@@ -47,7 +47,7 @@ public enum IpcErrorCode
 
     /// <summary>
     /// The write was based on an outdated state (another client changed it first); nothing was
-    /// changed. Only <c>apps.rules.set</c> answers with it (VELO-103).
+    /// changed. Only <c>apps.rules.set</c> (VELO-103) and <c>engine.strategy.set</c> (VELO-294) answer with it.
     /// </summary>
     Conflict,
 }
@@ -196,6 +196,47 @@ public sealed class IpcAppRulesSetParams
     /// is sent back as excluded (VELO-135).
     /// </summary>
     public IReadOnlyList<AppRouteRule?>? Rules { get; init; }
+
+    /// <summary>Must be true: the interactive user made this change. See <see cref="IpcNicSelectParams.UserConsent"/>.</summary>
+    public bool UserConsent { get; init; }
+}
+
+/// <summary>
+/// Result payload of <c>engine.strategy</c> and <c>engine.strategy.set</c> (VELO-294). Strategies are
+/// named as in <see cref="EngineStatistics.Strategy"/>, which reports the same value as <see cref="Active"/>.
+/// </summary>
+public sealed class IpcEngineStrategyResult
+{
+    /// <summary>The strategy this service run uses for new connections. Changes only with a service restart.</summary>
+    public required string Active { get; init; }
+
+    /// <summary>The user's saved choice; null = none, so the configured strategy applies.</summary>
+    public string? Saved { get; init; }
+
+    /// <summary>True when <see cref="Saved"/> differs from <see cref="Active"/> and waits for a service restart.</summary>
+    public bool RestartRequired { get; init; }
+
+    /// <summary>The names <c>engine.strategy.set</c> accepts.</summary>
+    public required IReadOnlyList<string> Supported { get; init; }
+
+    /// <summary>Must be sent back as <see cref="IpcEngineStrategySetParams.BaseRevision"/>.</summary>
+    public required string Revision { get; init; }
+
+    /// <summary>False when the service has no settings file (console mode); a choice is refused then.</summary>
+    public bool IsPersistent { get; init; }
+
+    /// <summary>Why a saved choice could not be loaded; empty when there is no problem.</summary>
+    public string Detail { get; init; } = string.Empty;
+}
+
+/// <summary>Parameters of the <c>engine.strategy.set</c> write method.</summary>
+public sealed class IpcEngineStrategySetParams
+{
+    /// <summary>The revision the choice was based on; a different current one fails with <see cref="IpcErrorCode.Conflict"/>.</summary>
+    public string? BaseRevision { get; init; }
+
+    /// <summary>One of <see cref="IpcEngineStrategyResult.Supported"/>; anything else fails with <see cref="IpcErrorCode.InvalidParams"/>.</summary>
+    public string? Strategy { get; init; }
 
     /// <summary>Must be true: the interactive user made this change. See <see cref="IpcNicSelectParams.UserConsent"/>.</summary>
     public bool UserConsent { get; init; }

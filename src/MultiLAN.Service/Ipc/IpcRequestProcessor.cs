@@ -5,9 +5,11 @@ using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Service.Apps;
+using MultiLAN.Service.Engine;
 using MultiLAN.Service.Logging;
 using MultiLAN.Service.Nics;
 using MultiLAN.Service.Proxy;
+using MultiLAN.Service.Settings;
 
 namespace MultiLAN.Service.Ipc;
 
@@ -24,8 +26,9 @@ namespace MultiLAN.Service.Ipc;
 /// protocol carries no credentials). Write methods are audit-logged (method, outcome and the
 /// validated port only) and <c>proxy.start</c> / <c>nics.select</c> require the explicit
 /// <see cref="IpcProxyStartParams.UserConsent"/> / <see cref="IpcNicSelectParams.UserConsent"/>
-/// flag; the only state they can change is whether the loopback-only proxy listens and which
-/// candidate NICs <b>new</b> connections may use — never a Windows setting, and established
+/// flag, as do the methods that save settings (<c>apps.rules.set</c>, <c>engine.strategy.set</c>).
+/// The only state they can change is whether the loopback-only proxy listens, which candidate NICs
+/// <b>new</b> connections may use and the service's own settings files — never a Windows setting, and established
 /// connections are never migrated.
 /// </summary>
 public sealed class IpcRequestProcessor
@@ -36,6 +39,7 @@ public sealed class IpcRequestProcessor
     private readonly IProxyControl? _proxy;
     private readonly INicSelectionControl? _nicSelection;
     private readonly IAppRulesControl? _appRules;
+    private readonly IEngineStrategyControl? _engineStrategy;
     private readonly ILogger _logger;
 
     /// <summary>Lowest proxy port accepted over IPC (privileged ports are refused).</summary>
@@ -47,6 +51,7 @@ public sealed class IpcRequestProcessor
     /// <param name="proxy">Proxy control (VELO-31); null = the proxy methods answer <see cref="IpcErrorCode.UnknownMethod"/>.</param>
     /// <param name="nicSelection">NIC-selection control (VELO-56); null = <c>nics.select</c> answers <see cref="IpcErrorCode.UnknownMethod"/>.</param>
     /// <param name="appRules">Per-application rules (VELO-103); null = their methods answer <see cref="IpcErrorCode.UnknownMethod"/>.</param>
+    /// <param name="engineStrategy">Saved balancing strategy (VELO-294); null = its methods answer <see cref="IpcErrorCode.UnknownMethod"/>.</param>
     public IpcRequestProcessor(
         Func<IpcStatusResult> status,
         Func<IpcNicListResult> nics,
@@ -54,8 +59,10 @@ public sealed class IpcRequestProcessor
         ILogger logger,
         IProxyControl? proxy = null,
         INicSelectionControl? nicSelection = null,
-        IAppRulesControl? appRules = null)
+        IAppRulesControl? appRules = null,
+        IEngineStrategyControl? engineStrategy = null)
     {
+        _engineStrategy = engineStrategy;
         _appRules = appRules;
         _proxy = proxy;
         _nicSelection = nicSelection;
@@ -92,13 +99,15 @@ public sealed class IpcRequestProcessor
         if (!IpcMethods.IsKnown(request.Method)
             || (isProxyMethod && _proxy is null)
             || (request.Method == IpcMethods.NicsSelect && _nicSelection is null)
-            || (request.Method is IpcMethods.AppRules or IpcMethods.AppRulesSet && _appRules is null))
+            || (request.Method is IpcMethods.AppRules or IpcMethods.AppRulesSet && _appRules is null)
+            || (request.Method is IpcMethods.EngineStrategy or IpcMethods.EngineStrategySet && _engineStrategy is null))
         {
             _logger.LogWarning("Rejected request {RequestId}: unknown method '{Method}'", id, request.Method);
             string supported = "status, nics, statistics";
             if (_proxy is not null) supported += ", proxy.status, proxy.start, proxy.stop";
             if (_nicSelection is not null) supported += ", nics.select";
             if (_appRules is not null) supported += ", apps.rules, apps.rules.set";
+            if (_engineStrategy is not null) supported += ", engine.strategy, engine.strategy.set";
             return IpcResponse.Failure(id, IpcErrorCode.UnknownMethod,
                 $"Unknown method '{request.Method}'. Supported: {supported}.");
         }
@@ -117,6 +126,8 @@ public sealed class IpcRequestProcessor
                 IpcMethods.NicsSelect => await NicSelectAsync(request, cancellationToken).ConfigureAwait(false),
                 IpcMethods.AppRules => IpcResponse.Success(id, _appRules!.Get()),
                 IpcMethods.AppRulesSet => SetAppRules(request),
+                IpcMethods.EngineStrategy => IpcResponse.Success(id, _engineStrategy!.Get()),
+                IpcMethods.EngineStrategySet => SetEngineStrategy(request),
                 _ => throw new InvalidOperationException("unreachable — IsKnown already filtered"),
             };
             if (IpcMethods.IsWrite(request.Method))
@@ -139,7 +150,7 @@ public sealed class IpcRequestProcessor
             _logger.LogWarning("Audit: write request {RequestId} {Method} -> InvalidParams: {Reason}", id, request.Method, ex.Message);
             return IpcResponse.Failure(id, IpcErrorCode.InvalidParams, ex.Message);
         }
-        catch (AppRulesRejectedException ex)
+        catch (SettingsRejectedException ex)
         {
             _logger.LogWarning("Audit: write request {RequestId} {Method} -> {Code}: {Reason}", id, request.Method, ex.Code, ex.Message);
             return IpcResponse.Failure(id, ex.Code, ex.Message);
@@ -241,5 +252,33 @@ public sealed class IpcRequestProcessor
         _logger.LogInformation("Audit: apps.rules.set requested by request {RequestId} ({Count} rule(s), user consent given)",
             request.Id, parameters.Rules?.Count ?? 0);
         return IpcResponse.Success(request.Id, _appRules!.Set(parameters));
+    }
+
+    private IpcResponse SetEngineStrategy(IpcRequest request)
+    {
+        IpcEngineStrategySetParams parameters;
+        try
+        {
+            parameters = request.Params is { ValueKind: JsonValueKind.Object } p
+                ? p.Deserialize<IpcEngineStrategySetParams>(IpcJson.Options) ?? new IpcEngineStrategySetParams()
+                : new IpcEngineStrategySetParams();
+        }
+        catch (JsonException)
+        {
+            return IpcResponse.Failure(request.Id, IpcErrorCode.InvalidParams, "engine.strategy.set parameters are malformed.");
+        }
+
+        if (!parameters.UserConsent)
+        {
+            _logger.LogWarning("Audit: write request {RequestId} engine.strategy.set rejected: no user consent", request.Id);
+            return IpcResponse.Failure(request.Id, IpcErrorCode.ConsentRequired,
+                "Changing the balancing strategy requires explicit user confirmation (userConsent: true).");
+        }
+
+        IpcEngineStrategyResult result = _engineStrategy!.Set(parameters);
+        // Logged after validation, so this is always one of the supported names.
+        _logger.LogInformation("Audit: engine.strategy.set by request {RequestId} saved {Strategy} (restart required: {RestartRequired}, user consent given)",
+            request.Id, result.Saved, result.RestartRequired);
+        return IpcResponse.Success(request.Id, result);
     }
 }

@@ -66,6 +66,9 @@ VELOCIX Network Accelerator の変更履歴。
   NIC 候補の明示/自動選択 `nics.select`（VELO-56）、イベント駆動の即時 NIC 再検出 +
   エンジン再構築またぎの統計累積保持（`docs/adr/0015`）、電源復帰信号による即時再検出
   （`docs/adr/0016`）。
+- **サービスの分散方式の保存**: 4 方式から明示的に選んで保存し、次回のサービス起動から使う
+  （IPC `engine.strategy` / `engine.strategy.set`、`scripts/select-service-strategy.ps1`・VELO-294・
+  インストール済みサービスでは未検証）。
 - **主機能 — ブラウザ・一般通信向けローカルプロキシ**: loopback 専用 SOCKS5 / HTTP CONNECT /
   平文 HTTP プロキシ（既定 `127.0.0.1:18080`・TLS 非復号・Windows 設定不変・
   `docs/adr/0010`、CLI `proxy`・VELO-29/30）、GUI からの有効化導線（確認ダイアログ付き・

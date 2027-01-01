@@ -308,6 +308,8 @@ dotnet src/MultiLAN.Service/bin/Release/net10.0/MultiLAN.Service.dll --console
   `MultiLANService__FileLog__Directory` に絶対パスを指定する（`docs/RELEASE_AND_INSTALL.md` §3.3）。
 - コンソールモードではアプリ別設定もファイルに保存しない。必要なら環境変数
   `MultiLANService__AppRulesFile` に絶対パスを指定する（VELO-103）。
+- 分散方式も、コンソールモードでは `MultiLANService__EngineStrategyFile` に絶対パスを指定しない限り
+  読み込みも保存もしない（VELO-294）。
 
 ### 7.2 Windows サービス登録（**管理者権限必須・CI 対象外・実機未検証**）
 

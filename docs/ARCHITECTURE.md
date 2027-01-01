@@ -100,7 +100,11 @@ flowchart TD
 - **現状（VELO-103）**: アプリ別設定（自動 / 特定 NIC / 除外）をサービスが保存し、GUI が `apps.rules` /
   `apps.rules.set` で編集する。「Windows 標準」は「除外」と同じ経路のため、1 つにまとめた。キーは正規化した
   実行ファイルのフルパス。変更は `status.appRulesRevision` でほかの画面に伝わる。**通信への適用は未実装**。
-  更新間隔とミニモニターは表示だけの設定なので、GUI がユーザーごとに保存する。グローバル設定の永続化は未実装。
+  更新間隔とミニモニターは表示だけの設定なので、GUI がユーザーごとに保存する。
+- **現状（VELO-294）**: グローバル設定のうち分散方式をサービスが `engine-strategy.json` に保存する
+  （`engine.strategy` / `engine.strategy.set`。同意必須・スキーマ version・楽観的ロック・temp + rename）。
+  ファイルはサービス起動時に一度だけ読み、変更は次回の起動から使う。優先順位は 保存した選択 →
+  `appsettings.json` の `Engine:Strategy` → LeastConnections。GUI の編集画面とほかのグローバル設定の永続化は未実装。
 
 ## 6. 未確定事項の状況（Rev 2: レビュー回答を反映）
 
