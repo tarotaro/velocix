@@ -428,7 +428,7 @@ $verifyFullPass = @'
       { "Group": "Single/Ethernet 2", "Mode": "Single", "Nic": "Ethernet 2", "Direction": "Upload", "Count": 5, "Mean": 2.2, "Median": 2.2, "StdDev": 0.04, "Min": 2.1, "Max": 2.3, "CoV": 0.03, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true },
       { "Group": "Aggregate/ALL", "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Count": 5, "Mean": 4.5, "Median": 4.5, "StdDev": 0.09, "Min": 4.4, "Max": 4.7, "CoV": 0.025, "RequiredCount": 5, "RunsSufficient": true, "DurationSec": 30, "RequiredDurationSec": 30, "DurationSufficient": true }
     ],
-    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 4, "DurationSec": 30, "RequiredDurationSec": 30, "NicCount": 2, "RequiredNicCount": 2, "RequiredConnectionsPerNic": 4, "MinSentRatio": 0.9, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 4, "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
+    "T2b": { "Executed": true, "Verdict": "PASS", "Runs": 3, "RequiredRuns": 3, "ConnectionsPerNic": 4, "DurationSec": 30, "RequiredDurationSec": 30, "NicCount": 2, "RequiredNicCount": 2, "RequiredConnectionsPerNic": 4, "MinSentRatio": 0.9, "ServerIp": "192.168.0.53", "ServerPort": 5301, "AllNicsCarried": true, "AllConnectionsCarried": true, "PerRun": [ { "Run": 1, "ConnectionCount": 8, "ExpectedConnections": 8, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 2, "ConnectionCount": 8, "ExpectedConnections": 8, "ConnectionErrors": 0, "AllConnectionsCarried": true }, { "Run": 3, "ConnectionCount": 8, "ExpectedConnections": 8, "ConnectionErrors": 0, "AllConnectionsCarried": true } ], "Reason": "同一宛先への複数接続が NIC ごとに分散し、全 NIC のカウンタで実転送を確認" },
     "T7": { "Executed": true, "Verdict": "PASS", "Procedure": "docs/ACCEPTANCE_RUNBOOK.md §10", "Reason": "スリープ復帰後の再検出・再送出を確認", "Evidence": { "SchemaVersion": 1, "Executed": true, "ResumedAt": "2026-12-24T09:00:00", "SleepStartedAt": "2026-12-24T08:55:00", "Redetect": { "Ok": true, "NicsBefore": ["Ethernet", "Ethernet 2"], "NicsAfter": ["Ethernet", "Ethernet 2"], "Missing": [] }, "Resend": { "Ok": true, "ServerIp": "192.168.0.53", "Mode": "MultiConn", "Connections": 8, "DurationSec": 60, "BytesWritten": 30000000000, "Gbps": 4.0, "SendCheck": "PASS" }, "Notes": "合成 Fixture（実測ではない）" } },
     "Verdict": "PASS",
     "Reasons": [],
@@ -450,9 +450,9 @@ $verifyFullPass = @'
     { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
     { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 4, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
     { "Mode": "Aggregate", "Nic": "ALL", "Direction": "Upload", "Run": 5, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 4.5 },
-    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 4, "DurationSec": 30, "TotalGbps": 4.0, "AppMB": 15.0, "PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 4, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } },
-    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 4, "DurationSec": 30, "TotalGbps": 4.0, "AppMB": 15.0, "PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 4, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } },
-    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 4, "DurationSec": 30, "TotalGbps": 4.0, "AppMB": 15.0, "PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 1.0, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 4, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 4, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } }
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 1, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 8, "DurationSec": 30, "TotalGbps": 0.008, "AppMB": 28.61, "PerNic": [ { "Nic": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 }, { "Nic": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 8, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 8, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } },
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 2, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 8, "DurationSec": 30, "TotalGbps": 0.008, "AppMB": 28.61, "PerNic": [ { "Nic": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 }, { "Nic": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 8, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 8, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } },
+    { "Mode": "MultiConn", "Nic": "ALL", "Direction": "Upload", "Run": 3, "SendCheck": "PASS", "QuietCheck": "PASS", "RecvGbps": 0.0, "SentGbps": 0.0, "ServerPort": 5301, "Streams": 8, "DurationSec": 30, "TotalGbps": 0.008, "AppMB": 28.61, "PerNic": [ { "Nic": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 }, { "Nic": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 } ], "AllNicsCarried": true, "Verified": true, "Connections": [ { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.10", "IfIndex": 12, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null }, { "BindIp": "192.168.1.11", "IfIndex": 13, "BytesWritten": 3750000, "Gbps": 0.001, "Seconds": 30.0, "Error": null } ], "ExpectedConnections": 8, "ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution": { "Count": 8, "Mean": 3750000, "Median": 3750000, "StdDev": 0, "Min": 3750000, "Max": 3750000, "CoV": 0, "ImbalanceRatio": 1.0, "AllPositive": true } }
   ]
 }
 '@
@@ -569,8 +569,8 @@ $rDurLow = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Connectio
 Assert-True (Test-HasFinding $rDurLow.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが DurationSec=10 < 30 → INCONSISTENT_PASS（レビュー 3）'
 $rNicLow = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"NicCount": 2, "RequiredNicCount": 2', '"NicCount": 1, "RequiredNicCount": 2'))
 Assert-True (Test-HasFinding $rNicLow.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが NicCount=1 < 2 → INCONSISTENT_PASS（レビュー 3）'
-$perNicFull = '"PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 7.5 }, { "Nic": "Ethernet 2", "SendCheck": "PASS", "AppMB": 7.5 } ]'
-$rPerNicOne = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($perNicFull, '"PerNic": [ { "Nic": "Ethernet", "SendCheck": "PASS", "AppMB": 15.0 } ]'))
+$perNicFull = '"PerNic": [ { "Nic": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 }, { "Nic": "Ethernet 2", "ifIndex": 13, "IPv4": "192.168.1.11", "Connections": 4, "SendCheck": "PASS", "AppMB": 14.31 } ]'
+$rPerNicOne = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($perNicFull, '"PerNic": [ { "Nic": "Ethernet", "ifIndex": 12, "IPv4": "192.168.1.10", "Connections": 8, "SendCheck": "PASS", "AppMB": 28.61 } ]'))
 Assert-True (Test-HasFinding $rPerNicOne.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが PerNic が 1 NIC のみ（接続集中）→ INCONSISTENT_PASS（レビュー 3）'
 $rNoCarried = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllConnectionsCarried": true, "ConnectionDistribution"', '"ConnectionDistribution"'))
 Assert-True (Test-HasFinding $rNoCarried.Findings 'ERROR' 'INCONSISTENT_PASS') 'MultiConn 行に AllConnectionsCarried フィールド欠落 → INCONSISTENT_PASS（レビュー 3 — 欠落を黙って通さない）'
@@ -637,7 +637,7 @@ $rT7StrExec = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T7": {
 Assert-True (Test-HasFinding $rT7StrExec.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7.Executed="false"（文字列）+ Verdict=PASS → INCONSISTENT_PASS（推奨 a — 厳密 bool）'
 
 # (推奨 b) MultiConn 行の DurationSec 突合（ブロック 30 秒でも行が 5 秒なら矛盾）
-$rMcShortDur = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 4, "DurationSec": 30, "TotalGbps": 4.0', '"Streams": 4, "DurationSec": 5, "TotalGbps": 4.0'))
+$rMcShortDur = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 8, "DurationSec": 30, "TotalGbps": 0.008', '"Streams": 8, "DurationSec": 5, "TotalGbps": 0.008'))
 Assert-True (Test-HasFinding $rMcShortDur.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MultiConn 行の DurationSec=5 < 30 → INCONSISTENT_PASS（推奨 b — 行レベルの突合）'
 
 # (推奨 c) Iterations の Count と Results 行数の突合
@@ -666,6 +666,122 @@ Assert-True (Test-HasFinding $rQuietRel.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS
 # 基準より厳しいしきい値 → 誤検出なし（finding 0）
 $rQuietStrict = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"QuietThresholdMB": 1.0, "QuietRelativePercent": 0.5', '"QuietThresholdMB": 0.5, "QuietRelativePercent": 0.1'))
 Assert-Equal 0 $rQuietStrict.Findings.Count '静寂閾値が基準より厳しい（0.5 MB / 0.1%）→ finding 0（再々レビュー — 誤検出なし）'
+
+# ---------------------------------------------------------------------------
+# VELO-300: T2b PASS の NIC ごとの実接続数を接続レコードから再計算する
+#   $verifyFullPass（2 NIC x 4 接続）を変形する。負例は「どの検査が検出したか」まで
+#   メッセージで確認する — INCONSISTENT_PASS の有無だけでは別の検査の検出と区別できない。
+# ---------------------------------------------------------------------------
+function Edit-T2bFixture {
+    # $Edit は (成果物, MultiConn 行の配列) を受け取り、その場で変更する
+    param([scriptblock]$Edit, [string]$Text = $verifyFullPass)
+    $artifact = $Text | ConvertFrom-Json
+    $rows = @($artifact.Results | Where-Object { $_.Mode -eq 'MultiConn' })
+    & $Edit $artifact $rows | Out-Null
+    return ($artifact | ConvertTo-Json -Depth 12)
+}
+function Assert-T2bProblem {
+    param([scriptblock]$Edit, [string]$Pattern, [string]$Name, [string]$Text = $verifyFullPass)
+    $r = Test-VelocixVerifyArtifact -Text (Edit-T2bFixture -Edit $Edit -Text $Text)
+    $hit = @($r.Findings | Where-Object { $_.Level -eq 'ERROR' -and $_.Code -eq 'INCONSISTENT_PASS' -and $_.Message -match $Pattern })
+    Assert-True ($hit.Count -gt 0) "VELO-300: $Name → INCONSISTENT_PASS"
+}
+# 各 NIC の接続数を変える。$Consistent なら集計の宣言もすべて同じ数に合わせる
+function Set-T2bConnectionCount {
+    param($Artifact, $Rows, [int[]]$Counts, [switch]$Consistent)
+    foreach ($row in $Rows) {
+        $records = @()
+        for ($n = 0; $n -lt $Counts.Count; $n++) {
+            $c = $Artifact.Candidates[$n]
+            for ($k = 0; $k -lt $Counts[$n]; $k++) {
+                $records += [PSCustomObject]@{ BindIp = $c.IPv4; IfIndex = $c.ifIndex; BytesWritten = 3750000; Gbps = 0.001; Seconds = 30.0; Error = $null }
+            }
+            if ($Consistent) { $row.PerNic[$n].Connections = $Counts[$n] }
+        }
+        $row.Connections = $records
+        if ($Consistent) {
+            $row.Streams = $records.Count
+            $row.ExpectedConnections = $records.Count
+            $row.ConnectionDistribution.Count = $records.Count
+            foreach ($pr in $Artifact.Acceptance.T2b.PerRun) { $pr.ConnectionCount = $records.Count; $pr.ExpectedConnections = $records.Count }
+        }
+    }
+}
+
+# 正例: 2 NIC x 4（変形なしの往復）/ 3 NIC x 4 / 2 NIC x 8
+$rT2b2x4 = Test-VelocixVerifyArtifact -Text (Edit-T2bFixture -Edit { })
+Assert-Equal 0 $rT2b2x4.Findings.Count 'VELO-300: 2 NIC x 4 接続 → finding 0'
+$t2b3x4 = Edit-T2bFixture -Edit {
+    param($a, $rows)
+    $a.Candidates += [PSCustomObject]@{ Name = 'Ethernet 3'; ifIndex = 14; IPv4 = '192.168.1.12' }
+    # 候補が 2 本以外の中核ゲートは PASS_WITH_NOTE、受入判定は PARTIAL になる（T2b は PASS のまま）
+    $a.Gate.CandidateNicCount = 3; $a.Gate.Verdict = 'PASS_WITH_NOTE'
+    $a.Acceptance.CoreVerdict = 'PASS_WITH_NOTE'; $a.Acceptance.Verdict = 'PARTIAL'
+    $a.Acceptance.T2b.NicCount = 3
+    foreach ($row in $rows) { $row.PerNic += [PSCustomObject]@{ Nic = 'Ethernet 3'; ifIndex = 14; IPv4 = '192.168.1.12'; Connections = 4; SendCheck = 'PASS'; AppMB = 14.31 } }
+    Set-T2bConnectionCount $a $rows @(4, 4, 4) -Consistent
+}
+$rT2b3x4 = Test-VelocixVerifyArtifact -Text $t2b3x4
+Assert-Equal 0 $rT2b3x4.Findings.Count 'VELO-300: 3 NIC x 4 接続 → finding 0'
+$rT2b2x8 = Test-VelocixVerifyArtifact -Text (Edit-T2bFixture -Edit { param($a, $rows) $a.Acceptance.T2b.ConnectionsPerNic = 8; Set-T2bConnectionCount $a $rows @(8, 8) -Consistent })
+Assert-Equal 0 $rT2b2x8.Findings.Count 'VELO-300: 2 NIC x 8 接続（宣言も 8）→ finding 0'
+
+# 旧フィクスチャの形: 2 NIC x 4 と宣言し、行の集計も実レコードも合計 4（各 NIC 2）で一致
+Assert-T2bProblem { param($a, $rows) Set-T2bConnectionCount $a $rows @(2, 2) -Consistent } 'ifIndex 12 has only 2 connection record' '宣言 4 接続/NIC・実際は各 2 接続（修正前に合格していた形）'
+Assert-T2bProblem { param($a, $rows) Set-T2bConnectionCount $a $rows @(2, 2) -Consistent } 'Connections has 4 record\(s\), expected 8' '合計不足（4 < 2 x 4）'
+Assert-T2bProblem { param($a, $rows) Set-T2bConnectionCount $a $rows @(5, 3) -Consistent } 'ifIndex 13 has only 3 connection record' '合計 8 でも 5 + 3 に偏る（PerNic も 5 / 3 と申告）'
+Assert-T2bProblem { param($a, $rows) Set-T2bConnectionCount $a $rows @(5, 3) } 'ifIndex 12 has 5 connection record\(s\) but PerNic\.Connections=4' '合計 8 でも 5 + 3 に偏る（PerNic は 4 / 4 と申告）'
+Assert-T2bProblem -Text $t2b3x4 { param($a, $rows) Set-T2bConnectionCount $a $rows @(6, 6, 0) -Consistent } 'ifIndex 14 has only 0 connection record' '3 NIC・合計 12 でも 1 NIC が 0 接続'
+Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.ConnectionsPerNic = 8 } 'only 4 connection record\(s\) < required 8' '宣言 8 接続/NIC・実際は各 4 接続'
+Assert-T2bProblem { param($a, $rows) $a.Parameters | Add-Member ConnectionsPerNic 8 } 'Parameters\.ConnectionsPerNic=''8'' disagrees' 'Parameters と T2b の ConnectionsPerNic の矛盾'
+Assert-T2bProblem { param($a, $rows) Set-T2bConnectionCount $a @($rows[2]) @(4, 3) } 'row\[3\] ifIndex 13 has only 3 connection record' '3 回目の行だけ接続が 1 件欠落'
+
+# レコードの欠落・空・帰属・エラー・転送量
+Assert-T2bProblem { param($a, $rows) $rows[0].PSObject.Properties.Remove('Connections') } 'row\[1\] ifIndex 12 has only 0 connection record' 'Connections フィールド欠落'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections = @() } 'row\[1\] ifIndex 12 has only 0 connection record' 'Connections が空'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].IfIndex = 99 } 'Connections\[8\] IfIndex ''99'' is not a candidate' '未知 NIC の接続'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].PSObject.Properties.Remove('IfIndex') } 'Connections\[8\] IfIndex '''' is not a candidate' '接続の IfIndex 欠落'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BindIp = '192.168.1.10' } 'Connections\[8\] BindIp ''192\.168\.1\.10'' disagrees' 'IfIndex と BindIp が別の NIC'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = 'timeout' } 'Connections\[8\] recorded an error' '接続エラーのレコード'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = 'timeout' } 'ConnectionErrors=''0'' disagrees with the connection records \(1\)' 'エラーのレコードがあるのに ConnectionErrors=0'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].PSObject.Properties.Remove('Error') } 'Connections\[8\] has no Error field' '接続の Error フィールド欠落'
+foreach ($bytes in @(0, -1, $null)) {
+    Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BytesWritten = $bytes } 'Connections\[8\] BytesWritten is not positive' "転送なし（BytesWritten='$bytes'）"
+}
+
+# PerNic / Candidates / 件数の宣言
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].ifIndex = 12 } 'PerNic has duplicate ifIndex 12' 'PerNic の NIC 重複'
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].ifIndex = 99 } 'PerNic ifIndex 99 is not a candidate' 'PerNic の未知 NIC'
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].PSObject.Properties.Remove('ifIndex') } 'PerNic ''Ethernet 2'' has no valid ifIndex' 'PerNic の ifIndex 欠落'
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].Connections = 4.4 } 'PerNic ''Ethernet 2'' has no valid ifIndex / Connections' 'PerNic の接続数が整数でない'
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].IPv4 = '192.168.1.99' } 'PerNic ifIndex 13 Nic / IPv4 disagrees' 'PerNic と Candidates の IPv4 の矛盾'
+Assert-T2bProblem -Text $t2b3x4 { param($a, $rows) $rows[0].PerNic = @($rows[0].PerNic[0, 1]) } 'candidate ifIndex 14 has no valid PerNic entry' '3 NIC 中 1 NIC の PerNic 欠落'
+Assert-T2bProblem { param($a, $rows) $a.Candidates[1].ifIndex = 12 } 'Candidates has duplicate ifIndex 12' 'Candidates の NIC 重複'
+Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.NicCount = 3 } 'T2b\.NicCount=''3'' disagrees' 'NicCount と候補 NIC 数の矛盾'
+foreach ($field in @('ExpectedConnections', 'ConnectionErrors', 'Streams')) {
+    Assert-T2bProblem { param($a, $rows) $rows[0].$field = 7 } "$field='7' disagrees" "$field と実レコードの矛盾"
+}
+foreach ($field in @('ExpectedConnections', 'ConnectionErrors')) {
+    Assert-T2bProblem { param($a, $rows) $rows[0].PSObject.Properties.Remove($field) } "$field='' disagrees" "$field 欠落"
+}
+Assert-T2bProblem { param($a, $rows) $rows[0].ConnectionDistribution.Count = 7 } 'ConnectionDistribution\.Count=''7'' disagrees' 'ConnectionDistribution.Count と実レコードの矛盾'
+Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.PerRun[0].ConnectionCount = 4 } 'T2b\.PerRun ConnectionCount=''4'' disagrees' 'T2b.PerRun と実レコードの矛盾'
+Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.PerRun = @($a.Acceptance.T2b.PerRun[0, 1]) } 'row\[3\] T2b\.PerRun has 0 entries' 'T2b.PerRun の Run 欠落'
+
+# 診断用の FAIL / PARTIAL: PASS を主張しない限り、不足・エラー・偏りの記録は矛盾ではない
+foreach ($diagnostic in @('FAIL', 'PARTIAL')) {
+    $rDiag = Test-VelocixVerifyArtifact -Text (Edit-T2bFixture -Edit {
+            param($a, $rows)
+            $a.Acceptance.Verdict = $diagnostic
+            $a.Acceptance.T2b.Verdict = $diagnostic
+            Set-T2bConnectionCount $a $rows @(4, 1)
+            $rows[0].Connections[4].Error = 'timeout'
+            $rows[0].Connections[4].BytesWritten = 0
+            $rows[0].ConnectionErrors = 1
+            $rows[0].AllConnectionsCarried = $false
+        })
+    Assert-Equal 0 $rDiag.Findings.Count "VELO-300: T2b $diagnostic + 接続不足・エラー・無転送の記録 → finding 0"
+}
 
 # ---------------------------------------------------------------------------
 # VELO-93: Get-M1AcceptanceComposition — M1 受入の構成チェック（情報的）

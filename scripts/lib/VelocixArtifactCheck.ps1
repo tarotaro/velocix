@@ -397,6 +397,156 @@ function Get-ArtifactVerdict {
 # velocix-verify_<stamp>.json（verify-bandwidth.ps1 — M1 正本定量ゲート）
 # ---------------------------------------------------------------------------
 
+# 0 以上の整数として読める値だけを返す。欠落・文字列・負値・小数は $null（[int] の丸めで
+# 4.4 接続や ifIndex 12.4 を整数扱いしない）。
+function Get-ArtifactWholeNumber {
+    param($Object, [Parameter(Mandatory = $true)][string]$Name)
+    $number = Get-VelocixNumericOrNull -Value (Get-ArtifactJsonField -Object $Object -Name $Name)
+    if ($null -eq $number -or $number -lt 0 -or $number -ge [double][long]::MaxValue -or
+        $number -ne [math]::Floor($number)) { return $null }
+    return [long]$number
+}
+
+# T2b PASS を主張する MultiConn 行 1 件を、接続レコードから再計算して突合する（VELO-300）。
+# 集計値（ConnectionsPerNic / PerNic.Connections / ExpectedConnections 等）は自己申告なので、
+# Connections の各レコードを ifIndex で NIC に割り当てて数え直す。生成側は
+# verify-bandwidth.ps1 の MultiConn 行: 候補 NIC ごとに PerNic が 1 件、レコードは接続 1 本ごと
+# （Error キーは正常時も null で出力）。矛盾の説明を文字列で返し、整合していれば何も返さない。
+function Get-T2bConnectionProblems {
+    param($Row, $T2b, $Parameters, [object[]]$Candidates)
+
+    $problems = [System.Collections.Generic.List[string]]::new()
+
+    # 1 NIC あたりの必要数: 固定基準と、宣言された実行条件の大きい方
+    $required = [long]$script:VelocixM1RequiredConnectionsPerNic
+    $declaredPerNic = Get-ArtifactWholeNumber -Object $T2b -Name 'ConnectionsPerNic'
+    if ($null -eq $declaredPerNic) {
+        $problems.Add('T2b.ConnectionsPerNic is not a whole number')
+    }
+    elseif ($declaredPerNic -gt $required) { $required = $declaredPerNic }
+    if (Test-ArtifactJsonHasField -Object $Parameters -Name 'ConnectionsPerNic') {
+        $paramPerNic = Get-ArtifactWholeNumber -Object $Parameters -Name 'ConnectionsPerNic'
+        if ($paramPerNic -ne $declaredPerNic) {
+            $problems.Add("Parameters.ConnectionsPerNic='$paramPerNic' disagrees with T2b.ConnectionsPerNic='$declaredPerNic'")
+        }
+        if ($null -ne $paramPerNic -and $paramPerNic -gt $required) { $required = $paramPerNic }
+    }
+
+    # 候補 NIC（ifIndex が NIC の識別子）
+    $nics = [ordered]@{}
+    foreach ($candidate in $Candidates) {
+        $ifIndex = Get-ArtifactWholeNumber -Object $candidate -Name 'ifIndex'
+        if ($null -eq $ifIndex) { $problems.Add('a Candidates entry has no valid ifIndex'); continue }
+        if ($nics.Contains("$ifIndex")) { $problems.Add("Candidates has duplicate ifIndex $ifIndex"); continue }
+        $nics["$ifIndex"] = [PSCustomObject]@{
+            Name = [string](Get-ArtifactJsonField -Object $candidate -Name 'Name')
+            IPv4 = [string](Get-ArtifactJsonField -Object $candidate -Name 'IPv4')
+            Declared = $null; Actual = 0
+        }
+    }
+    if ((Test-ArtifactJsonHasField -Object $T2b -Name 'NicCount') -and
+        (Get-ArtifactWholeNumber -Object $T2b -Name 'NicCount') -ne $nics.Count) {
+        $problems.Add("T2b.NicCount='$(Get-ArtifactJsonField -Object $T2b -Name 'NicCount')' disagrees with $($nics.Count) distinct candidate NIC(s)")
+    }
+
+    # PerNic: 候補 NIC と 1 対 1
+    $perNicSeen = @{}
+    foreach ($entry in (Get-ArtifactJsonArray -Object $Row -Name 'PerNic')) {
+        $ifIndex = Get-ArtifactWholeNumber -Object $entry -Name 'ifIndex'
+        $connections = Get-ArtifactWholeNumber -Object $entry -Name 'Connections'
+        if ($null -eq $ifIndex -or $null -eq $connections) {
+            $problems.Add("PerNic '$(Get-ArtifactJsonField -Object $entry -Name 'Nic')' has no valid ifIndex / Connections")
+            continue
+        }
+        if (-not $nics.Contains("$ifIndex")) { $problems.Add("PerNic ifIndex $ifIndex is not a candidate NIC"); continue }
+        if ($perNicSeen.ContainsKey("$ifIndex")) { $problems.Add("PerNic has duplicate ifIndex $ifIndex"); continue }
+        $perNicSeen["$ifIndex"] = $true
+        $nic = $nics["$ifIndex"]
+        $nic.Declared = $connections
+        if ([string](Get-ArtifactJsonField -Object $entry -Name 'Nic') -ne $nic.Name -or
+            [string](Get-ArtifactJsonField -Object $entry -Name 'IPv4') -ne $nic.IPv4) {
+            $problems.Add("PerNic ifIndex $ifIndex Nic / IPv4 disagrees with Candidates")
+        }
+    }
+
+    # 接続レコード: 帰属・エラー・転送量
+    $records = Get-ArtifactJsonArray -Object $Row -Name 'Connections'
+    $errorCount = 0
+    $recordIndex = 0
+    foreach ($record in $records) {
+        $recordIndex++
+        if (-not (Test-ArtifactJsonHasField -Object $record -Name 'Error')) {
+            $problems.Add("Connections[$recordIndex] has no Error field (cannot show it was error-free)")
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace([string](Get-ArtifactJsonField -Object $record -Name 'Error'))) {
+            $errorCount++
+            $problems.Add("Connections[$recordIndex] recorded an error")
+            continue
+        }
+        $bytes = Get-ArtifactWholeNumber -Object $record -Name 'BytesWritten'
+        if ($null -eq $bytes -or $bytes -le 0) {
+            $problems.Add("Connections[$recordIndex] BytesWritten is not positive (no transfer)")
+        }
+        $ifIndex = Get-ArtifactWholeNumber -Object $record -Name 'IfIndex'
+        if ($null -eq $ifIndex -or -not $nics.Contains("$ifIndex")) {
+            $problems.Add("Connections[$recordIndex] IfIndex '$(Get-ArtifactJsonField -Object $record -Name 'IfIndex')' is not a candidate NIC")
+            continue
+        }
+        $nic = $nics["$ifIndex"]
+        $nic.Actual++
+        $bindIp = [string](Get-ArtifactJsonField -Object $record -Name 'BindIp')
+        if ([string]::IsNullOrWhiteSpace($bindIp) -or $bindIp -ne $nic.IPv4) {
+            $problems.Add("Connections[$recordIndex] BindIp '$bindIp' disagrees with candidate ifIndex $ifIndex ('$($nic.IPv4)')")
+        }
+    }
+
+    # NIC ごとの実接続数（合計が合っていても偏りを通さない）
+    foreach ($ifIndex in $nics.Keys) {
+        $nic = $nics[$ifIndex]
+        if ($null -eq $nic.Declared) { $problems.Add("candidate ifIndex $ifIndex has no valid PerNic entry") }
+        elseif ($nic.Declared -ne $nic.Actual) {
+            $problems.Add("ifIndex $ifIndex has $($nic.Actual) connection record(s) but PerNic.Connections=$($nic.Declared)")
+        }
+        if ($nic.Actual -lt $required) {
+            $problems.Add("ifIndex $ifIndex has only $($nic.Actual) connection record(s) < required $required per NIC")
+        }
+    }
+
+    # 件数の宣言
+    if ($null -ne $declaredPerNic) {
+        $expected = $nics.Count * $declaredPerNic
+        if ($records.Count -ne $expected) {
+            $problems.Add("Connections has $($records.Count) record(s), expected $expected ($($nics.Count) NICs x $declaredPerNic)")
+        }
+    }
+    $expectations = @(
+        @{ Object = $Row; Label = 'ExpectedConnections'; Field = 'ExpectedConnections'; Value = $records.Count }
+        @{ Object = $Row; Label = 'ConnectionErrors'; Field = 'ConnectionErrors'; Value = $errorCount }
+        @{ Object = (Get-ArtifactJsonField -Object $Row -Name 'ConnectionDistribution'); Label = 'ConnectionDistribution.Count'; Field = 'Count'; Value = $records.Count - $errorCount }
+    )
+    if (Test-ArtifactJsonHasField -Object $Row -Name 'Streams') {
+        $expectations += @{ Object = $Row; Label = 'Streams'; Field = 'Streams'; Value = $records.Count }
+    }
+    # T2b.PerRun の同じ Run の要約
+    $run = Get-ArtifactWholeNumber -Object $Row -Name 'Run'
+    $summaries = @((Get-ArtifactJsonArray -Object $T2b -Name 'PerRun') |
+            Where-Object { $null -ne $run -and (Get-ArtifactWholeNumber -Object $_ -Name 'Run') -eq $run })
+    if ($summaries.Count -ne 1) { $problems.Add("T2b.PerRun has $($summaries.Count) entries for Run '$run' (expected 1)") }
+    else {
+        $expectations += @{ Object = $summaries[0]; Label = 'T2b.PerRun ConnectionCount'; Field = 'ConnectionCount'; Value = $records.Count }
+        $expectations += @{ Object = $summaries[0]; Label = 'T2b.PerRun ExpectedConnections'; Field = 'ExpectedConnections'; Value = $records.Count }
+        $expectations += @{ Object = $summaries[0]; Label = 'T2b.PerRun ConnectionErrors'; Field = 'ConnectionErrors'; Value = $errorCount }
+    }
+    foreach ($e in $expectations) {
+        $declared = Get-ArtifactWholeNumber -Object $e.Object -Name $e.Field
+        if ($declared -ne $e.Value) {
+            $problems.Add("$($e.Label)='$declared' disagrees with the connection records ($($e.Value))")
+        }
+    }
+
+    return $problems.ToArray()
+}
+
 function Test-VelocixVerifyArtifact {
     param(
         [AllowNull()][AllowEmptyString()][string]$Text,
@@ -798,6 +948,11 @@ function Test-VelocixVerifyArtifact {
                                             -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] PerNic SendCheck='$pnSend' (all must be PASS)"))
                                 }
                             }
+                        }
+                        # VELO-300: 接続レコードから NIC ごとの実接続数を再計算して突合する
+                        foreach ($problem in (Get-T2bConnectionProblems -Row $mcRow -T2b $t2b -Parameters $parameters -Candidates $candidates)) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] $problem"))
                         }
                         # VELO-93 再レビュー修正（推奨項目）: MultiConn 行の
                         # 実測継続時間を固定 30 秒と突合する（ブロック記録が
