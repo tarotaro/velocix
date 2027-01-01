@@ -94,10 +94,15 @@ function Add-Unlinked {
 
 # 読み書きの時間切れのメッセージにある待ち時間から、採取が少なくとも続いていた時刻を返す（なければ $null）。
 # タイマーの誤差を見込み、100 ミリ秒短く数える。
+# lib/VelocixIpc.ps1 のクライアントが待った場合の形式だけを受け入れる。サービスが返したエラーなどに同じ文言が
+# 含まれていても、クライアントが待った証拠にはならない。
+$timeoutPattern = "\A$([regex]::Escape($pipeName)) '(?:status|nics|statistics)' " +
+    '(?:レスポンス(?:ヘッダ|ボディ): (?<ms>\d{1,6}) ms 以内に応答がありませんでした（必要 \d+ バイト中 \d+ バイト読み取り済み）。' +
+    '|リクエスト(?:ヘッダ|ボディ): (?<ms>\d{1,6}) ms 以内に応答がありませんでした（必要 \d+ バイト中 \d+ バイト書き込み済み — )'
 function Get-EarliestEnd {
     param($Sample)
-    if ($Sample.IpcOk -or "$($Sample.IpcError)" -notmatch ': (\d{1,6}) ms 以内に応答がありませんでした') { return $null }
-    return $Sample.TimestampUtc.AddMilliseconds([int]$Matches[1] - 100)
+    if ($Sample.IpcOk -or "$($Sample.IpcError)" -cnotmatch $timeoutPattern) { return $null }
+    return $Sample.TimestampUtc.AddMilliseconds([int]$Matches['ms'] - 100)
 }
 
 function Get-EvidenceFile {
@@ -222,11 +227,14 @@ if ($scenario) {
     if ($recovery.Verdict -isnot [string] -or $recovery.Verdict -cnotin 'PASS', 'FAIL') { $problems += 'Verdict が PASS / FAIL ではない' }
     if (-not (Test-Integer $recovery.LimitSec) -or $recovery.LimitSec -ne $limitSec) { $problems += "LimitSec が $limitSec ではない" }
     if ($recovery.ScmChecked -isnot [bool]) { $problems += 'ScmChecked が Boolean ではない' }
+    elseif (-not $recovery.ScmChecked -and $null -ne $recovery.ScmRunningAtUtc) { $problems += 'ScmChecked が false なのに SCM の確認時刻がある' }
     if (-not (Test-Integer $recovery.PreviousPid) -or $recovery.PreviousPid -le 0) { $problems += 'PreviousPid が正の整数ではない' }
     if ($null -eq $operated) { $problems += 'OperatedAtUtc がない' }
 
     if ($null -eq $recovery.RecoveredAtUtc) {
         if ($null -ne $elapsed -or $recovery.Verdict -ceq 'PASS') { $problems += '復帰時刻がないのに、復帰時間または PASS が記録されている' }
+        # 測定スクリプトは、必要な確認（SCM を調べる環境では SCM と IPC、ほかは IPC）がそろうと復帰時刻を記録する。
+        if ($null -ne $ipcAt -and ($null -ne $scmAt -or $recovery.ScmChecked -eq $false)) { $problems += '復帰の確認がそろっているのに、復帰時刻がない' }
     }
     elseif (-not (Test-Number $elapsed)) { $problems += 'ElapsedSec が数値ではない' }
     elseif ($null -ne $operated -and $null -ne $recovered) {

@@ -158,6 +158,11 @@ try {
     Assert-Equal 'OK,OK,FAIL,OK,INCONCLUSIVE,OPERATOR' (Get-Results $r) '復帰未確認: 条件'
     Assert-Equal $true (($r | ConvertTo-Json -Depth 5) -match '"RecoveredAtUtc":\s+null') '復帰未確認: 復帰時刻は null'
     Assert-Equal INCONCLUSIVE (Invoke-Case -Elapsed $null -Resets 23 -Failed @()).Conditions[4].Result '復帰未確認: 失敗 0 件でも条件 4 は OK にしない'
+    foreach ($name in 'IpcRunningAtUtc', 'ScmRunningAtUtc') {
+        $at = ConvertTo-Stamp 190   # クロージャの中からはこのスクリプトの関数が見えない
+        $edit = { param($x) $x.$name = $at }.GetNewClosure()
+        Assert-Case (Invoke-Case -Elapsed $null -Resets 23 -EditRecovery $edit) FAIL 'RecoveryNotConfirmed,FailurePlacementUnknown' "復帰未確認（$name だけ確認）"
+    }
     Assert-Case (Invoke-Case -EditRecovery { param($x) $x.ScmChecked = $false; $x.ScmRunningAtUtc = $null }) INCONCLUSIVE 'ScmNotChecked' 'SCM 未確認'
     Assert-Case (Invoke-Case -Scenario B3-b -Elapsed 75 -EditRecovery { param($x) $x.StartedAtUtc = ConvertTo-Stamp 200 }) INCONCLUSIVE 'UnexpectedOperation' 'B3-b に開始要求の記録'
 
@@ -185,10 +190,50 @@ try {
     Assert-Equal '19=InFlight' (Get-Placements $r) '採取中と確かめられる: 位置'
     Assert-Equal '19=Ambiguous' (Get-Placements (Invoke-Case -Op 184.901 -Failed 19 -IpcError $timeout)) '待ち時間の余裕が足りない'
     Assert-Equal '18=Before,19=InFlight' (Get-Placements (Invoke-Case -Op 184 -Failed 18, 19 -IpcError $timeout)) '例外は 1 件だけ'
-    # 採取スクリプトが使う実際の文言と一致すること（文言が変われば InFlight を判定できない）
+    # クライアントの関数を、応答しないストリームで実際に時間切れにし、その文言で判定する（文言が変われば失敗する）。
+    . (Join-Path $scripts 'lib/VelocixIpc.ps1')
+    if (-not ('Velo321.StalledStream' -as [type])) {
+        Add-Type -TypeDefinition @'
+namespace Velo321 {
+    using System; using System.IO; using System.Threading; using System.Threading.Tasks;
+    public class StalledStream : Stream {
+        public override bool CanRead { get { return true; } }
+        public override bool CanWrite { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+        public override void Flush() { }
+        public override int Read(byte[] b, int o, int c) { throw new NotSupportedException(); }
+        public override void Write(byte[] b, int o, int c) { throw new NotSupportedException(); }
+        public override long Seek(long o, SeekOrigin s) { throw new NotSupportedException(); }
+        public override void SetLength(long v) { throw new NotSupportedException(); }
+        public override async Task<int> ReadAsync(byte[] b, int o, int c, CancellationToken t) { await Task.Delay(-1, t); return 0; }
+        public override async Task WriteAsync(byte[] b, int o, int c, CancellationToken t) { await Task.Delay(-1, t); }
+    }
+}
+'@
+    }
     $ipcSource = [System.IO.File]::ReadAllText((Join-Path $scripts 'lib/VelocixIpc.ps1'))
-    Assert-Equal 2 ([regex]::Matches($ipcSource, [regex]::Escape('${Context}: ${TimeoutMs} ms 以内に応答がありませんでした')).Count) 'IPC の時間切れの文言'
-
+    $stalled = New-Object Velo321.StalledStream
+    foreach ($part in 'リクエストヘッダ', 'リクエストボディ', 'レスポンスヘッダ', 'レスポンスボディ') {
+        Assert-Equal $true $ipcSource.Contains("-Context `"`$PipeName '`$m' $part`"") "${part}: クライアントが渡す名前"
+        $message = $null
+        try {
+            if ($part -like 'リクエスト*') { Write-ExactStreamBytes -Stream $stalled -Buffer ([byte[]](1, 2)) -TimeoutMs 200 -Context "MultiLAN.Ipc.v1 'nics' $part" }
+            else { [void](Read-ExactStreamBytes -Stream $stalled -Count 4 -TimeoutMs 200 -Context "MultiLAN.Ipc.v1 'nics' $part") }
+        }
+        catch { $message = $_.Exception.Message }
+        Assert-Equal '19=InFlight' (Get-Placements (Invoke-Case -Op 180.1 -Failed 19 -IpcError $message)) "${part}: 実際の時間切れ"
+        Assert-Equal '19=Ambiguous' (Get-Placements (Invoke-Case -Op 180.101 -Failed 19 -IpcError $message)) "${part}: 実際の時間切れ・余裕不足"
+    }
+    # 同じ文言を含んでいても、クライアントの時間切れの形式でなければ待った証拠にしない。
+    foreach ($other in 'IPC エラー (status): 5000 ms 以内に応答がありませんでした', "IPC エラー (status): $timeout", "x $timeout",
+        "MultiLAN.Ipc.v1 'status' レスポンスヘッダ: 5000 ms 以内に応答がありませんでした", ($timeout -replace "'status'", "'other'"),
+        ($timeout -replace 'Ipc.v1', 'Ipc_v1'), ($timeout -replace '読み取り済み', '書き込み済み')) {
+        $r = Invoke-Case -Op 184 -Failed 19 -IpcError $other
+        Assert-Case $r INCONCLUSIVE 'FailureTimingAmbiguous' "時間切れの形式ではない: $other"
+        Assert-Equal '19=Ambiguous' (Get-Placements $r) "時間切れの形式ではない（位置）: $other"
+    }
     $long = $timeout -replace '5000', '15000'
     $r = Invoke-Case -Op 184 -Failed 19 -IpcError $long
     Assert-Case $r INCONCLUSIVE 'SampleTimingContradiction,RecheckImpossible,FailurePlacementUnknown' '待ち時間が次のサンプルの開始と矛盾'
@@ -272,6 +317,9 @@ try {
             @('超過した PASS', { param($x) $x.ElapsedSec = 31 }), @('期限内の FAIL', { param($x) $x.Verdict = 'FAIL' }),
             @('時刻の差と合わない復帰時間', { param($x) $x.ElapsedSec = 12.498 }), @('復帰時刻のない PASS', { param($x) $x.RecoveredAtUtc = $null }),
             @('SCM の時刻のない ScmChecked', { param($x) $x.ScmRunningAtUtc = $null }), @('文字列の ScmChecked', { param($x) $x.ScmChecked = 'true' }),
+            @('確認がそろった復帰未確認', { param($x) $x.RecoveredAtUtc = $null; $x.ElapsedSec = $null; $x.Verdict = 'FAIL' }),
+            @('IPC だけで足りる測定の復帰未確認', { param($x) $x.RecoveredAtUtc = $null; $x.ElapsedSec = $null; $x.Verdict = 'FAIL'; $x.ScmChecked = $false; $x.ScmRunningAtUtc = $null }),
+            @('SCM を調べない測定の SCM 確認時刻', { param($x) $x.ScmChecked = $false }),
             @('操作前の SCM 確認', { param($x) $x.ScmRunningAtUtc = ConvertTo-Stamp 100 }),
             @('開始要求前の SCM 確認', { param($x) $x.ScmRunningAtUtc = ConvertTo-Stamp 183.999 }),
             @('停止と開始の逆転', { param($x) $x.StartedAtUtc = ConvertTo-Stamp 182 }), @('PreviousPid の欠測', { param($x) $x.PSObject.Properties.Remove('PreviousPid') }))) {
