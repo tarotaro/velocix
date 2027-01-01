@@ -316,6 +316,42 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // then the uptime reveals the restart
+    public async Task RestartBetweenTwoPolls_DropsTheChoice_AndTheOpenConfirmation(bool reportsProcess)
+    {
+        _service.ReportsProcess = reportsProcess;
+        _service.Saved = RoundRobin;
+        EngineStrategyViewModel vm = await ConnectAsync();
+        string revision = _service.Revision;
+        vm.SelectedStrategy = Weighted;
+        _answer = () =>
+        {
+            _service.Restart();
+            _connection.RefreshAsync().GetAwaiter().GetResult(); // never seen as disconnected
+            return true;
+        };
+        await vm.SaveAsync();
+        Assert.Empty(_service.Saves);
+        Assert.Equal(revision, _service.Revision);
+        Assert.Contains("the service restarted", vm.ProblemMessage);
+        Assert.Equal(RoundRobin, vm.SelectedStrategy);
+
+        vm.SelectedStrategy = Weighted;
+        await _connection.RefreshAsync(); // the service has now been up for a while
+        Assert.Equal(Weighted, vm.SelectedStrategy);
+        _service.Restart();
+        await _connection.RefreshAsync(); // the same without a dialog
+        Assert.Equal(RoundRobin, vm.SelectedStrategy);
+        Assert.Contains("has restarted", vm.ProblemMessage);
+
+        _answer = () => true;
+        vm.SelectedStrategy = Weighted;
+        await vm.SaveAsync();
+        Assert.Equal(Weighted, _service.Saved);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task FailedStrategyRead_KeepsTheRestOfTheDashboard_AndOnlyDisablesSaving(bool fromTheStart)

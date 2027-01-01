@@ -26,6 +26,8 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
     private IpcEngineStrategyResult? _state;
     private bool _isServiceConnected;
     private string? _readError;
+    private int? _processId;
+    private long? _uptimeSeconds;
     private bool _lostWhileAsking;
     private bool _isBusy;
     private string? _draft; // null = no choice that differs from what the service reports
@@ -116,10 +118,15 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
         _state = snapshot.EngineStrategy;
         _isServiceConnected = snapshot.Availability == ServiceAvailability.Connected;
         _readError = snapshot.EngineStrategyError;
-        if (_state is null) _lostWhileAsking = true;
 
         // A choice belongs to the state it was made from: the user must see what has replaced that state.
-        bool replaced = old is not null && _state is not null && old.Revision != _state.Revision;
+        // A restart replaces it too, although the service then reports the same saved revision again.
+        int? processId = snapshot.ProcessUsage?.ProcessId;
+        bool restarted = (processId is not null && _processId is not null && processId != _processId)
+            || snapshot.ServiceUptimeSeconds < _uptimeSeconds;
+        (_processId, _uptimeSeconds) = (processId, snapshot.ServiceUptimeSeconds);
+        bool replaced = old is not null && _state is not null && (restarted || old.Revision != _state.Revision);
+        if (_state is null || restarted) _lostWhileAsking = true;
         if (replaced && !_isBusy && _draft is not null) SetMessage("Strategy.Updated");
         else if (SavedMessage.Length > 0 && (replaced || old?.Active != _state?.Active)) SetMessage(string.Empty);
         if (_state is null || replaced) _draft = null;
@@ -144,8 +151,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
                 SetMessage(_confirm is null ? "Strategy.ConfirmUnavailable" : "Strategy.Declined");
                 return;
             }
-            // The choice was dropped with the state. A restarted service reports the same revision again, so it
-            // would not refuse the choice as outdated.
+            // The choice was dropped. A restarted service would not refuse it as outdated (same revision).
             if (_lostWhileAsking)
             {
                 SetMessage("Strategy.NotSent");
