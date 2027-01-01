@@ -1,5 +1,36 @@
 # DEVELOPMENT_STATUS
 
+VELO-307 — 取消前の `OperationAborted` を検証するベンチマークテストから、締切との競合を除く（テストのみ）
+
+VELO-306 の高負荷試験で `BenchmarkCancellationAbortTests.RawAbort_BeforeAnyCancellation_IsStillReportedAsAnError` が 1 回失敗した。
+`FailureCount` が期待 1 に対して 0 で、エラーを注入する送信が始まる前に計測が終わっていた。テストの締切は接続時間を含む実時間 1 秒で、
+接続を 1.5 秒遅らせると同じ検証が同じ値で失敗する。製品側の問題は見つかっていない。**自然な失敗は再現できず、元のログに時刻もないため、
+当時も接続の遅れが原因だったという判断は推定。** Windows CI での発生は確認されていない。
+
+- **締切**: 進まない仮想時計を使い、注入したエラーより先に発火しないようにした。接続の制限時間は 60 秒に延ばし、60 秒の監視タイマーで
+  ハングを防ぐ。
+- **検証内容**: 変更していない。製品コードも変更していない。
+
+2027-01-01、`4f2daaedc78fa21c3c38c867db63148e19fbf596`（起点は main `192fa99`）の内容を Windows 11 ビルド 26300、非昇格、
+ループバックのみ、Release で確認した。件数は対象テストの失敗数。
+
+| 確認 | 変更前 | 変更後 |
+|---|---|---|
+| 接続を 1.5 秒遅延 | 失敗 | 合格 |
+| 接続を 7 秒遅延 | 未実施 | 合格 |
+| Core 全体を CPU 2 個ずつで 14 個同時 × 3 回 | 21 回中 0 回 | 21 回中 0 回 |
+| キャンセル・ループバックのテストを CPU 1 個ずつで 14 個同時、約 1 分 | 19 回中 0 回 | 19 回中 0 回 |
+| `OperationAborted` を常に無視するよう壊した製品コード | 未実施 | 失敗（検出力の確認） |
+
+遅延の注入、時刻の計測、製品コードの変更は一時的なもので、コミットしていない。
+
+同じ SHA の Core 全体は 619 件合格、失敗 0。Windows CI は 2 ジョブとも成功した
+（[run 53122589193](https://github.com/tarotaro/velocix/actions/runs/53122589193)）。main `9f1abf4` を取り込んだ `6399726` の Release テスト:
+Core 619、CLI 473、Presentation 381、Service 248 合格 + スキップ 1、WFP 52、失敗 0。
+
+**残存リスク**: 同じファイルの `NonAbortSocketError_AtTheDeadline_IsStillReportedAsAnError` も、接続を 1.5 秒遅らせると失敗する
+（VELO-310 で対応）。実機受入ゲートの状態は変更しない。
+
 VELO-302 — ダッシュボードのポーリングテストで、キューを一度だけ採取して検証する（テストのみ）
 
 Windows CI で `EngineStrategyViewModelTests.SlowStrategyRead_HoldsUpNeitherTheDashboard_NorTheNextPolls` が期待 9・実際 10 で失敗した
