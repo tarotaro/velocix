@@ -69,7 +69,8 @@ VELOCIX Network Accelerator の変更履歴。
 - **サービスの分散方式の保存**: 4 方式から明示的に選んで保存し、次回のサービス起動から使う
   （GUI「分散方式の設定」・VELO-295、IPC `engine.strategy` / `engine.strategy.set`、
   `scripts/select-service-strategy.ps1`・VELO-294・インストール済みサービスでは未検証）。サービスの再起動前に
-  読み取った状態に基づく保存は、サービスが拒否する（VELO-296）。
+  読み取った状態に基づく保存は、サービスが拒否する（VELO-296）。分散方式の応答が遅い間も、GUI の状態と
+  速度グラフの更新は続く（VELO-297）。
 - **主機能 — ブラウザ・一般通信向けローカルプロキシ**: loopback 専用 SOCKS5 / HTTP CONNECT /
   平文 HTTP プロキシ（既定 `127.0.0.1:18080`・TLS 非復号・Windows 設定不変・
   `docs/adr/0010`、CLI `proxy`・VELO-29/30）、GUI からの有効化導線（確認ダイアログ付き・

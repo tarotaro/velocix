@@ -387,13 +387,233 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         Task<EngineStrategyViewModel> connect = ConnectAsync();
         Task reload = _connection.RefreshAsync();
         Assert.Equal(2, _service.StatisticsReads); // both have come as far as the strategy
-        Assert.False(connect.IsCompleted || reload.IsCompleted);
+        Assert.True(connect.IsCompletedSuccessfully); // connecting does not wait for the strategy
+        Assert.False(reload.IsCompleted);
 
         _service.StrategyGate.SetResult();
-        EngineStrategyViewModel vm = await connect.WaitAsync(TimeSpan.FromSeconds(10));
+        EngineStrategyViewModel vm = await connect;
         await reload.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(1, _service.StrategyReads);
         Assert.StartsWith("The connected service cannot save", vm.UnavailableText);
+    }
+
+    private static TaskCompletionSource NewGate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static async Task Until(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition()) await Task.Delay(5, timeout.Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the strategy is known already, and stays usable
+    public async Task SlowStrategyRead_HoldsUpNeitherTheDashboard_NorTheNextPolls(bool knownBefore)
+    {
+        TaskCompletionSource gate = NewGate();
+        if (!knownBefore) _service.StrategyGate = gate;
+        EngineStrategyViewModel vm = await ConnectAsync();
+        _service.StrategyGate = gate;
+        int readsBefore = knownBefore ? 1 : 0;
+
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<ServiceSnapshot>();
+        _connection.SnapshotChanged += (_, snapshot) => seen.Enqueue(snapshot);
+        _connection.StartPolling(TimeSpan.FromMilliseconds(10));
+        await Until(() => seen.Count >= 5);
+
+        Assert.All(seen, s => Assert.Equal(ServiceAvailability.Connected, s.Availability));
+        Assert.All(seen, s => Assert.NotNull(s.ServiceNics));
+        Assert.Equal(seen.Count, seen.Select(s => s.ServiceUptimeSeconds).Distinct().Count());
+        Assert.Equal(seen.Count, seen.Select(s => s.Statistics).Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.Equal(readsBefore + 1, _service.StrategyReads); // one request, however many polls
+        Assert.Equal(knownBefore, vm.CanChoose);
+        Assert.Equal(knownBefore, vm.CanSave);
+        if (!knownBefore) Assert.StartsWith("Reading the balancing strategy", vm.UnavailableText);
+
+        _service.StrategyGate = null;
+        gate.SetResult();
+        await Until(() => vm.CanSave && _service.StrategyReads > readsBefore + 1); // and it is polled again
+        Assert.Empty(vm.UnavailableText);
+    }
+
+    [Fact]
+    public async Task LateStrategy_IsAddedToTheSameReading()
+    {
+        TaskCompletionSource gate = _service.StrategyGate = NewGate();
+        EngineStrategyViewModel vm = await ConnectAsync();
+        ServiceSnapshot before = _connection.Current;
+        Assert.True(before.IsEngineStrategyPending);
+
+        gate.SetResult();
+        await Until(() => vm.CanSave);
+        ServiceSnapshot after = _connection.Current;
+        Assert.Same(before.Statistics, after.Statistics);
+        Assert.Equal(before.MonotonicTime, after.MonotonicTime); // not a new measuring point for the graph
+        Assert.False(after.IsEngineStrategyPending);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)] // only the connection is lost and made again
+    public async Task AnswerFromBeforeARestartOrReconnect_IsIgnored(bool restart, bool reportsProcess)
+    {
+        _service.ReportsProcess = reportsProcess;
+        EngineStrategyViewModel vm = await ConnectAsync();
+        vm.SelectedStrategy = Weighted;
+        TaskCompletionSource oldGate = _service.StrategyGate = NewGate();
+        Task oldRefresh = _connection.RefreshAsync(); // its answer still says that nothing is saved
+        Assert.True(vm.CanSave);
+
+        TaskCompletionSource newGate = _service.StrategyGate = NewGate();
+        _service.SaveElsewhere(RoundRobin);
+        if (restart)
+        {
+            _service.Restart();
+        }
+        else
+        {
+            _service.IsDown = true;
+            await _connection.RefreshAsync();
+            _service.IsDown = false;
+        }
+        Task newRefresh = _connection.RefreshAsync();
+        Assert.Equal("—", vm.ActiveText); // nothing of the earlier state, and it cannot be saved
+        Assert.False(vm.CanChoose || vm.CanSave);
+        if (restart) Assert.Contains("has restarted", vm.ProblemMessage);
+
+        oldGate.SetResult();
+        await Task.Delay(50);
+        Assert.Equal("—", vm.ActiveText);
+        Assert.False(vm.CanChoose || vm.CanSave);
+
+        newGate.SetResult();
+        await Task.WhenAll(oldRefresh, newRefresh).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.StartsWith("In turn", vm.NextStartText);
+        Assert.Equal(RoundRobin, vm.SelectedStrategy);
+        Assert.True(vm.CanChoose);
+        Assert.False(vm.CanSave); // already saved
+        vm.SelectedStrategy = Weighted;
+        Assert.True(vm.CanSave);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stopping_GivesUpTheStrategyRead(bool dispose)
+    {
+        TaskCompletionSource gate = _service.StrategyGate = NewGate();
+        EngineStrategyViewModel vm = await ConnectAsync();
+        _connection.StartPolling(TimeSpan.FromMilliseconds(10));
+        await Until(() => _service.StatisticsReads > 2);
+        Assert.False(_service.StrategyToken.IsCancellationRequested);
+
+        if (dispose) await _connection.DisposeAsync();
+        else await _connection.StopPollingAsync();
+        Assert.True(_service.StrategyToken.IsCancellationRequested);
+
+        ServiceSnapshot last = _connection.Current;
+        gate.SetResult();
+        await Task.Delay(50);
+        Assert.Same(last, _connection.Current);
+        Assert.False(vm.CanSave);
+        Assert.Equal(1, _service.StrategyReads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // it has not come as far as the strategy
+    public async Task Stopping_AlsoEndsARefreshUnderWay_WithoutAskingAgain(bool beforeTheStrategy)
+    {
+        EngineStrategyViewModel vm = await ConnectAsync();
+        TaskCompletionSource gate = NewGate();
+        if (beforeTheStrategy) _service.Delay = method => method == IpcMethods.Nics ? gate.Task : Task.CompletedTask;
+        else _service.StrategyGate = gate;
+        int reads = _service.StrategyReads + (beforeTheStrategy ? 0 : 1);
+        Task refresh = _connection.RefreshAsync();
+        Assert.Equal(reads, _service.StrategyReads);
+        _service.SaveElsewhere(RoundRobin); // would be shown by another read
+
+        await _connection.StopPollingAsync();
+        if (beforeTheStrategy) gate.SetResult();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(10));
+        ServiceSnapshot last = _connection.Current;
+        gate.TrySetResult();
+        await Task.Delay(50);
+        Assert.Equal(reads, _service.StrategyReads);
+        Assert.Same(last, _connection.Current);
+        Assert.StartsWith("Nothing saved", vm.NextStartText);
+
+        _service.StrategyGate = null;
+        await _connection.RefreshAsync(); // a new request works as before
+        Assert.StartsWith("In turn", vm.NextStartText);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task UptimesReadInAnotherOrder_AreNotARestart(bool knowsStrategy, bool reportsProcess)
+    {
+        _service.KnowsStrategy = knowsStrategy;
+        _service.ReportsProcess = reportsProcess;
+        EngineStrategyViewModel vm = await ConnectAsync();
+        vm.SelectedStrategy = Weighted;
+        int reads = _service.StrategyReads;
+
+        // The status request of the first refresh is delayed; the second one gets its status, then waits for the NICs.
+        TaskCompletionSource firstStatus = NewGate(), secondNics = NewGate();
+        _service.Delay = method => method == IpcMethods.Status ? firstStatus.Task : Task.CompletedTask;
+        Task first = _connection.RefreshAsync();
+        _service.Delay = method => method == IpcMethods.Nics ? secondNics.Task : Task.CompletedTask;
+        Task second = _connection.RefreshAsync();
+        _service.Delay = null;
+        firstStatus.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        long? uptime = _connection.Current.ServiceUptimeSeconds;
+
+        TaskCompletionSource strategy = _service.StrategyGate = NewGate();
+        secondNics.SetResult();
+        await Until(() => _connection.Current.ServiceUptimeSeconds < uptime); // published in the other order
+        Assert.Equal(knowsStrategy, vm.CanSave); // still known while the next answer is awaited
+        Assert.Equal(knowsStrategy ? Weighted : null, vm.SelectedStrategy);
+        Assert.Empty(vm.ProblemMessage);
+
+        strategy.SetResult();
+        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(knowsStrategy ? Weighted : null, vm.SelectedStrategy);
+        if (!knowsStrategy) Assert.Equal(reads, _service.StrategyReads); // an older service is not asked again
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReloadAndSave_DoNotSettleForAnAnswerRequestedEarlier(bool save)
+    {
+        EngineStrategyViewModel vm = await ConnectAsync();
+        TaskCompletionSource gate = _service.StrategyGate = NewGate();
+        _connection.StartPolling(TimeSpan.FromMilliseconds(10));
+        await Until(() => _service.StrategyReads == 2); // a poll has read the old state; its answer is on the way
+        await _connection.SelectNicsAsync(Array.Empty<string>()).WaitAsync(TimeSpan.FromSeconds(10)); // does not wait for it
+        _service.StrategyGate = null;
+
+        if (save)
+        {
+            vm.SelectedStrategy = Weighted;
+            await vm.SaveAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("Saved.", vm.SavedMessage);
+        }
+        else
+        {
+            _service.SaveElsewhere(Weighted);
+            await vm.ReloadAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        Assert.StartsWith("By link speed", vm.NextStartText);
+
+        gate.SetResult();
+        await Task.Delay(50);
+        Assert.StartsWith("By link speed", vm.NextStartText);
     }
 
     [Fact]
@@ -442,6 +662,12 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         /// <summary>When set, the strategy is answered only after this has completed.</summary>
         public TaskCompletionSource? StrategyGate { get; set; }
 
+        /// <summary>When set, a request for the given method reaches the service only after the returned task.</summary>
+        public Func<string, Task>? Delay { get; set; }
+
+        /// <summary>Of the latest request for the strategy. The gate ignores it, like an answer already on its way.</summary>
+        public CancellationToken StrategyToken { get; private set; }
+
         public int StatisticsReads { get; private set; }
 
         public int StrategyReads { get; private set; }
@@ -461,7 +687,9 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
 
         public async Task<IpcResponse> RequestAsync(IpcRequest request, CancellationToken cancellationToken = default)
         {
+            if (Delay is { } delay) await delay(request.Method);
             if (IsDown) throw new TimeoutException("not running");
+            if (request.Method == IpcMethods.EngineStrategy) StrategyToken = cancellationToken;
             IpcResponse response = Answer(request);
             if (request.Method == IpcMethods.EngineStrategy && StrategyGate is { } gate) await gate.Task;
             return response;

@@ -10,7 +10,7 @@ namespace MultiLAN.Presentation.Services;
 /// duplicating it; <see cref="Statistics"/> is null whenever no live data is available
 /// (service unavailable / connecting / error).
 /// </summary>
-public sealed class ServiceSnapshot
+public sealed record ServiceSnapshot
 {
     public required ServiceAvailability Availability { get; init; }
 
@@ -67,6 +67,12 @@ public sealed class ServiceSnapshot
     public long? ServiceUptimeSeconds { get; init; }
 
     /// <summary>
+    /// Changes when the service is found to have restarted (VELO-297); null when unknown. Unlike the uptime, it does
+    /// not go back when overlapping observations are published in another order than the service answered them.
+    /// </summary>
+    public long? ServiceRunNumber { get; init; }
+
+    /// <summary>
     /// Resource counters of the service process (VELO-103); null when not reported.
     /// </summary>
     public IpcProcessUsage? ProcessUsage { get; init; }
@@ -85,6 +91,11 @@ public sealed class ServiceSnapshot
     /// Why <see cref="EngineStrategy"/> could not be read although the service is connected; null otherwise.
     /// </summary>
     public string? EngineStrategyError { get; init; }
+
+    /// <summary>
+    /// True while the connected service has not answered yet what its strategy is (VELO-297); the other values do not wait for it.
+    /// </summary>
+    public bool IsEngineStrategyPending { get; init; }
 
     /// <summary>True when live statistics are present and can be shown as real data.</summary>
     public bool HasLiveStatistics => Availability == ServiceAvailability.Connected && Statistics is not null;
