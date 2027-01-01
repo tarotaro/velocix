@@ -109,6 +109,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
             applyUpdateInterval?.Invoke(interval);
         }, startupRegistration);
         AppRules = new AppRulesViewModel(service as IAppRulesConnection, _loc, pickExecutable, confirm, defer);
+        EngineStrategy = new EngineStrategyViewModel(service as IEngineStrategyConnection, _loc, confirm);
         MiniMonitor = new MiniMonitorViewModel(settings);
 
         Nics = new ObservableCollection<NicRowViewModel>();
@@ -142,6 +143,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     /// <summary>Per-application routing rules (VELO-103).</summary>
     public AppRulesViewModel AppRules { get; }
+
+    /// <summary>The balancing strategy in use and the one saved for the next service start (VELO-295).</summary>
+    public EngineStrategyViewModel EngineStrategy { get; }
 
     /// <summary>Mini monitor window state (VELO-103).</summary>
     public MiniMonitorViewModel MiniMonitor { get; }
@@ -644,6 +648,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
             .Where(name => !virtualNics.Contains(name))
             .ToList());
 
+        EngineStrategy.Update(snapshot);
+
         // Re-sync the selection draft checkboxes from the service's reported selection (no-op
         // while the user has unapplied edits) and re-evaluate the browser-acceleration gate.
         SyncSelectionRowsFromSnapshot();
@@ -728,6 +734,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         Throughput.Dispose();
         Settings.Dispose();
         AppRules.Dispose();
+        EngineStrategy.Dispose();
         MiniMonitor.Dispose();
         foreach (NicRowViewModel row in Nics)
             row.Dispose();

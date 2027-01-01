@@ -153,6 +153,7 @@ public sealed class G2MockGuiStateTests
                 Port = 18080,
                 ListenEndPoint = ProxyRunning ? "127.0.0.1:18080" : null,
             },
+            IpcMethods.EngineStrategy => MockServiceConnection.SampleStrategy(saved: null),
             _ => throw new InvalidOperationException($"unexpected method {method}"),
         };
     }

@@ -10,7 +10,8 @@ namespace MultiLAN.Presentation.Services;
 /// for manual demos, and by unit tests. The sample data is clearly synthetic and is never
 /// presented as a measured bandwidth result.
 /// </summary>
-public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAppRulesConnection
+public sealed class MockServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAppRulesConnection,
+    IEngineStrategyConnection
 {
     private ServiceSnapshot _current;
 
@@ -65,6 +66,7 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
         ServiceNics = _current.ServiceNics,
         ProcessUsage = _current.ProcessUsage,
         AppRules = _current.AppRules,
+        EngineStrategy = _current.EngineStrategy,
     };
 
     /// <summary>
@@ -97,6 +99,7 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
             ServiceNics = _current.ServiceNics,
             ProcessUsage = _current.ProcessUsage,
             AppRules = _current.AppRules,
+            EngineStrategy = _current.EngineStrategy,
         });
         return Task.FromResult(NicSelectionCommandResult.Ok(selection));
     }
@@ -131,9 +134,52 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
             ServiceNics = _current.ServiceNics,
             ProcessUsage = _current.ProcessUsage,
             AppRules = SampleAppRules(rules.ToArray()),
+            EngineStrategy = _current.EngineStrategy,
         });
         return Task.FromResult(new AppRulesCommandResult(true, null, null));
     }
+
+    /// <summary>In-memory choice (VELO-295): pushes a snapshot that reports it as saved.</summary>
+    public Task<EngineStrategySaveResult> SetEngineStrategyAsync(
+        string baseRevision, string strategy, bool userConsent, CancellationToken cancellationToken = default)
+    {
+        if (!userConsent)
+            return Task.FromResult(new EngineStrategySaveResult(EngineStrategySaveOutcome.Refused, "No user consent."));
+        if (_current.EngineStrategy?.Revision != baseRevision)
+            return Task.FromResult(new EngineStrategySaveResult(EngineStrategySaveOutcome.Conflict, "Outdated revision."));
+        Push(new ServiceSnapshot
+        {
+            Availability = _current.Availability,
+            IsAccelerationActive = _current.IsAccelerationActive,
+            Detail = _current.Detail,
+            Statistics = _current.Statistics,
+            Proxy = _current.Proxy,
+            ProxyControlSupported = _current.ProxyControlSupported,
+            NicSelection = _current.NicSelection,
+            ServiceNics = _current.ServiceNics,
+            ProcessUsage = _current.ProcessUsage,
+            AppRules = _current.AppRules,
+            EngineStrategy = SampleStrategy(strategy),
+        });
+        return Task.FromResult(new EngineStrategySaveResult(EngineStrategySaveOutcome.Saved));
+    }
+
+    /// <summary>Nothing to read again: the current snapshot is pushed once more.</summary>
+    public Task RefreshAsync(CancellationToken cancellationToken = default)
+    {
+        Push(_current);
+        return Task.CompletedTask;
+    }
+
+    public static IpcEngineStrategyResult SampleStrategy(string? saved) => new()
+    {
+        Active = "LeastConnections",
+        Saved = saved,
+        RestartRequired = saved is not null and not "LeastConnections",
+        Supported = new[] { "RoundRobin", "WeightedByLinkSpeed", "LeastConnections", "Adaptive" },
+        Revision = Guid.NewGuid().ToString("N"),
+        IsPersistent = true,
+    };
 
     public static IpcAppRulesResult SampleAppRules(params AppRouteRule[] rules)
         => new() { Rules = rules, Revision = AppRouteRevision.Of(rules), IsPersistent = true };
@@ -159,6 +205,7 @@ public sealed class MockServiceConnection : IServiceConnection, IProxyControlCon
         ProxyControlSupported = true,
         NicSelection = new IpcNicSelection { Mode = IpcNicSelectionMode.Auto },
         AppRules = SampleAppRules(),
+        EngineStrategy = SampleStrategy(saved: null),
         ServiceNics = new[]
         {
             new IpcNicInfo { Name = "Ethernet (Killer E3100G 2.5G)", Description = "Sample NIC", IsCandidate = true, HealthState = MultiLAN.Core.Health.NicHealthState.Available },
