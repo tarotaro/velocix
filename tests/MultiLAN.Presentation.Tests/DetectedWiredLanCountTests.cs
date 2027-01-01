@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using MultiLAN.Core.Detection;
+using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Models;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Nics;
@@ -161,6 +162,28 @@ public sealed class DetectedWiredLanCountTests
 
         Assert.Equal(2, vm.DetectedWiredLanCount);
         Assert.Equal(1, vm.CandidateNicCount);
+    }
+
+    [Fact]
+    public void ServiceLiveView_ChangesTheCandidateCountOnly()
+    {
+        var service = new MockServiceConnection(ServiceSnapshot.Unavailable());
+        using var vm = Build(new FakeSource(
+            Adapter("Ethernet"), Adapter("Ethernet 2", status: OperationalStatus.Down)), service);
+        Assert.Equal(1, vm.CandidateNicCount);
+
+        service.Push(new ServiceSnapshot
+        {
+            Availability = ServiceAvailability.Connected,
+            ServiceNics = new[]
+            {
+                new IpcNicInfo { Name = "Ethernet", Description = "", IsCandidate = true },
+                new IpcNicInfo { Name = "Ethernet 2", Description = "", IsCandidate = true },
+            },
+        });
+
+        Assert.Equal(2, vm.CandidateNicCount);
+        Assert.Equal(2, vm.DetectedWiredLanCount);
     }
 
     [Theory]

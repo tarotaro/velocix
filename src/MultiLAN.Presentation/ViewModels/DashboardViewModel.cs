@@ -207,7 +207,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Physical wired LAN adapters in the local inventory, including ones that are not candidates
-    /// (link down, no address). Read at startup and refresh, like <see cref="CandidateNicCount"/>.
+    /// (link down, no address). Changes only at startup and refresh; <see cref="CandidateNicCount"/>
+    /// also follows the service's live view.
     /// </summary>
     public int DetectedWiredLanCount
     {
