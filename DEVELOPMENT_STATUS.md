@@ -1151,7 +1151,7 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   観測条件と制約は [受入 runbook §2.8](docs/ACCEPTANCE_RUNBOOK.md#28-速度グラフの実時間-24-時間連続表示velo-284) を参照。
 - **VELO-293（2027-01-01・文書整合のみ — ゲートの移動なし）**: REQUIREMENTS §8 の GUI 行の残項目を
   VELO-284 の記録に整合した（PR #227 — `b361cf1`）。実時間 24 時間の連続表示は VELO-284 で完了済み
-  （下記の VELO-284 の項と [受入 runbook §2.8](docs/ACCEPTANCE_RUNBOOK.md#28-速度グラフの実時間-24-時間連続表示velo-284)
+  （直前の VELO-284 の項と [受入 runbook §2.8](docs/ACCEPTANCE_RUNBOOK.md#28-速度グラフの実時間-24-時間連続表示velo-284)
   参照 — 2026-12-31 09:19:13 ～ 2027-01-01 09:19:18 JST・合成 IPC（G2 モック）での WPF 描画に限る・
   `completed`・表示時間 86,400.02 秒 / 実経過 86,401.11 秒・有効更新 85,468 回・最大更新空白 3.57 秒）。
   この観測の適用範囲は合成 IPC での WPF 描画であって物理 NIC 負荷ではない — 実サービスでの B1、
