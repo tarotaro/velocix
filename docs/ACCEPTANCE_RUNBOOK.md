@@ -31,6 +31,8 @@
   **T2b / T7 は未実施で M1 は PARTIAL のまま。他のゲートの状態は変更なし**)
 更新: Claude-win (Multica) / 2027-01-01 (VELO-301 — **§6.2 追加**: B6 の負荷を製品ホストのプロキシ経由に修正し、
   判定と保留条件を固定。**B6 は未実施のまま・ゲート状態の変更なし**)
+更新: Claude-win (Multica) / 2027-01-02 (VELO-317 — §6.2 の判定関数を `scripts/lib/VelocixB6Verdict.ps1` へ移し、
+  欠測を合格にしないよう修正。**B6 は未実施のまま・ゲート状態の変更なし**)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -1068,7 +1070,7 @@ function Get-B6NicRx {   # 物理 NIC の受信バイト（verify-browser-proxy.
     try {
         Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object {
             $names[($_.InterfaceDescription -replace '\(', '[' -replace '\)', ']' -replace '#', '_' -replace '/', '_')] = $_.Name }
-        Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop | Where-Object { $names.ContainsKey($_.Name) } |
+        Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop | Where-Object { $names.ContainsKey($_.Name) -and $null -ne $_.BytesReceivedPersec } |
             ForEach-Object { $rx[$names[$_.Name]] = [int64]$_.BytesReceivedPersec }
     } catch { Write-Warning "NIC カウンターを読めない: $($_.Exception.Message)" }
     $rx
@@ -1160,7 +1162,9 @@ Invoke-B6Load -Label load -Connections 120 -Rate 8k -HoldSec 60 -RangeBytes 4MB
 #### 判定
 
 N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` があれば `FAIL`、なければ `unmet` の有無で `UNMET` / `OK` になる。
-成功サンプルがない区間の値は `null` で残る（中断しない）。**次の順に判定し、先に当てはまったものを採る。**
+成功サンプルがない区間の値は `null` で残る（中断しない）。
+判定関数の正本は `scripts/lib/VelocixB6Verdict.ps1`。保存した証跡は、同じファイルの `Get-B6SavedVerdict <b6_*.result.json>` で判定し直せる
+（同じ場所の samples / curl を読む。通信なし）。**次の順に判定し、先に当てはまったものを採る。**
 
 1. **FAIL — 製品異常の証跡がある。N 接続を保持できなかった回でも優先する。** 手順 1・3 のどちらでも、次のいずれか。
    - 予期しない製品ホストの停止・再起動（PID の消失、`uptimeSeconds` の減少、ハーネスの `Summary.RestartCount` > 0）
@@ -1189,7 +1193,7 @@ N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` が�
 | 保持と経路 | 保持中の全サンプルで perNicActive・tcpToDest・active・established が N、accepted・totalConnections の増分も N。終了後の accelerated の増分が N。direct・fallbackToDirect・rejected・failed の増分が 0 |
 | 宛先 | 製品 PID の外向き接続が、承認した IPv4・ポートだけ |
 | 物理 NIC | 使った NIC は、保持中の送信元アドレスから決める。すべて候補 NIC で、NIC 別の接続数が `perNic[].active` と一致し、**使った NIC ごとに** `nicRx` ≧ `engineRx` > 0。開始値・終了値の欠損やカウンターの減少は `nicRx` = `null`（照合不能） |
-| 観測 | ターミナル B の記録が、負荷前から終了後まで **3 秒以内の間隔**で続いている（採取は約 1 秒間隔。結果の `maxGapSec`）。ハーネスは TCP と `proxy.status` を採らないので、この空きを補えない。負荷前・保持中・終了後の IPC と TCP の記録がすべてそろい、プロキシの再起動やほかのクライアントの接続と重なっていない |
+| 観測 | ターミナル B の記録が、負荷前から終了後まで **3 秒以内の間隔**で続いている（採取は約 1 秒間隔。結果の `maxGapSec`）。ハーネスは TCP と `proxy.status` を採らないので、この空きを補えない。負荷前・保持中・終了後の IPC と TCP の記録がすべてそろい、プロキシの再起動やほかのクライアントの接続と重なっていない。必要な値の欠測や行の順序の逆転は、それだけでは FAIL にせず `unmet` にする（欠測をはさんで値が減っていれば FAIL） |
 
 **エビデンス**: `artifacts/longrun/b6/` の `b6_*`（samples / result / curl）、同じ回の観測ハーネス一式、サービスログ、承認記録、
 開始条件 3 の経路確認の出力、対象コミットの SHA。URL に署名やトークンが含まれる場合は伏せてから添付する。

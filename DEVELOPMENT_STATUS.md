@@ -1,5 +1,19 @@
 # DEVELOPMENT_STATUS
 
+VELO-317 — B6 の保存済み証跡の判定を関数と回帰テストにする（B6 の実機受入は未実施のまま）
+
+runbook §6.2 に埋め込まれていた `Get-B6Verdict` を `scripts/lib/VelocixB6Verdict.ps1` へ移し、§6.2 はそれを読み込む形にした。
+保存した証跡を判定し直す `Get-B6SavedVerdict` も追加した。`verdict` の種類、優先順位（FAIL → UNMET → OK）、結果の項目は変えていない。
+
+- **欠測が `OK` になっていた**: 累積バイト、`uptimeSeconds`、`direct` / `fallbackToDirect` / `rejected` / `failed`、TCP の件数、NIC の開始値などが
+  null でも合格していた。製品の IPC が必ず返す値と採取側の値がそろわなければ `UNMET` にする。
+- **欠測や行の入れ替わりだけで `FAIL` になっていた**: null や逆順の行を「減少」や「停止」と数えていた。製品異常の証拠ではないので `UNMET` にする。
+  欠測をはさんで実際に値が減っていれば、直近の読めた値と比べて `FAIL` にする。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格、通信なしで確認した。`Test-VelocixB6Verdict.ps1` は PowerShell 7.6.11 と Windows PowerShell 5.1 の
+両方で 119 件合格、失敗 0（VELO-301 の 43 件を含む）。修正前の関数では 41 件が失敗し、うち 20 件は誤った `OK` だった。
+`Test-LongRunPs51Compat.ps1` も両方で 62 件合格。製品コードは変更しておらず、.NET のテストはローカルで実行していない。
+
 VELO-313 — ダッシュボードに検出した物理有線 LAN 数を表示する
 
 要求仕様の「物理 LAN 数」に対し、ダッシュボードは通信候補の数しか表示していなかった。候補から外れたものも含む検出数のタイルを追加した。
