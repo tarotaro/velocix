@@ -54,11 +54,13 @@ $LASTEXITCODE
 |---|---|---|
 | `status`（終了コード） | `completed`（0） | `completed`（0） |
 | `strategyDelaySeconds` | `null` | 6 |
-| `chartUpdatesBeforeStrategy`（分散方式の表示前のグラフ更新数） | 0 | 1 以上。既定の1秒間隔では 5 前後 |
-| `strategyShownSeconds`（分散方式が表示され、選択欄が有効になった時刻。表示開始からの秒） | 1 未満 | 6 をわずかに超える |
+| `chartUpdatesBeforeStrategy`（`strategyShownSeconds` より前のグラフ更新数） | 0 | 1 以上。既定の1秒間隔では 5 前後 |
+| `strategyShownSeconds`（「現在の方式」の文字列の反映と選択欄の有効化を観測した時刻。表示開始からの秒） | 1 未満 | 6 をわずかに超える |
 | `chartUpdates` / `maxUpdateGapSeconds` | 基準 | 遅延なしと同程度 |
 
-遅延を指定した場合は、要求時間内に分散方式が表示されなければ `stalled`（3）とする。遅延なしでは `strategyShownSeconds` を記録するだけで、判定には使わない。
+`strategyShownSeconds` は、実際の WPF コントロールの値で判断する。分散方式のカードはグラフと同じスクロール領域の下方にあるため、カードが画面内に見えていることは確認しない。
+
+遅延を指定した場合の期限は要求時間ちょうどで、猶予はない。`strategyShownSeconds` が `requestedSeconds` を超えるか `null` なら `stalled`（3）とする。終了の確認は約 100 ms 間隔なので、期限の直後に反映された時刻が記録されることがあるが、その場合も `stalled` になる。終了コードと `summary.json` は、同じ時点で確定した観測データから作る。遅延なしでは `strategyShownSeconds` を記録するだけで、判定には使わない。
 
 合成 IPC には、実際の名前付きパイプにある要求タイムアウト（5秒）がない。実サービスで応答が6秒遅れると、応答の前にタイムアウトし、分散方式の欄に取得エラーが出る。この観測はその経路を対象にしない。
 

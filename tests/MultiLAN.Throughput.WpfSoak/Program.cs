@@ -91,29 +91,10 @@ internal static class Program
                     break;
                 }
 
-                if (state.DisplayElapsed is null && state.Elapsed >= StartupTimeout)
+                if (progress.FreezeWhen(reading => Judge(reading, options)) is { } judged)
                 {
-                    outcome = new("error", 1, "The dashboard did not become ready before the startup timeout.");
+                    outcome = judged;
                     break;
-                }
-
-                if (state.DisplayElapsed is { } displayed)
-                {
-                    if (state.MaxGap >= GapLimit)
-                    {
-                        outcome = new("stalled", 3, "The gap between measured RX/TX chart updates reached the limit.");
-                        break;
-                    }
-
-                    if (displayed >= options.Duration)
-                    {
-                        outcome = state.Updates < 2
-                            ? new("stalled", 3, "Fewer than two measured RX/TX chart updates arrived.")
-                            : options.StrategyDelay is not null && state.StrategyShown is null
-                                ? new("stalled", 3, "The delayed balancing strategy was not shown.")
-                                : new("completed", 0, "Requested display duration reached.");
-                        break;
-                    }
                 }
 
                 interrupted.Wait(100);
@@ -190,6 +171,27 @@ internal static class Program
         Console.WriteLine($"{outcome.Status}: {outcome.Reason} ({result.Updates} updates, " +
             $"max gap {result.MaxGap.TotalSeconds:F2}s, clean shutdown {cleanupSucceeded})");
         return outcome.ExitCode;
+    }
+
+    /// <summary>
+    /// The result of a reading; null while the observation goes on. This runs about every 100 ms, so a reading can be
+    /// later than the requested duration: a delayed strategy counts only if it was observed within that duration.
+    /// </summary>
+    private static Outcome? Judge(Reading reading, Options options)
+    {
+        if (reading.DisplayElapsed is not { } displayed)
+            return reading.Elapsed >= StartupTimeout
+                ? new("error", 1, "The dashboard did not become ready before the startup timeout.")
+                : null;
+        if (reading.MaxGap >= GapLimit)
+            return new("stalled", 3, "The gap between measured RX/TX chart updates reached the limit.");
+        if (displayed < options.Duration)
+            return null;
+        if (reading.Updates < 2)
+            return new("stalled", 3, "Fewer than two measured RX/TX chart updates arrived.");
+        if (options.StrategyDelay is not null && !(reading.StrategyShown <= options.Duration))
+            return new("stalled", 3, "The delayed balancing strategy was not shown within the requested duration.");
+        return new("completed", 0, "Requested display duration reached.");
     }
 
     private static void SampleMemory(StreamWriter output, Reading reading)
@@ -335,10 +337,23 @@ internal sealed class Observation
             return _final ?? ReadAt(_clock.Elapsed);
     }
 
+    /// <summary>Keeps the first final reading.</summary>
     public Reading Freeze()
     {
         lock (_gate)
-            return _final = ReadAt(_clock.Elapsed);
+            return _final ??= ReadAt(_clock.Elapsed);
+    }
+
+    /// <summary>Freezes the very reading that was judged, so that the outcome and the summary cannot differ.</summary>
+    public Outcome? FreezeWhen(Func<Reading, Outcome?> judge)
+    {
+        lock (_gate)
+        {
+            Reading reading = ReadAt(_clock.Elapsed);
+            Outcome? outcome = judge(reading);
+            if (outcome is not null) _final = reading;
+            return outcome;
+        }
     }
 
     private Reading ReadAt(TimeSpan now)
