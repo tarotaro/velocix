@@ -149,7 +149,13 @@
       </Border>
 
       <!-- Metric tiles -->
-      <UniformGrid Rows="1" Margin="0,4,0,0">
+      <UniformGrid Columns="3" Margin="0,4,0,0">
+        <Border Style="{StaticResource CardStyle}">
+          <StackPanel>
+            <TextBlock Text="{loc:Loc Dashboard.DetectedWiredLanCount}" Style="{StaticResource MetricLabelText}" />
+            <TextBlock Text="{Binding DetectedWiredLanCount}" Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
+          </StackPanel>
+        </Border>
         <Border Style="{StaticResource CardStyle}">
           <StackPanel>
             <TextBlock Text="{loc:Loc Dashboard.CandidateNicCount}" Style="{StaticResource MetricLabelText}" />

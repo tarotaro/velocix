@@ -39,6 +39,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     private ServiceSnapshot _snapshot;
     private int _candidateNicCount;
+    private int _detectedWiredLanCount;
     private bool _isProxyBusy;
     private string _proxyMessage = string.Empty;
 
@@ -202,6 +203,17 @@ public class DashboardViewModel : ObservableObject, IDisposable
     {
         get => _candidateNicCount;
         private set => SetProperty(ref _candidateNicCount, value);
+    }
+
+    /// <summary>
+    /// Physical wired LAN adapters in the local inventory, including ones that are not candidates
+    /// (link down, no address). Changes only at startup and refresh; <see cref="CandidateNicCount"/>
+    /// also follows the service's live view.
+    /// </summary>
+    public int DetectedWiredLanCount
+    {
+        get => _detectedWiredLanCount;
+        private set => SetProperty(ref _detectedWiredLanCount, value);
     }
 
     public string StrategyText => _snapshot.Statistics?.Strategy ?? "—";
@@ -640,6 +652,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
         }
 
         CandidateNicCount = Nics.Count(row => row.IsCandidate);
+        DetectedWiredLanCount = Nics.Count(row => row.Nic.IsPhysicalWiredLan);
 
         // The service's live view wins: the local inventory is only read at startup and refresh.
         AppRules.Update(snapshot, (serviceNics is null
