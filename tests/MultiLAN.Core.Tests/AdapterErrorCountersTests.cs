@@ -78,7 +78,7 @@ public class AdapterErrorCountersTests
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
 
         Assert.Equal("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,"
-            + string.Join(",", Fields) + ",ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes,ReceiveBytes,TransmitBytes", lines[0]);
+            + string.Join(",", Fields) + ",ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes,ReceiveBytes,TransmitBytes,HardwareInterface", lines[0]);
         Assert.Equal(new[] { "1", "0", "3", "", "211", "213" }, lines[1].Split(',')[13..19]);
         Assert.All(lines[2].Split(',')[13..19], value => Assert.Empty(value));
         // The byte columns trail the row: measured values for A, empty for the failed snapshot of B.

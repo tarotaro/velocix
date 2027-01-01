@@ -61,6 +61,9 @@ VELOCIX Network Accelerator の変更履歴。
 - **NIC 別の送受信バイト数**: CLI `list` の JSON / CSV に、受信・送信それぞれの累積バイト数を追加。
   取得できない値は `null` / 空欄で、実測 `0` とは区別する
   （VELO-312・macOS でのコードレベル検証のみ。Windows 実機では未検証）。
+- **NIC 別のハードウェアインターフェースフラグ**: CLI `list` の JSON / CSV に、OS が報告する物理
+  ハードウェア裏付けフラグ `HardwareInterface` を追加（診断専用・NIC 選択には使わない）。
+  取得できない場合は `null` / 空欄（VELO-314・macOS でのコードレベル検証のみ。Windows 実機では未検証）。
 - **ベンチマークの CPU・メモリ**: `multilan benchmark` の表・JSON・CSV に、ベンチプロセス自身の CPU 時間・使用率と
   測定前後のワーキングセットを追加（VELO-121・Windows 実機では未検証）。
 - **ベンチマークの失敗接続数**: `multilan benchmark` の JSON・CSV に、NIC 別と方向別合計の失敗接続数を追加。単方向測定で
