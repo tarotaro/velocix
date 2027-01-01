@@ -1,5 +1,35 @@
 # DEVELOPMENT_STATUS
 
+VELO-305 — プロキシの無通信期限テストが、テスト側の停止で失敗しないようにする（テストのみ）
+
+Windows CI で `HalfClose_ResponseLongerThanIdleLimit_ArrivesInFull(accelerated: False)` が失敗した
+（[失敗したジョブ](https://github.com/tarotaro/velocix/actions/runs/53110802131/job/164464068636)）。応答は全部届いていたが、接続記録に
+`idle timeout: no data in either direction` が残った。期限は 1.5 秒で、最後の送信から FIN までに 100 ms の待ちがあった。そこで
+テストのプロセスが 1.5 秒以上止まると実際に無通信になり、プロキシは仕様どおり閉じる。プロキシの故障を示す結果はなかった。
+**CI ログにテスト内部の時刻がないため、当時の停止は推定。**
+
+- **切れないことを確認する 3 種類のテスト**: 期限を 5 秒、通信時間を 6.5 秒にし、最後の送信の直後に FIN を送る。
+- **期限切れを確認するテスト**: 1.5 秒のまま。製品コードは変更していない。
+
+2027-01-01、`10776ffccabc013f631e31de02f79ca249868bcf`（起点は main `192fa99`）を Windows 11 ビルド 26300、非昇格、
+ループバックのみで確認した。
+
+| 確認 | 変更前 | 変更後 |
+|---|---|---|
+| testhost を 3 秒ごとに 2 秒停止（対象 6 件 × 3 回） | 18 件すべて CI と同じメッセージで失敗 | 失敗 0 |
+| CPU 4 個・負荷 8 プロセスで Core 全体を 4 並列 × 2 回 | 対象テストの失敗 0 / 8 回 | 対象テストの失敗 0 / 8 回 |
+| 負荷なしの Core 全体 | 619 件合格、43 秒 | 619 件合格、59 秒 |
+| 転送時刻の更新を無効にした製品コード | 未実施 | 対象 6 件がすべて失敗（検出力の確認） |
+
+停止を加えない場合も、変更前の Core 全体を負荷下で 3 回実行したうち 1 回、`ReceiveOnly(accelerated: False)` が同じ期限切れで
+失敗した。停止の注入、負荷、製品コードの変更は一時的なもので、コミットしていない。
+
+同じ SHA の Release テスト: Core 619、CLI 473、Presentation 381、Service 248 合格 + スキップ 1、WFP 52、失敗 0。Windows CI は 2 ジョブとも
+成功した（[run 53117945877](https://github.com/tarotaro/velocix/actions/runs/53117945877)）。
+
+**残存リスク**: 約 5 秒の停止が起きれば、まだ失敗し得る。CPU 1 個に 100 トンネルを集中させた一時的な試験では、期限 5 秒でも 500 本中
+5 本が期限切れになった。実機受入ゲートの状態は変更しない。
+
 VELO-304 — NIC 統計テストの正常系とハング試験の期限を分ける（テストのみ）
 
 Windows CI の Windows PowerShell 5.1 で、`scripts/tests/Test-NicInventoryStatistics.ps1` の正常系 `OkNic` が 2 秒の期限を超え、
