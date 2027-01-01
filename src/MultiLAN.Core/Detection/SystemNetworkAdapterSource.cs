@@ -85,7 +85,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
             long speed;
             try { speed = nic.Speed; } catch { speed = -1; }
 
-            var (errors, received, sent) = ReadCounters(nic);
+            var (errors, received, sent, receivedBytes, sentBytes) = ReadCounters(nic);
             result.Add(new AdapterDescriptor
             {
                 Id = nic.Id,
@@ -105,6 +105,8 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
                 ErrorCounters = errors,
                 ReceivePackets = received,
                 TransmitPackets = sent,
+                ReceiveBytes = receivedBytes,
+                TransmitBytes = sentBytes,
                 UnicastAddresses = unicast,
                 GatewayAddresses = gateways,
                 DnsAddresses = dns,
@@ -133,11 +135,12 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
     /// Reads the counters of one adapter (GetIfEntry2 on Windows; no elevation needed). Never
     /// throws: a failure leaves only the affected values null, so it cannot affect enumeration.
     /// </summary>
-    private static (AdapterErrorCounters Errors, long? Received, long? Sent) ReadCounters(NetworkInterface nic)
+    private static (AdapterErrorCounters Errors, long? Received, long? Sent, long? ReceivedBytes, long? SentBytes)
+        ReadCounters(NetworkInterface nic)
     {
         IPInterfaceStatistics stats;
         try { stats = nic.GetIPStatistics(); }
-        catch (Exception) { return (AdapterErrorCounters.Unknown, null, null); }
+        catch (Exception) { return (AdapterErrorCounters.Unknown, null, null, null, null); }
 
         var errors = new AdapterErrorCounters
         {
@@ -149,11 +152,16 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
 #pragma warning restore CA1416
         };
 
-        return (errors,
-            ReadCounter(() => TotalPackets(stats.UnicastPacketsReceived, stats.NonUnicastPacketsReceived)),
+        long? receivedPackets = ReadCounter(() => TotalPackets(stats.UnicastPacketsReceived, stats.NonUnicastPacketsReceived));
+        long? sentPackets;
 #pragma warning disable CA1416 // Linux can omit non-unicast TX. ReadCounter then reports the total as unknown.
-            ReadCounter(() => TotalPackets(stats.UnicastPacketsSent, stats.NonUnicastPacketsSent)));
+        sentPackets = ReadCounter(() => TotalPackets(stats.UnicastPacketsSent, stats.NonUnicastPacketsSent));
 #pragma warning restore CA1416
+        // BytesReceived / BytesSent carry no platform restriction; a per-direction failure
+        // still leaves only that direction null (ReadCounter), never the whole snapshot.
+        long? receivedBytes = ReadCounter(() => stats.BytesReceived);
+        long? sentBytes = ReadCounter(() => stats.BytesSent);
+        return (errors, receivedPackets, sentPackets, receivedBytes, sentBytes);
     }
 
     private static long TotalPackets(long unicast, long nonUnicast)

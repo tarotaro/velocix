@@ -50,6 +50,12 @@ public sealed class AdapterDescriptor
     /// <summary>Cumulative sent packets (unicast + non-unicast). Null when unavailable.</summary>
     public long? TransmitPackets { get; init; }
 
+    /// <summary>Cumulative received bytes reported by the OS. Null when unavailable.</summary>
+    public long? ReceiveBytes { get; init; }
+
+    /// <summary>Cumulative transmitted bytes reported by the OS. Null when unavailable.</summary>
+    public long? TransmitBytes { get; init; }
+
     public IReadOnlyList<IpAddressInfo> UnicastAddresses { get; init; } = Array.Empty<IpAddressInfo>();
     public IReadOnlyList<IPAddress> GatewayAddresses { get; init; } = Array.Empty<IPAddress>();
     public IReadOnlyList<IPAddress> DnsAddresses { get; init; } = Array.Empty<IPAddress>();
