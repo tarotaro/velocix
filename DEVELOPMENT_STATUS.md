@@ -1,5 +1,67 @@
 # DEVELOPMENT_STATUS
 
+VELO-304 — NIC 統計テストの正常系とハング試験の期限を分ける（テストのみ）
+
+Windows CI の Windows PowerShell 5.1 で、`scripts/tests/Test-NicInventoryStatistics.ps1` の正常系 `OkNic` が 2 秒の期限を超え、
+4 件が失敗した（[失敗したジョブ](https://github.com/tarotaro/velocix/actions/runs/53108213242/job/164457275451)）。1 回の呼び出しの期限が
+全モックに適用され、`OkNic` はプロセスで最初に起動するランスペースだった。**CI ランナーが遅くなった原因は未確定。**
+
+- **ハングしないモック**: 先に実行し、期限を 30 秒にした。上限なので、通常の待ち時間は増えない。
+- **ハング試験**: 別の呼び出しにし、期限を 5 秒にした。`HangNic` の `Timeout` に加え、後続の `BadNic` の `Error` と `OkNic` の
+  正常取得を確認する。1 回の実行は約 3 秒長くなる。
+
+2027-01-01、`31ace206ddd1bd68e0fb976d3c99bbb27b8f5db1`（起点は main `192fa99`）を Windows 11 ビルド 26300 の
+Windows PowerShell 5.1.26100.10248 と pwsh 7.6.11 で実行した。結果は両方で同じ。
+
+| 条件 | 各シェルの回数 | 結果 |
+|---|---|---|
+| 変更後 | 10 回 | 毎回 PASS 91 / FAIL 0 |
+| 変更前 + 最初の `OkNic` に 3 秒の遅延 | 1 回 | CI と同じ 4 件が失敗 |
+| 変更後 + 同じ遅延 | 1 回 | PASS 91 / FAIL 0 |
+| 変更後 + モックのハングを除去 | 1 回 | `Timeout` の確認で失敗（検出力の確認） |
+| 変更後 + タイムアウト後に処理を打ち切る製品コード | 1 回 | 後続アダプターの確認で失敗（検出力の確認） |
+
+下の 4 条件は一時コピーで確認し、コミットしていない。同じ SHA の Windows CI は 2 ジョブとも成功した
+（[run 53112225152](https://github.com/tarotaro/velocix/actions/runs/53112225152)）。
+
+**残存リスク**: ハング試験の後続アダプターの処理が 5 秒を超えると、まだ失敗し得る。製品側の期限と測定条件は変更していない。合成データの
+検証であり、実機受入ゲートの状態は変更しない。
+
+VELO-300 — M1 T2b の成果物で NIC ごとの接続数を実レコードから検証する（検査スクリプトのみ）
+
+`scripts/lib/VelocixArtifactCheck.ps1` は、T2b PASS を主張する成果物の MultiConn 行について、接続数の宣言値しか見ていなかった。
+2 NIC × 4 接続と宣言しながら各 NIC 2 接続しかない合成フィクスチャが合格していた。T2b PASS の各行で、`Connections` の
+レコードを `IfIndex` で候補 NIC に割り当てて数え直し、次のどれかに当たれば `INCONSISTENT_PASS` にする。
+
+- **NIC ごとの実接続数**が、4 と宣言された `ConnectionsPerNic` の大きい方に満たない。合計が合っていても偏りは通さない。
+- **レコード**の `Error` が `null` でない（空白文字列や空配列も含む）、`Error` 欄がない、転送量が正でない、NIC が未知、または `BindIp` が候補 NIC の IPv4 と違う。
+- **`PerNic`** が候補 NIC と 1 対 1 でない（欠落・重複・未知）、または接続数が実レコードと違う。
+- **件数の宣言**（`ExpectedConnections`、`ConnectionErrors`、`Streams`、`ConnectionDistribution.Count`、`NicCount`、`T2b.PerRun`、
+  `Parameters.ConnectionsPerNic`）が実レコードや互いと矛盾する。
+- **Run** が MultiConn 行と `T2b.PerRun` で重複なく 1 対 1 に対応しない。同じ Run を複数回に数えない。
+
+T2b が FAIL / PARTIAL / 未実施の成果物は対象外で、従来どおり。測定条件、`verify-bandwidth.ps1`、実機ゲートは変更していない。
+合格フィクスチャは実際の出力形式（各 NIC 4 接続、`PerNic` に `ifIndex` / `IPv4` / `Connections`）に直し、元の形は負例として残した。
+
+2027-01-01、Windows 11 ビルド 26300、非昇格で実行した（起点は main `192fa99`）。
+
+| 確認 | 結果 |
+|---|---|
+| `Test-VelocixArtifactCheck.ps1`（pwsh 7.6.11） | PASS 379 / FAIL 0 |
+| 同（Windows PowerShell 5.1） | PASS 379 / FAIL 0 |
+| 新しいテストを変更前の検査に適用 | 負例 50 件がすべて失敗（検出力の確認） |
+| `verify-bandwidth.ps1` の MultiConn 行と T2b の生成部分を、ソケットと NIC カウンタだけ偽物に替えて実行し、出力を検査 | 2×4・3×4・2×8 の PASS、エラー・無転送の FAIL、接続数・反復不足の PARTIAL で、T2b の誤検出なし |
+
+最後の確認は一時的なスクリプトで行い、コミットしていない。
+
+独立レビューで、同じ Run の重複、空白だけの `Error`、`[]` / `[null]` の `Error` を通す穴が見つかり、上の検査に加えた。件数や
+`BindIp` などが 1 要素の配列の場合も同様に弾く。修正前の `496ae0a` は macOS 26.5.2 の
+pwsh 7.7.1 でも PASS 364 / FAIL 0 だった。
+
+**未確認**: レビュー修正後の macOS pwsh での結果は、この記載の時点で未取得（Issue に記録する）。実機で生成した T2b PASS の
+成果物はなく、検査していない。レコード自体が一貫して偽造された場合（Run 番号だけ変えた行の複製を含む）は検出できない。実機測定は行っておらず、
+実機受入ゲートの状態は変更しない。
+
 VELO-299 — WPF の分散方式取得が名前付きパイプでタイムアウトしたときの表示と回復を検証する（ハーネスのみ）
 
 `tests/MultiLAN.Throughput.WpfSoak` に `--pipe-strategy-delay-seconds` を追加した。実際の `MainWindow` を製品の
@@ -820,6 +882,17 @@ Windows 11（ビルド 26300）の非昇格セッションで、`MockServiceConn
 表示範囲および NIC 選択操作を確認した。転送カウンターには合成値を使った。
 Windows Release ビルド、Presentation 315 件、NIC 表示の WPF 回帰スモークが合格。
 手順・比較画像・実行ログは VELO-264 を参照。
+
+VELO-303 — ネイティブ TCP RTT テストの失敗診断
+
+- アサーション前に方向別の転送量、NIC エラー、RTT 標本数と確立済み接続数を出力する。
+  単方向の表・CSV・JSON 出力が失敗した場合は終了コードと標準エラーも記録する。
+- 非昇格 Windows のループバックで upload・download・both が各3回、CLI Release 全473件が
+  2回成功した。合成した download のゼロバイト結果で失敗時の出力を確認した。
+- PR #236 の診断実装コミット `8d13fe1` は独立レビュー済み。Windows CI 初回の upload 失敗時に
+  0バイト、確立済み接続0件、終了コード1、標準エラーを確認した。同じコミットの再実行では
+  Windows ビルド・テストと MSI 検査が成功した。元の download と初回の upload が
+  ゼロバイトになった根本原因は未確定。詳細は [PR #236](https://github.com/tarotaro/velocix/pull/236)。
 
 VELO-261 — Windows ループバックのネイティブ TCP RTT
 
