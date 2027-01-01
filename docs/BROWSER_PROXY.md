@@ -35,7 +35,9 @@ curl.exe -x socks5h://127.0.0.1:18080 https://example.com/
 
 主なオプション: `--strategy rr|weighted|leastconn|adaptive`（既定 rr）、`--nic-exact <ifIndex>`、
 `--exclude 203.0.113.0/24,...`、`--exclude-host corp.example,...`、`--no-fallback`（全 NIC 失敗時に
-直接接続へ戻さない）、`--idle-timeout S`（既定 300 秒）、`--verbose`。
+直接接続へ戻さない）、`--idle-timeout S`（既定 300 秒。送信・受信の
+**どちらにも**転送がない時間がこれに達した接続を閉じる。片方向だけの長いダウンロードは切らない）、`--verbose`。
+無通信で閉じた接続は、`--log` / `--verbose` の `error` に `idle timeout: no data in either direction` と残る。
 
 LAN内の大容量WebサーバーでNIC合算を測定する場合だけ、`--allow-lan-for-testing` を追加できる。
 これはテスト専用で、通常利用では指定しない。指定時もWindowsのルート・DNS・システムプロキシは変更せず、

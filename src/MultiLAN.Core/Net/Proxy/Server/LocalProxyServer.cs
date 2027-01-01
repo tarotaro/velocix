@@ -25,6 +25,9 @@ namespace MultiLAN.Core.Net.Proxy.Server;
 /// </summary>
 public sealed class LocalProxyServer : IAsyncDisposable
 {
+    /// <summary><see cref="ProxyConnectionRecord.Error"/> of a tunnel closed by <see cref="LocalProxyOptions.IdleTimeout"/>.</summary>
+    public const string IdleTimeoutError = "idle timeout: no data in either direction";
+
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TransientAcceptBackoff = TimeSpan.FromMilliseconds(50);
 
@@ -243,23 +246,25 @@ public sealed class LocalProxyServer : IAsyncDisposable
                 Interlocked.Increment(ref nic.Active);
             }
 
+            using var idle = new IdleWatchdog(_options.IdleTimeout, shutdown);
             try
             {
                 byte[] success = ProxyRequestReader.SuccessReply(request.Protocol);
-                if (success.Length > 0) await SendAllAsync(client, success, shutdown).ConfigureAwait(false);
+                if (success.Length > 0) await SendAllAsync(client, success, idle).ConfigureAwait(false);
                 if (request.InitialUpstreamData.Length > 0)
                 {
-                    await upstream.SendAllAsync(request.InitialUpstreamData, shutdown).ConfigureAwait(false);
+                    await upstream.SendAllAsync(request.InitialUpstreamData, idle).ConfigureAwait(false);
                     up += request.InitialUpstreamData.Length;
                     AddUp(nic, request.InitialUpstreamData.Length);
                 }
 
-                (long u, long d) = await PumpAsync(client, upstream, nic, shutdown).ConfigureAwait(false);
+                (long u, long d) = await PumpAsync(client, upstream, nic, idle).ConfigureAwait(false);
                 up += u;
                 down += d;
             }
             finally
             {
+                if (idle.Expired) error = IdleTimeoutError;
                 if (nic is not null) Interlocked.Decrement(ref nic.Active);
             }
         }
@@ -344,7 +349,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
                     try
                     {
                         EngineConnection conn = await _engine.OpenAsync(remote, ct).ConfigureAwait(false);
-                        return new OpenResult(new Upstream(conn, remote, _options.IdleTimeout), "accelerated", result.Reason, default, null);
+                        return new OpenResult(new Upstream(conn, remote), "accelerated", result.Reason, default, null);
                     }
                     catch (ConnectionOpenFailedException ex)
                     {
@@ -371,7 +376,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
                 cts.CancelAfter(_options.DirectConnectTimeout);
                 await socket.ConnectAsync(remote, cts.Token).ConfigureAwait(false);
                 socket.NoDelay = true;
-                return new OpenResult(new Upstream(socket, remote, _options.IdleTimeout), route, reason, default, null);
+                return new OpenResult(new Upstream(socket, remote), route, reason, default, null);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -390,9 +395,8 @@ public sealed class LocalProxyServer : IAsyncDisposable
     }
 
 
-    private async Task<(long Up, long Down)> PumpAsync(Socket client, Upstream upstream, NicCounters? nic, CancellationToken shutdown)
+    private async Task<(long Up, long Down)> PumpAsync(Socket client, Upstream upstream, NicCounters? nic, IdleWatchdog idle)
     {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         long up = 0, down = 0;
 
         async Task ClientToUpstream()
@@ -402,14 +406,15 @@ public sealed class LocalProxyServer : IAsyncDisposable
             {
                 while (true)
                 {
-                    int n = await WithIdle(t => client.ReceiveAsync(buffer, SocketFlags.None, t), linked.Token).ConfigureAwait(false);
+                    int n = await client.ReceiveAsync(buffer, SocketFlags.None, idle.Token).ConfigureAwait(false);
                     if (n == 0) { upstream.ShutdownSend(); return; }
-                    await upstream.SendAllAsync(buffer.AsMemory(0, n), linked.Token).ConfigureAwait(false);
+                    idle.Touch();
+                    await upstream.SendAllAsync(buffer.AsMemory(0, n), idle).ConfigureAwait(false);
                     up += n;
                     AddUp(nic, n);
                 }
             }
-            catch (Exception) { Cancel(linked); }
+            catch (Exception) { idle.Cancel(); }
         }
 
         async Task UpstreamToClient()
@@ -419,14 +424,15 @@ public sealed class LocalProxyServer : IAsyncDisposable
             {
                 while (true)
                 {
-                    int n = await upstream.ReceiveAsync(buffer, linked.Token).ConfigureAwait(false);
+                    int n = await upstream.ReceiveAsync(buffer, idle.Token).ConfigureAwait(false);
                     if (n == 0) { TryShutdownSend(client); return; }
-                    await WithIdleSend(client, buffer.AsMemory(0, n), linked.Token).ConfigureAwait(false);
+                    idle.Touch();
+                    await SendAllAsync(client, buffer.AsMemory(0, n), idle).ConfigureAwait(false);
                     down += n;
                     AddDown(nic, n);
                 }
             }
-            catch (Exception) { Cancel(linked); }
+            catch (Exception) { idle.Cancel(); }
         }
 
         await Task.WhenAll(ClientToUpstream(), UpstreamToClient()).ConfigureAwait(false);
@@ -445,24 +451,16 @@ public sealed class LocalProxyServer : IAsyncDisposable
         else Interlocked.Add(ref _directDown, n);
     }
 
-    private async ValueTask<int> WithIdle(Func<CancellationToken, ValueTask<int>> op, CancellationToken ct)
+    private static async Task SendAllAsync(Socket socket, ReadOnlyMemory<byte> data, IdleWatchdog idle)
     {
-        if (_options.IdleTimeout is not { } idle) return await op(ct).ConfigureAwait(false);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(idle);
-        return await op(cts.Token).ConfigureAwait(false);
-    }
-
-    private async Task WithIdleSend(Socket socket, ReadOnlyMemory<byte> data, CancellationToken ct)
-    {
-        if (_options.IdleTimeout is not { } idle)
+        int offset = 0;
+        while (offset < data.Length)
         {
-            await SendAllAsync(socket, data, ct).ConfigureAwait(false);
-            return;
+            int sent = await socket.SendAsync(data[offset..], SocketFlags.None, idle.Token).ConfigureAwait(false);
+            if (sent <= 0) throw new IOException("peer accepted no bytes.");
+            idle.Touch();
+            offset += sent;
         }
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(idle);
-        await SendAllAsync(socket, data, cts.Token).ConfigureAwait(false);
     }
 
     internal static async Task SendAllAsync(Socket socket, ReadOnlyMemory<byte> data, CancellationToken ct)
@@ -490,12 +488,6 @@ public sealed class LocalProxyServer : IAsyncDisposable
     {
         try { ConnectionCompleted?.Invoke(record); }
         catch (Exception) { /* logging must never break relaying */ }
-    }
-
-    private static void Cancel(CancellationTokenSource cts)
-    {
-        try { cts.Cancel(); }
-        catch (ObjectDisposedException) { }
     }
 
     private static void TryShutdownSend(Socket socket)
@@ -550,21 +542,18 @@ public sealed class LocalProxyServer : IAsyncDisposable
     {
         private readonly EngineConnection? _engine;
         private readonly Socket? _socket;
-        private readonly TimeSpan? _idle;
 
-        public Upstream(EngineConnection engine, IPEndPoint remote, TimeSpan? idle)
+        public Upstream(EngineConnection engine, IPEndPoint remote)
         {
             _engine = engine;
             Remote = remote;
-            _idle = idle;
             NicName = engine.Binding.NicName;
         }
 
-        public Upstream(Socket socket, IPEndPoint remote, TimeSpan? idle)
+        public Upstream(Socket socket, IPEndPoint remote)
         {
             _socket = socket;
             Remote = remote;
-            _idle = idle;
         }
 
         public IPEndPoint Remote { get; }
@@ -572,24 +561,21 @@ public sealed class LocalProxyServer : IAsyncDisposable
         /// <summary>NIC the connection is pinned to; null for the direct path.</summary>
         public string? NicName { get; }
 
-        public async Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken ct)
-        {
-            using var cts = Linked(ct);
-            return _engine is not null
-                ? await _engine.ReceiveAsync(buffer, cts.Token).ConfigureAwait(false)
-                : await _socket!.ReceiveAsync(buffer, SocketFlags.None, cts.Token).ConfigureAwait(false);
-        }
+        public async Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken ct) =>
+            _engine is not null
+                ? await _engine.ReceiveAsync(buffer, ct).ConfigureAwait(false)
+                : await _socket!.ReceiveAsync(buffer, SocketFlags.None, ct).ConfigureAwait(false);
 
-        public async Task SendAllAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public async Task SendAllAsync(ReadOnlyMemory<byte> data, IdleWatchdog idle)
         {
             int offset = 0;
             while (offset < data.Length)
             {
-                using var cts = Linked(ct);
                 int sent = _engine is not null
-                    ? await _engine.SendAsync(data[offset..], cts.Token).ConfigureAwait(false)
-                    : await _socket!.SendAsync(data[offset..], SocketFlags.None, cts.Token).ConfigureAwait(false);
+                    ? await _engine.SendAsync(data[offset..], idle.Token).ConfigureAwait(false)
+                    : await _socket!.SendAsync(data[offset..], SocketFlags.None, idle.Token).ConfigureAwait(false);
                 if (sent <= 0) throw new IOException("upstream accepted no bytes.");
+                idle.Touch();
                 offset += sent;
             }
         }
@@ -605,12 +591,73 @@ public sealed class LocalProxyServer : IAsyncDisposable
             if (_engine is not null) _engine.Close();
             else SafeClose(_socket!);
         }
+    }
 
-        private CancellationTokenSource Linked(CancellationToken ct)
+    /// <summary>
+    /// Inactivity limit of one tunnel, shared by both directions (VELO-292): a transfer in either
+    /// direction keeps the whole tunnel alive, so a long one-way download or upload is not cut.
+    /// <see cref="Token"/> is cancelled on expiry, proxy shutdown, or <see cref="Cancel"/>.
+    /// </summary>
+    private sealed class IdleWatchdog : IDisposable
+    {
+        private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(int.MaxValue);
+
+        private readonly CancellationTokenSource _cts;
+        private readonly TimeSpan _idle;
+        private readonly Timer? _timer;
+        private long _lastTransfer = Stopwatch.GetTimestamp();
+        private volatile bool _expired;
+
+        public IdleWatchdog(TimeSpan? idle, CancellationToken shutdown)
         {
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            if (_idle is { } idle) cts.CancelAfter(idle);
-            return cts;
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+            Token = _cts.Token;
+            if (idle is not { } limit) return;
+            _idle = limit;
+            // Created disarmed so the callback cannot run before _timer is assigned.
+            _timer = new Timer(static s => ((IdleWatchdog)s!).Check(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Arm(limit);
+        }
+
+        public CancellationToken Token { get; }
+
+        /// <summary>True when the tunnel was ended because neither direction moved data for the limit.</summary>
+        public bool Expired => _expired;
+
+        /// <summary>Records that bytes were just received from or accepted by either peer.</summary>
+        public void Touch() => Volatile.Write(ref _lastTransfer, Stopwatch.GetTimestamp());
+
+        public void Cancel()
+        {
+            try { _cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        public void Dispose()
+        {
+            _timer?.Dispose();
+            _cts.Dispose();
+        }
+
+        private void Check()
+        {
+            if (Token.IsCancellationRequested) return; // already ending for another reason
+            TimeSpan remaining = _idle - Stopwatch.GetElapsedTime(Volatile.Read(ref _lastTransfer));
+            if (remaining > TimeSpan.Zero)
+            {
+                Arm(remaining);
+                return;
+            }
+            _expired = true;
+            Cancel();
+        }
+
+        private void Arm(TimeSpan delay)
+        {
+            // Round up to the timer's millisecond resolution so a sub-millisecond rest does not spin.
+            TimeSpan due = delay + TimeSpan.FromMilliseconds(1);
+            try { _timer!.Change(due < MaxTimerDelay ? due : MaxTimerDelay, Timeout.InfiniteTimeSpan); }
+            catch (ObjectDisposedException) { /* the tunnel ended meanwhile */ }
         }
     }
 }

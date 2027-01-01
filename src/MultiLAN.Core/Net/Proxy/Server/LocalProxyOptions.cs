@@ -29,7 +29,10 @@ public sealed class LocalProxyOptions
     /// <summary>Timeout for resolving a destination host name.</summary>
     public TimeSpan DnsTimeout { get; private init; }
 
-    /// <summary>Per-operation inactivity timeout for relayed connections. Null = none.</summary>
+    /// <summary>
+    /// Inactivity limit for a relayed connection: it is closed once neither direction has
+    /// transferred data for this long. Null = none.
+    /// </summary>
     public TimeSpan? IdleTimeout { get; private init; }
 
     /// <summary>
