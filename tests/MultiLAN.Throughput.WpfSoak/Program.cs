@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -6,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
+using MultiLAN.Presentation.Services.Ipc;
 
 namespace MultiLAN.Throughput.WpfSoak;
 
@@ -13,6 +15,7 @@ internal static class Program
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan GapLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RequestTimeout = new IpcServiceConnectionOptions().RequestTimeout;
     private static readonly TimeSpan MemoryInterval = TimeSpan.FromMinutes(1);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -49,7 +52,8 @@ internal static class Program
         var progress = new Observation();
         var errors = new ConcurrentQueue<string>();
         var uiOutcome = new TaskCompletionSource<Outcome>();
-        var host = new DashboardHost(progress, options.PauseIpcAfter, options.StrategyDelay, stop.Token, uiOutcome, errors);
+        var host = new DashboardHost(progress, options.PauseIpcAfter, options.StrategyDelay,
+            options.PipeStrategyDelay, stop.Token, uiOutcome, errors);
         var ui = new Thread(host.Run) { IsBackground = true, Name = "WPF throughput dashboard" };
         ui.SetApartmentState(ApartmentState.STA);
 
@@ -166,6 +170,17 @@ internal static class Program
             strategyShownSeconds = result.StrategyShown?.TotalSeconds,
             chartUpdatesBeforeStrategy = result.UpdatesBeforeStrategy,
             ipcPauseObserved = host.IpcPauseObserved,
+            namedPipe = options.PipeStrategyDelay is not { } firstDelay ? null : new
+            {
+                firstStrategyDelaySeconds = firstDelay.TotalSeconds,
+                requestTimeoutSeconds = RequestTimeout.TotalSeconds,
+                statusUpdates = result.StatusUpdates,
+                maxStatusGapSeconds = result.MaxStatusGap.TotalSeconds,
+                statusInterrupted = result.StatusInterrupted,
+                requests = result.PipeRequests,
+                strategyDisplay = result.StrategyDisplay,
+                strategyRequests = result.StrategyPipe,
+            },
             errors = errors.ToArray(),
         }, Json);
         Console.WriteLine($"{outcome.Status}: {outcome.Reason} ({result.Updates} updates, " +
@@ -191,7 +206,31 @@ internal static class Program
             return new("stalled", 3, "Fewer than two measured RX/TX chart updates arrived.");
         if (options.StrategyDelay is not null && !(reading.StrategyShown <= options.Duration))
             return new("stalled", 3, "The delayed balancing strategy was not shown within the requested duration.");
+        if (options.PipeStrategyDelay is { } delay && PipeProblem(reading, options.Duration, delay) is { } problem)
+            return new("unexpected", 4, problem);
         return new("completed", 0, "Requested display duration reached.");
+    }
+
+    /// <summary>How a named-pipe run differs from the expected display; null when it does not.</summary>
+    private static string? PipeProblem(Reading reading, TimeSpan duration, TimeSpan delay)
+    {
+        if (reading.StatusUpdates < 2 || reading.MaxStatusGap >= GapLimit || reading.StatusInterrupted)
+            return "The status display did not keep updating as connected.";
+        if (!(reading.StrategyShown <= duration) || reading.StrategyDisplay[^1] is not { CanChoose: true, Message: "" })
+            return "The balancing strategy was not shown, or did not stay shown, within the requested duration.";
+
+        double shown = reading.StrategyShown.Value.TotalSeconds;
+        StrategyDisplay[] failures = reading.StrategyDisplay.Where(display => display.ReadFailed).ToArray();
+        if (delay == TimeSpan.Zero)
+            return failures.Length == 0 ? null : "A failed strategy read was shown although no answer was late.";
+        if (failures is not [{ CanChoose: false } failure] || failure.Seconds < RequestTimeout.TotalSeconds || failure.Seconds >= shown)
+            return "The timeout was not shown once, with the selector disabled, before the strategy.";
+        if (!reading.StrategyPipe.Any(e => e is { Request: 1, Event: "lateAnswerUndeliverable" }))
+            return "The late answer was not held back until after the client had given up.";
+        // The write can complete just after the client has read the answer, so look at the request.
+        if (!reading.StrategyPipe.Any(e => e is { Request: > 1, Event: "requested" } && e.Seconds <= shown))
+            return "The strategy was shown without a later request.";
+        return null;
     }
 
     private static void SampleMemory(StreamWriter output, Reading reading)
@@ -239,16 +278,19 @@ internal static class Program
         public nuint PrivateUsage;
     }
 
-    private sealed record Options(TimeSpan Duration, TimeSpan? PauseIpcAfter, TimeSpan? StrategyDelay)
+    private sealed record Options(
+        TimeSpan Duration, TimeSpan? PauseIpcAfter, TimeSpan? StrategyDelay, TimeSpan? PipeStrategyDelay)
     {
         public static Options Parse(string[] args)
         {
             const string usage = "Usage: [--duration-seconds 5..86400] " +
                 "[--pause-ipc-after-seconds 3..(duration minus 6)] " +
-                "[--delay-strategy-seconds 6..(duration minus 6)]";
+                "[--delay-strategy-seconds 6..(duration minus 6)] | " +
+                "[--duration-seconds 5..600] --pipe-strategy-delay-seconds 0|6..(duration minus 6)";
             int duration = 12;
             int? pause = null;
             int? delay = null;
+            int? pipeDelay = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < args.Length; i += 2)
             {
@@ -267,6 +309,9 @@ internal static class Program
                     case "--delay-strategy-seconds":
                         delay = seconds;
                         break;
+                    case "--pipe-strategy-delay-seconds":
+                        pipeDelay = seconds;
+                        break;
                     default:
                         throw new ArgumentException(usage);
                 }
@@ -274,11 +319,15 @@ internal static class Program
 
             if (duration is < 5 or > 86_400 || pause is < 3 || pause > duration - 6 ||
                 // Longer than GapLimit, so that a chart that waits for the strategy counts as stalled.
-                delay is < 6 || delay > duration - 6)
+                delay is < 6 || delay > duration - 6 ||
+                // Longer than the client's request timeout. Short runs only: every strategy request is recorded.
+                pipeDelay is > 0 and < 6 || (pipeDelay > 0 && pipeDelay > duration - 6) ||
+                (pipeDelay is not null && (duration > 600 || pause is not null || delay is not null)))
                 throw new ArgumentException(usage);
 
             return new(TimeSpan.FromSeconds(duration), pause is { } value ? TimeSpan.FromSeconds(value) : null,
-                delay is { } late ? TimeSpan.FromSeconds(late) : null);
+                delay is { } late ? TimeSpan.FromSeconds(late) : null,
+                pipeDelay is { } first ? TimeSpan.FromSeconds(first) : null);
         }
     }
 }
@@ -287,7 +336,17 @@ internal sealed record Outcome(string Status, int ExitCode, string Reason);
 
 internal sealed record Reading(TimeSpan Elapsed, TimeSpan? DisplayElapsed, long Updates,
     TimeSpan? FirstUpdate, TimeSpan? LastUpdate, TimeSpan MaxGap,
-    TimeSpan? StrategyShown, long UpdatesBeforeStrategy);
+    TimeSpan? StrategyShown, long UpdatesBeforeStrategy,
+    long StatusUpdates, TimeSpan MaxStatusGap, bool StatusInterrupted,
+    ImmutableSortedDictionary<string, int> PipeRequests,
+    ImmutableList<StrategyDisplay> StrategyDisplay, ImmutableList<StrategyPipeEvent> StrategyPipe);
+
+/// <summary>The strategy card from this time on (seconds since the dashboard was displayed).</summary>
+internal sealed record StrategyDisplay(double Seconds, string Message, bool ReadFailed, string Active,
+    bool CanChoose, int Choices, string? Selected, long ChartUpdates);
+
+/// <summary>What the pipe responder saw of one engine.strategy request, on the same clock.</summary>
+internal sealed record StrategyPipeEvent(double Seconds, int Request, string Event);
 
 internal sealed class Observation
 {
@@ -300,6 +359,13 @@ internal sealed class Observation
     private long _updates;
     private TimeSpan? _strategyShown;
     private long _updatesBeforeStrategy;
+    private long _statusUpdates;
+    private TimeSpan _lastStatus;
+    private TimeSpan _maxStatusGap;
+    private bool _statusInterrupted;
+    private ImmutableSortedDictionary<string, int> _pipeRequests = ImmutableSortedDictionary<string, int>.Empty;
+    private ImmutableList<StrategyDisplay> _strategyDisplay = [];
+    private ImmutableList<StrategyPipeEvent> _strategyPipe = [];
     private Reading? _final;
 
     public void DisplayReady()
@@ -329,6 +395,50 @@ internal sealed class Observation
             _strategyShown = _clock.Elapsed - ready;
             _updatesBeforeStrategy = _updates;
         }
+    }
+
+    public void StatusDisplayed(bool connected)
+    {
+        lock (_gate)
+        {
+            if (_ready is not { } ready || _final is not null) return;
+            if (!connected)
+            {
+                _statusInterrupted |= _statusUpdates > 0; // before that, the client is still connecting
+                return;
+            }
+            TimeSpan elapsed = _clock.Elapsed - ready;
+            _maxStatusGap = Max(_maxStatusGap, elapsed - _lastStatus);
+            _lastStatus = elapsed;
+            _statusUpdates++;
+        }
+    }
+
+    public void StrategyDisplayed(string message, bool readFailed, string active, bool canChoose, int choices, string? selected)
+    {
+        lock (_gate)
+        {
+            if (_ready is not { } ready || _final is not null) return;
+            var display = new StrategyDisplay((_clock.Elapsed - ready).TotalSeconds, message, readFailed, active,
+                canChoose, choices, selected, _updates);
+            // One change of the card raises several events.
+            if (_strategyDisplay.IsEmpty ||
+                _strategyDisplay[^1] with { Seconds = display.Seconds, ChartUpdates = display.ChartUpdates } != display)
+                _strategyDisplay = _strategyDisplay.Add(display);
+        }
+    }
+
+    public void PipeRequested(string method)
+    {
+        lock (_gate)
+            _pipeRequests = _pipeRequests.SetItem(method, _pipeRequests.GetValueOrDefault(method) + 1);
+    }
+
+    public void StrategyPipe(int request, string what)
+    {
+        lock (_gate)
+            if (_ready is { } ready)
+                _strategyPipe = _strategyPipe.Add(new((_clock.Elapsed - ready).TotalSeconds, request, what));
     }
 
     public Reading Read()
@@ -361,7 +471,9 @@ internal sealed class Observation
         TimeSpan? displayed = now - _ready;
         return new(now, displayed, _updates, _firstUpdate, _lastUpdate,
             displayed is { } elapsed ? Max(_maxGap, elapsed - (_lastUpdate ?? TimeSpan.Zero)) : TimeSpan.Zero,
-            _strategyShown, _strategyShown is null ? _updates : _updatesBeforeStrategy);
+            _strategyShown, _strategyShown is null ? _updates : _updatesBeforeStrategy,
+            _statusUpdates, displayed is { } shown ? Max(_maxStatusGap, shown - _lastStatus) : TimeSpan.Zero, _statusInterrupted,
+            _pipeRequests, _strategyDisplay, _strategyPipe);
     }
 
     private static TimeSpan Max(TimeSpan left, TimeSpan right) => left > right ? left : right;
