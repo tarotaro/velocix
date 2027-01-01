@@ -1,5 +1,36 @@
 # DEVELOPMENT_STATUS
 
+VELO-306 — 重み付き双方向ベンチマークのテストを、全接続の確立後に終了させる（テストのみ）
+
+PR #235 の Windows CI（[試行 3](https://github.com/tarotaro/velocix/actions/runs/53110802131/attempts/3)）で
+`LoopbackBenchmarkTests.WeightedBidirectionalRun_RecordsUploadRetransmissionsPerSelectedNic` が `[2, 6]` に対し `[2, 5]` で失敗した。
+不足したのは再送件数ではなく、確立した接続の数（`ConnectionsEstablished`）だった。テストは上り 8 本・下り 8 本の全確立を前提とするが、
+計測は接続時間を含む実時間 2 秒で終わる。ループバックの送受信はほぼ同期的に完了してスレッドプールを占有するため、CPU が少ないと
+接続タスクの開始が締切より遅れることがある。計測を加えた再現では、8 本が約 2,028 ms に初めて動き、すぐ取り消された。製品は未確立の接続を
+正しく数えており、集計の誤りは見つからなかった。**CI ログに内部の時刻がないため、CI でも同じ原因だったという判断は推定。**
+
+- **計測の終了**: 仮想時計を使い、16 本目の接続が確立した時点で締切を発火させる。60 秒の監視タイマーでハングを防ぐ。
+- **期待値**: 変更していない。製品コードも変更していない。
+
+2027-01-01、`2c6bf5c5e52996b7cf68f80cb724d3ca1f82cb35`（起点は main `192fa99`）の内容を Windows 11 ビルド 26300、非昇格、
+ループバックのみ、Release で確認した。
+
+| 確認 | 変更前 | 変更後 |
+|---|---|---|
+| Core 全体を CPU 2 個ずつで複数同時に実行 | 12 回中 5 回、対象テストが失敗（`[2, 5]` を含む） | 12 回中 0 回 |
+| 接続タスク 1 本を 3 秒遅延 | 失敗 | 合格 |
+| 対象テストのみ、CPU 2 個 | 12 回中 0 回失敗 | 12 回中 0 回失敗 |
+| 同上 + CPU 負荷 2 プロセス | 8 回中 0 回失敗 | 8 回中 0 回失敗 |
+| 再送バイトの合算、または確立数の加算を壊した製品コード | 未実施 | どちらも失敗（検出力の確認） |
+
+遅延の注入と製品コードの変更は一時コピーで行い、コミットしていない。
+
+同じ SHA の Release テスト: Core 619、CLI 473、Presentation 381、Service 248 合格 + スキップ 1、WFP 52、失敗 0。Windows CI は 2 ジョブとも
+成功した（[run 53120008190](https://github.com/tarotaro/velocix/actions/runs/53120008190)）。
+
+**残存リスク**: 同じ高負荷で `BenchmarkCancellationAbortTests.RawAbort_BeforeAnyCancellation_IsStillReportedAsAnError` が 1 回失敗した
+（VELO-307 で対応）。実機受入ゲートの状態は変更しない。
+
 VELO-305 — プロキシの無通信期限テストが、テスト側の停止で失敗しないようにする（テストのみ）
 
 Windows CI で `HalfClose_ResponseLongerThanIdleLimit_ArrivesInFull(accelerated: False)` が失敗した
