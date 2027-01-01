@@ -272,11 +272,21 @@ public class BenchmarkCancellationAbortTests
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
         sink.Start();
         var io = new ImmediateFailureIo { Error = SocketError.OperationAborted };
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
-        BenchmarkResult result = await Benchmark(io).RunAsync(
-            new[] { LoopbackNic() },
-            new BenchmarkOptions { Host = "127.0.0.1", Port = sink.Port, ConnectionCount = 1, DurationSeconds = 1 })
-            .WaitAsync(TimeSpan.FromSeconds(20));
+        // The clock never advances, so the deadline cannot fire before the injected failure.
+        // On the real clock a busy runner could use up the 1-second duration while still
+        // connecting: the run then ended normally with no transfer and FailureCount stayed 0.
+        var options = new BenchmarkOptions
+        {
+            Host = "127.0.0.1",
+            Port = sink.Port,
+            ConnectionCount = 1,
+            DurationSeconds = 1,
+            ConnectTimeout = TimeSpan.FromSeconds(60), // real time: keep it out of the way too
+        };
+        BenchmarkResult result = await Benchmark(io, new FakeTimeProvider()).RunAsync(
+            new[] { LoopbackNic() }, options, watchdog.Token);
 
         Assert.Equal(1, io.FailureCount);
         var nic = Assert.Single(result.PerNic);
