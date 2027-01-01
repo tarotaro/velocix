@@ -1,6 +1,7 @@
 using System.Net;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
+using Microsoft.Extensions.Time.Testing;
 using MultiLAN.Core.Balancing;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Net;
@@ -24,16 +25,23 @@ public class LoopbackBenchmarkTests
         source.Start();
         var slow = new NicBinding("slow", IPAddress.Loopback, 0);
         var fast = new NicBinding("fast", IPAddress.Loopback, 0);
-        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false),
-            new CurrentProcessResourceProbe(), sampleRetransmittedBytes: _ => 17u);
+        // Every connection must be established for the exact counts below. On the real clock a busy
+        // thread pool can hold a connection task back past the deadline, so the deadline fires
+        // once all 8 uploads and 8 downloads have connected.
+        var clock = new FakeTimeProvider();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var connector = new DeadlineOnceConnected(16, () => clock.Advance(TimeSpan.FromSeconds(2)));
+        var benchmark = new MultiNicBenchmark(connector, new CurrentProcessResourceProbe(),
+            sampleRetransmittedBytes: _ => 17u, deadlineTimeProvider: clock);
         var options = new BenchmarkOptions
         {
             Host = "127.0.0.1", Port = sink.Port, DurationSeconds = 2, ConnectionCount = 8,
+            ConnectTimeout = TimeSpan.FromSeconds(60),
             Strategy = MultiLAN.Core.Balancing.LoadBalancingStrategy.WeightedByLinkSpeed,
             LinkSpeeds = new Dictionary<NicBinding, long> { [slow] = 1_000_000_000, [fast] = 3_000_000_000 },
         };
 
-        var legs = await benchmark.RunBidirectionalAsync([slow, fast], options, source.Port);
+        var legs = await benchmark.RunBidirectionalAsync([slow, fast], options, source.Port, watchdog.Token);
         foreach (var leg in legs)
         {
             Assert.Equal(new[] { 2, 6 }, leg.PerNic.Select(n => n.ConnectionsPlanned));
@@ -46,6 +54,23 @@ public class LoopbackBenchmarkTests
         var download = legs.Single(l => l.Direction == BenchmarkDirection.Download);
         Assert.Null(download.ObservedRetransmittedBytes);
     }
+
+    /// <summary>Connects over loopback and ends the run when the expected number are connected.</summary>
+    private sealed class DeadlineOnceConnected(int expected, Action fireDeadline) : INicBoundConnector
+    {
+        private readonly NicBoundConnector _loopback = new(false);
+        private int _connected;
+
+        public async Task<NicBoundConnection> ConnectAsync(NicBinding binding, IPEndPoint remote,
+            TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            var connection = await _loopback.ConnectAsync(binding, remote, timeout, cancellationToken);
+            // Fired here, not from the test method: its continuation would need a free pool thread.
+            if (Interlocked.Increment(ref _connected) == expected) fireDeadline();
+            return connection;
+        }
+    }
+
     [Theory]
     [InlineData(null, null, null, 0)]
     [InlineData(0L, 0L, 0L, 2)]
