@@ -26,6 +26,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
     private IpcEngineStrategyResult? _state;
     private bool _isServiceConnected;
     private string? _readError;
+    private bool _isPending;
     private int? _processId;
     private long? _uptimeSeconds;
     private bool _lostWhileAsking;
@@ -85,6 +86,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
     /// <summary>Why nothing can be shown; empty when the service reports its strategy.</summary>
     public string UnavailableText => _state is not null ? string.Empty
         : !_isServiceConnected ? _loc.Get("Strategy.NotConnected")
+        : _isPending ? _loc.Get("Strategy.Reading")
         : _readError is { } error ? Format("Strategy.ReadFailed", error)
         : _loc.Get("Strategy.Unsupported");
 
@@ -118,6 +120,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
         _state = snapshot.EngineStrategy;
         _isServiceConnected = snapshot.Availability == ServiceAvailability.Connected;
         _readError = snapshot.EngineStrategyError;
+        _isPending = snapshot.IsEngineStrategyPending;
 
         // A choice belongs to the state it was made from: the user must see what has replaced that state.
         // A restart replaces it too, although a service older than VELO-296 then reports the same revision again.
@@ -127,7 +130,8 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
         (_processId, _uptimeSeconds) = (processId, snapshot.ServiceUptimeSeconds);
         bool replaced = old is not null && _state is not null && (restarted || old.Revision != _state.Revision);
         if (_state is null || restarted) _lostWhileAsking = true;
-        if (replaced && !_isBusy && _draft is not null) SetMessage("Strategy.Updated");
+        // After a restart, the new state usually follows in a later snapshot (VELO-297).
+        if ((replaced || (restarted && _isPending)) && !_isBusy && _draft is not null) SetMessage("Strategy.Updated");
         else if (SavedMessage.Length > 0 && (replaced || old?.Active != _state?.Active)) SetMessage(string.Empty);
         if (_state is null || replaced) _draft = null;
         Show();

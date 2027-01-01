@@ -371,6 +371,7 @@ public sealed class EngineStrategyTests : IDisposable
                 return true;
             });
             await connection.ConnectAsync();
+            await connection.RefreshAsync(); // waits for the strategy; connecting does not
             EngineStrategyViewModel vm = dashboard.EngineStrategy;
 
             vm.SelectedStrategy = "WeightedByLinkSpeed";

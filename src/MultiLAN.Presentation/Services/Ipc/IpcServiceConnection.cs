@@ -42,8 +42,6 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     private volatile ServiceSnapshot _current;
     private volatile IReadOnlyList<IpcNicInfo>? _serviceNicList;
     private volatile IpcAppRulesResult? _appRules; // last fetched; valid while the status reports its revision
-    private volatile ServiceRun? _strategyRun; // the service run last asked for engine.strategy, and whether it knows it
-    private readonly SemaphoreSlim _strategyProbe = new(1, 1); // held while a run is asked for the first time
 
     // VELO-291 review round 4 (P2): observation publish guard. Every observation (connect or
     // refresh) stamps itself with a monotonically increasing sequence when it STARTS; a push only
@@ -55,6 +53,17 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     private readonly object _publishLock = new();
     private long _observationSequence; // incremented (Interlocked) at the start of every observation
     private long _publishedSequence;   // sequence of the newest observation already published (under _publishLock)
+
+    // VELO-297: published snapshots whose event is still to be raised. Observations and strategy reads publish
+    // from different threads; the queue raises their events in the order of publishing, without holding the lock.
+    private readonly Queue<(ServiceSnapshot Snapshot, TaskCompletionSource Raised)> _events = new();
+    private bool _isRaising;
+
+    // VELO-297: the balancing strategy is read beside the observations (all under _publishLock).
+    private ServiceRun? _run;            // the newest observed run of the service
+    private StrategyRead? _strategyRead; // the newest read for that run; the answer of any other one is ignored
+    private StrategyState? _strategy;    // what that run has answered; null = nothing yet
+    private bool _runKnowsStrategy;      // it has answered at least once
 
     private int _requestId;
     private CancellationTokenSource? _pollCts;
@@ -86,8 +95,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     /// <summary>
     /// Initial connection: pushes <see cref="ServiceAvailability.Connecting"/>, then fetches
     /// status + NIC list + statistics and pushes the resulting Connected snapshot — or maps
-    /// the failure onto Unavailable/Error per the contract above. Only caller cancellation
-    /// propagates (as <see cref="OperationCanceledException"/>).
+    /// the failure onto Unavailable/Error per the contract above. Does not wait for the balancing
+    /// strategy, which follows in a later snapshot. Only caller cancellation propagates (as
+    /// <see cref="OperationCanceledException"/>).
     /// </summary>
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
@@ -95,23 +105,24 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
         long observation = Interlocked.Increment(ref _observationSequence);
 
-        Push(observation, new ServiceSnapshot
+        await PushAsync(observation, new ServiceSnapshot
         {
             Availability = ServiceAvailability.Connecting,
             Detail = "Connecting to the MultiLAN service...",
-        });
+        }).ConfigureAwait(false);
 
         try
         {
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
-            ServiceRun run = ServiceRun.Of(status);
+            ServiceRun run = ServiceRun.Of(observation, status);
             IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
             IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
-            (IpcEngineStrategyResult? strategy, string? strategyError) = await TryGetEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules, strategy, strategyError), nics.Nics);
+            BeginStrategyRead(run, mustBeFresh: false, cancellationToken);
+            await PushAsync(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules), nics.Nics, run).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -119,16 +130,22 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
         catch (Exception ex)
         {
-            Push(observation, MapFailure(ex));
+            await PushAsync(observation, MapFailure(ex)).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Re-fetches status + statistics (and the NIC list when not yet loaded) and pushes the
-    /// result. Used by the polling loop and by manual refresh. Same never-throw contract as
+    /// Re-fetches status, NIC list and statistics and pushes them at once; then waits for a balancing
+    /// strategy that was requested after this call, which is pushed too. Same never-throw contract as
     /// <see cref="ConnectAsync"/>.
     /// </summary>
-    public async Task RefreshAsync(CancellationToken cancellationToken = default)
+    public Task RefreshAsync(CancellationToken cancellationToken = default) => ObserveAsync(waitForStrategy: true, cancellationToken);
+
+    /// <summary>
+    /// <see cref="RefreshAsync"/>; the polling loop and the commands that do not concern the strategy leave
+    /// out the wait, so that a slow strategy read delays neither the next poll nor their result (VELO-297).
+    /// </summary>
+    private async Task ObserveAsync(bool waitForStrategy, CancellationToken cancellationToken)
     {
         if (_disposed) return;
 
@@ -137,7 +154,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         try
         {
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
-            ServiceRun run = ServiceRun.Of(status);
+            ServiceRun run = ServiceRun.Of(observation, status);
 
             // VELO-56: re-fetch the NIC list on every refresh (it is a cheap local read on
             // the service), so per-NIC health — link down, cooldown, rejoin — and the current
@@ -148,9 +165,11 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
             IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
-            (IpcEngineStrategyResult? strategy, string? strategyError) = await TryGetEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules, strategy, strategyError), nics.Nics);
+            BeginStrategyRead(run, mustBeFresh: waitForStrategy, cancellationToken);
+            await PushAsync(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules), nics.Nics, run).ConfigureAwait(false);
+            if (waitForStrategy) await WaitForStrategyAsync(run, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -158,7 +177,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
         catch (Exception ex)
         {
-            Push(observation, MapFailure(ex));
+            await PushAsync(observation, MapFailure(ex)).ConfigureAwait(false);
         }
     }
 
@@ -180,7 +199,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
     /// <summary>
     /// Starts the background refresh loop (idempotent). Each tick calls
-    /// <see cref="RefreshAsync"/>, so a service that starts later is picked up automatically
+    /// <see cref="ObserveAsync"/>, so a service that starts later is picked up automatically
     /// and a service that stops moves the dashboard to Unavailable/Error explicitly.
     /// </summary>
     public void StartPolling(TimeSpan? interval = null)
@@ -216,11 +235,11 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
                     try
                     {
-                        await RefreshAsync(token).ConfigureAwait(false);
+                        await ObserveAsync(waitForStrategy: false, token).ConfigureAwait(false);
                     }
                     catch (Exception)
                     {
-                        // RefreshAsync maps every service-side failure onto a snapshot and
+                        // ObserveAsync maps every service-side failure onto a snapshot and
                         // only propagates caller cancellation, which breaks the loop above.
                         // This catch is defense-in-depth for the polling loop only.
                     }
@@ -229,7 +248,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
     }
 
-    /// <summary>Stops the background refresh loop (idempotent).</summary>
+    /// <summary>Stops the background refresh loop and a strategy read still under way (idempotent).</summary>
     public Task StopPollingAsync()
     {
         Task loop;
@@ -241,6 +260,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             _pollCts?.Dispose();
             _pollCts = null;
         }
+        StrategyRead? read;
+        lock (_publishLock) read = DetachStrategyRead();
+        read?.Cancel();
         return loop ?? Task.CompletedTask;
     }
 
@@ -295,7 +317,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
 
         // Reflect the new state (or the failure) in the dashboard right away.
-        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        await ObserveAsync(waitForStrategy: false, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
@@ -343,7 +365,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
 
         // Reflect the new state (or the failure) in the dashboard right away.
-        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        await ObserveAsync(waitForStrategy: false, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
@@ -408,78 +430,201 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             result = new AppRulesCommandResult(false, null, $"Service unreachable: {ex.Message}");
         }
 
-        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        await ObserveAsync(waitForStrategy: false, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
     // ---- balancing strategy (VELO-295) ----------------------------------------------------
 
-    /// <summary>One run of the service process, as far as its status tells.</summary>
-    private sealed record ServiceRun(int? ProcessId, string Version, TimeSpan StartedAt, bool KnowsStrategy)
+    /// <summary>One run of the service process, as far as the status read by an observation tells.</summary>
+    private sealed record ServiceRun(long Observation, int? ProcessId, string Version, long UptimeSeconds, TimeSpan StartedAt)
     {
         // The uptime has whole seconds and its answer can be delayed by up to the request timeout.
         private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(10);
 
-        public static ServiceRun Of(IpcStatusResult status) => new(status.Process?.ProcessId, status.Version,
-            Stopwatch.GetElapsedTime(0) - TimeSpan.FromSeconds(status.UptimeSeconds), KnowsStrategy: false);
+        public static ServiceRun Of(long observation, IpcStatusResult status) => new(observation, status.Process?.ProcessId, status.Version,
+            status.UptimeSeconds, Stopwatch.GetElapsedTime(0) - TimeSpan.FromSeconds(status.UptimeSeconds));
 
+        /// <summary>The uptime never falls within a run; this alone reveals a quick restart when no process is reported.</summary>
         public bool IsSameAs(ServiceRun other) => ProcessId == other.ProcessId && Version == other.Version
-            && (StartedAt - other.StartedAt).Duration() < Tolerance;
+            && (StartedAt - other.StartedAt).Duration() < Tolerance
+            && (Observation >= other.Observation ? UptimeSeconds >= other.UptimeSeconds : UptimeSeconds <= other.UptimeSeconds);
+    }
+
+    /// <summary>A finished strategy read; neither a result nor an error = the service is older than VELO-294.</summary>
+    private sealed record StrategyState(IpcEngineStrategyResult? Result, string? Error)
+    {
+        public bool IsUnsupported => Result is null && Error is null;
+    }
+
+    /// <summary>One request for the strategy, started by the given observation.</summary>
+    private sealed class StrategyRead(long observation, CancellationToken cancellationToken)
+    {
+        private readonly CancellationTokenSource _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public long Observation => observation;
+        public CancellationToken Token => _cancellation.Token;
+
+        /// <summary>Completes, without ever failing, once the answer has been pushed or given up.</summary>
+        public Task Finished => _finished.Task;
+
+        /// <summary>Runs continuations, so never call it under the publish lock.</summary>
+        public void Cancel()
+        {
+            try { _cancellation.Cancel(); }
+            catch (ObjectDisposedException) { } // finished in the meantime
+        }
+
+        public void Finish()
+        {
+            _finished.TrySetResult();
+            _cancellation.Dispose();
+        }
     }
 
     /// <summary>
-    /// The strategy; (null, null) from a service older than VELO-294. Such a service logs a warning for every
-    /// unknown method, so it is asked only once per run, also by observations that overlap. Any other failure is
-    /// returned as the error: it must not hide the status, NICs and statistics that were read (a slow save
-    /// blocks this read alone).
+    /// Makes sure that the strategy of this run is being read, and returns the read to wait for; null when there is
+    /// none (older service, outdated observation, closed connection). At most one read is under way: an observation
+    /// joins it, unless it needs an answer requested after its own start (<paramref name="mustBeFresh"/>). Even then
+    /// it joins the first read of a run, because a service older than VELO-294 logs a warning for every unknown
+    /// method and must be asked only once. A read for an earlier run is given up.
     /// </summary>
-    private async Task<(IpcEngineStrategyResult? Strategy, string? Error)> TryGetEngineStrategyAsync(
-        ServiceRun run, CancellationToken cancellationToken)
+    private StrategyRead? BeginStrategyRead(ServiceRun run, bool mustBeFresh, CancellationToken cancellationToken)
     {
-        try
+        StrategyRead? outdated = null;
+        StrategyRead read;
+        lock (_publishLock)
         {
-            if (_strategyRun is not { } known || !known.IsSameAs(run))
+            if (_disposed) return null;
+            bool isSameRun = _run is not null && _run.IsSameAs(run);
+            if (_run is null || run.Observation >= _run.Observation)
             {
-                await _strategyProbe.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
+                _run = run;
+                if (!isSameRun)
                 {
-                    // Another observation may have got the answer in the meantime.
-                    if (_strategyRun is not { } probed || !probed.IsSameAs(run))
-                        return (await ReadEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false), null);
-                }
-                finally
-                {
-                    _strategyProbe.Release();
+                    outdated = DetachStrategyRead();
+                    _strategy = null;
+                    _runKnowsStrategy = false;
                 }
             }
-            // Only the support is shared, never the state: it may have been saved since the other read.
-            return _strategyRun is { KnowsStrategy: false } ? (null, null)
-                : (await ReadEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false), null);
+            else if (!isSameRun)
+            {
+                return null; // a newer observation has already seen the next run
+            }
+
+            // The connection has been lost, or is being made again, since this observation started.
+            if (run.Observation < _publishedSequence && _current.Availability != ServiceAvailability.Connected) return null;
+            if (_strategy is { IsUnsupported: true }) return null;
+
+            if (_strategyRead is { } existing)
+            {
+                if (existing.Observation >= run.Observation) return existing;
+                if (!existing.Finished.IsCompleted)
+                {
+                    if (!mustBeFresh || !_runKnowsStrategy) return existing;
+                    outdated = DetachStrategyRead();
+                }
+            }
+            _strategyRead = read = new StrategyRead(run.Observation, cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        outdated?.Cancel();
+        _ = ReadStrategyAsync(read);
+        return read;
+    }
+
+    /// <summary>Waits for an answer that was requested after the observation of <paramref name="run"/> had started.</summary>
+    private async Task WaitForStrategyAsync(ServiceRun run, CancellationToken cancellationToken)
+    {
+        // Usually one round. Another one follows a joined first read, or a read that was given up for a newer one.
+        while (BeginStrategyRead(run, mustBeFresh: true, cancellationToken) is { } read)
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return (null, ex is IpcServiceException ipc ? $"{ipc.Code}: {ipc.Message}" : ex.Message);
+            await read.Finished.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lock (_publishLock)
+                if (read == _strategyRead && read.Observation >= run.Observation) return;
         }
     }
 
-    private async Task<IpcEngineStrategyResult?> ReadEngineStrategyAsync(ServiceRun run, CancellationToken cancellationToken)
+    /// <summary>
+    /// Never throws. A failure becomes the state's error: it must not hide the status, NICs and statistics
+    /// (a slow save blocks this read alone).
+    /// </summary>
+    private async Task ReadStrategyAsync(StrategyRead read)
     {
         try
         {
-            IpcEngineStrategyResult strategy = await RequestAsync<IpcEngineStrategyResult>(IpcMethods.EngineStrategy, cancellationToken).ConfigureAwait(false);
-            _strategyRun = run with { KnowsStrategy = true };
-            return strategy;
+            StrategyState state;
+            try
+            {
+                // WaitAsync: a transport that is slow to cancel must not hold up whoever waits for this read.
+                state = new(await RequestAsync<IpcEngineStrategyResult>(IpcMethods.EngineStrategy, read.Token)
+                    .WaitAsync(read.Token).ConfigureAwait(false), null);
+            }
+            catch (Exception) when (read.Token.IsCancellationRequested)
+            {
+                lock (_publishLock)
+                    if (read == _strategyRead) DetachStrategyRead();
+                return;
+            }
+            catch (IpcServiceException ex)
+            {
+                state = new(null, ex.Code == IpcErrorCode.UnknownMethod ? null : $"{ex.Code}: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                state = new(null, ex.Message);
+            }
+            await PushStrategyAsync(read, state).ConfigureAwait(false);
         }
-        catch (IpcServiceException ex) when (ex.Code == IpcErrorCode.UnknownMethod)
+        catch (Exception ex)
         {
-            _strategyRun = run;
-            return null;
+            Debug.WriteLine($"[MultiLAN] showing the balancing strategy failed: {ex.Message}"); // a subscriber threw
+        }
+        finally
+        {
+            read.Finish();
         }
     }
+
+    /// <summary>Adds the answer to the published snapshot, unless the read has been given up.</summary>
+    private Task PushStrategyAsync(StrategyRead read, StrategyState state)
+    {
+        Task raised;
+        lock (_publishLock)
+        {
+            if (read != _strategyRead || read.Token.IsCancellationRequested) return Task.CompletedTask;
+            _strategy = state;
+            _runKnowsStrategy |= state.Result is not null;
+            // The observation that started this read is about to publish, and will include the answer.
+            if (_publishedSequence < read.Observation || _current.Availability != ServiceAvailability.Connected) return Task.CompletedTask;
+
+            ServiceSnapshot updated = WithStrategy(_current, state);
+            if (ShowsSameStrategy(_current, updated)) return Task.CompletedTask; // the usual poll: nothing to redraw
+            _current = updated;
+            raised = EnqueueEvent(updated);
+        }
+        RaiseEvents();
+        return raised;
+    }
+
+    /// <summary>Call under <see cref="_publishLock"/>, and cancel the returned read after leaving it.</summary>
+    private StrategyRead? DetachStrategyRead()
+    {
+        StrategyRead? read = _strategyRead;
+        _strategyRead = null;
+        return read;
+    }
+
+    private static ServiceSnapshot WithStrategy(ServiceSnapshot snapshot, StrategyState? state) => snapshot with
+    {
+        EngineStrategy = state?.Result,
+        EngineStrategyError = state?.Error,
+        IsEngineStrategyPending = state is null,
+    };
+
+    private static bool ShowsSameStrategy(ServiceSnapshot a, ServiceSnapshot b)
+        => a.IsEngineStrategyPending == b.IsEngineStrategyPending && a.EngineStrategyError == b.EngineStrategyError
+            && JsonSerializer.Serialize(a.EngineStrategy, IpcJson.Options) == JsonSerializer.Serialize(b.EngineStrategy, IpcJson.Options);
 
     /// <inheritdoc />
     public async Task<EngineStrategySaveResult> SetEngineStrategyAsync(
@@ -523,8 +668,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
     private static ServiceSnapshot Connected(
         IpcStatusResult status, EngineStatistics statistics, IpcProxyStatusResult? proxy, bool proxySupported,
-        IpcNicListResult nics, IpcAppRulesResult? appRules,
-        IpcEngineStrategyResult? strategy, string? strategyError) => new()
+        IpcNicListResult nics, IpcAppRulesResult? appRules) => new()
     {
         Availability = ServiceAvailability.Connected,
         IsAccelerationActive = status.AccelerationActive,
@@ -539,8 +683,6 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         ServiceNics = nics.Nics,
         ProcessUsage = status.Process,
         AppRules = appRules,
-        EngineStrategy = strategy,
-        EngineStrategyError = strategyError,
     };
 
     // ---- request helpers ------------------------------------------------------------------
@@ -609,11 +751,71 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     /// Publishes an observation's snapshot through the round-4 guard and raises
     /// <see cref="SnapshotChanged"/> — outside the publish lock, and only when the publish
     /// actually won, so a stale observation raises no event at all (nothing changed).
+    /// The task completes once the event has been raised.
     /// </summary>
-    private void Push(long observation, ServiceSnapshot snapshot, IReadOnlyList<IpcNicInfo>? serviceNics = null)
+    /// <param name="run">The run a connected snapshot describes; its strategy, as far as known, is added.</param>
+    private Task PushAsync(long observation, ServiceSnapshot snapshot, IReadOnlyList<IpcNicInfo>? serviceNics = null, ServiceRun? run = null)
     {
-        if (!TryPublish(observation, snapshot, serviceNics)) return;
-        SnapshotChanged?.Invoke(this, snapshot);
+        StrategyRead? outdated = null;
+        Task raised;
+        lock (_publishLock)
+        {
+            if (run is not null)
+            {
+                snapshot = WithStrategy(snapshot, _run is not null && _run.IsSameAs(run) ? _strategy : null);
+            }
+            if (!TryPublish(observation, snapshot, serviceNics)) return Task.CompletedTask;
+            if (run is null)
+            {
+                // Not connected: what was read, or is still being read, must not reappear after a reconnect.
+                // That a run does not support the strategy stays known, so that it is not asked again.
+                if (_strategy is { IsUnsupported: false }) _strategy = null;
+                if (_strategyRead?.Observation <= observation) outdated = DetachStrategyRead();
+            }
+            raised = EnqueueEvent(snapshot);
+        }
+        outdated?.Cancel();
+        RaiseEvents();
+        return raised;
+    }
+
+    /// <summary>Call under <see cref="_publishLock"/>, then <see cref="RaiseEvents"/> after leaving it.</summary>
+    private Task EnqueueEvent(ServiceSnapshot snapshot)
+    {
+        var raised = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _events.Enqueue((snapshot, raised));
+        return raised.Task;
+    }
+
+    /// <summary>Raises the queued events; returns at once when another thread is already doing so.</summary>
+    private void RaiseEvents()
+    {
+        lock (_publishLock)
+        {
+            if (_isRaising) return;
+            _isRaising = true;
+        }
+        while (true)
+        {
+            (ServiceSnapshot Snapshot, TaskCompletionSource Raised) next;
+            lock (_publishLock)
+            {
+                if (!_events.TryDequeue(out next))
+                {
+                    _isRaising = false;
+                    return;
+                }
+            }
+            try
+            {
+                SnapshotChanged?.Invoke(this, next.Snapshot);
+                next.Raised.SetResult();
+            }
+            catch (Exception ex)
+            {
+                next.Raised.SetException(ex); // for whoever published it
+            }
+        }
     }
 
     /// <summary>

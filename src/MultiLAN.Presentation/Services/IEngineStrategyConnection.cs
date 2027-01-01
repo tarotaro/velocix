@@ -13,7 +13,7 @@ public interface IEngineStrategyConnection
     Task<EngineStrategySaveResult> SetEngineStrategyAsync(
         string baseRevision, string strategy, bool userConsent, CancellationToken cancellationToken = default);
 
-    /// <summary>Reads the service state again and pushes it as a snapshot.</summary>
+    /// <summary>Reads the service state again and pushes it; completes once the strategy has been read too, or could not be.</summary>
     Task RefreshAsync(CancellationToken cancellationToken = default);
 }
 
