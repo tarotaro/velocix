@@ -1149,6 +1149,16 @@ README.md / `docs/BUILD_GUIDE.md` / `docs/RELEASE_AND_INSTALL.md` の WFP・プ�
   証跡は Multica VELO-284 の Claude-win Run `01a2c975-ee1a-74c8-afe5-d5fa06c7e41c` と
   Codex-win の独立照合コメント `01a2cea9-c8b9-76d6-8fbe-e0b9a562e02b` の添付 `summary.json`、`memory.jsonl`。
   観測条件と制約は [受入 runbook §2.8](docs/ACCEPTANCE_RUNBOOK.md#28-速度グラフの実時間-24-時間連続表示velo-284) を参照。
+- **VELO-293（2027-01-01・文書整合のみ — ゲートの移動なし）**: REQUIREMENTS §8 の GUI 行の残項目を
+  VELO-284 の記録に整合した（PR #227 — `b361cf1`）。実時間 24 時間の連続表示は VELO-284 で完了済み
+  （下記の VELO-284 の項と [受入 runbook §2.8](docs/ACCEPTANCE_RUNBOOK.md#28-速度グラフの実時間-24-時間連続表示velo-284)
+  参照 — 2026-12-31 09:19:13 ～ 2027-01-01 09:19:18 JST・合成 IPC（G2 モック）での WPF 描画に限る・
+  `completed`・表示時間 86,400.02 秒 / 実経過 86,401.11 秒・有効更新 85,468 回・最大更新空白 3.57 秒）。
+  この観測の適用範囲は合成 IPC での WPF 描画であって物理 NIC 負荷ではない — 実サービスでの B1、
+  物理 NIC 帯域負荷、G2 全体の受入にはそれぞれの実機証跡が必要（M1/G1/G3・B1〜B8・MSI/G2 の判定は
+  変更なし）。未実施は `LocalService` でのアプリ別設定の保存と `config` の ACL・モニターの物理的な
+  取り外し・物理 NIC 帯域負荷下での CPU/メモリのまま。他の節の状況と Windows 実機ゲートは変更しない
+  — 文書整合のみでゲートの移動はない（状態の正本は `docs/ACCEPTANCE_RUNBOOK.md` §0.1 の VELO-103 行のまま）。
 - **残課題（VELO-110 / PR #93 の統合で解消）**: MSI が `config` ディレクトリを作成し、一般ユーザーが書き換えられない ACL を設定する（下記 VELO-110 節）。実機での確認は VELO-113 の G2-e が待ち。
 
 ## VELO-114: 本体画面の DPI 変更と最小サイズ（コードレベル）
