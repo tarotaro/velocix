@@ -523,7 +523,7 @@ finally {
 $sampleObjects = @()
 $parseErrors = @()
 if (Test-Path -LiteralPath $samplesPath) {
-    foreach ($line in @(Get-Content -LiteralPath $samplesPath)) {
+    foreach ($line in @(Get-Content -LiteralPath $samplesPath -Encoding UTF8)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         try { $sampleObjects += ,(ConvertFrom-LongRunSample -Json $line) }
         catch { $parseErrors += $_.Exception.Message }
