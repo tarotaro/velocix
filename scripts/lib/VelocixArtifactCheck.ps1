@@ -478,7 +478,8 @@ function Get-T2bConnectionProblems {
         if (-not (Test-ArtifactJsonHasField -Object $record -Name 'Error')) {
             $problems.Add("Connections[$recordIndex] has no Error field (cannot show it was error-free)")
         }
-        elseif (-not [string]::IsNullOrWhiteSpace([string](Get-ArtifactJsonField -Object $record -Name 'Error'))) {
+        elseif ($null -ne (Get-ArtifactJsonField -Object $record -Name 'Error')) {
+            # 生成側の正常値は null だけ。空白文字列や false も正常とみなさない
             $errorCount++
             $problems.Add("Connections[$recordIndex] recorded an error")
             continue
@@ -903,6 +904,14 @@ function Test-VelocixVerifyArtifact {
                     if ($t2bRuns -ne $mcRows.Count) {
                         $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                 -Message "velocix-verify: T2b PASS but T2b.Runs=$t2bRuns != MultiConn row count in Results ($($mcRows.Count)) (block record disagrees with evidence)"))
+                    }
+                    # VELO-300: 行と T2b.PerRun の Run を 1 対 1 にする（行ごとの要約照合だけでは、
+                    # 同じ Run の行を複数回に数えても分からない）
+                    $perRunCount = (Get-ArtifactJsonArray -Object $t2b -Name 'PerRun').Count
+                    $distinctRuns = @($mcRows | ForEach-Object { Get-ArtifactWholeNumber -Object $_ -Name 'Run' } | Where-Object { $null -ne $_ } | Sort-Object -Unique)
+                    if ($distinctRuns.Count -ne $mcRows.Count -or $perRunCount -ne $mcRows.Count) {
+                        $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                -Message "velocix-verify: T2b PASS but $($mcRows.Count) MultiConn row(s) have $($distinctRuns.Count) distinct Run(s) and T2b.PerRun has $perRunCount entries (must match one to one)"))
                     }
                     $mcRowIndex = 0
                     foreach ($mcRow in $mcRows) {

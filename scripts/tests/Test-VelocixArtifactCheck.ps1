@@ -744,6 +744,9 @@ Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].PSObject.Properties
 Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BindIp = '192.168.1.10' } 'Connections\[8\] BindIp ''192\.168\.1\.10'' disagrees' 'IfIndex と BindIp が別の NIC'
 Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = 'timeout' } 'Connections\[8\] recorded an error' '接続エラーのレコード'
 Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = 'timeout' } 'ConnectionErrors=''0'' disagrees with the connection records \(1\)' 'エラーのレコードがあるのに ConnectionErrors=0'
+foreach ($value in @(' ', '', $false)) {
+    Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = $value } 'Connections\[8\] recorded an error' "Error が null 以外（'$value'）"
+}
 Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].PSObject.Properties.Remove('Error') } 'Connections\[8\] has no Error field' '接続の Error フィールド欠落'
 foreach ($bytes in @(0, -1, $null)) {
     Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BytesWritten = $bytes } 'Connections\[8\] BytesWritten is not positive' "転送なし（BytesWritten='$bytes'）"
@@ -767,6 +770,12 @@ foreach ($field in @('ExpectedConnections', 'ConnectionErrors')) {
 Assert-T2bProblem { param($a, $rows) $rows[0].ConnectionDistribution.Count = 7 } 'ConnectionDistribution\.Count=''7'' disagrees' 'ConnectionDistribution.Count と実レコードの矛盾'
 Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.PerRun[0].ConnectionCount = 4 } 'T2b\.PerRun ConnectionCount=''4'' disagrees' 'T2b.PerRun と実レコードの矛盾'
 Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.PerRun = @($a.Acceptance.T2b.PerRun[0, 1]) } 'row\[3\] T2b\.PerRun has 0 entries' 'T2b.PerRun の Run 欠落'
+
+# Run は MultiConn 行と T2b.PerRun で重複なく 1 対 1
+Assert-T2bProblem { param($a, $rows) $rows[2].Run = 1 } '3 MultiConn row\(s\) have 2 distinct Run' '同じ Run の行を 3 回分に数える（1, 2, 1）'
+Assert-T2bProblem { param($a, $rows) $rows[2].Run = 1; $a.Acceptance.T2b.PerRun[2].Run = 1 } 'T2b\.PerRun has 2 entries for Run ''1''' 'T2b.PerRun の Run 重複'
+Assert-T2bProblem { param($a, $rows) $a.Acceptance.T2b.PerRun += [PSCustomObject]@{ Run = 4; ConnectionCount = 8; ExpectedConnections = 8; ConnectionErrors = 0 } } 'T2b\.PerRun has 4 entries' 'T2b.PerRun に行のない Run'
+Assert-T2bProblem { param($a, $rows) $rows[2].PSObject.Properties.Remove('Run') } '3 MultiConn row\(s\) have 2 distinct Run' 'MultiConn 行の Run 欠落'
 
 # 診断用の FAIL / PARTIAL: PASS を主張しない限り、不足・エラー・偏りの記録は矛盾ではない
 foreach ($diagnostic in @('FAIL', 'PARTIAL')) {
