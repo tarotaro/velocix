@@ -1,5 +1,30 @@
 # DEVELOPMENT_STATUS
 
+VELO-310 — 締切時の `ConnectionReset` を検証するベンチマークテストから、接続遅延との競合を除く（テストのみ）
+
+`BenchmarkCancellationAbortTests.NonAbortSocketError_AtTheDeadline_IsStillReportedAsAnError` の締切は、接続時間を含む実時間 1 秒だった。
+接続を 1.5 秒遅らせると、送信が始まる前に締切が来てエラーが注入されず、`AbortCount` が期待 1 に対して 0 で失敗する。VELO-307 の調査で
+見つけた弱点で、**自然な失敗も Windows CI での発生も確認されていない。** 製品側の問題は見つかっていない。
+
+- **締切**: 仮想時計を使い、送信の開始（`TransferStarted`）を確認してから進める。接続の制限時間は 60 秒に延ばした。実時間 60 秒の監視は
+  ハング防止専用で、発火するとテストは失敗する。
+- **検証内容**: 接続が 1 件確立したことと、記録されたエラーが `ConnectionReset` のものであることの確認を加えた。製品コードは変更していない。
+
+2027-01-01、Windows 11 ビルド 26300、非昇格、ループバックのみ、Release で確認した。下表は `4f2daaedc78fa21c3c38c867db63148e19fbf596`
+（PR #240）に同じ差分を当てた隔離試作の結果で、件数は対象テストの失敗数。
+
+| 確認 | 変更前 | 変更後 |
+|---|---|---|
+| 遅延なし | 3 回中 0 回 | 10 回中 0 回 |
+| 接続を 1.5 秒遅延 | 3 回中 3 回 | 10 回中 0 回 |
+| 接続を 7 秒遅延 | 未実施 | 3 回中 0 回 |
+| 締切時のソケットエラーをすべて無視するよう壊した製品コード | 未実施 | 3 回中 3 回（検出力の確認） |
+
+遅延の注入と製品コードの変更は一時的なもので、コミットしていない（遅延注入の差分は VELO-310 に添付）。
+
+main `904a4b1` を起点とする `4ee73a19ae0ccf555ac742da0ab3da4ff220486c` の Release テスト: Core 619、CLI 473、Presentation 381、
+Service 248 合格 + スキップ 1、WFP 52、失敗 0。実機受入ゲートの状態は変更しない。
+
 VELO-309 — ネイティブ TCP RTT の CLI テストで、接続待ちと計測期限を分ける（テストのみ）
 
 `NativeBenchmarkRttTests.NativeRttReachesBenchmarkOutput` が Windows CI で断続的に失敗した
