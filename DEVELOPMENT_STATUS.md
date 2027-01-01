@@ -856,6 +856,17 @@ Windows 11（ビルド 26300）の非昇格セッションで、`MockServiceConn
 Windows Release ビルド、Presentation 315 件、NIC 表示の WPF 回帰スモークが合格。
 手順・比較画像・実行ログは VELO-264 を参照。
 
+VELO-303 — ネイティブ TCP RTT テストの失敗診断
+
+- アサーション前に方向別の転送量、NIC エラー、RTT 標本数と確立済み接続数を出力する。
+  単方向の表・CSV・JSON 出力が失敗した場合は終了コードと標準エラーも記録する。
+- 非昇格 Windows のループバックで upload・download・both が各3回、CLI Release 全473件が
+  2回成功した。合成した download のゼロバイト結果で失敗時の出力を確認した。
+- PR #236 の診断実装コミット `8d13fe1` は独立レビュー済み。Windows CI 初回の upload 失敗時に
+  0バイト、確立済み接続0件、終了コード1、標準エラーを確認した。同じコミットの再実行では
+  Windows ビルド・テストと MSI 検査が成功した。元の download と初回の upload が
+  ゼロバイトになった根本原因は未確定。詳細は [PR #236](https://github.com/tarotaro/velocix/pull/236)。
+
 VELO-261 — Windows ループバックのネイティブ TCP RTT
 
 2026-12-30 に PR #189 取り込み後の main

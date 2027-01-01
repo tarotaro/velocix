@@ -40,6 +40,18 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
         IReadOnlyList<BenchmarkResult> legs = both
             ? await benchmark.RunBidirectionalAsync(bindings, options, source.Port)
             : [await benchmark.RunAsync(bindings, options)];
+        foreach (var leg in legs)
+        {
+            output.WriteLine(FormattableString.Invariant(
+                $"{mode}/{leg.Direction}: {leg.TotalTransferredBytes} bytes transferred"));
+            foreach (var nic in leg.PerNic)
+            {
+                output.WriteLine(FormattableString.Invariant(
+                    $"  {nic.NicName}: {nic.TransferredBytes} bytes, {nic.TcpRttSamples}/{nic.ConnectionsEstablished} RTT samples, avg={nic.AverageTcpRtt?.TotalMilliseconds:R} ms"));
+                foreach (var error in nic.Errors)
+                    output.WriteLine($"  {nic.NicName}: {error}");
+            }
+        }
         Assert.Equal(both ? [BenchmarkDirection.Upload, BenchmarkDirection.Download] : new[] { direction },
             legs.Select(leg => leg.Direction));
 
@@ -54,13 +66,23 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
         }
         else
         {
-            int Write(string[] args, TextWriter writer) =>
-                Program.WriteSingleDirectionResult(legs[0], new ArgMap(args, "benchmark"), writer, TextWriter.Null);
+            void Write(string[] args, TextWriter writer)
+            {
+                using var error = new StringWriter();
+                int exitCode = Program.WriteSingleDirectionResult(legs[0], new ArgMap(args, "benchmark"), writer, error);
+                if (exitCode != 0)
+                {
+                    string format = args.Length == 0 ? "table" : args[0];
+                    output.WriteLine($"{mode}/{legs[0].Direction} ({format}): exit code {exitCode}; stderr:");
+                    output.WriteLine(error.ToString());
+                }
+                Assert.Equal(0, exitCode);
+            }
             using var csvWriter = new StringWriter();
             using var jsonWriter = new StringWriter();
-            Assert.Equal(0, Write([], table));
-            Assert.Equal(0, Write(["--csv"], csvWriter));
-            Assert.Equal(0, Write(["--json"], jsonWriter));
+            Write([], table);
+            Write(["--csv"], csvWriter);
+            Write(["--json"], jsonWriter);
             csv = csvWriter.ToString();
             json = jsonWriter.ToString();
         }
@@ -79,8 +101,6 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
         {
             var leg = legs[index];
             var nic = Assert.Single(leg.PerNic);
-            output.WriteLine(FormattableString.Invariant(
-                $"{mode}/{leg.Direction}: {nic.TransferredBytes} bytes, {nic.TcpRttSamples}/{nic.ConnectionsEstablished} RTT samples, avg={nic.AverageTcpRtt?.TotalMilliseconds:R} ms"));
             Assert.Empty(nic.Errors);
             Assert.True(nic.TransferredBytes > 0);
             Assert.Equal(options.ConnectionCount, nic.ConnectionsEstablished);
