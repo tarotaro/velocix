@@ -87,6 +87,8 @@ public class IpcServiceConnectionTests
                 return Task.FromResult(ProxyResponder?.Invoke(request)
                     ?? IpcResponse.Failure(request.Id, IpcErrorCode.UnknownMethod, $"Unknown method '{m}'."));
             }
+            if (request.Method == IpcMethods.EngineStrategy) // like a service older than VELO-294; not part of the scripts
+                return Task.FromResult(IpcResponse.Failure(request.Id, IpcErrorCode.UnknownMethod, "Unknown method."));
             Requests.Add(request);
             if (Responder is { } responder)
                 return Task.FromResult(responder(request));

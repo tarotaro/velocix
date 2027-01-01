@@ -429,6 +429,50 @@
         </StackPanel>
       </Border>
 
+      <!-- Balancing strategy (VELO-295): saved by the service, used from its next start. -->
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel DataContext="{Binding EngineStrategy}">
+          <TextBlock Text="{loc:Loc Strategy.Title}" Style="{StaticResource SectionHeaderText}" />
+          <TextBlock Text="{loc:Loc Strategy.Help}" Style="{StaticResource SubtleText}" Margin="0,0,0,8" />
+
+          <TextBlock Text="{Binding UnavailableText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding NoticeText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" />
+
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Text="{loc:Loc Strategy.Active}" Style="{StaticResource BodyText}" Margin="0,0,16,4" />
+            <TextBlock Grid.Column="1" Text="{Binding ActiveText}" Style="{StaticResource BodyText}" FontWeight="Bold" TextWrapping="Wrap"
+                       AutomationProperties.AutomationId="StrategyActive" />
+            <TextBlock Grid.Row="1" Text="{loc:Loc Strategy.NextStart}" Style="{StaticResource BodyText}" Margin="0,0,16,4" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding NextStartText}" Style="{StaticResource BodyText}" FontWeight="Bold"
+                       TextWrapping="Wrap" AutomationProperties.AutomationId="StrategyNextStart" />
+          </Grid>
+          <TextBlock Text="{Binding RestartText}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" />
+
+          <TextBlock Text="{loc:Loc Strategy.Choose}" Style="{StaticResource MetricLabelText}" Margin="0,8,0,4" />
+          <WrapPanel>
+            <ComboBox Width="300" Margin="0,0,8,4" VerticalContentAlignment="Center" IsEnabled="{Binding CanChoose}"
+                      ItemsSource="{Binding Options}" DisplayMemberPath="Label" SelectedValuePath="Name"
+                      SelectedValue="{Binding SelectedStrategy, Mode=TwoWay}"
+                      AutomationProperties.AutomationId="StrategyChoice" AutomationProperties.Name="{loc:Loc Strategy.Choose}" />
+            <Button Padding="16,6" Margin="0,0,8,4" Command="{Binding SaveCommand}" Content="{loc:Loc Strategy.Save}"
+                    AutomationProperties.AutomationId="StrategySave" />
+            <Button Padding="16,6" Margin="0,0,0,4" Command="{Binding ReloadCommand}" Content="{loc:Loc Strategy.Reload}"
+                    AutomationProperties.AutomationId="StrategyReload" />
+          </WrapPanel>
+          <TextBlock Text="{Binding SelectedDescription}" Style="{StaticResource SubtleText}" />
+          <TextBlock Text="{Binding SavedMessage}" Style="{StaticResource BodyText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          <TextBlock Text="{Binding ProblemMessage}" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+        </StackPanel>
+      </Border>
+
       <!-- Per-application rules (VELO-103): kept by the service; the note says they are not applied yet. -->
       <Border Style="{StaticResource CardStyle}">
         <StackPanel DataContext="{Binding AppRules}">

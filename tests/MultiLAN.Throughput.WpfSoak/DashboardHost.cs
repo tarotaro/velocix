@@ -266,6 +266,7 @@ internal sealed class DashboardHost(
                 IpcMethods.Nics => new IpcNicListResult { Nics = [] },
                 IpcMethods.Statistics => Statistics(),
                 IpcMethods.ProxyStatus => new IpcProxyStatusResult { State = IpcProxyState.Disabled },
+                IpcMethods.EngineStrategy => MockServiceConnection.SampleStrategy(saved: null),
                 _ => throw new InvalidOperationException($"Unexpected mock IPC method: {request.Method}."),
             });
         }

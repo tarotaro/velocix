@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using MultiLAN.Core.AppRouting;
 using MultiLAN.Core.Engine;
@@ -28,7 +29,8 @@ namespace MultiLAN.Presentation.Services.Ipc;
 /// real <see cref="EngineStatistics"/> — this class never computes or invents transfer
 /// numbers (rates are derived from them by <see cref="Throughput.ThroughputSampler"/>).
 /// </summary>
-public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAppRulesConnection, IAsyncDisposable
+public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConnection, INicSelectionConnection, IAppRulesConnection,
+    IEngineStrategyConnection, IAsyncDisposable
 {
     private readonly IpcServiceConnectionOptions _options;
     private readonly IIpcTransport _transport;
@@ -40,6 +42,8 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     private volatile ServiceSnapshot _current;
     private volatile IReadOnlyList<IpcNicInfo>? _serviceNicList;
     private volatile IpcAppRulesResult? _appRules; // last fetched; valid while the status reports its revision
+    private volatile ServiceRun? _strategyRun; // the service run last asked for engine.strategy, and whether it knows it
+    private readonly SemaphoreSlim _strategyProbe = new(1, 1); // held while a run is asked for the first time
 
     // VELO-291 review round 4 (P2): observation publish guard. Every observation (connect or
     // refresh) stamps itself with a monotonically increasing sequence when it STARTS; a push only
@@ -100,12 +104,14 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         try
         {
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
+            ServiceRun run = ServiceRun.Of(status);
             IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
             IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
+            (IpcEngineStrategyResult? strategy, string? strategyError) = await TryGetEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false);
 
-            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules), nics.Nics);
+            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules, strategy, strategyError), nics.Nics);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -131,6 +137,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         try
         {
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
+            ServiceRun run = ServiceRun.Of(status);
 
             // VELO-56: re-fetch the NIC list on every refresh (it is a cheap local read on
             // the service), so per-NIC health — link down, cooldown, rejoin — and the current
@@ -141,8 +148,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
             IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
+            (IpcEngineStrategyResult? strategy, string? strategyError) = await TryGetEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false);
 
-            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules), nics.Nics);
+            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules, strategy, strategyError), nics.Nics);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -404,9 +412,119 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         return result;
     }
 
+    // ---- balancing strategy (VELO-295) ----------------------------------------------------
+
+    /// <summary>One run of the service process, as far as its status tells.</summary>
+    private sealed record ServiceRun(int? ProcessId, string Version, TimeSpan StartedAt, bool KnowsStrategy)
+    {
+        // The uptime has whole seconds and its answer can be delayed by up to the request timeout.
+        private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(10);
+
+        public static ServiceRun Of(IpcStatusResult status) => new(status.Process?.ProcessId, status.Version,
+            Stopwatch.GetElapsedTime(0) - TimeSpan.FromSeconds(status.UptimeSeconds), KnowsStrategy: false);
+
+        public bool IsSameAs(ServiceRun other) => ProcessId == other.ProcessId && Version == other.Version
+            && (StartedAt - other.StartedAt).Duration() < Tolerance;
+    }
+
+    /// <summary>
+    /// The strategy; (null, null) from a service older than VELO-294. Such a service logs a warning for every
+    /// unknown method, so it is asked only once per run, also by observations that overlap. Any other failure is
+    /// returned as the error: it must not hide the status, NICs and statistics that were read (a slow save
+    /// blocks this read alone).
+    /// </summary>
+    private async Task<(IpcEngineStrategyResult? Strategy, string? Error)> TryGetEngineStrategyAsync(
+        ServiceRun run, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_strategyRun is not { } known || !known.IsSameAs(run))
+            {
+                await _strategyProbe.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    // Another observation may have got the answer in the meantime.
+                    if (_strategyRun is not { } probed || !probed.IsSameAs(run))
+                        return (await ReadEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false), null);
+                }
+                finally
+                {
+                    _strategyProbe.Release();
+                }
+            }
+            // Only the support is shared, never the state: it may have been saved since the other read.
+            return _strategyRun is { KnowsStrategy: false } ? (null, null)
+                : (await ReadEngineStrategyAsync(run, cancellationToken).ConfigureAwait(false), null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (null, ex is IpcServiceException ipc ? $"{ipc.Code}: {ipc.Message}" : ex.Message);
+        }
+    }
+
+    private async Task<IpcEngineStrategyResult?> ReadEngineStrategyAsync(ServiceRun run, CancellationToken cancellationToken)
+    {
+        try
+        {
+            IpcEngineStrategyResult strategy = await RequestAsync<IpcEngineStrategyResult>(IpcMethods.EngineStrategy, cancellationToken).ConfigureAwait(false);
+            _strategyRun = run with { KnowsStrategy = true };
+            return strategy;
+        }
+        catch (IpcServiceException ex) when (ex.Code == IpcErrorCode.UnknownMethod)
+        {
+            _strategyRun = run;
+            return null;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<EngineStrategySaveResult> SetEngineStrategyAsync(
+        string baseRevision, string strategy, bool userConsent, CancellationToken cancellationToken = default)
+    {
+        if (_disposed) return new EngineStrategySaveResult(EngineStrategySaveOutcome.Refused, "The service connection is closed.");
+
+        EngineStrategySaveResult result;
+        try
+        {
+            await RequestAsync<IpcEngineStrategyResult>(IpcMethods.EngineStrategySet, cancellationToken,
+                new IpcEngineStrategySetParams { BaseRevision = baseRevision, Strategy = strategy, UserConsent = userConsent }).ConfigureAwait(false);
+            result = new EngineStrategySaveResult(EngineStrategySaveOutcome.Saved);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (IpcServiceException ex)
+        {
+            result = new EngineStrategySaveResult(ex.Code switch
+            {
+                IpcErrorCode.Conflict => EngineStrategySaveOutcome.Conflict,
+                // Also stands for an unusable answer, and the service may fail after it has written the file.
+                IpcErrorCode.InternalError => EngineStrategySaveOutcome.Unknown,
+                _ => EngineStrategySaveOutcome.Refused,
+            }, $"{ex.Code}: {ex.Message}");
+        }
+        catch (UnauthorizedAccessException) // the pipe could not be opened, so nothing was sent
+        {
+            result = new EngineStrategySaveResult(EngineStrategySaveOutcome.Refused, "Access denied: insufficient permissions for the service pipe.");
+        }
+        catch (Exception ex)
+        {
+            result = new EngineStrategySaveResult(EngineStrategySaveOutcome.Unknown, ex.Message);
+        }
+
+        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
     private static ServiceSnapshot Connected(
         IpcStatusResult status, EngineStatistics statistics, IpcProxyStatusResult? proxy, bool proxySupported,
-        IpcNicListResult nics, IpcAppRulesResult? appRules) => new()
+        IpcNicListResult nics, IpcAppRulesResult? appRules,
+        IpcEngineStrategyResult? strategy, string? strategyError) => new()
     {
         Availability = ServiceAvailability.Connected,
         IsAccelerationActive = status.AccelerationActive,
@@ -421,6 +539,8 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         ServiceNics = nics.Nics,
         ProcessUsage = status.Process,
         AppRules = appRules,
+        EngineStrategy = strategy,
+        EngineStrategyError = strategyError,
     };
 
     // ---- request helpers ------------------------------------------------------------------

@@ -76,6 +76,16 @@ public sealed class ServiceSnapshot
     /// </summary>
     public IpcAppRulesResult? AppRules { get; init; }
 
+    /// <summary>
+    /// The service's balancing strategy, in use and saved (VELO-295); null when not connected or not supported.
+    /// </summary>
+    public IpcEngineStrategyResult? EngineStrategy { get; init; }
+
+    /// <summary>
+    /// Why <see cref="EngineStrategy"/> could not be read although the service is connected; null otherwise.
+    /// </summary>
+    public string? EngineStrategyError { get; init; }
+
     /// <summary>True when live statistics are present and can be shown as real data.</summary>
     public bool HasLiveStatistics => Availability == ServiceAvailability.Connected && Statistics is not null;
 
