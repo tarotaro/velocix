@@ -11,7 +11,7 @@
       MATCHED       ファイルで確かめられる条件（下の 0〜4）をすべて満たす。B3 の PASS ではない。
                     OperatorChecks を担当者が確認するまで、この観測は PASS にならない
       FAIL          §6.1 の条件に反する証拠がある（他に照合不能の条件があっても FAIL）
-      INCONCLUSIVE  照合できない条件がある。または、別の観測のファイルが混ざっている疑いがある
+      INCONCLUSIVE  照合できない条件がある。または、3 つのファイルを同じ観測と対応付けられない
                     （この場合は見つかった違反も Reasons に残すが、FAIL とは確定しない）
 
     Conditions の Id（1〜5 は §6.1「判定」の番号）:
@@ -30,7 +30,8 @@
       Ambiguous  操作前の最後のサンプルで、操作時に採取中だったか分からない（照合不能）
       Before     操作前に次のサンプルが始まっているので、操作前に終わっている（違反）
       After      復帰後に始めた（違反）
-      Unknown    区間の端の時刻がないか信用できない、またはサンプルに欠けや時刻の逆行があり、位置が決まらない
+      Unknown    位置が決まらない。区間の端の時刻がないか信用できない、サンプルに欠けや時刻の矛盾がある、
+                 または復帰レポートを同じ観測や再起動と対応付けられない
     時刻はすべてミリ秒に切り捨てて保存されているため、1 ミリ秒未満の前後は区別できない。
 
     同じ観測かどうかは、記録されたファイル名、サンプルからの再計算と summary の一致、サービスの pid、
@@ -79,16 +80,24 @@ $minObservedSec = [Math]::Max($durationSec / 2, $durationSec - [Math]::Max(2 * $
 
 $reasons = New-Object System.Collections.ArrayList
 $evaluated = @{}      # 最後まで調べた条件だけを OK にする
-$script:mixed = $false
+$script:unlinked = $false
 
 function Add-Reason {
     param([int]$Condition, [ValidateSet('FAIL', 'INCONCLUSIVE')][string]$Kind, [string]$Code, [string]$Message)
     [void]$reasons.Add([PSCustomObject][ordered]@{ Condition = $Condition; Kind = $Kind; Code = $Code; Message = $Message })
 }
-function Add-Mixed {
+function Add-Unlinked {
     param([string]$Code, [string]$Message)
-    $script:mixed = $true
+    $script:unlinked = $true
     Add-Reason 0 INCONCLUSIVE $Code $Message
+}
+
+# 読み書きの時間切れのメッセージにある待ち時間から、採取が少なくとも続いていた時刻を返す（なければ $null）。
+# タイマーの誤差を見込み、100 ミリ秒短く数える。
+function Get-EarliestEnd {
+    param($Sample)
+    if ($Sample.IpcOk -or "$($Sample.IpcError)" -notmatch ': (\d{1,6}) ms 以内に応答がありませんでした') { return $null }
+    return $Sample.TimestampUtc.AddMilliseconds([int]$Matches[1] - 100)
 }
 
 function Get-EvidenceFile {
@@ -134,11 +143,11 @@ $recoveryFile = Get-EvidenceFile $RecoveryPath
 $report = Read-JsonObject $summaryFile
 $summary = $null
 if ($null -eq $report) {
-    Add-Reason 0 INCONCLUSIVE SummaryUnreadable 'summary を JSON として読めない（中断した観測では 0 バイトになる）'
+    Add-Unlinked SummaryUnreadable 'summary を JSON として読めない（中断した観測では 0 バイトになる）'
 }
 elseif ($report.Summary -isnot [System.Management.Automation.PSCustomObject] -or
     $report.Parameters -isnot [System.Management.Automation.PSCustomObject]) {
-    Add-Reason 0 INCONCLUSIVE SummaryIncomplete 'summary に Summary または Parameters がない'
+    Add-Unlinked SummaryIncomplete 'summary に Summary または Parameters がない'
     $report = $null
 }
 else { $summary = $report.Summary }
@@ -233,6 +242,11 @@ if ($scenario) {
         if ($null -eq $ipcAt -or $recovered -ne $latest) { $problems += 'RecoveredAtUtc が IPC と SCM の確認時刻の遅いほうと合わない' }
         if ($recovery.ScmChecked -eq $true -and $null -eq $scmAt) { $problems += 'ScmChecked が true なのに SCM の確認時刻がない' }
     }
+    # 再起動後の確認は、操作（B3-a では開始要求）より前にはあり得ない。
+    $floor = @($operated, $stopped, $started | Where-Object { $null -ne $_ } | Sort-Object)[-1]
+    foreach ($at in $scmAt, $ipcAt) {
+        if ($null -ne $at -and $null -ne $floor -and $at -lt $floor) { $problems += 'SCM または IPC の確認時刻が、操作または開始要求より前になっている' }
+    }
     $order = @($operated, $stopped, $started, $recovered | Where-Object { $null -ne $_ })
     for ($i = 1; $i -lt $order.Count; $i++) {
         if ($order[$i] -lt $order[$i - 1]) { $problems += '操作、停止、開始、復帰の時刻の順序が逆'; break }
@@ -267,10 +281,24 @@ if ($samples.Count) {
         $samplesIntact = $false
         Add-Reason 0 INCONCLUSIVE ClockAmbiguous "サンプルの時刻が $($recomputed.TimestampRegressionCount) 回逆行している"
     }
-    # 採取は 600 秒未満の間に始まる。時計が進められると、時刻の差だけがこれを超える。
-    elseif ($recomputed.ObservedDurationTicks -gt ($durationSec + 1) * [TimeSpan]::TicksPerSecond -and
-        $null -ne $report -and $report.Parameters.DurationSec -eq $durationSec) {
-        Add-Reason 0 INCONCLUSIVE ClockAmbiguous "最初と最後のサンプルの差が観測時間 $durationSec 秒を超えている。観測中に時計が変わった疑い"
+    elseif ($samplesIntact -and $null -ne $report -and $report.Parameters.DurationSec -eq $durationSec -and $report.Parameters.SampleIntervalSec -eq $intervalSec) {
+        # seq k の採取は、開始から (k - 1) x 10 秒以後、600 秒未満に始まる（経過時間は時計の変更を受けない）。
+        # 時計が変わると、時刻の差だけがこの範囲を外れる。待ち時間の丸めを見込み、1 秒の余裕を置く。
+        $start = $samples[0].TimestampUtc
+        $early = @($samples | Where-Object { ($_.TimestampUtc - $start).TotalSeconds -lt ($_.Seq - $samples[0].Seq) * $intervalSec - 1 })
+        if ($early.Count -or $recomputed.ObservedDurationTicks -gt ($durationSec + 1) * [TimeSpan]::TicksPerSecond) {
+            $samplesIntact = $false
+            Add-Reason 0 INCONCLUSIVE ClockAmbiguous 'サンプルの時刻の差が採取の間隔や観測時間と合わない。観測中に時計が変わった疑い'
+        }
+    }
+    # 採取は 1 件ずつ行うので、次の採取は前の採取が終わってから始まる。
+    $overlapping = @(for ($i = 0; $i + 1 -lt $samples.Count; $i++) {
+            $earliestEnd = Get-EarliestEnd $samples[$i]
+            if ($null -ne $earliestEnd -and $earliestEnd -gt $samples[$i + 1].TimestampUtc) { $samples[$i].Seq }
+        })
+    if ($overlapping.Count) {
+        $samplesIntact = $false
+        Add-Reason 0 INCONCLUSIVE SampleTimingContradiction "ipcError の待ち時間が終わる前に、次のサンプルが始まっている（seq: $($overlapping -join ', ')）"
     }
 }
 
@@ -278,10 +306,10 @@ if ($null -ne $report) {
     foreach ($pair in @(@('Samples', $samplesFile), @('Summary', $summaryFile))) {
         $recorded = $report.Artifacts.($pair[0])
         if ($recorded -isnot [string] -or -not $recorded) {
-            Add-Reason 0 INCONCLUSIVE ArtifactNameMissing "summary の Artifacts.$($pair[0]) がない"
+            Add-Unlinked ArtifactNameMissing "summary の Artifacts.$($pair[0]) がない"
         }
         elseif (($recorded -split '[\\/]')[-1] -ne $pair[1].Name) {
-            Add-Mixed ArtifactNameMismatch "summary に記録された $($pair[0]) は $(($recorded -split '[\\/]')[-1]) で、指定は $($pair[1].Name)"
+            Add-Unlinked ArtifactNameMismatch "summary に記録された $($pair[0]) は $(($recorded -split '[\\/]')[-1]) で、指定は $($pair[1].Name)"
         }
     }
 
@@ -300,38 +328,47 @@ if ($null -ne $report) {
     }
     if ($missing.Count) { Add-Reason 0 INCONCLUSIVE SummaryIncomplete "summary の値が欠けているか不正: $($missing -join ', ')" }
     if ($differences.Count) {
-        Add-Mixed SummarySamplesMismatch "summary が samples からの再計算と一致しない。別の観測か、保存後の欠落や変更の疑い: $($differences -join ' / ')"
+        Add-Unlinked SummarySamplesMismatch "summary が samples からの再計算と一致しない。別の観測か、保存後の欠落や変更の疑い: $($differences -join ' / ')"
     }
 
     $servicePid = $report.Parameters.ServicePid
-    if (-not (Test-Integer $servicePid)) { Add-Reason 0 INCONCLUSIVE ServicePidMissing 'summary に ServicePid がなく、復帰レポートと照合できない' }
+    if (-not (Test-Integer $servicePid)) { Add-Unlinked ServicePidMissing 'summary に ServicePid がなく、復帰レポートと照合できない' }
     else {
-        if ($pids.Count -eq 0) { Add-Reason 0 INCONCLUSIVE SamplePidMissing 'samples にサービスの pid がなく、summary と照合できない' }
-        elseif (@($pids | Where-Object { $_ -ne $servicePid }).Count) { Add-Mixed SamplePidMismatch "samples に ServicePid $servicePid と違う pid がある" }
+        if ($pids.Count -eq 0) { Add-Unlinked SamplePidMissing 'samples にサービスの pid がなく、summary と照合できない' }
+        elseif (@($pids | Where-Object { $_ -ne $servicePid }).Count) { Add-Unlinked SamplePidMismatch "samples に ServicePid $servicePid と違う pid がある" }
         if ($scenario -and (Test-Integer $recovery.PreviousPid) -and $recovery.PreviousPid -ne $servicePid) {
-            Add-Mixed RecoveryPidMismatch "復帰レポートの PreviousPid $($recovery.PreviousPid) が、観測した ServicePid $servicePid と違う"
+            Add-Unlinked RecoveryPidMismatch "復帰レポートの PreviousPid $($recovery.PreviousPid) が、観測した ServicePid $servicePid と違う"
         }
     }
     if ($report.Parameters.PipeName -cne $pipeName) {
-        Add-Reason 0 INCONCLUSIVE PipeNotDefault "観測したパイプが既定の $pipeName ではない。復帰の測定と同じサービスか照合できない"
+        Add-Unlinked PipeNotDefault "観測したパイプが既定の $pipeName ではない。復帰の測定と同じサービスか照合できない"
     }
 }
 
+$restartObserved = $true
 if ($recoveryUsable -and $samples.Count) {
     $first = $samples[0].TimestampUtc
     $last = $samples[$samples.Count - 1].TimestampUtc
-    if ($operated -lt $first -or $operated -gt $last) { Add-Mixed OperationOutsideObservation '操作の時刻が観測の範囲外にある' }
+    if ($operated -lt $first -or $operated -gt $last) { Add-Unlinked OperationOutsideObservation '操作の時刻が観測の範囲外にある' }
     elseif ($null -ne $recovered -and -not @($samples | Where-Object { $_.IpcOk -and $_.TimestampUtc -gt $recovered }).Count) {
         Add-Reason 0 INCONCLUSIVE NoSampleAfterRecovery '復帰後の IPC 成功サンプルがなく、復帰後の状態を照合できない'
     }
-    # uptime が減った 2 つの成功サンプルの間に再起動があった。その間が操作〜復帰と重ならなければ、別の再起動である。
-    if ($samplesIntact -and $null -ne $recovered -and $restartEvents.Count -eq 1) {
-        $index = $restartEvents[0].Index
-        $previousOk = @($samples[0..($index - 1)] | Where-Object { $_.IpcOk })[-1]
-        # 操作前に始まったサンプルが再起動後の応答を受け取ることもあるため、次のサンプルの開始で終わりを判断する。
-        $endedBefore = $index + 1 -lt $samples.Count -and $samples[$index + 1].TimestampUtc -lt $operated
-        if ($endedBefore -or $previousOk.TimestampUtc -gt $recovered) {
-            Add-Mixed RestartOutsideWindow 'samples の再起動（uptime の減少）が、操作から復帰までの区間と重ならない'
+    # uptime が減った 2 つの成功サンプルの間に再起動があった。その間が操作〜復帰と重なる再起動が 1 つもなければ、
+    # 復帰レポートは別の再起動のものである。
+    if ($samplesIntact -and $null -ne $recovered) {
+        $matching = @($restartEvents | Where-Object {
+                $index = $_.Index
+                $previousOk = @($samples[0..($index - 1)] | Where-Object { $_.IpcOk })[-1]
+                # 操作前に始まったサンプルが再起動後の応答を受け取ることもあるため、次のサンプルの開始で終わりを判断する。
+                $endedBefore = $index + 1 -lt $samples.Count -and $samples[$index + 1].TimestampUtc -lt $operated
+                -not $endedBefore -and $previousOk.TimestampUtc -le $recovered
+            })
+        if ($restartEvents.Count -eq 0) {
+            $restartObserved = $false
+            Add-Reason 4 INCONCLUSIVE RestartNotObserved 'samples に再起動（uptime の減少）がなく、操作から復帰までの区間と対応付けられない'
+        }
+        elseif ($matching.Count -eq 0) {
+            Add-Unlinked RestartOutsideWindow 'samples のどの再起動（uptime の減少）も、操作から復帰までの区間と重ならない'
         }
     }
 }
@@ -381,20 +418,19 @@ if ($null -ne $summary) {
 # ---------------------------------------------------------------------------
 
 $failedSamples = @()
+# 欠けた行や時刻の矛盾があると前後が決まらず、復帰レポートが別の観測や再起動のものなら区間の端を使えない。
+$canPlace = $recoveryUsable -and $samplesIntact -and $restartObserved -and -not $script:unlinked
 if ($samples.Count) {
     for ($i = 0; $i -lt $samples.Count; $i++) {
         $sample = $samples[$i]
         if ($sample.IpcOk) { continue }
         $at = $sample.TimestampUtc
         $placement = 'Unknown'
-        # 欠けた行や逆行があると「次のサンプル」や時刻の前後が決まらない。
-        if ($recoveryUsable -and $samplesIntact) {
+        if ($canPlace) {
             if ($at -lt $operated) {
-                # 読み書きの時間切れのメッセージにある待ち時間は、採取にかかった時間の下限になる。
-                # タイマーの誤差を見込み、100 ミリ秒以上重なる場合だけ採取中と認める。
+                $earliestEnd = Get-EarliestEnd $sample
                 if ($i + 1 -lt $samples.Count -and $samples[$i + 1].TimestampUtc -lt $operated) { $placement = 'Before' }
-                elseif ("$($sample.IpcError)" -match ': (\d{1,6}) ms 以内に応答がありませんでした' -and
-                    $at.AddMilliseconds([int]$Matches[1] - 100) -ge $operated) { $placement = 'InFlight' }
+                elseif ($null -ne $earliestEnd -and $earliestEnd -ge $operated) { $placement = 'InFlight' }
                 else { $placement = 'Ambiguous' }
             }
             elseif ($null -ne $recovered) { $placement = $(if ($at -le $recovered) { 'InWindow' } else { 'After' }) }
@@ -413,7 +449,7 @@ if ($samples.Count) {
     }
     if ($unknown.Count) { Add-Reason 4 INCONCLUSIVE FailurePlacementUnknown "区間内か決められない IPC 失敗がある（seq: $($unknown -join ', ')）" }
     # 欠けた行が失敗だった可能性や、区間が決まらない可能性があれば、失敗が見えなくても OK にしない。
-    $evaluated[4] = $samplesIntact -and $recoveryUsable -and $null -ne $recovered
+    $evaluated[4] = $canPlace -and $null -ne $recovered
 }
 
 # ---------------------------------------------------------------------------
@@ -433,7 +469,7 @@ $conditions = @(foreach ($id in 0..5) {
     })
 
 $status = 'INCONCLUSIVE'
-if (-not $script:mixed) {
+if (-not $script:unlinked) {
     if (@($conditions | Where-Object { $_.Result -eq 'FAIL' }).Count) { $status = 'FAIL' }
     elseif (@($conditions | Where-Object { $_.Result -eq 'INCONCLUSIVE' }).Count -eq 0) { $status = 'MATCHED' }
 }
@@ -461,6 +497,7 @@ $operatorChecks += 'B3 には B3-a と B3-b の両方が必要。復帰期限は
     Limitations         = @(
         '復帰レポートには観測の ID、PC 名、サービス名、パイプ名がない。同じ観測かは pid と時刻の矛盾の有無でしか調べられない',
         'サンプルには採取を終えた時刻がない。操作時に採取中だったかは、IPC 読み書きの時間切れのメッセージがある場合しか確かめられない',
+        '観測中に時計が進んでも、サンプルの時刻の差が観測時間を超えなければ、採取の遅れと区別できない',
         '保存後にファイルが書き換えられていないことは証明できない'
     )
     SampleCount         = $samples.Count

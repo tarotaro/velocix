@@ -131,7 +131,7 @@ try {
     Assert-Equal 181 $r.OperationOffsetSec 'B3-a 正常: 操作までの秒数'
     Assert-Equal 1 @($r.OperatorChecks -match 'WIN32_EXIT_CODE').Count 'B3-a: 終了コードの確認を表示'
     Assert-Equal 0 @($r.OperatorChecks -match '^B3-b').Count 'B3-a: B3-b だけの確認は表示しない'
-    Assert-Equal 3 @($r.Limitations).Count '限界を表示'
+    Assert-Equal 4 @($r.Limitations).Count '限界を表示'
     Assert-Equal 3 @($r.Files | Where-Object { $_.Sha256.Length -eq 64 }).Count '3 ファイルのハッシュを表示'
     $again = Invoke-Target $script:lastPaths
     Assert-Equal ($r | ConvertTo-Json -Depth 5) ($again | ConvertTo-Json -Depth 5) '同じ入力では同じ結果'
@@ -189,9 +189,17 @@ try {
     $ipcSource = [System.IO.File]::ReadAllText((Join-Path $scripts 'lib/VelocixIpc.ps1'))
     Assert-Equal 2 ([regex]::Matches($ipcSource, [regex]::Escape('${Context}: ${TimeoutMs} ms 以内に応答がありませんでした')).Count) 'IPC の時間切れの文言'
 
+    $long = $timeout -replace '5000', '15000'
+    $r = Invoke-Case -Op 184 -Failed 19 -IpcError $long
+    Assert-Case $r INCONCLUSIVE 'SampleTimingContradiction,RecheckImpossible,FailurePlacementUnknown' '待ち時間が次のサンプルの開始と矛盾'
+    Assert-Equal '19=Unknown' (Get-Placements $r) '待ち時間の矛盾: 位置'
+    Assert-Case (Invoke-Case -Op 191 -Failed 19 -IpcError $long) INCONCLUSIVE 'SampleTimingContradiction,RecheckImpossible,FailurePlacementUnknown' '矛盾する待ち時間では操作前とも決めない'
+    Assert-Equal '19=InFlight' (Get-Placements (Invoke-Case -Op 184 -Failed 19 -IpcError ($timeout -replace '5000', '10100'))) '待ち時間の終わりが次の開始と同時刻'
+    Assert-Equal '19=Unknown' (Get-Placements (Invoke-Case -Op 184 -Failed 19 -IpcError ($timeout -replace '5000', '10101'))) '待ち時間の終わりが次の開始の 1 ミリ秒後'
+
     # --- 再起動回数と最終状態 ---
     Assert-Case (Invoke-Case -Resets 21, 40) FAIL 'RestartCountMismatch' '再起動 2 回'
-    Assert-Case (Invoke-Case -Resets @()) FAIL 'HarnessFailed,RecheckFailed,RestartCountMismatch' '再起動 0 回'
+    Assert-Case (Invoke-Case -Resets @()) FAIL 'RestartNotObserved,HarnessFailed,RecheckFailed,RestartCountMismatch,FailurePlacementUnknown' '再起動 0 回'
     Assert-Case (Invoke-Case -LastState Stopped) FAIL 'FinalStateMismatch' '最終状態 Stopped'
     Assert-Case (Invoke-Case -LastState Error) FAIL 'HarnessFailed,RecheckFailed,FinalStateMismatch' '最終状態 Error'
 
@@ -205,21 +213,43 @@ try {
     }
     Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.ExpectRestart = 'true' }) INCONCLUSIVE 'ParameterInvalid' '文字列の ExpectRestart'
     Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.MinAvailabilityPercent = $null }) INCONCLUSIVE 'ParameterInvalid' '下限の欠測'
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.PipeName = 'other' }) INCONCLUSIVE 'PipeNotDefault' '別のパイプ'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.PipeName = 'other' }) INCONCLUSIVE 'PipeNotDefault,FailurePlacementUnknown' '別のパイプ'
     Assert-Case (Invoke-Case -EditSummary { param($x) $x.Verdict = $null }) INCONCLUSIVE 'HarnessVerdictInvalid' 'Verdict の欠測'
 
     # --- 別の観測の混在（違反が見えても FAIL と確定しない）---
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Artifacts.Samples = 'C:\x\longrun_samples_20270102-090000_2.jsonl' }) INCONCLUSIVE 'ArtifactNameMismatch' '別の回の samples 名'
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Summary.OkSampleCount = 58 }) INCONCLUSIVE 'SummarySamplesMismatch' '件数の不一致'
-    Assert-Case (Invoke-Case -EditSamples { param($x) $x[0..29] }) INCONCLUSIVE 'SummarySamplesMismatch,RecheckFailed' '末尾が欠けた samples'
-    Assert-Case (Invoke-Case -EditRecovery { param($x) $x.PreviousPid = 999 }) INCONCLUSIVE 'RecoveryPidMismatch' '別の pid の復帰レポート'
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.ServicePid = 999 } -EditRecovery { param($x) $x.PreviousPid = 999 }) INCONCLUSIVE 'SamplePidMismatch' 'samples だけ別の pid'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Artifacts.Samples = 'C:\x\longrun_samples_20270102-090000_2.jsonl' }) INCONCLUSIVE 'ArtifactNameMismatch,FailurePlacementUnknown' '別の回の samples 名'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Summary.OkSampleCount = 58 }) INCONCLUSIVE 'SummarySamplesMismatch,FailurePlacementUnknown' '件数の不一致'
+    Assert-Case (Invoke-Case -EditSamples { param($x) $x[0..29] }) INCONCLUSIVE 'SummarySamplesMismatch,RecheckFailed,FailurePlacementUnknown' '末尾が欠けた samples'
+    Assert-Case (Invoke-Case -EditRecovery { param($x) $x.PreviousPid = 999 }) INCONCLUSIVE 'RecoveryPidMismatch,FailurePlacementUnknown' '別の pid の復帰レポート'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.ServicePid = 999 } -EditRecovery { param($x) $x.PreviousPid = 999 }) INCONCLUSIVE 'SamplePidMismatch,FailurePlacementUnknown' 'samples だけ別の pid'
     Assert-Case (Invoke-Case -Op 700 -Failed @() -Resets 21) INCONCLUSIVE 'OperationOutsideObservation,RestartOutsideWindow' '観測の範囲外の操作'
     Assert-Case (Invoke-Case -Failed @() -Resets 40) INCONCLUSIVE 'RestartOutsideWindow' '区間と重ならない再起動（後）'
-    Assert-Case (Invoke-Case -Failed 40 -Resets 10) INCONCLUSIVE 'RestartOutsideWindow,FailureOutsideWindow' '区間と重ならない再起動（前）'
+    Assert-Case (Invoke-Case -Failed 40 -Resets 10) INCONCLUSIVE 'RestartOutsideWindow,FailurePlacementUnknown' '区間と重ならない再起動（前）'
     Assert-Case (Invoke-Case -Failed @() -Resets 19) MATCHED '' '操作前に始まったサンプルが再起動後の応答を得た'
 
+    foreach ($edit in @(
+            @('PipeNotDefault', { param($x) $x.Parameters.PipeName = 'OtherPipe' }), @('ServicePidMissing', { param($x) $x.Parameters.ServicePid = $null }),
+            @('ArtifactNameMissing', { param($x) $x.Artifacts = $null }), @('SummaryIncomplete', { param($x) $x.Summary = $null }))) {
+        $r = Invoke-Case -Failed 40 -EditSummary $edit[1]
+        Assert-Case $r INCONCLUSIVE "$($edit[0]),FailurePlacementUnknown" "対応付けできない証跡の区間外障害（$($edit[0])）"
+        Assert-Equal '40=Unknown' (Get-Placements $r) "$($edit[0]): 位置"
+    }
+    Assert-Case (Invoke-Case -Elapsed 41 -Failed @() -EditSummary { param($x) $x.Parameters.PipeName = 'OtherPipe' }) INCONCLUSIVE 'RecoveryDeadlineExceeded,PipeNotDefault' '別のパイプの期限超過'
+    $r = Invoke-Case -Failed 50 -Resets 10, 40
+    Assert-Case $r INCONCLUSIVE 'RestartOutsideWindow,RestartCountMismatch,FailurePlacementUnknown' '2 回の再起動がどちらも区間と重ならない'
+    Assert-Equal '50=Unknown' (Get-Placements $r) '2 回とも重ならない: 位置'
+    Assert-Case (Invoke-Case -Failed 50 -Resets 21, 40) FAIL 'RestartCountMismatch,FailureOutsideWindow' '2 回のうち 1 回が区間と重なる'
+
     # --- 欠測・不正値・時刻の曖昧さ ---
+    $r = Invoke-Case -Count 62 -Failed 62
+    Assert-Case $r INCONCLUSIVE 'ClockAmbiguous,RecheckImpossible,FailurePlacementUnknown' '時計の進みと最後の IPC 失敗'
+    Assert-Equal '62=Unknown' (Get-Placements $r) '時計の進み: 位置'
+    # seq 40 以降の時刻だけを 5 秒戻す（間隔 5 秒なので逆行にはならない）。
+    $shift = { param($x) foreach ($line in $x) {
+            $seq = [int]($line -replace '^\{"seq":(\d+),.*$', '$1')
+            if ($seq -ge 40) { $line -replace '"timestampUtc":"[^"]*"', ('"timestampUtc":"' + (ConvertTo-Stamp (($seq - 1) * 10 - 5)) + '"') } else { $line } } }
+    Assert-Case (Invoke-Case -Failed 50 -EditSamples $shift -EditSummary { param($x) $x.Summary.LastObservedUtc = ConvertTo-Stamp 585 }) `
+        INCONCLUSIVE 'ClockAmbiguous,RecheckImpossible,FailurePlacementUnknown' '逆行にならない時計の戻り'
     Assert-Case (Invoke-Case -EditSamples { param($x) $x[9] = '{broken'; $x }) INCONCLUSIVE 'SampleInvalid,SummarySamplesMismatch,RecheckImpossible,FailurePlacementUnknown' '読めない行'
     Assert-Case (Invoke-Case -EditSamples { param($x) $x[9] = $x[9] -replace '"ipcOk":true', '"ipcOk":"true"'; $x }) INCONCLUSIVE 'SampleInvalid,RecheckImpossible,FailurePlacementUnknown' '文字列の ipcOk'
     # 解釈される時刻は PC のタイムゾーンで変わるため、ほかの理由は比べない。
@@ -228,20 +258,22 @@ try {
     Assert-Case (Invoke-Case -EditSamples { param($x) $x[9] = $x[9] -replace '"seq":10,', '"seq":11,'; $x }) INCONCLUSIVE 'SampleSequenceGap,RecheckImpossible,FailurePlacementUnknown' 'seq の重複'
     Assert-Case (Invoke-Case -EditSamples { param($x) $x[9], $x[10] = ($x[9] -replace 'T00:01:30', 'T00:01:45'), $x[10]; $x } -EditSummary { param($x) $x.Summary.TimestampRegressionCount = 1 }) `
         INCONCLUSIVE 'ClockAmbiguous,RecheckImpossible,FailurePlacementUnknown' 'サンプル時刻の逆行'
-    Assert-Case (Invoke-Case -Count 62) INCONCLUSIVE 'ClockAmbiguous' '観測時間を超える時刻の差'
+    Assert-Case (Invoke-Case -Count 62) INCONCLUSIVE 'ClockAmbiguous,RecheckImpossible,FailurePlacementUnknown' '観測時間を超える時刻の差'
     Assert-Case (Invoke-Case -EditSamples { param($x) @() }) INCONCLUSIVE 'NoSamples,SamplePidMissing,RecheckImpossible' 'samples が空'
-    Assert-Case (Invoke-Case -EditSamples { param($x) $x -replace '"process":\{[^}]*\}', '"process":null' }) INCONCLUSIVE 'SamplePidMissing' 'pid のない samples'
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.ServicePid = $null }) INCONCLUSIVE 'ServicePidMissing' 'ServicePid の欠測'
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Artifacts = $null }) INCONCLUSIVE 'ArtifactNameMissing' 'Artifacts の欠測'
+    Assert-Case (Invoke-Case -EditSamples { param($x) $x -replace '"process":\{[^}]*\}', '"process":null' }) INCONCLUSIVE 'SamplePidMissing,FailurePlacementUnknown' 'pid のない samples'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Parameters.ServicePid = $null }) INCONCLUSIVE 'ServicePidMissing,FailurePlacementUnknown' 'ServicePid の欠測'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Artifacts = $null }) INCONCLUSIVE 'ArtifactNameMissing,FailurePlacementUnknown' 'Artifacts の欠測'
     Assert-Case (Invoke-Case -EditSummary { param($x) $x.Summary.PSObject.Properties.Remove('RestartCount') }) INCONCLUSIVE 'SummaryIncomplete,RestartCountInvalid' 'RestartCount の欠測'
     Assert-Case (Invoke-Case -EditSummary { param($x) $x.Summary.FinalState = $null }) INCONCLUSIVE 'SummaryIncomplete,FinalStateInvalid' 'FinalState の欠測'
-    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Summary = $null }) INCONCLUSIVE 'SummaryIncomplete' 'Summary の欠測'
+    Assert-Case (Invoke-Case -EditSummary { param($x) $x.Summary = $null }) INCONCLUSIVE 'SummaryIncomplete,FailurePlacementUnknown' 'Summary の欠測'
     foreach ($edit in @(
             @('OperatedAtUtc の欠測', { param($x) $x.OperatedAtUtc = $null }), @('UTC と分からない操作時刻', { param($x) $x.OperatedAtUtc = '2027-01-02T00:03:01.000' }),
             @('オフセット付きの操作時刻', { param($x) $x.OperatedAtUtc = '2027-01-02T09:03:01.000+09:00' }), @('期限の違い', { param($x) $x.LimitSec = 90 }),
             @('超過した PASS', { param($x) $x.ElapsedSec = 31 }), @('期限内の FAIL', { param($x) $x.Verdict = 'FAIL' }),
             @('時刻の差と合わない復帰時間', { param($x) $x.ElapsedSec = 12.498 }), @('復帰時刻のない PASS', { param($x) $x.RecoveredAtUtc = $null }),
             @('SCM の時刻のない ScmChecked', { param($x) $x.ScmRunningAtUtc = $null }), @('文字列の ScmChecked', { param($x) $x.ScmChecked = 'true' }),
+            @('操作前の SCM 確認', { param($x) $x.ScmRunningAtUtc = ConvertTo-Stamp 100 }),
+            @('開始要求前の SCM 確認', { param($x) $x.ScmRunningAtUtc = ConvertTo-Stamp 183.999 }),
             @('停止と開始の逆転', { param($x) $x.StartedAtUtc = ConvertTo-Stamp 182 }), @('PreviousPid の欠測', { param($x) $x.PSObject.Properties.Remove('PreviousPid') }))) {
         $r = Invoke-Case -EditRecovery $edit[1]
         Assert-Case $r INCONCLUSIVE 'RecoveryInconsistent,FailurePlacementUnknown' $edit[0]
@@ -250,7 +282,7 @@ try {
     Assert-Case (Invoke-Case -EditRecovery { param($x) $x.Scenario = 'B3-c' }) INCONCLUSIVE 'ScenarioUnknown,FailurePlacementUnknown' '未知のシナリオ'
 
     # --- 読めないファイル ---
-    foreach ($case in @(@('Summary', 'SummaryUnreadable'), @('Samples', 'NoSamples,SamplePidMissing,RecheckImpossible'), @('Recovery', 'RecoveryUnreadable,FailurePlacementUnknown'))) {
+    foreach ($case in @(@('Summary', 'SummaryUnreadable,FailurePlacementUnknown'), @('Samples', 'NoSamples,SamplePidMissing,RecheckImpossible'), @('Recovery', 'RecoveryUnreadable,FailurePlacementUnknown'))) {
         [void](Invoke-Case)
         [System.IO.File]::WriteAllText($script:lastPaths[$case[0]], '')
         Assert-Case (Invoke-Target $script:lastPaths) INCONCLUSIVE $case[1] "0 バイトの $($case[0])"
