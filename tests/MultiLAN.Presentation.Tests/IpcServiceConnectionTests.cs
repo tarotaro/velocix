@@ -479,4 +479,56 @@ public class IpcServiceConnectionTests
         Assert.Contains("unreachable", result.Error);
         Assert.Equal(ServiceAvailability.Unavailable, connection.Current.Availability);
     }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 4): an observation that read "Running" and then stalled on its
+    /// last read (the app-rules fetch) must NOT republish its stale snapshot over a proxy stop
+    /// that published "Disabled" while it was mid-flight. Pre-fix the stale push overwrote the
+    /// stop's Disabled state, so an apply's live running-state re-check saw a Running that no
+    /// longer existed and pointed WinINET at the stopped listener.
+    ///
+    /// Ordering is deterministic (no sleeps): the test awaits the stale observation's stall
+    /// signal BEFORE issuing the stop, so the stop provably completes first; the stale push then
+    /// must be discarded by the observation-sequence guard.
+    /// </summary>
+    [Fact]
+    public async Task StaleRefresh_CompletingAfterProxyStop_DoesNotRepublishRunning()
+    {
+        var transport = new StaleObservationTransport();
+        await using var connection = new IpcServiceConnection(transport: transport);
+
+        // Observation 1: connect publishes Connected with the proxy Running (rules cached at r1).
+        await connection.ConnectAsync();
+        Assert.Equal(ServiceAvailability.Connected, connection.Current.Availability);
+        Assert.Equal(IpcProxyState.Running, connection.Current.Proxy?.State);
+
+        // A new rules revision forces the next observation to re-fetch the app rules.
+        transport.RulesRevision = "r2";
+
+        // Observation 2: a stale refresh reads proxy.status as Running, then stalls on its last
+        // read (the app-rules fetch #2) — exactly Codex-win's "polling waits on the app-rules
+        // response" window.
+        Task stale = connection.RefreshAsync();
+        await transport.StaleRulesRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The stop runs while the stale observation is mid-flight and publishes Disabled
+        // (observation 3; its own rules fetch answers immediately).
+        ProxyCommandResult stop = await connection.StopProxyAsync();
+        Assert.True(stop.Success);
+        Assert.Equal(new[] { IpcMethods.ProxyStop }, transport.ProxyCommands);
+        Assert.Equal(IpcProxyState.Disabled, connection.Current.Proxy?.State);
+
+        // Count anything published after the stop; the stale push must be discarded.
+        int publishes = 0;
+        void OnSnapshotChanged(object? sender, ServiceSnapshot snapshot) => publishes++;
+        connection.SnapshotChanged += OnSnapshotChanged;
+
+        transport.RulesStallRelease.TrySetResult();
+        await stale.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(IpcProxyState.Disabled, connection.Current.Proxy?.State);
+        Assert.Equal(0, publishes);
+
+        connection.SnapshotChanged -= OnSnapshotChanged;
+    }
 }

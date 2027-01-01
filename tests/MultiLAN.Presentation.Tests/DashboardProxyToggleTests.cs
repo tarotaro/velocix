@@ -1,4 +1,5 @@
 using MultiLAN.Core.Ipc;
+using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services;
@@ -26,6 +27,13 @@ public sealed class DashboardProxyToggleTests
         public List<int> StartPorts { get; } = new();
         public ProxyCommandResult? NextFailure { get; set; }
 
+        /// <summary>
+        /// VELO-291 review P2-2: when set, <see cref="StartProxyAsync"/> records the command and
+        /// then does not complete until the test resolves this gate — holding the start's IPC
+        /// response in flight so the tray stop's serialization can be proven deterministically.
+        /// </summary>
+        public TaskCompletionSource<ProxyCommandResult>? StartGate { get; set; }
+
         public ServiceSnapshot Current => _current;
         public event EventHandler<ServiceSnapshot>? SnapshotChanged;
 
@@ -33,6 +41,7 @@ public sealed class DashboardProxyToggleTests
         {
             Commands.Add("start");
             StartPorts.Add(port);
+            if (StartGate is { } gate) return gate.Task; // hold the response open for the P2-2 test
             return Apply(IpcProxyState.Running);
         }
 
@@ -71,8 +80,12 @@ public sealed class DashboardProxyToggleTests
         };
     }
 
-    private static DashboardViewModel Build(IServiceConnection service, Func<string, string, bool>? confirm, LocalizationManager? loc = null)
-        => new(new MockNicInventory(), service, loc ?? new LocalizationManager(), confirm: confirm);
+    private static DashboardViewModel Build(
+        IServiceConnection service,
+        Func<string, string, bool>? confirm,
+        LocalizationManager? loc = null,
+        ProxyControlGate? gate = null)
+        => new(new MockNicInventory(), service, loc ?? new LocalizationManager(), confirm: confirm, gate: gate);
 
     [Fact]
     public async Task Enable_AsksForConfirmation_ThenStartsOnDefaultPort()
@@ -186,5 +199,129 @@ public sealed class DashboardProxyToggleTests
         Assert.Contains("変更しません", vm.ProxyUsageHint);
         loc.Language = AppLanguage.English;
         Assert.Contains("No Windows proxy", vm.ProxyUsageHint);
+    }
+
+    /// <summary>
+    /// VELO-291 review P2-2: counts WinINET restore attempts. GetStatus/Enable are tripwires —
+    /// the stop-only coordinator must never call them (same contract as the coordinator tests).
+    /// </summary>
+    private sealed class FakeSystemProxy : ISystemProxyControl
+    {
+        public int DisableCount { get; private set; }
+        public bool IsSupported => true;
+
+        public SystemProxyStatus GetStatus() => throw new NotSupportedException("The stop path must not read the system proxy status.");
+
+        public SystemProxyApplyResult Enable(string proxyServer, bool userConsent) =>
+            throw new NotSupportedException("The stop path must never enable the system proxy.");
+
+        public SystemProxyRestoreResult Disable()
+        {
+            DisableCount++;
+            return new(SystemProxyRestoreOutcome.NothingToRestore, null, null, string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// VELO-291 review P2-2: the dashboard start and the tray emergency stop share ONE
+    /// <see cref="ProxyControlGate"/>. The test holds the start's IPC response in flight, then
+    /// calls the coordinator's stop — the stop must NOT reach the service while the start is
+    /// held; it must be applied right after the start completes, in order.
+    /// </summary>
+    [Fact]
+    public async Task SharedGate_DashboardStartHeld_TrayStopIsAppliedRightAfter_BothCompletedInOrder()
+    {
+        var gate = new ProxyControlGate();
+        var fake = new FakeProxyService { StartGate = new TaskCompletionSource<ProxyCommandResult>() };
+        var vm = Build(fake, (_, _) => true, gate: gate);
+
+        // 1. Start the dashboard toggle but hold its IPC response: the start is in flight,
+        //    and it holds the shared gate.
+        var startTask = vm.ToggleProxyAsync();
+
+        // 2. While the start is held, the tray's emergency stop arrives. It queues on the
+        //    gate instead of racing: nothing new reaches the service yet.
+        var systemProxy = new FakeSystemProxy();
+        ServiceSnapshot ConnectedWithProxy() => new()
+        {
+            Availability = ServiceAvailability.Connected,
+            IsAccelerationActive = true,
+            ProxyControlSupported = true,
+            Proxy = new IpcProxyStatusResult { State = IpcProxyState.Running, Enabled = true, Port = 18080 },
+        };
+        var coordinator = new AccelerationStopCoordinator(ConnectedWithProxy, fake, systemProxy, gate);
+        var stopTask = coordinator.StopAsync();
+
+        await Task.Yield();
+        Assert.Equal(new[] { "start" }, fake.Commands); // stop has NOT touched the service
+
+        // 3. Release the held start response; both operations complete, stop applied after start.
+        fake.StartGate!.SetResult(ProxyCommandResult.Ok(new IpcProxyStatusResult
+        {
+            State = IpcProxyState.Running,
+            Enabled = true,
+            Port = 18080,
+            ListenEndPoint = "127.0.0.1:18080",
+        }));
+        await startTask;
+        var stop = await stopTask;
+
+        Assert.Equal(new[] { "start", "stop" }, fake.Commands);
+        Assert.Equal(AccelerationStopServiceOutcome.Stopped, stop.ServiceStop);
+        Assert.True(stop.Succeeded);
+        Assert.Equal(SystemProxyRestoreOutcome.NothingToRestore, stop.Restore);
+        Assert.Equal(1, systemProxy.DisableCount); // WinINET restore always attempted
+    }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 3, reworked): the gate is held by a DIFFERENT in-flight
+    /// operation — NOT by the toggle's own IPC — so the pre-fix code (IsProxyBusy set only
+    /// AFTER the gate was acquired, inside the gate body) left the double-click guard wide
+    /// open for the whole wait. The first toggle must set busy synchronously BEFORE the gate
+    /// wait; every click while the gate is still held (and still zero IPCs sent) must be
+    /// rejected at the guard — exactly one confirmation and one start IPC in total.
+    /// </summary>
+    [Fact]
+    public async Task ToggleProxyAsync_GateHeldByAnotherOperation_RepeatedClicks_SingleIpc()
+    {
+        var fake = new FakeProxyService(); // no held IPC of its own — the gate is held outside
+        int confirmCount = 0;
+        var gate = new ProxyControlGate();
+        using var vm = Build(fake, (_, _) => { confirmCount++; return true; }, gate: gate);
+
+        // 1. Hold the gate with a different operation: the first toggle can only queue.
+        //    Nothing has reached the service yet.
+        var release = new TaskCompletionSource();
+        Task holder = gate.RunAsync(() => release.Task);
+
+        // 2. First click: passes the guard, confirms, and marks busy BEFORE the gate wait —
+        //    busy must already be set while the toggle merely waits for the outer holder.
+        Task first = vm.ToggleProxyAsync();
+        Assert.True(vm.IsProxyBusy);
+        Assert.False(vm.CanToggleProxy); // the guard is already effective during the gate wait
+
+        // 3. Spam clicks while the gate is still held and the IPC count is still 0: each one
+        //    must be rejected at the guard synchronously — never confirmed, never queued.
+        //    (Pre-fix: busy was unset, so every click passed the guard, re-ran the confirm
+        //    and queued a duplicate start behind the holder.)
+        Task[] spam = new Task[5];
+        for (int i = 0; i < spam.Length; i++)
+            spam[i] = vm.ToggleProxyAsync();
+        foreach (Task s in spam)
+            Assert.True(s.IsCompleted); // rejected at the guard — did not queue on the gate
+
+        Assert.Equal(1, confirmCount); // only the first click ever reached the confirmation
+        Assert.Empty(fake.Commands);   // still zero IPCs — the gate is held by the outer operation
+
+        // 4. Release the outer holder; the first toggle now enters the gate and sends start.
+        release.SetResult();
+        await holder;
+        await first;
+        foreach (Task s in spam)
+            await s; // already completed — awaited so nothing dangles past the test
+
+        Assert.Equal(new[] { "start" }, fake.Commands); // exactly one IPC in total
+        Assert.False(vm.IsProxyBusy);
+        Assert.True(vm.CanToggleProxy);
     }
 }

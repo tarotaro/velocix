@@ -5,6 +5,9 @@
 #:project ../../src/MultiLAN.Desktop/MultiLAN.Desktop.csproj
 
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Desktop.Tray;
 using MultiLAN.Presentation.Localization;
@@ -23,7 +26,12 @@ internal static class TrayLanguageSmoke
         var loc = new LocalizationManager();
         var proxy = new RecordingProxy();
         using var mini = new MiniMonitorViewModel(new GuiSettingsSession());
-        using var tray = new VelocixTrayIcon(window, proxy, loc, mini);
+        // VELO-291: the tray stops through the coordinator. An unknown connection state (null
+        // snapshot) still attempts the (idempotent, stop-only) service stop — review point ① —
+        // and then runs the WinINET restore synchronously, so the StopCount check below stays
+        // deterministic after PerformClick().
+        var stopCoordinator = new AccelerationStopCoordinator(() => null, new UnusedProxyControl(), proxy);
+        using var tray = new VelocixTrayIcon(window, stopCoordinator, loc, mini);
         var icon = (NotifyIcon)typeof(VelocixTrayIcon)
             .GetField("_icon", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tray)!;
         using var menu = icon.ContextMenuStrip!;
@@ -87,5 +95,20 @@ internal static class TrayLanguageSmoke
             StopCount++;
             return new(SystemProxyRestoreOutcome.NothingToRestore, null, null, "");
         }
+    }
+
+    /// <summary>
+    /// Fake for the coordinator's service side. The start method is a tripwire: the stop-only
+    /// tray path must NEVER start the proxy, however stale the snapshot is. The stop method
+    /// answers with a completed success — an unknown connection state still attempts the stop
+    /// (review point ①), and the stop is idempotent (an already-stopped proxy counts too).
+    /// </summary>
+    private sealed class UnusedProxyControl : IProxyControlConnection
+    {
+        public Task<ProxyCommandResult> StartProxyAsync(int port, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("The tray stop path must never start the proxy.");
+
+        public Task<ProxyCommandResult> StopProxyAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(ProxyCommandResult.Ok(new IpcProxyStatusResult { State = IpcProxyState.Disabled, Port = 0 }));
     }
 }
