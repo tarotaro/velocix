@@ -1,5 +1,32 @@
 # DEVELOPMENT_STATUS
 
+VELO-311 — プロキシの無通信期限テストの完了直後 `Active` 読み取り競合をテスト側で直す（テストのみ）
+
+Windows CI（PR #241、SHA `496ae0a`、[失敗したジョブ](https://github.com/tarotaro/velocix/actions/runs/53133494164/job/164535050359)）で
+`LocalProxyIdleTimeoutTests.BothDirectionsSilent_IsClosedAtTheLimit_AndTheReasonIsRecorded(accelerated: True)` が失敗した。
+最後の `Assert.Equal(0, t.Proxy.Snapshot().Active)` が期待 0 に対して 1 を読んだ。PR #241 は PowerShell の検査スクリプトだけの変更である。
+**再現は実施しておらず、順序はコードからの判断。**
+
+`LocalProxyServer` は `ConnectionCompleted` を `HandleAsync` の `finally` で通知し、`_active` の減算はその後の
+`RunAsync` の `finally` で行う。テストは通知の直後にカウントを 1 回だけ読むため、減算より先に読むと 1 になる。
+
+- **修正（テストのみ）**: 完了記録の受信後、`Active` が 0 になるまで 5 秒の上限でポーリングし（100 ms 間隔）、
+   最後に 0 をアサートする。製品コードは変更していない。
+- **同じ読み方の他のテスト**: 全テストを走査した。完了通知の直後に `Snapshot().Active` を 1 回だけ読むのは本テストのみ。
+  relay 系のテストは既に上限付き待ちを使っており、対象外。
+- **減算されない不具合の検出**: 複製コピーで `_active` の減算を削除し、修正後のテストを実行 — 両ケースとも
+  `Expected: 0, Actual: 1` で失敗（5 秒の上限待ちの後に失敗）。コピーは破棄済み。
+
+2027-01-01、macOS、.NET 10.0.405 SDK で `be9b6dd`（起点は main `434c345`）を確認した。
+
+| 確認 | 結果 |
+|---|---|
+| `MultiLAN.Core` の Release ビルド | 成功（警告 0・エラー 0） |
+| `LocalProxyIdleTimeoutTests` 全体（13 件） | 合格 13・失敗 0（49 秒） |
+| `MultiLAN.Core.Tests` 全体（619 件） | 合格 619・失敗 0（59 秒） |
+
+Windows CI（build-test・package-msi）は本環境では未実施 — PR の CI で確認する。
+
 VELO-305 — プロキシの無通信期限テストが、テスト側の停止で失敗しないようにする（テストのみ）
 
 Windows CI で `HalfClose_ResponseLongerThanIdleLimit_ArrivesInFull(accelerated: False)` が失敗した
