@@ -22,6 +22,10 @@ $LASTEXITCODE
 dotnet $soak --duration-seconds 15 --pause-ipc-after-seconds 4
 $LASTEXITCODE
 
+# 分散方式の応答だけを6秒遅らせる。終了コードは 0（判定方法は後述）。
+dotnet $soak --duration-seconds 25 --delay-strategy-seconds 6
+$LASTEXITCODE
+
 # 実時間24時間観測を行うときに明示指定する。
 dotnet $soak --duration-seconds 86400
 $LASTEXITCODE
@@ -39,6 +43,24 @@ $LASTEXITCODE
 - `completed`（0）は要求時間の経過と2回以上の有効更新を示す。 `error`（1）は起動・描画などのエラー、`interrupted`（2）は操作による中断、`stalled`（3）は5秒以上の更新空白または有効更新不足を示す。停止系のスモークでは `ipcPauseObserved: true` と `cleanupSucceeded: true` も確認する。強制終了や電源断では、書き込み済みのメモリ記録を参照できる場合がある。
 
 24時間の実走は VELO-266 の提出時点で保留。B1 と実サービスの長時間受入はそれぞれの手順で判定する。
+
+## 分散方式の応答遅延の再現（VELO-298）
+
+`--delay-strategy-seconds N` は、合成 IPC の `engine.strategy` の応答を毎回 N 秒遅らせる。状態・NIC・統計・プロキシの応答は遅らせない。N は 6 以上、要求時間 − 6 以下。更新空白の上限（5秒）より長いので、グラフが分散方式の応答を待つ製品では `stalled`（3）になる。指定しなければ遅延はない。
+
+同じ `--duration-seconds 25` で、遅延なしと `--delay-strategy-seconds 6` を続けて実行し、`summary.json` を比べる。
+
+| 項目 | 遅延なし | 6秒遅延 |
+|---|---|---|
+| `status`（終了コード） | `completed`（0） | `completed`（0） |
+| `strategyDelaySeconds` | `null` | 6 |
+| `chartUpdatesBeforeStrategy`（分散方式の表示前のグラフ更新数） | 0 | 1 以上。既定の1秒間隔では 5 前後 |
+| `strategyShownSeconds`（分散方式が表示され、選択欄が有効になった時刻。表示開始からの秒） | 1 未満 | 6 をわずかに超える |
+| `chartUpdates` / `maxUpdateGapSeconds` | 基準 | 遅延なしと同程度 |
+
+遅延を指定した場合は、要求時間内に分散方式が表示されなければ `stalled`（3）とする。遅延なしでは `strategyShownSeconds` を記録するだけで、判定には使わない。
+
+合成 IPC には、実際の名前付きパイプにある要求タイムアウト（5秒）がない。実サービスで応答が6秒遅れると、応答の前にタイムアウトし、分散方式の欄に取得エラーが出る。この観測はその経路を対象にしない。
 
 ## メモリ計測の方法（VELO-282）
 
