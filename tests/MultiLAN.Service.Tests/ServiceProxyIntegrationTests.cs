@@ -1,11 +1,14 @@
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.Logging;
 using MultiLAN.Core.Benchmark;
 using MultiLAN.Core.Ipc;
+using MultiLAN.Core.Net;
 using MultiLAN.Core.Net.Proxy.Server;
 using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
+using MultiLAN.Service.Engine;
 using MultiLAN.Service.Proxy;
 using Xunit;
 
@@ -170,6 +173,31 @@ public class ServiceProxyIntegrationTests
         Assert.False(await IsListeningAsync(port));
 
         await host.StopAsync();
+    }
+
+    // VELO-292: the service log says why a silent tunnel ended, without naming its destination.
+    [Fact]
+    public async Task IdleTunnel_IsClosed_AndLoggedWithoutDestination()
+    {
+        using var logs = new CapturingLoggerFactory();
+        await using var session = new EngineSession(null, new Logger<EngineSession>(logs));
+        var bindings = new[] { new NicBinding("ether-a", IPAddress.Loopback, 0) };
+        session.Rebuild(bindings, new Dictionary<string, long>());
+        await using var proxy = new ProxyController(session, new Logger<ProxyController>(logs),
+            (listen, b) => new DestinationPolicy(new DestinationPolicyOptions { Bindings = b, ProxyListenEndPoint = listen, UseBuiltInExclusions = false }),
+            port => LocalProxyOptions.Create(new IPEndPoint(IPAddress.Loopback, port), idleTimeout: TimeSpan.FromMilliseconds(300)));
+        int port = FreePort();
+        await proxy.StartAsync(port);
+        await using var sink = new TcpSink(IPAddress.Loopback, 0);
+        sink.Start();
+
+        using Socket s = await Socks5ConnectAsync(port, new IPEndPoint(IPAddress.Loopback, sink.Port));
+        await WaitUntilAsync(() => logs.WithMessageContaining(LocalProxyServer.IdleTimeoutError).Count == 1);
+
+        CapturedLogEntry entry = Assert.Single(logs.WithMessageContaining(LocalProxyServer.IdleTimeoutError));
+        Assert.Equal(LogLevel.Debug, entry.Level);
+        Assert.DoesNotContain($"{sink.Port}", entry.Message);
+        Assert.DoesNotContain("127.0.0.1", entry.Message);
     }
 
     [Fact]

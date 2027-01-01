@@ -322,6 +322,13 @@ public sealed class ProxyController : IProxyControl, IAsyncDisposable
 
         LocalProxyOptions options = _optionsFactory(port);
         var server = new LocalProxyServer(options, engine, listen => _policyFactory(listen, bindings));
+        server.ConnectionCompleted += r =>
+        {
+            // No destination here: the service log must not become a browsing history.
+            if (r.Error == LocalProxyServer.IdleTimeoutError)
+                _logger.LogDebug("Proxy connection #{Id} closed: {Reason} (limit {IdleTimeout}, up {BytesUp}, down {BytesDown})",
+                    r.Id, r.Error, options.IdleTimeout, r.BytesUp, r.BytesDown);
+        };
         try
         {
             server.Start();
