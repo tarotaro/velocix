@@ -21,5 +21,8 @@ public sealed class SystemProxyManagerControl : ISystemProxyControl
 
     public SystemProxyApplyResult Enable(string proxyServer, bool userConsent) => _manager.Apply(proxyServer, userConsent);
 
+    public SystemProxyApplyResult EnableAfterStartConsent(string endpoint) =>
+        _manager.Apply(endpoint, userConsent: true, consentToPauseAutoDetect: true);
+
     public SystemProxyRestoreResult Disable() => _manager.Restore();
 }

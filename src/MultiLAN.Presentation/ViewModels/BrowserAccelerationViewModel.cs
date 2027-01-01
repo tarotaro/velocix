@@ -336,6 +336,28 @@ public sealed class BrowserAccelerationViewModel : ObservableObject, IDisposable
         }
     }
 
+    // Caller owns ProxyControlGate. Do not queue another operation on the same gate.
+    internal string ApplyAfterStart(int port)
+    {
+        RefreshStatus();
+        if (!IsLocalProxyRunning || IsBusy || IsDrifted)
+            return Message = _loc.Get("BrowserAccel.GateBlocked");
+        var result = _control.EnableAfterStartConsent($"127.0.0.1:{port}");
+        NeedsRestoreRetry = result.NeedsRetry;
+        Message = DescribeApply(result);
+        RefreshStatus();
+        return result.Succeeded ? string.Empty : Message;
+    }
+
+    public string RestoreOnStop()
+    {
+        var result = _control.Disable();
+        NeedsRestoreRetry = result.NeedsRetry;
+        Message = DescribeRestore(result);
+        RefreshStatus();
+        return result.Succeeded ? string.Empty : Message;
+    }
+
     private SystemProxyStatus SafeGetStatus()
     {
         try { return _control.GetStatus(); }

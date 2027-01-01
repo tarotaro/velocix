@@ -346,6 +346,27 @@ public class SystemProxyManagerTests
     }
 
     [Fact]
+    public void Restore_DoesNotOverwriteReplacementProxy()
+    {
+        var (manager, store) = New(WinInetProxySettings.Direct);
+        Assert.True(manager.Apply(VelocixProxy, true).Succeeded);
+        var replacement = WinInetProxySettings.VelocixProxy("other:3128", "example.test");
+        store.Write(replacement);
+        Assert.True(manager.Restore().Succeeded);
+        Assert.Equal(replacement, store.Current);
+        Assert.Null(store.Load());
+    }
+
+    [Fact]
+    public void CombinedConsent_DoesNotOverridePac()
+    {
+        var (manager, store) = New(WinInetProxySettings.Direct with
+            { AutoDetect = true, AutoConfigUrl = "https://example.test/proxy.pac" });
+        Assert.False(manager.Apply(VelocixProxy, true, consentToPauseAutoDetect: true).Succeeded);
+        Assert.Equal(0, store.WriteCount);
+    }
+
+    [Fact]
     public void CrashRecovery_NewManagerFindsPersistedBackupAndRestores()
     {
         // First manager applies and "crashes" (we drop the reference but keep the shared store,

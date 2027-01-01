@@ -34,6 +34,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
     private readonly INicSelectionConnection? _nicSelection;
     private readonly Func<string, string, bool>? _confirm;
     private readonly ProxyControlGate _gate;
+    private (long Generation, int Port)? _waitingStart;
+    private bool _disposed;
 
     private readonly ProcessUsageSampler _processUsage = new();
 
@@ -320,6 +322,9 @@ public class DashboardViewModel : ObservableObject, IDisposable
         if (!CanToggleProxy || _proxyControl is null) return;
 
         bool enable = !IsProxyEnabled;
+        int port = ProxyPort;
+        long mark = enable ? _gate.StopGeneration : _gate.BeginStop();
+        _waitingStart = null;
         if (enable)
         {
             if (_confirm is null)
@@ -328,7 +333,7 @@ public class DashboardViewModel : ObservableObject, IDisposable
                 return;
             }
             string message = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                _loc.Get("Proxy.ConfirmMessage"), ProxyPort);
+                _loc.Get("Proxy.ConfirmMessage"), port);
             if (!_confirm(_loc.Get("Proxy.ConfirmTitle"), message))
             {
                 ProxyMessage = _loc.Get("Proxy.Declined");
@@ -364,9 +369,19 @@ public class DashboardViewModel : ObservableObject, IDisposable
                 ProxyMessage = string.Empty;
                 try
                 {
+                    if (enable && (_disposed || mark != _gate.StopGeneration)) return;
                     ProxyCommandResult result = enable
-                        ? await _proxyControl.StartProxyAsync(ProxyPort)
+                        ? await _proxyControl.StartProxyAsync(port)
                         : await _proxyControl.StopProxyAsync();
+                    if (enable && result.Success && BrowserAcceleration is not null &&
+                        result.Status is { Enabled: true } status && status.Port == port &&
+                        status.State is IpcProxyState.Running or IpcProxyState.WaitingForNics &&
+                        mark == _gate.StopGeneration && !_disposed)
+                    {
+                        _waitingStart = (mark, port);
+                        ProxyMessage = ApplyPendingStart();
+                        return;
+                    }
                     ProxyMessage = result.Success
                         ? string.Empty
                         : string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), result.Error);
@@ -375,12 +390,37 @@ public class DashboardViewModel : ObservableObject, IDisposable
                 {
                     ProxyMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture, _loc.Get("Proxy.CommandFailed"), ex.Message);
                 }
+                finally
+                {
+                    if (!enable && BrowserAcceleration is not null)
+                    {
+                        string error = BrowserAcceleration.RestoreOnStop();
+                        if (error.Length != 0) ProxyMessage = error;
+                    }
+                }
             }).ConfigureAwait(true);
         }
         finally
         {
             IsProxyBusy = false;
         }
+    }
+
+    private string ApplyPendingStart()
+    {
+        if (_waitingStart is not { } pending || BrowserAcceleration is null) return string.Empty;
+        if (!_disposed && pending.Generation == _gate.StopGeneration && IsServiceConnected &&
+            _snapshot.Proxy is { Enabled: true } proxy && proxy.Port == pending.Port)
+        {
+            if (proxy.State == IpcProxyState.WaitingForNics) return string.Empty;
+            if (proxy.State == IpcProxyState.Running && proxy.ListenEndPoint == $"127.0.0.1:{pending.Port}")
+            {
+                _waitingStart = null;
+                return BrowserAcceleration.ApplyAfterStart(pending.Port);
+            }
+        }
+        _waitingStart = null;
+        return _loc.Get("BrowserAccel.GateBlocked");
     }
 
     // ---- NIC selection (VELO-56) -------------------------------------------------------------
@@ -654,6 +694,12 @@ public class DashboardViewModel : ObservableObject, IDisposable
         // while the user has unapplied edits) and re-evaluate the browser-acceleration gate.
         SyncSelectionRowsFromSnapshot();
         BrowserAcceleration?.NotifyServiceStateChanged();
+        if (_waitingStart is not null && snapshot.Proxy?.State != IpcProxyState.WaitingForNics)
+            _ = _gate.RunAsync(() =>
+            {
+                if (_waitingStart is not null) ProxyMessage = ApplyPendingStart();
+                return Task.CompletedTask;
+            });
 
         RaiseSnapshotDrivenChanged();
     }
@@ -728,6 +774,8 @@ public class DashboardViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        _waitingStart = null;
         _service.SnapshotChanged -= OnServiceSnapshotChanged;
         _loc.PropertyChanged -= _locHandler;
         BrowserAcceleration?.Dispose();

@@ -57,7 +57,9 @@ public sealed class WinInetSystemProxyStore : ISystemProxyStore
 
         int valueOffset = IntPtr.Size;      // union is pointer/FILETIME aligned after the DWORD dwOption
         int optionSize = valueOffset + 8;   // max union member (FILETIME) is 8 bytes
-        int[] wanted = { INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_PROXY_SERVER, INTERNET_PER_CONN_PROXY_BYPASS, INTERNET_PER_CONN_AUTOCONFIG_URL };
+        // Read the configured flag even when WPAD discovery has temporarily failed.
+        const int INTERNET_PER_CONN_FLAGS_UI = 10;
+        int[] wanted = { INTERNET_PER_CONN_FLAGS_UI, INTERNET_PER_CONN_PROXY_SERVER, INTERNET_PER_CONN_PROXY_BYPASS, INTERNET_PER_CONN_AUTOCONFIG_URL };
         int count = wanted.Length;
 
         IntPtr optionsPtr = Marshal.AllocHGlobal(optionSize * count);
@@ -222,7 +224,8 @@ public sealed class WinInetSystemProxyStore : ISystemProxyStore
         if (!OperatingSystem.IsWindows()) return false;
         using RegistryKey? key = root.OpenSubKey(PolicyKeyPath);
         if (key is null) return false;
-        return key.GetValue("ProxyServer") is not null
+        return key.GetValue("ProxySettingsPerUser") is 0
+            || key.GetValue("ProxyServer") is not null
             || key.GetValue("ProxyEnable") is not null
             || key.GetValue("AutoConfigURL") is not null;
     }

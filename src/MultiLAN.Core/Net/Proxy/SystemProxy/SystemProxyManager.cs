@@ -94,7 +94,7 @@ public sealed class SystemProxyManager
     /// <see cref="ArgumentException"/> for an empty <paramref name="proxyServer"/> (a programming
     /// error, not a runtime condition).
     /// </summary>
-    public SystemProxyApplyResult Apply(string proxyServer, bool userConsent)
+    public SystemProxyApplyResult Apply(string proxyServer, bool userConsent, bool consentToPauseAutoDetect = false)
     {
         if (string.IsNullOrWhiteSpace(proxyServer))
             throw new ArgumentException("A proxy server endpoint is required.", nameof(proxyServer));
@@ -127,7 +127,9 @@ public sealed class SystemProxyManager
                     SystemProxyConflictKind.None, null, null,
                     "退避済みのプロキシ設定を読み取れませんでした。安全のため設定は変更していません。再試行してください。");
 
-            WinInetProxySettings current = _store.Read();
+            WinInetProxySettings current;
+            try { current = _store.Read(); }
+            catch (SystemProxyStoreException ex) { return Fail(ex); }
             WinInetProxySettings desired = WinInetProxySettings.VelocixProxy(proxyServer, DefaultBypass);
 
             if (backup is not null)
@@ -164,7 +166,8 @@ public sealed class SystemProxyManager
 
             // Not managing yet: refuse if someone else already owns the proxy.
             SystemProxyConflictKind conflict = DetectConflict(current);
-            if (conflict != SystemProxyConflictKind.None)
+            if (conflict != SystemProxyConflictKind.None &&
+                !(conflict == SystemProxyConflictKind.AutoDetect && consentToPauseAutoDetect))
             {
                 return new SystemProxyApplyResult(SystemProxyApplyOutcome.Conflict,
                     conflict, current, null,
@@ -191,8 +194,9 @@ public sealed class SystemProxyManager
             }
             catch (SystemProxyStoreException ex)
             {
-                // Roll back the backup marker: nothing was applied, so we are not managing.
-                TryClearBackup();
+                // A partial WinINET write can fail after changing the live configuration.
+                try { if (_store.Read() == current) TryClearBackup(); }
+                catch (SystemProxyStoreException) { /* retain backup for recovery */ }
                 return new SystemProxyApplyResult(SystemProxyApplyOutcome.Failed,
                     SystemProxyConflictKind.None, current, null,
                     "プロキシ設定の変更に失敗しました。元の設定のままです（" + ex.Message + "）。");
@@ -245,9 +249,33 @@ public sealed class SystemProxyManager
                     "この環境ではWindowsのプロキシ設定を変更できません。退避した設定は保持しています。");
 
             WinInetProxySettings original = backup.Original;
+            if (_store.IsManagedByPolicy)
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.Failed, null, null,
+                    "Windows proxy settings are now managed by policy.");
+            WinInetProxySettings live;
+            try { live = _store.Read(); }
+            catch (SystemProxyStoreException ex)
+            {
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.VerifyFailed, original, null, ex.Message);
+            }
+            if (live != original && (!live.ProxyEnabled ||
+                !string.Equals(live.ProxyServer, backup.AppliedProxyServer, StringComparison.OrdinalIgnoreCase)))
+            {
+                // Another owner took over. Never replace their settings, including on next startup.
+                bool released = TryClearBackup();
+                return new SystemProxyRestoreResult(released ? SystemProxyRestoreOutcome.NothingToRestore
+                    : SystemProxyRestoreOutcome.Failed, null, live, "External proxy settings preserved.");
+            }
+            if (live != original)
+            {
+                // Preserve edits made while the VELOCIX endpoint was active.
+                if (live.ProxyBypass != DefaultBypass) original = original with { ProxyBypass = live.ProxyBypass };
+                if (live.AutoConfigUrl.Length > 0) original = original with { AutoConfigUrl = live.AutoConfigUrl };
+                if (live.AutoDetect) original = original with { AutoDetect = true };
+            }
             try
             {
-                _store.Write(original);
+                if (live != original) _store.Write(original);
             }
             catch (SystemProxyStoreException ex)
             {

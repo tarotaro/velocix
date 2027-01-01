@@ -23,6 +23,9 @@ public sealed class DashboardProxyToggleTests
         public FakeProxyService(IpcProxyState state = IpcProxyState.Disabled, bool supported = true)
             => _current = Snapshot(state, supported);
 
+        public IpcProxyState StartState { get; set; } = IpcProxyState.Running;
+        public void Connected() => Apply(IpcProxyState.Running).GetAwaiter().GetResult();
+
         public List<string> Commands { get; } = new();
         public List<int> StartPorts { get; } = new();
         public ProxyCommandResult? NextFailure { get; set; }
@@ -42,7 +45,7 @@ public sealed class DashboardProxyToggleTests
             Commands.Add("start");
             StartPorts.Add(port);
             if (StartGate is { } gate) return gate.Task; // hold the response open for the P2-2 test
-            return Apply(IpcProxyState.Running);
+            return Apply(StartState);
         }
 
         public Task<ProxyCommandResult> StopProxyAsync(CancellationToken cancellationToken = default)
@@ -88,6 +91,55 @@ public sealed class DashboardProxyToggleTests
         => new(new MockNicInventory(), service, loc ?? new LocalizationManager(), confirm: confirm, gate: gate);
 
     [Fact]
+    public async Task CombinedToggle_WaitsForListener_AndNeverReappliesAfterStop()
+    {
+        var store = new InMemorySystemProxyStore();
+        var service = new FakeProxyService { StartState = IpcProxyState.WaitingForNics };
+        var loc = new LocalizationManager();
+        var browser = new BrowserAccelerationViewModel(
+            new SystemProxyManagerControl(new SystemProxyManager(store, store)), loc,
+            () => "127.0.0.1:18080");
+        using var vm = new DashboardViewModel(new MockNicInventory(), service, loc,
+            confirm: (_, _) => true, browserAcceleration: browser);
+        await vm.ToggleProxyAsync();
+        Assert.Equal(0, store.WriteCount);
+        service.Connected();
+        Assert.True(store.Current.ProxyEnabled);
+        await vm.ToggleProxyAsync();
+        await vm.ToggleProxyAsync();
+        await vm.ToggleProxyAsync();
+        service.Connected();
+        Assert.False(store.Current.ProxyEnabled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CombinedToggle_AppliesOnceAndRestoresEvenIfStopFails(bool failStop)
+    {
+        var original = WinInetProxySettings.Direct with { AutoDetect = true };
+        var store = new InMemorySystemProxyStore(original);
+        var service = new FakeProxyService();
+        var loc = new LocalizationManager();
+        var gate = new ProxyControlGate();
+        var browser = new BrowserAccelerationViewModel(
+            new SystemProxyManagerControl(new SystemProxyManager(store, store)), loc,
+            () => "127.0.0.1:18080", isLocalProxyRunning: () => service.Current.Proxy!.Enabled, gate: gate);
+        using var vm = new DashboardViewModel(new MockNicInventory(), service, loc,
+            confirm: (_, _) => true, browserAcceleration: browser, gate: gate);
+        await vm.ToggleProxyAsync();
+        Assert.True(browser.IsManaged);
+        Assert.True(store.Current.ProxyEnabled);
+        Assert.False(store.Current.AutoDetect);
+        Assert.Equal("127.0.0.1:18080", store.Current.ProxyServer);
+        if (failStop) service.NextFailure = ProxyCommandResult.Fail("stop failed");
+        await vm.ToggleProxyAsync();
+        Assert.Equal(original, store.Current);
+        Assert.False(browser.IsManaged);
+        Assert.Null(store.Load());
+    }
+
+    [Fact]
     public async Task Enable_AsksForConfirmation_ThenStartsOnDefaultPort()
     {
         var service = new FakeProxyService();
@@ -102,7 +154,7 @@ public sealed class DashboardProxyToggleTests
 
         Assert.Equal(new[] { "start" }, service.Commands);
         Assert.Equal(18080, Assert.Single(service.StartPorts));
-        // The dialog states the loopback endpoint and the no-Windows-setting invariant.
+        // The dialog states the loopback endpoint and the Windows proxy scope.
         Assert.Contains("127.0.0.1:18080", shownMessage);
         Assert.Contains("システムプロキシ", shownMessage);
         Assert.True(vm.IsProxyRunning);
@@ -190,15 +242,17 @@ public sealed class DashboardProxyToggleTests
     }
 
     [Fact]
-    public void UsageHint_StatesNoWindowsSettingChange_InBothLanguages()
+    public void UsageHint_ExplainsWindowsProxySwitchAndRestore_InBothLanguages()
     {
         var loc = new LocalizationManager();
         using var vm = Build(new FakeProxyService(), (_, _) => true, loc);
 
         Assert.Contains("127.0.0.1:18080", vm.ProxyUsageHint);
-        Assert.Contains("変更しません", vm.ProxyUsageHint);
+        Assert.Contains("切り替え", vm.ProxyUsageHint);
+        Assert.Contains("停止時に戻", vm.ProxyUsageHint);
         loc.Language = AppLanguage.English;
-        Assert.Contains("No Windows proxy", vm.ProxyUsageHint);
+        Assert.Contains("Windows system proxy", vm.ProxyUsageHint);
+        Assert.Contains("Stopping restores", vm.ProxyUsageHint);
     }
 
     /// <summary>

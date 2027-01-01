@@ -30,6 +30,9 @@ public interface ISystemProxyControl
     /// </summary>
     SystemProxyApplyResult Enable(string proxyServer, bool userConsent);
 
+    /// <summary>Only after the combined start dialog explicitly covers pausing WPAD.</summary>
+    SystemProxyApplyResult EnableAfterStartConsent(string endpoint) => Enable(endpoint, true);
+
     /// <summary>Stops browser acceleration and restores the user's original WinINET configuration.</summary>
     SystemProxyRestoreResult Disable();
 }

@@ -109,6 +109,7 @@ public partial class App : Application
         // off the internet. The service proxy is always disabled after a start, so any persisted
         // backup at this point is stale: restore the original configuration immediately.
         RestoreSystemProxyBestEffort();
+        browserAcceleration.RefreshStatus();
 
         var window = new MainWindow { DataContext = viewModel };
         window.Activated += (_, _) => viewModel.Settings.RefreshStartupRegistration();
@@ -136,7 +137,8 @@ public partial class App : Application
             try
             {
                 bool running = service.Current.Proxy is { State: MultiLAN.Core.Ipc.IpcProxyState.Running };
-                if (running || !systemProxyControl.GetStatus().ManagedByVelocix)
+                browserAcceleration.RefreshStatus();
+                if (running || !browserAcceleration.IsManaged)
                 {
                     _proxyDownTicks = 0;
                     return;
@@ -144,7 +146,7 @@ public partial class App : Application
                 if (++_proxyDownTicks >= 3)
                 {
                     _proxyDownTicks = 0;
-                    systemProxyControl.Disable();
+                    browserAcceleration.RestoreOnStop();
                 }
             }
             catch (Exception ex)
