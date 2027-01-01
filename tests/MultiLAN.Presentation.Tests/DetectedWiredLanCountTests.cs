@@ -42,8 +42,9 @@ public sealed class DetectedWiredLanCountTests
     };
 
     private static DashboardViewModel Build(
-        FakeSource source, IServiceConnection? service = null, AdapterFilterOptions? options = null)
-        => new(new CoreNicInventory(new AdapterDiscovery(source, options)),
+        FakeSource source, IServiceConnection? service = null, AdapterFilterOptions? options = null,
+        Func<AdapterDescriptor, AdapterHardwareFacts>? facts = null)
+        => new(new CoreNicInventory(new AdapterDiscovery(source, options), facts ?? (_ => default)),
             service ?? new UnavailableServiceConnection(), new LocalizationManager());
 
     [Fact]
@@ -132,6 +133,133 @@ public sealed class DetectedWiredLanCountTests
 
         Assert.Equal(1, vm.DetectedWiredLanCount);
         Assert.Equal(0, vm.CandidateNicCount);
+    }
+
+    // Each row leaves Core's own flag unknown, as on real filters and NotPresent adapters.
+    [Theory]
+    [InlineData(OperationalStatus.Up, false, true, null, 0)]           // filter on an adapter
+    [InlineData(OperationalStatus.Up, null, true, null, 0)]            // the filter flag alone is enough
+    [InlineData(OperationalStatus.NotPresent, false, false, null, 0)]  // internal interface
+    [InlineData(OperationalStatus.NotPresent, true, false, false, 0)]  // removed device
+    [InlineData(OperationalStatus.NotPresent, true, false, true, 1)]   // device still in the machine
+    [InlineData(OperationalStatus.NotPresent, true, false, null, 1)]   // presence unknown
+    [InlineData(OperationalStatus.NotPresent, null, null, null, 1)]    // nothing readable
+    [InlineData(OperationalStatus.Down, true, false, null, 1)]         // cable unplugged
+    [InlineData(OperationalStatus.Down, true, false, false, 1)]        // presence matters only for NotPresent
+    [InlineData(OperationalStatus.Up, true, false, null, 1)]           // no address
+    public void WindowsFacts_ExcludeFiltersAndAbsentDevices_ButNotUnknownOnes(
+        OperationalStatus status, bool? hardware, bool? filter, bool? present, int detected)
+    {
+        using var vm = Build(new FakeSource(Adapter("Ethernet", status: status, address: null)),
+            facts: _ => new AdapterHardwareFacts(hardware, filter, present));
+
+        Assert.Equal(detected, vm.DetectedWiredLanCount);
+        Assert.Equal(0, vm.CandidateNicCount);
+        Assert.Single(vm.Nics); // the list still shows it
+    }
+
+    [Fact]
+    public void WindowsFacts_NeverChangeCandidatesOrOverrideOtherExclusions()
+    {
+        var source = new FakeSource(Adapter("Ethernet"), Adapter("Tailscale"));
+
+        using var excluded = Build(source, facts: _ => new AdapterHardwareFacts(false, true, false));
+        Assert.Equal(0, excluded.DetectedWiredLanCount);
+        Assert.Equal(1, excluded.CandidateNicCount);
+
+        using var hardware = Build(source, facts: _ => new AdapterHardwareFacts(true, false, true));
+        Assert.Equal(1, hardware.DetectedWiredLanCount);
+        Assert.Equal(1, hardware.CandidateNicCount);
+    }
+
+    [Fact]
+    public void Refresh_ReadsTheFactsAgain()
+    {
+        bool present = true;
+        using var vm = Build(new FakeSource(Adapter("Ethernet", status: OperationalStatus.NotPresent)),
+            facts: _ => new AdapterHardwareFacts(true, false, present));
+        Assert.Equal(1, vm.DetectedWiredLanCount);
+
+        present = false;
+        vm.Refresh();
+
+        Assert.Equal(0, vm.DetectedWiredLanCount);
+    }
+
+    /// <summary>The real Windows calls, against whatever adapters the machine has.</summary>
+    [Fact]
+    public void RealApi_ReadsWindowsFacts()
+    {
+        Assert.Equal(default, WindowsAdapterHardware.Read(Adapter("not a GUID")));
+        Assert.Equal(default, WindowsAdapterHardware.Read(Adapter(Guid.NewGuid().ToString("B"))));
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        foreach (AdapterDescriptor adapter in new SystemNetworkAdapterSource().GetAdapters())
+        {
+            AdapterHardwareFacts facts = WindowsAdapterHardware.Read(adapter);
+            if (adapter.InterfaceType == NetworkInterfaceType.Loopback)
+                Assert.Equal(new AdapterHardwareFacts(false, false, null), facts);
+            if (adapter.HardwareInterface is bool byIndex && facts.IsHardware is bool byId)
+                Assert.Equal(byIndex, byId);
+            if (facts.IsHardware == true && adapter.OperationalStatus == OperationalStatus.Up)
+                Assert.Equal(true, WindowsAdapterHardware.IsDevicePresent(Guid.Parse(adapter.Id)));
+        }
+
+        // Windows always has network devices, so this fails if none can be identified.
+        IReadOnlyList<string>? devices = WindowsAdapterHardware.ListPresentDevices();
+        Assert.NotNull(devices);
+        Guid?[] ids = devices.Select(WindowsAdapterHardware.ReadAdapterId).ToArray();
+        Guid known = Assert.IsType<Guid>(ids.First(id => id is not null));
+        Assert.Equal(true, WindowsAdapterHardware.IsDevicePresent(known));
+        // A device without a working driver may have no adapter; the list is then incomplete.
+        Assert.Equal(ids.Contains(null) ? null : false, WindowsAdapterHardware.IsDevicePresent(Guid.NewGuid()));
+        Assert.Null(WindowsAdapterHardware.ReadAdapterId(@"ROOT\VELOCIX_TEST\NO_SUCH_DEVICE"));
+    }
+
+    [Theory]
+    [InlineData("other,wanted", true)]
+    [InlineData("unidentified,wanted", true)] // a match is enough, even in an incomplete list
+    [InlineData("other", false)]
+    [InlineData("", false)]
+    [InlineData("other,unidentified", null)]
+    [InlineData(null, null)]                  // the devices could not be listed
+    public void DevicePresence_IsFalseOnlyForACompleteListWithoutAMatch(string? devices, bool? expected)
+    {
+        Guid wanted = Guid.NewGuid();
+
+        bool? present = WindowsAdapterHardware.IsDevicePresent(
+            wanted,
+            devices?.Split(',', StringSplitOptions.RemoveEmptyEntries),
+            device => device switch { "wanted" => wanted, "other" => Guid.NewGuid(), _ => null });
+
+        Assert.Equal(expected, present);
+    }
+
+    [Theory]
+    [InlineData(1, true, false)]
+    [InlineData(3, true, true)]
+    public void FailedPresenceLookup_KeepsTheFlags(byte flags, bool hardware, bool filter)
+    {
+        AdapterHardwareFacts facts = WindowsAdapterHardware.ToFacts(
+            flags, OperationalStatus.NotPresent, () => throw new InvalidOperationException("lookup failed"));
+
+        Assert.Equal(new AdapterHardwareFacts(hardware, filter, null), facts);
+    }
+
+    [Theory]
+    [InlineData(1, OperationalStatus.NotPresent, true)]
+    [InlineData(0, OperationalStatus.NotPresent, false)]
+    [InlineData(2, OperationalStatus.NotPresent, false)]
+    [InlineData(1, OperationalStatus.Down, false)]
+    [InlineData(1, OperationalStatus.Up, false)]
+    public void Presence_IsLookedUpOnlyForNotPresentHardware(byte flags, OperationalStatus status, bool lookedUp)
+    {
+        bool called = false;
+        AdapterHardwareFacts facts = WindowsAdapterHardware.ToFacts(flags, status, () => called = true);
+
+        Assert.Equal(lookedUp, called);
+        Assert.Equal(lookedUp ? true : null, facts.IsDevicePresent);
     }
 
     [Fact]
