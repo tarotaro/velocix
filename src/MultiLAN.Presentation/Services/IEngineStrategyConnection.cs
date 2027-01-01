@@ -22,7 +22,7 @@ public enum EngineStrategySaveOutcome
     /// <summary>The service confirmed the save.</summary>
     Saved,
 
-    /// <summary>Not saved: the state was changed after the user had read it.</summary>
+    /// <summary>Not saved: the state was changed, or the service restarted, after the user had read it.</summary>
     Conflict,
 
     /// <summary>Not saved, for the reason in <see cref="EngineStrategySaveResult.Error"/>.</summary>

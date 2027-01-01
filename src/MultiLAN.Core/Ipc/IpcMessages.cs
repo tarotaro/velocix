@@ -46,7 +46,7 @@ public enum IpcErrorCode
     OperationFailed,
 
     /// <summary>
-    /// The write was based on an outdated state (another client changed it first); nothing was
+    /// The write was based on an outdated state (another client changed it first, or for the strategy the service restarted); nothing was
     /// changed. Only <c>apps.rules.set</c> (VELO-103) and <c>engine.strategy.set</c> (VELO-294) answer with it.
     /// </summary>
     Conflict,
@@ -219,7 +219,10 @@ public sealed class IpcEngineStrategyResult
     /// <summary>The names <c>engine.strategy.set</c> accepts.</summary>
     public required IReadOnlyList<string> Supported { get; init; }
 
-    /// <summary>Must be sent back as <see cref="IpcEngineStrategySetParams.BaseRevision"/>.</summary>
+    /// <summary>
+    /// Must be sent back unchanged as <see cref="IpcEngineStrategySetParams.BaseRevision"/>. Opaque; changes with every
+    /// save and, since VELO-296, with every service start. Older services repeat it after a restart.
+    /// </summary>
     public required string Revision { get; init; }
 
     /// <summary>False when the service has no settings file (console mode); a choice is refused then.</summary>
@@ -232,7 +235,10 @@ public sealed class IpcEngineStrategyResult
 /// <summary>Parameters of the <c>engine.strategy.set</c> write method.</summary>
 public sealed class IpcEngineStrategySetParams
 {
-    /// <summary>The revision the choice was based on; a different current one fails with <see cref="IpcErrorCode.Conflict"/>.</summary>
+    /// <summary>
+    /// The revision the choice was based on; a different current one fails with <see cref="IpcErrorCode.Conflict"/>,
+    /// because of another save or a service restart.
+    /// </summary>
     public string? BaseRevision { get; init; }
 
     /// <summary>One of <see cref="IpcEngineStrategyResult.Supported"/>; anything else fails with <see cref="IpcErrorCode.InvalidParams"/>.</summary>

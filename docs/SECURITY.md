@@ -64,7 +64,7 @@
   監査ログ。有効化・変更には同意フラグ必須）。`apps.rules.set`（VELO-103）はアプリ別設定を保存するだけで、
   通信には影響しない。監査ログには件数だけを残し、実行ファイルのパスは書かない。
   `engine.strategy.set`（VELO-294）は対応済みの分散方式の名前だけを受け付け、次回のサービス起動から新規接続の
-  NIC の選び方に影響する。保存先の `%ProgramData%\VELOCIX\config` は MSI が一般ユーザーの書き込みを禁止する
+  NIC の選び方に影響する。現在のサービス起動で読み取った状態に基づかない要求は `Conflict` で拒否する（VELO-296）。保存先の `%ProgramData%\VELOCIX\config` は MSI が一般ユーザーの書き込みを禁止する
   （§3・実機での強制は未検証）。MSI を使わずに登録したサービスでは `docs/BUILD_GUIDE.md` の手順で ACL を設定する。汎用の設定変更書き込みメソッドは持たない（`DEVELOPMENT_STATUS.md`「既知の制約」）。
 - `proxy.start` は `userConsent: true` がないと `ConsentRequired` を返して何も有効化しない。
 

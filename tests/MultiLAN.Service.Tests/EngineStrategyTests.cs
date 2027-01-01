@@ -5,7 +5,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.Balancing;
 using MultiLAN.Core.Engine;
 using MultiLAN.Core.Ipc;
+using MultiLAN.Presentation.Localization;
+using MultiLAN.Presentation.Nics;
 using MultiLAN.Presentation.Services.Ipc;
+using MultiLAN.Presentation.ViewModels;
 using MultiLAN.Service.Engine;
 using MultiLAN.Service.Ipc;
 using MultiLAN.Service.Settings;
@@ -73,7 +76,7 @@ public sealed class EngineStrategyTests : IDisposable
         Assert.Equal(strategy, restarted.EffectiveOptions.Strategy);
         Assert.Equal(7, restarted.EffectiveOptions.MaxConnectAttempts); // the other engine settings stay
         Assert.False(restarted.Get().RestartRequired);
-        Assert.Equal(saved.Revision, restarted.Get().Revision);
+        Assert.NotEqual(saved.Revision, restarted.Get().Revision); // VELO-296
     }
 
     [Theory]
@@ -212,7 +215,26 @@ public sealed class EngineStrategyTests : IDisposable
         EngineStrategyStore restarted = Store(FilePath);
         Assert.Equal(IpcErrorCode.Conflict, Rejected(restarted, Choose("WeightedByLinkSpeed", outdated)));
         Assert.Equal("RoundRobin", restarted.Get().Saved);
-        Assert.Equal(current, restarted.Get().Revision);
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(restarted, Choose("WeightedByLinkSpeed", current)));
+    }
+
+    /// <summary>The saved revision outlives a restart, but what a client read before it must not (VELO-296).</summary>
+    [Fact]
+    public void AChoiceMadeBeforeARestart_IsAConflict_AlthoughTheSavedRevisionIsTheSame()
+    {
+        EngineStrategyStore first = Store(FilePath);
+        string read = first.Set(Choose("RoundRobin", first.Get().Revision)).Revision;
+        string file = File.ReadAllText(FilePath);
+        string savedRevision = JsonDocument.Parse(file).RootElement.GetProperty("revision").GetString()!;
+
+        EngineStrategyStore restarted = Store(FilePath);
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(restarted, Choose("Adaptive", read)));
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(restarted, Choose("Adaptive", savedRevision))); // as services before VELO-296 reported it
+        Assert.Equal(file, File.ReadAllText(FilePath));
+        Assert.EndsWith(savedRevision, restarted.Get().Revision);
+
+        restarted.Set(Choose("Adaptive", restarted.Get().Revision));
+        Assert.Equal("Adaptive", Store(FilePath).Get().Saved);
     }
 
     [Fact]
@@ -318,6 +340,60 @@ public sealed class EngineStrategyTests : IDisposable
         Assert.Equal(IpcNicSelectionMode.Auto, restarted.GetSelection().Mode);
     }
 
+    /// <summary>The GUI has not noticed the restart when the user confirms, so only the service can refuse (VELO-296).</summary>
+    [Fact]
+    public async Task ARestartUnseenByTheGui_DuringItsConfirmation_SavesNothing_UntilTheUserConfirmsAgain()
+    {
+        EngineStrategyStore earlier = Store(FilePath);
+        earlier.Set(Choose("RoundRobin", earlier.Get().Revision));
+        string file = File.ReadAllText(FilePath);
+
+        string pipe = $"vs-{Guid.NewGuid():N}"[..15];
+        MultiLANServiceHost host = Host(pipe);
+        try
+        {
+            await host.StartAsync();
+            await using var connection = new IpcServiceConnection(new IpcServiceConnectionOptions { PipeName = pipe, ConnectTimeout = TimeSpan.FromSeconds(5) });
+            int snapshots = 0, snapshotsWhenConfirmed = 0, questions = 0;
+            connection.SnapshotChanged += (_, _) => snapshots++;
+            using var dashboard = new DashboardViewModel(new MockNicInventory(), connection, new LocalizationManager(AppLanguage.English), confirm: (_, _) =>
+            {
+                if (++questions > 1) return true;
+                int before = snapshots;
+                Task.Run(async () =>
+                {
+                    await host.DisposeAsync();
+                    host = Host(pipe);
+                    await host.StartAsync();
+                }).GetAwaiter().GetResult();
+                Assert.Equal(before, snapshots);
+                snapshotsWhenConfirmed = snapshots;
+                return true;
+            });
+            await connection.ConnectAsync();
+            EngineStrategyViewModel vm = dashboard.EngineStrategy;
+
+            vm.SelectedStrategy = "WeightedByLinkSpeed";
+            await vm.SaveAsync();
+            Assert.Equal(file, File.ReadAllText(FilePath));
+            Assert.Contains("the service had restarted", vm.ProblemMessage);
+            Assert.Empty(vm.SavedMessage);
+            Assert.True(snapshots > snapshotsWhenConfirmed); // the current state was read again
+            Assert.Equal("RoundRobin", vm.SelectedStrategy);
+            Assert.Equal(1, questions);
+
+            vm.SelectedStrategy = "WeightedByLinkSpeed";
+            await vm.SaveAsync();
+            Assert.Equal(2, questions);
+            Assert.Equal("Saved.", vm.SavedMessage);
+            Assert.Equal("WeightedByLinkSpeed", Store(FilePath).Get().Saved);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task ADamagedFile_DoesNotStopTheService()
     {
@@ -385,6 +461,37 @@ public sealed class EngineStrategyTests : IDisposable
         Assert.Contains($"select-service-strategy.ps1 -PipeName {pipe}", text);
         await serving.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("Adaptive", Store(FilePath).Get().Saved);
+    }
+
+    /// <summary>The script only echoes the revision, so its versions before VELO-296 are refused in the same way.</summary>
+    [Fact]
+    public async Task TheScript_SavesNothing_WhenTheServiceRestartsBeforeTheSave()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        EngineStrategyStore earlier = Store(FilePath);
+        earlier.Set(Choose("RoundRobin", earlier.Get().Revision));
+        string file = File.ReadAllText(FilePath);
+
+        string pipe = $"vs-{Guid.NewGuid():N}"[..15];
+        async Task ServeAsync()
+        {
+            for (int request = 0; request < 2; request++)
+            {
+                EngineStrategyStore store = Store(FilePath); // a new service run for each request
+                await using NamedPipeServerStream server = TestPipes.CreateServer(pipe);
+                await server.WaitForConnectionAsync();
+                IpcRequest received = (await IpcFraming.ReadJsonFrameAsync<IpcRequest>(server, IpcProtocol.DefaultMaxRequestBytes))!;
+                await IpcFraming.WriteJsonFrameAsync(server, Send(store, received.Method!, received.Params));
+                await IpcFraming.ReadFrameAsync(server, IpcProtocol.DefaultMaxRequestBytes); // until the client closes
+            }
+        }
+
+        Task serving = ServeAsync();
+        (int exitCode, string text) = await RunScript("-PipeName", pipe, "-Strategy", "Adaptive", "-Confirm:$false");
+        Assert.True(exitCode == 1, text);
+        await serving.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(file, File.ReadAllText(FilePath));
     }
 
     private static async Task<(int ExitCode, string Output)> RunScript(params string[] arguments)
