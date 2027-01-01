@@ -58,8 +58,10 @@ public enum SystemProxyRestoreOutcome
     NothingToRestore,
 
     /// <summary>
-    /// The restore write did not reproduce the original exactly. The backup is kept for a
-    /// retry and the live configuration is NOT overwritten further.
+    /// The restore could not be verified: the write did not reproduce the original exactly, or
+    /// the verifying re-read itself failed (the write landed, but its effect is unconfirmed —
+    /// VELO-291 review P2-1). The backup is kept for a retry and the live configuration is NOT
+    /// overwritten further.
     /// </summary>
     VerifyFailed,
 

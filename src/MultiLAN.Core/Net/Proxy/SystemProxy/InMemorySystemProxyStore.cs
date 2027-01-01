@@ -7,7 +7,7 @@ namespace MultiLAN.Core.Net.Proxy.SystemProxy;
 /// (backup / apply / restore / conflict) can be exercised in full on any OS.
 ///
 /// It also offers knobs to simulate the Windows failure modes the manager must survive:
-/// unavailability, organization policy, a write that fails, and a "sticky" write that silently
+/// unavailability, organization policy, a write that fails, a read that fails (so restore's verifying read is exercised), and a "sticky" write that silently
 /// refuses to change a field (so restore verification catches it).
 /// </summary>
 public sealed class InMemorySystemProxyStore : ISystemProxyStore, ISystemProxyBackupStore
@@ -32,6 +32,13 @@ public sealed class InMemorySystemProxyStore : ISystemProxyStore, ISystemProxyBa
     public bool FailWrites { get; set; }
 
     /// <summary>
+    /// When true, <see cref="Read"/> throws <see cref="SystemProxyStoreException"/> — simulating
+    /// a Win32 query failure the manager must survive (VELO-291 review P2-1: Restore's verifying
+    /// read must not escape its "never throws" contract).
+    /// </summary>
+    public bool FailReads { get; set; }
+
+    /// <summary>
     /// When set, <see cref="Write"/> ignores the incoming value and leaves <see cref="Current"/>
     /// at this value instead — simulating a write the OS silently rejects, which the restore
     /// verification must detect.
@@ -46,7 +53,11 @@ public sealed class InMemorySystemProxyStore : ISystemProxyStore, ISystemProxyBa
 
     // ---- ISystemProxyStore -------------------------------------------------------------------
 
-    public WinInetProxySettings Read() => _current;
+    public WinInetProxySettings Read()
+    {
+        if (FailReads) throw new SystemProxyStoreException("simulated read failure");
+        return _current;
+    }
 
     public void Write(WinInetProxySettings settings)
     {

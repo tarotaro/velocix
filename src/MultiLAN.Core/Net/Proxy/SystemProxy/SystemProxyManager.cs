@@ -255,7 +255,21 @@ public sealed class SystemProxyManager
                     "プロキシ設定の復元に失敗しました。退避した設定は保持しています。再試行してください（" + ex.Message + "）。");
             }
 
-            WinInetProxySettings after = _store.Read();
+            WinInetProxySettings after;
+            try
+            {
+                after = _store.Read();
+            }
+            catch (SystemProxyStoreException ex)
+            {
+                // VELO-291 review P2-1: the restore write landed, but the verifying re-read
+                // itself failed (e.g. a transient Win32 / P/Invoke error). Restore must never
+                // throw and must not claim a success it cannot confirm: report an unverified
+                // restore, keep the backup for a retry, and do not overwrite the live config.
+                return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.VerifyFailed, original, null,
+                    "プロキシ設定の復元結果を確認できませんでした。現在の設定は上書きせず、退避した設定を保持しています。再試行してください（" + ex.Message + "）。");
+            }
+
             if (after != original)
             {
                 return new SystemProxyRestoreResult(SystemProxyRestoreOutcome.VerifyFailed, original, after,
