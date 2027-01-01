@@ -47,11 +47,11 @@ function New-Line {
     param([int]$Seq, [string[]]$Nics, [string]$IpcOk = 'true', [int]$OffsetSec = 3600)
     $utc = $commitTime.AddSeconds($OffsetSec + $Seq).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
     return '{"seq":' + $Seq + ',"timestampUtc":"' + $utc + '","ipcOk":' + $IpcOk +
-        ',"status":{"state":"Running","uptimeSeconds":100},"statistics":{"totalBytesSent":0},"nics":[' + ($Nics -join ',') + ']}'
+        ',"ipcError":null,"processAlive":null,"process":null,"status":{"state":"Running","uptimeSeconds":100},"statistics":{"totalBytesSent":0},"nics":[' + ($Nics -join ',') + ']}'
 }
 function New-FailedLine {
     param([int]$Seq)
-    return '{"seq":' + $Seq + ',"timestampUtc":"2027-01-02T01:30:00.000Z","ipcOk":false,"ipcError":"timeout","status":null,"statistics":null,"nics":null}'
+    return '{"seq":' + $Seq + ',"timestampUtc":"2027-01-02T01:30:00.000Z","ipcOk":false,"ipcError":"timeout","processAlive":null,"process":null,"status":null,"statistics":null,"nics":null}'
 }
 
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('velocix-nic-exclusion-' + [guid]::NewGuid().ToString('N'))
@@ -59,9 +59,10 @@ New-Item -ItemType Directory -Path $tempDir | Out-Null
 $samplesPath = Join-Path $tempDir 'samples [1].jsonl'   # 角括弧がワイルドカードとして展開されないこと
 
 function Invoke-Target {
-    param([string[]]$Lines, [string]$Commit = $goodCommit, [string]$Name = 'Tailscale')
+    param([string[]]$Lines, [string]$Commit = $goodCommit, [string]$Name = 'Tailscale', [byte[]]$Bytes)
     # 採取スクリプトと同じ BOM なし UTF-8。
-    [System.IO.File]::WriteAllText($samplesPath, (@($Lines | ForEach-Object { "$_`n" }) -join ''), (New-Object System.Text.UTF8Encoding($false)))
+    if (-not $Bytes) { $Bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes((@($Lines | ForEach-Object { "$_`n" }) -join '')) }
+    [System.IO.File]::WriteAllBytes($samplesPath, $Bytes)
     $arguments = @{ SamplesPath = $samplesPath; AdapterName = $Name }
     if ($Commit) { $arguments.CollectorCommit = $Commit }
     $result = & $target @arguments
@@ -147,6 +148,89 @@ try {
     Assert-Case '行の欠落' (Invoke-Target @($okLines[0], $okLines[2])) 'INSUFFICIENT' 'SequenceGap:1@2' '2/2/0'
     Assert-Case '先頭の欠落' (Invoke-Target @($okLines[1], $okLines[2])) 'INSUFFICIENT' 'SequenceGap:1@1' '2/2/0'
     Assert-Case '行の重複' (Invoke-Target @($okLines[0], $okLines[0])) 'INSUFFICIENT' 'SequenceGap:1@2' '2/2/0'
+
+    # --- 変換で失われる情報（PR #252 レビュー指摘）---
+    $line2 = $okLines[1]
+    $corruptCases = [ordered]@{
+        'isCandidate の重複 (true, false)' = $line2.Replace('"isCandidate":false', '"isCandidate":true,"isCandidate":false')
+        'isCandidate の重複 (エスケープ)'  = $line2.Replace('"isCandidate":false', '"isCandid\u0061te":true,"isCandidate":false')
+        'isCandidate の重複 (大文字違い)'  = $line2.Replace('"isCandidate":false', '"IsCandidate":true,"isCandidate":false')
+        'ipcOk の重複 (false, true)'       = $line2.Replace('"ipcOk":true', '"ipcOk":false,"ipcOk":true')
+        'nics の重複'                      = $line2.Replace('"nics":', '"nics":[],"nics":')
+        'status 内の重複'                  = $line2.Replace('"state":"Running"', '"state":"Error","state":"Running"')
+        'キーの大文字違い'                 = $line2.Replace('"isCandidate":false', '"ISCANDIDATE":false')
+        'nics が単一オブジェクト'          = (New-Line 2 @($excluded)).Replace('[', '').Replace(']', '')
+        'nics が null'                     = $line2 -replace '"nics":\[.*\]', '"nics":null'
+        'nics の要素が null'               = $line2.Replace('"nics":[', '"nics":[null,')
+        'nics の要素が配列'                = (New-Line 2 @("[$excluded]"))
+        'status が配列'                    = $line2 -replace '"status":(\{.*?\})', '"status":[$1]'
+        'state が数値'                     = $line2.Replace('"Running"', '1')
+        'uptimeSeconds が文字列'           = $line2.Replace('"uptimeSeconds":100', '"uptimeSeconds":"100"')
+        'ipcError の欠落'                  = $line2.Replace('"ipcError":null,', '')
+        'キーに不可視文字'                 = $line2.Replace('"ipcError"', '"ipcError\u0000"')
+        'タイムゾーンのない時刻'           = $line2.Replace('.000Z"', '.000"')
+        '行全体が配列'                     = "[$line2]"
+        '末尾コンマ (行)'                  = $line2 + ','
+        '末尾コンマ (配列)'                = $line2.Replace(']}', ',]}')
+        '末尾コンマ (オブジェクト)'        = $line2.Substring(0, $line2.Length - 1) + ',}'
+        '1 行に 2 サンプル'                = $line2 + $line2
+        'コメント'                         = $line2 + '/* x */'
+        '単一引用符'                       = $line2.Replace('"Running"', "'Running'")
+        '引用符のないキー'                 = $line2.Replace('"seq"', 'seq')
+        '先頭ゼロの数値'                   = $line2.Replace('"uptimeSeconds":100', '"uptimeSeconds":0100')
+        'NaN'                              = $line2.Replace('"totalBytesSent":0', '"totalBytesSent":0,"x":NaN')
+        '文字列内の制御文字'               = $line2.Replace('Running', "Run`tning")
+        '末尾の NUL'                       = $line2 + [char]0
+        'JSON ではない空白だけの行'        = [string][char]0xA0
+    }
+    foreach ($name in $corruptCases.Keys) {
+        Assert-Case $name (Invoke-Target @($okLines[0], $corruptCases[$name], $okLines[2])) 'INSUFFICIENT' 'CorruptLine:1@2' '3/2/0'
+    }
+    Assert-Case '採取途中のエラー (ipcOk=true)' (Invoke-Target @($okLines[0], $line2.Replace('"ipcError":null', '"ipcError":"x"'))) 'INSUFFICIENT' 'IpcFailed:1@2' '2/1/0'
+    Assert-Case '採取途中のエラー (nics=null)' (Invoke-Target @($okLines[0], ($corruptCases['nics が null'].Replace('"ipcError":null', '"ipcError":"x"')))) 'INSUFFICIENT' 'IpcFailed:1@2' '2/1/0'
+
+    # 不正な UTF-8 は、その行だけを破損とする。@ を 1 バイトずつ置き換える。
+    foreach ($bad in @(@('FF', @(0xFF)), @('途中で切れた文字', @(0xE3, 0x82)), @('冗長表現', @(0xC0, 0xAF)))) {
+        $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+        $badText = $latin1.GetString([byte[]]$bad[1])
+        $bytes = $latin1.GetBytes((New-Line 1 @($excluded)) + "`n" + (New-Line 2 @($excluded)).Replace('Running', "Run$badText") + "`n" + (New-Line 3 @($excluded)) + "`n")
+        Assert-Case "不正な UTF-8 ($($bad[0]))" (Invoke-Target -Bytes $bytes) 'INSUFFICIENT' 'CorruptLine:1@2' '3/2/0'
+    }
+
+    # --- 正しい JSON を破損扱いにしない ---
+    $tricky = $line2.Replace('"Running"', '"Run {}[],: \" \\ \u0027 \/ 表"').Replace('"totalBytesSent":0', '"totalBytesSent":0,"rate":-1.5E+3,"empty":{},"list":[[],{"a":1},{"a":2}],"仮想 \"NIC\"":true')
+    Assert-Case '記号・エスケープ・入れ子' (Invoke-Target @($okLines[0], $tricky)) 'EXCLUDED' '' '2/2/0'
+    Assert-Case '空白と CRLF' (Invoke-Target @(($okLines[0] + "`r"), ($line2.Replace('":', '" : ').Replace(',"', " ,`t`"") + " `r"))) 'EXCLUDED' '' '2/2/0'
+
+    # 実際の採取関数の出力を、観測スクリプトと同じ引数で保存したもの。
+    $observePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'observe-longrun.ps1'
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($observePath, [ref]$null, [ref]$null)
+    $collector = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-LongRunSampleRecord' }, $true)
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib/VelocixLongRun.ps1')
+    . ([scriptblock]::Create($collector.Extent.Text))
+    $PipeName = 'synthetic'; $ConnectTimeoutMs = 500; $IpcReadTimeoutMs = 500
+    function Invoke-VelocixIpcMethods {
+        param($PipeName, $Methods, $ConnectTimeoutMs, $ReadTimeoutMs)
+        if ($ipcFails) { throw 'timeout' }
+        return @{
+            status     = '{"state":"Running","uptimeSeconds":1,"detail":"<it''s & 表>"}' | ConvertFrom-Json
+            nics       = ('{"nics":[' + $excluded + ']}') | ConvertFrom-Json
+            statistics = '{"totalBytesSent":0,"perNic":[{"name":"a"},{"name":"b"}]}' | ConvertFrom-Json
+        }
+    }
+    $ipcFails = $false
+    # 時刻だけは、合成の採取元コミットより後に置き換える。
+    function Get-CollectedLine {
+        param([int]$Seq, [int]$ObservePid)
+        $record = Get-LongRunSampleRecord -Seq $Seq -ObservePid $ObservePid
+        $record.timestampUtc = $commitTime.AddSeconds($Seq).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+        return $record | ConvertTo-Json -Compress -Depth 6
+    }
+    $collected = @((Get-CollectedLine 1 0), (Get-CollectedLine 2 $PID))
+    Assert-Case '実際の採取関数の出力' (Invoke-Target $collected) 'EXCLUDED' '' '2/2/0'
+    $ipcFails = $true
+    $collected += Get-CollectedLine 3 0
+    Assert-Case '実際の採取関数の失敗' (Invoke-Target $collected) 'INSUFFICIENT' 'IpcFailed:1@3' '3/2/0'
 
     # --- 採取元 ---
     $r = Invoke-Target $okLines $oldCommit
