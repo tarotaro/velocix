@@ -169,6 +169,12 @@ try {
         'ipcError の欠落'                  = $line2.Replace('"ipcError":null,', '')
         'キーに不可視文字'                 = $line2.Replace('"ipcError"', '"ipcError\u0000"')
         'タイムゾーンのない時刻'           = $line2.Replace('.000Z"', '.000"')
+        '入れ子だけが UTC (statistics)'    = $line2.Replace('2027-01-02T', '2027-01-03T').Replace('.000Z"', '.000"').Replace('"totalBytesSent":0', '"totalBytesSent":0,"timestampUtc":"2027-01-03T01:00:02.000Z"')
+        '入れ子だけが UTC (先頭)'          = $line2.Replace('2027-01-02T', '2027-01-03T').Replace('.000Z"', '.000"').Replace('{"seq"', '{"x":{"seq":2,"timestampUtc":"2027-01-03T01:00:02.000Z"},"seq"')
+        '文字列の中だけが UTC'             = $line2.Replace('2027-01-02T', '2027-01-03T').Replace('.000Z"', '.000"').Replace('"Running"', '"\"timestampUtc\":\"2027-01-03T01:00:02.000Z\""')
+        'オフセット付きの時刻'             = $line2.Replace('.000Z"', '.000+09:00"')
+        'ミリ秒のない時刻'                 = $line2.Replace('.000Z"', 'Z"')
+        '存在しない日付'                   = $line2.Replace('2027-01-02T', '2027-02-30T')
         '行全体が配列'                     = "[$line2]"
         '末尾コンマ (行)'                  = $line2 + ','
         '末尾コンマ (配列)'                = $line2.Replace(']}', ',]}')

@@ -243,7 +243,9 @@ foreach ($rawLine in $latin1.GetString($bytes).Split([char]10)) {
         $line = $strictUtf8.GetString($latin1.GetBytes($rawLine))
         if ($lineNumber -eq 1) { $line = $line.TrimStart([char]0xFEFF) }
         Assert-StrictJsonObject $line
-        if ($line -cnotmatch '"timestampUtc"\s*:\s*"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z"') {
+        # 7 の ConvertFrom-Json は時刻を DateTime に変えるため、元の文字列で調べる。入れ子の
+        # 同名キーに一致しないよう、採取スクリプトが書く行頭の seq, timestampUtc に固定する。
+        if ($line -cnotmatch '^[ \t\r\n]*\{[ \t\r\n]*"seq"[ \t\r\n]*:[ \t\r\n]*[0-9]+[ \t\r\n]*,[ \t\r\n]*"timestampUtc"[ \t\r\n]*:[ \t\r\n]*"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"') {
             throw 'timestampUtc が UTC の時刻ではありません。'
         }
         $raw = $line | ConvertFrom-Json
