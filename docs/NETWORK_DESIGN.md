@@ -86,6 +86,15 @@
   - 方向・NIC ごとに独立して読む。失敗しても、列挙・候補判定・NIC 選択と他の NIC・方向の値には影響しない。
   - 既存のフィールドと列順は変えず、CSV の 2 列は末尾に追加した。表形式の出力は変更なし。
 
+- **送受信バイト数（VELO-312）**: `multilan list` の JSON / CSV に、NIC 別の累積値
+  `ReceiveBytes` / `TransmitBytes` を出す。取得元はエラー・破棄カウンター・パケット数と同じ
+  `NetworkInterface.GetIPStatistics()`（Windows では `GetIfEntry2`・昇格不要）。
+  - 起動やドライバーのリセットからの累積であり、速度や差分ではない。範囲は方向ごとの
+    受信バイト数と送信バイト数（それぞれ）。
+  - 取得できない・負値の場合は、その**方向だけ** JSON で `null`、CSV で空欄。`0` は実測ゼロだけを表す。
+  - 方向・NIC ごとに独立して読む。失敗しても、列挙・候補判定・NIC 選択と他の NIC・方向の値には影響しない。
+  - 既存のフィールドと列順は変えず、CSV の 2 列は末尾に追加した。表形式の出力は変更なし。
+
 ## 5. NIC 固定送出（`docs/adr/0002`・`docs/PHASE0_FINDINGS.md` §7.1）
 
 - **`bind`（送信元 IP）+ `IP_UNICAST_IF`/`IPV6_UNICAST_IF`（送出 IF）の併用**が基本。

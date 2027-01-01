@@ -73,10 +73,10 @@ public class OutputFormatterTests
         Assert.Equal(
             "Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4," +
             "ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets," +
-            "TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes", lines[0]);
+            "TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes,ReceiveBytes,TransmitBytes", lines[0]);
         Assert.Equal(
             "\"Dual, NIC\",Dual stack,10,110,Ethernet,Up,2500000000,1500,00:11:22:33:44:55,true,false," +
-            "192.0.2.1|198.51.100.2,,,,,,,,,,42,192.0.2.1/24|198.51.100.2/27,fe80::1234%110/64|2001:db8::1/128",
+            "192.0.2.1|198.51.100.2,,,,,,,,,,42,192.0.2.1/24|198.51.100.2/27,fe80::1234%110/64|2001:db8::1/128,,",
             lines[1]);
     }
 
@@ -100,9 +100,9 @@ public class OutputFormatterTests
         };
 
         string[] cells = OutputFormatter.AdaptersToCsv([adapter]).TrimEnd('\r', '\n').Split('\n')[1].Split(',');
-        Assert.Equal(24, cells.Length);
-        Assert.Equal(expectedIPv4, cells[^2]);
-        Assert.Equal(expectedIPv6, cells[^1]);
+        Assert.Equal(26, cells.Length);
+        Assert.Equal(expectedIPv4, cells[^4]);
+        Assert.Equal(expectedIPv6, cells[^3]);
     }
 
     [Fact]
@@ -122,7 +122,8 @@ public class OutputFormatterTests
         Assert.Equal(
             ("Name,Description,Id,IPv4InterfaceIndex,IPv6InterfaceIndex,InterfaceType,Status,LinkSpeedBps,Mtu," +
              "MacAddress,IsCandidate,IsVirtual,ExclusionReason,UnicastAddresses,Gateways,Dns,ReceiveErrors," +
-             "ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid").Split(','),
+             "ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid," +
+             "ReceiveBytes,TransmitBytes").Split(','),
             doc.RootElement[0].EnumerateObject().Select(p => p.Name));
 
         string[] lines = OutputFormatter.AdaptersToCsv(adapters)
@@ -130,6 +131,41 @@ public class OutputFormatterTests
         Assert.Equal("NetLuid", lines[0].Split(',')[21]);
         Assert.Equal(maximum, lines[1].Split(',')[21]);
         Assert.Equal(string.Empty, lines[2].Split(',')[21]);
+    }
+
+    [Fact]
+    public void AdapterBytes_AppendTrailingColumnsAndDistinguishZeroFromUnknown()
+    {
+        var adapters = AdapterFilter.Classify(
+            [
+                new AdapterDescriptor { Id = "a", Name = "A", Description = "Measured", ReceiveBytes = 0, TransmitBytes = 5_000_000_000 },
+                new AdapterDescriptor { Id = "b", Name = "B", Description = "Unknown" },
+            ],
+            new AdapterFilterOptions());
+
+        using var doc = JsonDocument.Parse(OutputFormatter.AdaptersToJson(adapters));
+        Assert.Equal("0", doc.RootElement[0].GetProperty("ReceiveBytes").GetRawText()); // measured zero, not null
+        Assert.Equal("5000000000", doc.RootElement[0].GetProperty("TransmitBytes").GetRawText());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement[1].GetProperty("ReceiveBytes").ValueKind);
+        Assert.Equal(JsonValueKind.Null, doc.RootElement[1].GetProperty("TransmitBytes").ValueKind);
+
+        string[] lines = OutputFormatter.AdaptersToCsv(adapters)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] header = lines[0].Split(',');
+        Assert.Equal(26, header.Length);
+        Assert.Equal("NetLuid", header[21]); // legacy positions preserved
+        Assert.Equal("IPv4Prefixes", header[22]);
+        Assert.Equal("IPv6Prefixes", header[23]);
+        Assert.Equal("ReceiveBytes", header[24]);
+        Assert.Equal("TransmitBytes", header[25]);
+        string[] rowA = lines[1].Split(',');
+        Assert.Equal(26, rowA.Length);
+        Assert.Equal("0", rowA[24]);
+        Assert.Equal("5000000000", rowA[25]);
+        string[] rowB = lines[2].Split(',');
+        Assert.Equal(26, rowB.Length);
+        Assert.Equal(string.Empty, rowB[24]); // unknown stays an empty cell, never 0
+        Assert.Equal(string.Empty, rowB[25]);
     }
 
     [Fact]
