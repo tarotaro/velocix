@@ -421,10 +421,11 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         _connection.StartPolling(TimeSpan.FromMilliseconds(10));
         await Until(() => seen.Count >= 5);
 
-        Assert.All(seen, s => Assert.Equal(ServiceAvailability.Connected, s.Availability));
-        Assert.All(seen, s => Assert.NotNull(s.ServiceNics));
-        Assert.Equal(seen.Count, seen.Select(s => s.ServiceUptimeSeconds).Distinct().Count());
-        Assert.Equal(seen.Count, seen.Select(s => s.Statistics).Distinct(ReferenceEqualityComparer.Instance).Count());
+        ServiceSnapshot[] polled = seen.ToArray(); // polling goes on, so look at one fixed set
+        Assert.All(polled, s => Assert.Equal(ServiceAvailability.Connected, s.Availability));
+        Assert.All(polled, s => Assert.NotNull(s.ServiceNics));
+        Assert.Equal(polled.Length, polled.Select(s => s.ServiceUptimeSeconds).Distinct().Count());
+        Assert.Equal(polled.Length, polled.Select(s => s.Statistics).Distinct(ReferenceEqualityComparer.Instance).Count());
         Assert.Equal(readsBefore + 1, _service.StrategyReads); // one request, however many polls
         Assert.Equal(knownBefore, vm.CanChoose);
         Assert.Equal(knownBefore, vm.CanSave);
