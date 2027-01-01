@@ -49,7 +49,7 @@ internal static class Program
         var progress = new Observation();
         var errors = new ConcurrentQueue<string>();
         var uiOutcome = new TaskCompletionSource<Outcome>();
-        var host = new DashboardHost(progress, options.PauseIpcAfter, stop.Token, uiOutcome, errors);
+        var host = new DashboardHost(progress, options.PauseIpcAfter, options.StrategyDelay, stop.Token, uiOutcome, errors);
         var ui = new Thread(host.Run) { IsBackground = true, Name = "WPF throughput dashboard" };
         ui.SetApartmentState(ApartmentState.STA);
 
@@ -107,9 +107,11 @@ internal static class Program
 
                     if (displayed >= options.Duration)
                     {
-                        outcome = state.Updates >= 2
-                            ? new("completed", 0, "Requested display duration reached.")
-                            : new("stalled", 3, "Fewer than two measured RX/TX chart updates arrived.");
+                        outcome = state.Updates < 2
+                            ? new("stalled", 3, "Fewer than two measured RX/TX chart updates arrived.")
+                            : options.StrategyDelay is not null && state.StrategyShown is null
+                                ? new("stalled", 3, "The delayed balancing strategy was not shown.")
+                                : new("completed", 0, "Requested display duration reached.");
                         break;
                     }
                 }
@@ -171,6 +173,7 @@ internal static class Program
             rangeHours = 24,
             requestedSeconds = options.Duration.TotalSeconds,
             pauseIpcAfterSeconds = options.PauseIpcAfter?.TotalSeconds,
+            strategyDelaySeconds = options.StrategyDelay?.TotalSeconds,
             gapLimitSeconds = GapLimit.TotalSeconds,
             memoryIntervalSeconds = MemoryInterval.TotalSeconds,
             elapsedSeconds = result.Elapsed.TotalSeconds,
@@ -179,6 +182,8 @@ internal static class Program
             firstUpdateSeconds = result.FirstUpdate?.TotalSeconds,
             lastUpdateSeconds = result.LastUpdate?.TotalSeconds,
             maxUpdateGapSeconds = result.MaxGap.TotalSeconds,
+            strategyShownSeconds = result.StrategyShown?.TotalSeconds,
+            chartUpdatesBeforeStrategy = result.UpdatesBeforeStrategy,
             ipcPauseObserved = host.IpcPauseObserved,
             errors = errors.ToArray(),
         }, Json);
@@ -232,14 +237,16 @@ internal static class Program
         public nuint PrivateUsage;
     }
 
-    private sealed record Options(TimeSpan Duration, TimeSpan? PauseIpcAfter)
+    private sealed record Options(TimeSpan Duration, TimeSpan? PauseIpcAfter, TimeSpan? StrategyDelay)
     {
         public static Options Parse(string[] args)
         {
             const string usage = "Usage: [--duration-seconds 5..86400] " +
-                "[--pause-ipc-after-seconds 3..(duration minus 6)]";
+                "[--pause-ipc-after-seconds 3..(duration minus 6)] " +
+                "[--delay-strategy-seconds 6..(duration minus 6)]";
             int duration = 12;
             int? pause = null;
+            int? delay = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < args.Length; i += 2)
             {
@@ -255,15 +262,21 @@ internal static class Program
                     case "--pause-ipc-after-seconds":
                         pause = seconds;
                         break;
+                    case "--delay-strategy-seconds":
+                        delay = seconds;
+                        break;
                     default:
                         throw new ArgumentException(usage);
                 }
             }
 
-            if (duration is < 5 or > 86_400 || pause is < 3 || pause > duration - 6)
+            if (duration is < 5 or > 86_400 || pause is < 3 || pause > duration - 6 ||
+                // Longer than GapLimit, so that a chart that waits for the strategy counts as stalled.
+                delay is < 6 || delay > duration - 6)
                 throw new ArgumentException(usage);
 
-            return new(TimeSpan.FromSeconds(duration), pause is { } value ? TimeSpan.FromSeconds(value) : null);
+            return new(TimeSpan.FromSeconds(duration), pause is { } value ? TimeSpan.FromSeconds(value) : null,
+                delay is { } late ? TimeSpan.FromSeconds(late) : null);
         }
     }
 }
@@ -271,7 +284,8 @@ internal static class Program
 internal sealed record Outcome(string Status, int ExitCode, string Reason);
 
 internal sealed record Reading(TimeSpan Elapsed, TimeSpan? DisplayElapsed, long Updates,
-    TimeSpan? FirstUpdate, TimeSpan? LastUpdate, TimeSpan MaxGap);
+    TimeSpan? FirstUpdate, TimeSpan? LastUpdate, TimeSpan MaxGap,
+    TimeSpan? StrategyShown, long UpdatesBeforeStrategy);
 
 internal sealed class Observation
 {
@@ -282,6 +296,8 @@ internal sealed class Observation
     private TimeSpan? _lastUpdate;
     private TimeSpan _maxGap;
     private long _updates;
+    private TimeSpan? _strategyShown;
+    private long _updatesBeforeStrategy;
     private Reading? _final;
 
     public void DisplayReady()
@@ -303,6 +319,16 @@ internal sealed class Observation
         }
     }
 
+    public void StrategyShown()
+    {
+        lock (_gate)
+        {
+            if (_ready is not { } ready || _final is not null || _strategyShown is not null) return;
+            _strategyShown = _clock.Elapsed - ready;
+            _updatesBeforeStrategy = _updates;
+        }
+    }
+
     public Reading Read()
     {
         lock (_gate)
@@ -319,7 +345,8 @@ internal sealed class Observation
     {
         TimeSpan? displayed = now - _ready;
         return new(now, displayed, _updates, _firstUpdate, _lastUpdate,
-            displayed is { } elapsed ? Max(_maxGap, elapsed - (_lastUpdate ?? TimeSpan.Zero)) : TimeSpan.Zero);
+            displayed is { } elapsed ? Max(_maxGap, elapsed - (_lastUpdate ?? TimeSpan.Zero)) : TimeSpan.Zero,
+            _strategyShown, _strategyShown is null ? _updates : _updatesBeforeStrategy);
     }
 
     private static TimeSpan Max(TimeSpan left, TimeSpan right) => left > right ? left : right;

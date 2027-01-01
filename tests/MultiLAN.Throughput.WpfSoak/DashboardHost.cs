@@ -24,11 +24,12 @@ namespace MultiLAN.Throughput.WpfSoak;
 internal sealed class DashboardHost(
     Observation progress,
     TimeSpan? pauseIpcAfter,
+    TimeSpan? strategyDelay,
     CancellationToken stop,
     TaskCompletionSource<Outcome> outcome,
     ConcurrentQueue<string> errors)
 {
-    private readonly G2Transport _transport = new(progress, pauseIpcAfter);
+    private readonly G2Transport _transport = new(progress, pauseIpcAfter, strategyDelay);
 
     public bool IpcPauseObserved => _transport.PauseObserved;
 
@@ -106,6 +107,9 @@ internal sealed class DashboardHost(
         ThroughputChartControl? receive = null;
         ThroughputChartControl? send = null;
         EventHandler? onChartChanged = null;
+        DependencyPropertyDescriptor? enabledProperty = null;
+        ComboBox? strategyChoice = null;
+        EventHandler? onStrategyEnabled = null;
         try
         {
             stop.ThrowIfCancellationRequested();
@@ -164,6 +168,18 @@ internal sealed class DashboardHost(
             chartProperty.AddValueChanged(receive, onChartChanged);
             chartProperty.AddValueChanged(send, onChartChanged);
 
+            // The selector is enabled once the service has answered what its strategy is.
+            TextBlock activeStrategy = Bound<TextBlock>(elements, TextBlock.TextProperty, "ActiveText");
+            strategyChoice = Bound<ComboBox>(elements, UIElement.IsEnabledProperty, "CanChoose");
+            enabledProperty = DependencyPropertyDescriptor.FromProperty(UIElement.IsEnabledProperty, typeof(ComboBox));
+            onStrategyEnabled = (_, _) => dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+            {
+                if (strategyChoice.IsEnabled && connection.Current.EngineStrategy is not null &&
+                    activeStrategy.Text == dashboard.EngineStrategy.ActiveText)
+                    progress.StrategyShown();
+            });
+            enabledProperty.AddValueChanged(strategyChoice, onStrategyEnabled);
+
             progress.DisplayReady();
             connect = Task.Run(async () =>
             {
@@ -186,6 +202,9 @@ internal sealed class DashboardHost(
                 chartProperty!.RemoveValueChanged(receive!, onChartChanged);
                 chartProperty.RemoveValueChanged(send!, onChartChanged);
             }
+
+            if (onStrategyEnabled is not null)
+                enabledProperty!.RemoveValueChanged(strategyChoice!, onStrategyEnabled);
 
             if (!dispatcher.HasShutdownStarted)
                 app.Shutdown();
@@ -235,7 +254,7 @@ internal sealed class DashboardHost(
 
     // Same scripted IIpcTransport boundary and sample fixture as G2M-11 / VELO-257.
     // Advance the cumulative counters at each poll to produce positive RX and TX rates.
-    private sealed class G2Transport(Observation progress, TimeSpan? pauseIpcAfter) : IIpcTransport
+    private sealed class G2Transport(Observation progress, TimeSpan? pauseIpcAfter, TimeSpan? strategyDelay) : IIpcTransport
     {
         private readonly Stopwatch _uptime = Stopwatch.StartNew();
         private int _requests;
@@ -252,6 +271,10 @@ internal sealed class DashboardHost(
                 _pauseObserved = true;
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
             }
+
+            // Every strategy answer is late; all other methods keep answering at once.
+            if (request.Method == IpcMethods.EngineStrategy && strategyDelay is { } delay)
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
 
             return IpcResponse.Success(request.Id, request.Method switch
             {
