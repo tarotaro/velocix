@@ -2,6 +2,7 @@ using MultiLAN.Core.Ipc;
 using MultiLAN.Core.Net.Proxy.SystemProxy;
 using MultiLAN.Presentation.Localization;
 using MultiLAN.Presentation.Services;
+using MultiLAN.Presentation.Services.Ipc;
 using MultiLAN.Presentation.ViewModels;
 using Xunit;
 
@@ -415,6 +416,64 @@ public sealed class BrowserAccelerationViewModelTests
         Assert.Equal(0, store.WriteCount);
         Assert.False(vm.IsManaged);
         Assert.False(vm.IsBusy);
+    }
+
+    /// <summary>
+    /// VELO-291 review P2 (round 4): Codex-win's stale-publish race end to end through the
+    /// REAL stack — real <see cref="IpcServiceConnection"/> + real
+    /// <see cref="AccelerationStopCoordinator"/> + real <see cref="ProxyControlGate"/> + the
+    /// real view model — driven by <see cref="StaleObservationTransport"/>. A periodic-style
+    /// refresh reads "Running", stalls on its last IPC read (the app-rules fetch), the tray
+    /// stop completes and publishes "Disabled", and only then is the stale refresh released.
+    /// Pre-fix the stale push republished Running over the stop's Disabled, so the enable
+    /// click's entry check passed and the apply pointed WinINET at the stopped listener.
+    /// Post-fix the observation-sequence guard discards the stale push and the click sees
+    /// the stopped state — nothing is written.
+    /// </summary>
+    [Fact]
+    public async Task StaleRefreshRepublishingRunningAfterStop_EnableWritesNothing()
+    {
+        var transport = new StaleObservationTransport();
+        await using var connection = new IpcServiceConnection(transport: transport);
+        var systemProxy = new CountingSystemProxy();
+        var gate = new ProxyControlGate();
+        var coordinator = new AccelerationStopCoordinator(() => connection.Current, connection, systemProxy, gate);
+        (BrowserAccelerationViewModel vm, InMemorySystemProxyStore store) = New(
+            isLocalProxyRunning: () => connection.Current.Proxy?.State == IpcProxyState.Running,
+            gate: gate);
+
+        // 1. Connect: the service reports the proxy Running (rules cached at r1).
+        await connection.ConnectAsync();
+        Assert.True(vm.IsLocalProxyRunning);
+
+        // 2. New rules revision; a stale refresh reads proxy.status as Running, then stalls on
+        //    its app-rules fetch — Codex-win's "polling waits on the app-rules response" window.
+        transport.RulesRevision = "r2";
+        Task stale = connection.RefreshAsync();
+        await transport.StaleRulesRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // 3. The tray stop completes while the stale observation is mid-flight: the listener is
+        //    down, WinINET is restored, and Disabled is published.
+        AccelerationStopResult stopResult = await coordinator.StopAsync();
+        Assert.True(stopResult.Succeeded);
+        Assert.Equal(AccelerationStopServiceOutcome.Stopped, stopResult.ServiceStop);
+        Assert.Equal(1, systemProxy.DisableCount);
+        Assert.False(vm.IsLocalProxyRunning);
+
+        // 4. Release the stale refresh. Pre-fix this republished Running over the stop's
+        //    Disabled; post-fix the round-4 guard discards it (its observation is older).
+        transport.RulesStallRelease.TrySetResult();
+        await stale.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.IsLocalProxyRunning);
+
+        // 5. The enable click now sees the stopped state at entry — no consent, no gate run,
+        //    and no WinINET write can point the browsers at the stopped listener.
+        await vm.EnableAsync();
+
+        Assert.Equal(0, store.WriteCount);
+        Assert.False(vm.IsManaged);
+        Assert.False(vm.IsBusy);
+        Assert.Equal(new[] { IpcMethods.ProxyStop }, transport.ProxyCommands);
     }
 
     /// <summary>

@@ -40,6 +40,18 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     private volatile ServiceSnapshot _current;
     private volatile IReadOnlyList<IpcNicInfo>? _serviceNicList;
     private volatile IpcAppRulesResult? _appRules; // last fetched; valid while the status reports its revision
+
+    // VELO-291 review round 4 (P2): observation publish guard. Every observation (connect or
+    // refresh) stamps itself with a monotonically increasing sequence when it STARTS; a push only
+    // replaces the published state when its observation is not older than the newest one already
+    // published. A slow observation — e.g. a polling refresh whose status read said "Running" but
+    // whose later IPC reads stalled on a busy pipe — that completes AFTER a proxy stop published
+    // Disabled must not republish its stale Running snapshot over it: the apply-time live re-check
+    // would otherwise see a state that no longer exists and point WinINET at the stopped listener.
+    private readonly object _publishLock = new();
+    private long _observationSequence; // incremented (Interlocked) at the start of every observation
+    private long _publishedSequence;   // sequence of the newest observation already published (under _publishLock)
+
     private int _requestId;
     private CancellationTokenSource? _pollCts;
     private Task? _pollLoop;
@@ -60,9 +72,10 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     public event EventHandler<ServiceSnapshot>? SnapshotChanged;
 
     /// <summary>
-    /// NIC inventory as reported by the service on the last successful connect (null until
-    /// then). The dashboard's primary NIC list stays the local Core inventory; this is the
-    /// service-side view for cross-checking/diagnostics.
+    /// NIC inventory as reported by the service on the last successfully published observation
+    /// (null until then); it updates atomically with the snapshot it belongs to (round-4 guard),
+    /// never from a stale observation. The dashboard's primary NIC list stays the local Core
+    /// inventory; this is the service-side view for cross-checking/diagnostics.
     /// </summary>
     public IReadOnlyList<IpcNicInfo>? ServiceNicList => _serviceNicList;
 
@@ -76,7 +89,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     {
         ObjectDisposedException.ThrowIf(_disposed, nameof(IpcServiceConnection));
 
-        Push(new ServiceSnapshot
+        long observation = Interlocked.Increment(ref _observationSequence);
+
+        Push(observation, new ServiceSnapshot
         {
             Availability = ServiceAvailability.Connecting,
             Detail = "Connecting to the MultiLAN service...",
@@ -90,8 +105,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
             IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
 
-            _serviceNicList = nics.Nics;
-            Push(Connected(status, statistics, proxy, proxySupported, nics, appRules));
+            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules), nics.Nics);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -99,7 +113,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
         catch (Exception ex)
         {
-            Push(MapFailure(ex));
+            Push(observation, MapFailure(ex));
         }
     }
 
@@ -112,21 +126,23 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     {
         if (_disposed) return;
 
+        long observation = Interlocked.Increment(ref _observationSequence);
+
         try
         {
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
 
             // VELO-56: re-fetch the NIC list on every refresh (it is a cheap local read on
             // the service), so per-NIC health — link down, cooldown, rejoin — and the current
-            // NIC selection reach the dashboard without a reconnect.
+            // NIC selection reach the dashboard without a reconnect. The list is published
+            // together with the snapshot (round 4 guard), never before it.
             IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
-            _serviceNicList = nics.Nics;
 
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
             IpcAppRulesResult? appRules = await GetAppRulesAsync(status, cancellationToken).ConfigureAwait(false);
 
-            Push(Connected(status, statistics, proxy, proxySupported, nics, appRules));
+            Push(observation, Connected(status, statistics, proxy, proxySupported, nics, appRules), nics.Nics);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -134,7 +150,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         }
         catch (Exception ex)
         {
-            Push(MapFailure(ex));
+            Push(observation, MapFailure(ex));
         }
     }
 
@@ -469,10 +485,37 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         Statistics = null,
     };
 
-    private void Push(ServiceSnapshot snapshot)
+    /// <summary>
+    /// Publishes an observation's snapshot through the round-4 guard and raises
+    /// <see cref="SnapshotChanged"/> — outside the publish lock, and only when the publish
+    /// actually won, so a stale observation raises no event at all (nothing changed).
+    /// </summary>
+    private void Push(long observation, ServiceSnapshot snapshot, IReadOnlyList<IpcNicInfo>? serviceNics = null)
     {
-        _current = snapshot;
+        if (!TryPublish(observation, snapshot, serviceNics)) return;
         SnapshotChanged?.Invoke(this, snapshot);
+    }
+
+    /// <summary>
+    /// VELO-291 review round 4 (P2): replaces the published state only when the observation is
+    /// not older than the newest one already published. State fields are updated atomically
+    /// under <see cref="_publishLock"/> — including the service NIC list, which used to be
+    /// assigned before the push and could therefore update while a newer state stood published.
+    /// A stale observation (its IPC reads resolved after a newer observation published — e.g. a
+    /// polling refresh that read "Running", stalled on the pipe, and finished after a proxy stop
+    /// published "Disabled") is discarded entirely: it changes nothing, so the apply-time live
+    /// re-check can never see a state that the stop already took down.
+    /// </summary>
+    private bool TryPublish(long observation, ServiceSnapshot snapshot, IReadOnlyList<IpcNicInfo>? serviceNics)
+    {
+        lock (_publishLock)
+        {
+            if (observation < _publishedSequence) return false;
+            _publishedSequence = observation;
+            _current = snapshot;
+            if (serviceNics is not null) _serviceNicList = serviceNics;
+            return true;
+        }
     }
 
     private sealed class IpcServiceException : Exception

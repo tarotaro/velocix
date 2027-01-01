@@ -216,6 +216,59 @@ Windows 専用プロジェクト（`MultiLAN.Desktop`）は本地ではビルド
 実挙動の実機受入は VELO-56/57 のランブック範囲に残る（`TrayLanguageSmoke` も未実施のまま）。
 本修正もネットワーク設定・スループット・権限昇格に影響しない。
 
+### 2027-01-01 — PR #224 レビュー修正ラウンド 4（Codex-win 4 回目のレビュー — P2: stale 観測が停止の公開を上書きし得る）
+
+Codex-win の 4 回目のレビュー（起点 `6a2ecaf`）で指摘された P2: ラウンド 3 のライブ再チェック
+は公開された状態を正しく読むが、**状態そのものを stale な観測が上書きし得る**。定期ポーリング
+が proxy.status で "Running" を読み、その後のアプリルール応答待ちで保留中 — その間に停止側の
+リフレッシュが完了し "Disabled" を公開 — その後で stale なポーリングが完了し、古い "Running"
+スナップショットを停止の公開の上に再公開する。停止宣告の後にキューされた適用は停止マークにも
+一致するため（マークは停止宣告より前に取得される）、この上書きの後ライブ再チェックは
+"Running" を見て既に停止済みのリスナーへ WinINET を向ける。
+
+修正は `IpcServiceConnection` の**観測公開ガード**: 各観測（connect / refresh）は開始時に単調
+増加のシーケンスを刻印し（`Interlocked.Increment`）、`Push` は観測が既に公開済みの最新より
+古くない場合のみ状態を置き換える（`_publishLock` 下の `TryPublish`、厳密 `<` 比較なので
+同一観測の再公開 — Connect の Connecting→Connected — は従来どおり機能する）。stale 観測は
+丸ごと破棄され、状態も `SnapshotChanged` イベントも発行しない。サービス NIC リストも
+スナップショットと原子的に公開されるよう変更（以前は push 前に代入されており、新しい状態が
+公開された後も更新され得た）。停止自身のコマンド後リフレッシュは新しいシーケンスを取得して
+従来どおり公開する。ラウンド 3 の防御（適用時ライブ再チェック＋停止マーク）はそのまま維持 —
+ガードは再チェックが依拠するキャッシュの上書きレースを閉じる。
+
+新規の共有フェイクトランスポート `StaleObservationTransport`（apps.rules の 2 回目取得を TCS で
+保留 — テストが保留入力を停止発行前に待機するため、sleep・スケジューリング依存なしに
+Codex-win の順序を決定論的に再現）によるリグレッションテスト 2 件:
+
+- `IpcServiceConnectionTests.StaleRefresh_CompletingAfterProxyStop_DoesNotRepublishRunning`:
+  接続が Running を読む → リフレッシュ #2 が Running を読んで apps.rules 取得で保留 →
+  `StopProxyAsync` が Disabled を公開 → stale リフレッシュを解放 → スナップショットがなお
+  Disabled であり `SnapshotChanged` が 0 回発行されることをアサート。
+- `BrowserAccelerationViewModelTests.StaleRefreshRepublishingRunningAfterStop_EnableWritesNothing`:
+  同じ順序を実スタック経由でエンドツーエンドに（実際の `IpcServiceConnection` ＋実際の
+  `AccelerationStopCoordinator` ＋実際の `ProxyControlGate` ＋実際のビューモデル）。停止完了と
+  stale リフレッシュの解放後、enable クリックは入口で停止済み状態を見る — 同意ダイアログも
+  ゲート実行も発生せず、`store.WriteCount == 0`・未管理・busy 解放・トランスポートの
+  プロキシコマンドはちょうど `proxy.stop` 1 件のみ。
+
+2 件いずれも修正前のコードに対しては失敗する（ガードを一時的に戻して検証済み — Test A は
+Expected: Disabled / Actual: Running、Test B は stale 上書き後に VM が Running を見るため
+`Assert.False(vm.IsLocalProxyRunning)` で失敗）— 本物のリグレッションカバー。
+
+mac ローカル（ラウンド 2/3 と同じ環境・非昇格）で再検証:
+
+| Release 検証（mac ローカル） | 結果 |
+|---|---|
+| `dotnet test tests/MultiLAN.Core.Tests -c Release` | 全 605 合格 |
+| `dotnet test tests/MultiLAN.Presentation.Tests -c Release` | 全 339 合格（ラウンド 4 の新規 2 件を含む） |
+| `dotnet test tests/MultiLAN.Cli.Tests -c Release` | 全合格 — 470 合格 + スキップ 1（既存の環境依存 native RTT テスト） |
+| `dotnet test tests/MultiLAN.Service.Tests -c Release` | 全 209 合格 |
+
+Windows 専用プロジェクト（`MultiLAN.Desktop`）は本地ではビルドできず、従来どおり Windows CI
+に委譲。ビルド/テストの PASS はコードレベル検証であり Windows 実機受入ではない — トレイの
+実挙動の実機受入は VELO-56/57 のランブック範囲に残る（`TrayLanguageSmoke` も未実施のまま）。
+本修正もネットワーク設定・スループット・権限昇格に影響しない。
+
 VELO-290 — benchmark --duration の .NET タイマー表現不能値を検出・接続・メモリ確保の前に拒否
 
 `--duration` は int としてパースされるため 4294968〜Int32.MaxValue が CLI から到達可能で、
