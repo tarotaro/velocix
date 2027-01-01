@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using MultiLAN.Core.Models;
 
 namespace MultiLAN.Presentation.Nics;
@@ -26,6 +27,13 @@ public sealed class NicDisplay
     /// </summary>
     public bool IsWireless { get; init; }
 
+    /// <summary>
+    /// True for a physical wired LAN adapter: an Ethernet interface type that Core does not judge
+    /// virtual. Independent of link state, addresses and <see cref="IsCandidate"/>. Any other
+    /// interface type is false rather than assumed to be a LAN.
+    /// </summary>
+    public bool IsPhysicalWiredLan { get; init; }
+
     public bool IsExplicitlySelectable { get; init; }
 
     /// <summary>OS-reported link speed in bits/second; -1 when unknown. NOT a measured value.</summary>
@@ -45,12 +53,20 @@ public sealed class NicDisplay
             IsCandidate = info.IsCandidate,
             ExclusionReason = info.ExclusionReason,
             IsVirtual = info.IsVirtual,
-            IsWireless = info.Descriptor.InterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211,
+            IsWireless = info.Descriptor.InterfaceType == NetworkInterfaceType.Wireless80211,
+            IsPhysicalWiredLan = !info.IsVirtual && IsEthernet(info.Descriptor.InterfaceType),
             IsExplicitlySelectable = info.IsExplicitlySelectable,
             ReportedLinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
             Address = FirstRoutableAddress(info),
         };
     }
+
+    private static bool IsEthernet(NetworkInterfaceType type) => type
+        is NetworkInterfaceType.Ethernet
+        or NetworkInterfaceType.Ethernet3Megabit
+        or NetworkInterfaceType.FastEthernetT
+        or NetworkInterfaceType.FastEthernetFx
+        or NetworkInterfaceType.GigabitEthernet;
 
     private static string FirstRoutableAddress(AdapterInfo info)
     {
