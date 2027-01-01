@@ -25,6 +25,13 @@ public sealed class AdapterDescriptor
     /// <summary>Current Windows NET_LUID for diagnostics. Null when unavailable. Do not persist.</summary>
     public ulong? NetLuid { get; init; }
 
+    /// <summary>
+    /// True when the OS reports the adapter is backed by physical hardware (Windows
+    /// MIB_IF_ROW2.HardwareInterface). Diagnostics only; never used for NIC selection.
+    /// Null on non-Windows or when the flag cannot be read.
+    /// </summary>
+    public bool? HardwareInterface { get; init; }
+
     public NetworkInterfaceType InterfaceType { get; init; }
     public OperationalStatus OperationalStatus { get; init; }
 

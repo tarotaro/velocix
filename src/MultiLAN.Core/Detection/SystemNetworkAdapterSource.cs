@@ -15,6 +15,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
     private readonly Func<IEnumerable<NetworkInterface>> _enumerate;
     private readonly Func<AddressFamily, int, uint?>? _readIpMtu;
     private readonly Func<int, ulong?> _resolveLuid;
+    private readonly Func<int, bool?> _readHardwareInterface;
 
     public SystemNetworkAdapterSource() : this(NetworkInterface.GetAllNetworkInterfaces) { }
 
@@ -28,10 +29,17 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
 
     internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate,
         Func<AddressFamily, int, uint?>? readIpMtu, Func<int, ulong?> resolveLuid)
+        : this(enumerate, readIpMtu, resolveLuid, WindowsHardwareInterface.Read) { }
+
+    /// <summary>Test seam: supplies the hardware-interface reader instead of the live OS read.</summary>
+    internal SystemNetworkAdapterSource(Func<IEnumerable<NetworkInterface>> enumerate,
+        Func<AddressFamily, int, uint?>? readIpMtu, Func<int, ulong?> resolveLuid,
+        Func<int, bool?> readHardwareInterface)
     {
         _enumerate = enumerate;
         _readIpMtu = readIpMtu;
         _resolveLuid = resolveLuid;
+        _readHardwareInterface = readHardwareInterface;
     }
 
     public IReadOnlyList<AdapterDescriptor> GetAdapters()
@@ -94,6 +102,7 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
                 IPv4InterfaceIndex = ipv4Index,
                 IPv6InterfaceIndex = ipv6Index,
                 NetLuid = ReadLuid(ipv4Index, ipv6Index),
+                HardwareInterface = ReadHardwareInterface(ipv4Index, ipv6Index),
                 InterfaceType = nic.NetworkInterfaceType,
                 OperationalStatus = nic.OperationalStatus,
                 SpeedBitsPerSecond = speed,
@@ -121,6 +130,26 @@ public sealed class SystemNetworkAdapterSource : INetworkAdapterSource
         // Either family can identify the adapter. Avoid retrying the same index.
         ulong? luid = ipv4Index > 0 ? _resolveLuid(ipv4Index) : null;
         return luid ?? (ipv6Index > 0 && ipv6Index != ipv4Index ? _resolveLuid(ipv6Index) : null);
+    }
+
+    /// <summary>
+    /// Reads the physical-hardware flag for one adapter. Never throws: a failed read leaves
+    /// only this value null, so it cannot affect enumeration of this or any other adapter.
+    /// </summary>
+    private bool? ReadHardwareInterface(int ipv4Index, int ipv6Index)
+    {
+        // Either family can identify the adapter. Avoid retrying the same index. A false
+        // answer is a valid result, so only null (unavailable) falls through to the other
+        // family; a read that throws is treated as unavailable rather than retried.
+        try
+        {
+            bool? value = ipv4Index > 0 ? _readHardwareInterface(ipv4Index) : null;
+            return value ?? (ipv6Index > 0 && ipv6Index != ipv4Index ? _readHardwareInterface(ipv6Index) : null);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private uint? ReadFamilyMtu(AddressFamily family, int index, int? managedMtu)

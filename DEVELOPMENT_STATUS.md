@@ -5566,3 +5566,39 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
   の値を返す）。
 - **未検証**: Windows 実機での読み取り専用照合は本 Run で未実施。Windows CI の結果は PR の
   チェックとして別記録（Issue コメント）。GUI への表示はスコープ外。**実機ゲートの状態は変更なし。**
+
+## VELO-314: CLI の NIC 一覧にハードウェアインターフェースフラグを追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の物理ハードウェア裏付けフラグ
+  `HardwareInterface`（`bool?`）。取得元は `GetIfEntry2` の `MIB_IF_ROW2.HardwareInterface`
+  （Windows・昇格不要）で、エラーカウンター（VELO-117）と同じインターフェースインデックスを
+  IPv4 → IPv6 の順に使う。CSV は末尾に 1 列（26 → 27 列）、JSON はオブジェクトの末尾に追加。
+  既存のフィールド・列順・フィルタ・表形式の出力は変更なし。診断専用で、候補判定・仮想判定
+  （正本は MSFT_NetAdapter）・NIC 選択には使わない。仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **未取得時**: 非 Windows・読み取り失敗・インターフェースインデックスなしの場合、JSON は
+  `null`、CSV は空欄で、OS の報告する `true` / `false` と区別する。NIC ごとに独立して読む
+  （try/catch はヘルパー全体を包む）ため、1 枚の読み取り失敗でも他の NIC と列挙は失われない。
+  `false` は有効な回答なので再試行しない。
+- **P/Invoke の根拠**: MS Learn の `MIB_IF_ROW2` 定義より `HardwareInterface` は
+  `InterfaceAndOperStatusFlags`（1 バイトのビットフィールド構造体のビット 0）。x64 レイアウトは
+  `InterfaceLuid` @0・`InterfaceIndex` @8・フラグバイト @1152・`sizeof` 1352 を確認し、
+  `LayoutKind.Explicit`（Size 1352）で必要な 2 フィールドのみ宣言した。x86 は 1348 だが
+  0〜1188 のオフセットは同一で、バッファは 1352 バイト確保なので両アーキテクチャで安全。
+  SDK ヘッダー（netioapi.h）との直接突合は未実施（ミラーにヘッダーがない）。残りのレイアウト
+  検証は Windows CI と独立レビューに委ねる。
+- **テスト**: 合成データで `true` / `false` / 欠測の出力（JSON の `true` / `false` / `null`、
+  CSV の `true` / `false` / 空欄）、末尾追加（既存 26 列の順序不変）、IPv4 → IPv6 の探索順と
+  `false` は再試行しないこと、1 枚の読み取り失敗での NIC 単位分離、インデックスなしでは
+  読み取り自体を起こさないこと、非 Windows ではネイティブ呼び出しなしの `null` を確認。
+  Windows でのみ走る実 API テスト（`RealApi_GetIfEntry2_OverLoopback`）はループバックで
+  P/Invoke 署名とレイアウトを OS と照合し、不正インデックスは `null` になることを確認する
+  （ループバックは物理 NIC ではないため実機 NIC の値は示さない）。
+- **検証（macOS・Qwen4-mac・SDK 10.0.405）**: 起点は main の `b8d77dc`。Release ビルドは
+  警告 0・エラー 0。テストは Core 632 件合格（新規 10 件を含む）、CLI 470 件合格・1 件スキップ
+  （`NativeRttReachesBenchmarkOutput` は既存のスキップ）、Presentation 401 件合格、
+  Service 249 件合格、Wfp.Windows 52 件合格。実際の `list --all --json` / `--csv` で
+  JSON の `HardwareInterface: null` と CSV 末尾の空欄列（非 Windows パス）を確認。
+- **未検証**: Windows 実機での読み取り（`GetIfEntry2` の実呼び出しと `MIB_IF_ROW2`
+  レイアウトの OS 照合）は本 Run（macOS）で未実施。Windows CI と非昇格の独立レビュー環境で
+  確認する。物理 NIC と仮想 NIC の実機での true/false 比較も未実施（実機NICが利用できない
+  ため）。GUI への表示はスコープ外。**実機ゲートの状態は変更しない**。

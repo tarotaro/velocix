@@ -95,6 +95,18 @@
   - 方向・NIC ごとに独立して読む。失敗しても、列挙・候補判定・NIC 選択と他の NIC・方向の値には影響しない。
   - 既存のフィールドと列順は変えず、CSV の 2 列は末尾に追加した。表形式の出力は変更なし。
 
+- **ハードウェアインターフェースフラグ（VELO-314）**: `multilan list` の JSON / CSV に、NIC 別の
+  物理ハードウェア裏付けフラグ `HardwareInterface` を出す。取得元は `GetIfEntry2` の
+  `MIB_IF_ROW2.HardwareInterface`（Windows・昇格不要）で、エラーカウンターと同じインターフェース
+  インデックスを使う。**診断専用** — 候補判定・仮想判定・NIC 選択には使わない（仮想判定の正本は
+  MSFT_NetAdapter の `Virtual` / `ConnectorPresent` / `HardwareInterface` のまま）。
+  - OS の報告する `true`（物理ハードウェア）・`false`（非ハードウェア）・取得不能を区別する。
+    取得できない場合（非 Windows・読み取り失敗・インターフェース番号なし）は JSON で `null`、
+    CSV で空欄。
+  - NIC ごとに独立して読む。失敗しても、その値だけが欠測になり、列挙・候補判定・NIC 選択には
+    影響しない。
+  - 既存のフィールドと列順は変えず、CSV の 1 列は末尾に追加した。表形式の出力は変更なし。
+
 ## 5. NIC 固定送出（`docs/adr/0002`・`docs/PHASE0_FINDINGS.md` §7.1）
 
 - **`bind`（送信元 IP）+ `IP_UNICAST_IF`/`IPV6_UNICAST_IF`（送出 IF）の併用**が基本。
