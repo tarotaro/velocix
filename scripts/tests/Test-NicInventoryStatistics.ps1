@@ -22,7 +22,8 @@
     （外側波括弧なしの本文テキスト）なため、Windows 実機・NetAdapter モジュールなしで
     合成データ全パスを検証できる（macOS / Linux / Windows の pwsh 7 および
     Windows PowerShell 5.1 で実行可能）。タイムアウトパスは Start-Sleep 60 秒の
-    ガッターを TimeoutSec=2 で打ち切り、後続アダプターの処理継続も確認する。
+    ガッターを短い期限（5 秒）で打ち切り、後続アダプターの処理継続も確認する。
+    ハングしないモックは別の呼び出しに分け、余裕のある期限（30 秒）を使う（VELO-304）。
 
     注意（誠実な報告）:
       このテストは「セレクター計画 / タイムアウト・失敗捕捉のロジック」を検証する
@@ -158,7 +159,6 @@ switch ($adapter.Name) {
 
 $adapters = @(
     [PSCustomObject]@{ Name = 'OkNic';          ifIndex = 11 },
-    [PSCustomObject]@{ Name = 'HangNic';        ifIndex = 12 },
     [PSCustomObject]@{ Name = 'BadNic';         ifIndex = 13 },
     [PSCustomObject]@{ Name = 'NullNic';        ifIndex = 14 },
     [PSCustomObject]@{ Name = 'NoPropNic';      ifIndex = 15 },
@@ -167,17 +167,20 @@ $adapters = @(
     [PSCustomObject]@{ Name = 'NoDataBareNic';  ifIndex = 18 }
 )
 
-# 2 秒の制限は全アダプターに適用する。BadNic はコマンド探索を行わず終了エラーを
-# 生成し、HangNic だけが意図的に制限時間を超える。
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-$records = @(Invoke-AdapterStatisticsSnapshot -Adapters $adapters `
-        -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec 2)
-$sw.Stop()
+# VELO-304: TimeoutSec は 1 回の呼び出しの全アダプターに適用されるため、ハングしないモックと
+# ハング試験を別の呼び出しに分ける。プロセスで最初のランスペース起動は遅くなることがあり、
+# CI の 5.1 では 2 秒の期限を超えた。ハングしないモックの期限は、起動が遅れても超えない
+# 安全上限で、通常は待たない。
+$normalTimeoutSec = 30
+# ハング試験は必ず期限いっぱい待つので短くする。先に通常の呼び出しを済ませ、初回起動の遅れを
+# 後続アダプターの処理時間に含めない。
+$hangTimeoutSec = 5
 
-Assert-Equal 8 $records.Count '8 アダプター → 8 記録'
-Assert-Equal 11 $records[0].IfIndex '記録は入力順を保持（[0] = OkNic）'
-Assert-Equal 15 $records[4].IfIndex '記録は入力順を保持（[4] = NoPropNic）'
-Assert-Equal 18 $records[7].IfIndex '記録は入力順を保持（[7] = NoDataBareNic）'
+$records = @(Invoke-AdapterStatisticsSnapshot -Adapters $adapters `
+        -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec $normalTimeoutSec)
+
+Assert-Equal 7 $records.Count '7 アダプター → 7 記録'
+Assert-Equal '11,13,14,15,16,17,18' (@($records | ForEach-Object { $_.IfIndex }) -join ',') '記録は入力順を保持'
 
 # 記録スキーマ（全必須プロパティの存在。VELO-20: Source 追加）
 $schemaOk = $true
@@ -193,35 +196,48 @@ Assert-Equal 200 $records[0].ReceivedBytes 'OkNic → ReceivedBytes = 200'
 Assert-Equal $null $records[0].Failure 'OkNic → Failure = null'
 Assert-Equal $null $records[0].Source 'OkNic（Source 非対応のガッター）→ Source = $null（後方互換）'
 
-# ハング → タイムアウト（後続アダプターの処理も継続する）
-Assert-Equal 'Timeout' $records[1].Failure 'HangNic（Start-Sleep 60）→ Failure = Timeout'
-Assert-True (-not [string]::IsNullOrWhiteSpace($records[1].Detail)) 'Timeout 時の Detail が空でない'
-Assert-True ($sw.Elapsed.TotalSeconds -lt 15) "全体 elapsed < 15 秒（タイムアウトが機能、実際: $([math]::Round($sw.Elapsed.TotalSeconds, 1)) 秒）"
-Assert-True ($records[2].Failure -eq 'Error') 'タイムアウト後のアダプターも処理が継続（[2] = BadNic が Error）'
-
 # 例外 → Error（FQID / カテゴリ / メッセージの捕捉）
-Assert-Equal 'Error' $records[2].Failure 'BadNic（模擬の終了エラー）→ Failure = Error'
-Assert-Equal 'VelocixTest-NoSuchCmdlet' $records[2].ErrorId "ErrorId を捕捉（実際: '$($records[2].ErrorId)'）"
-Assert-True (-not [string]::IsNullOrWhiteSpace($records[2].Detail)) 'Error 時の Detail が空でない'
+Assert-Equal 'Error' $records[1].Failure 'BadNic（模擬の終了エラー）→ Failure = Error'
+Assert-Equal 'VelocixTest-NoSuchCmdlet' $records[1].ErrorId "ErrorId を捕捉（実際: '$($records[1].ErrorId)'）"
+Assert-True (-not [string]::IsNullOrWhiteSpace($records[1].Detail)) 'Error 時の Detail が空でない'
 
 # $null 戻り → NoData
-Assert-Equal 'NoData' $records[3].Failure 'NullNic（$null 戻り）→ Failure = NoData'
+Assert-Equal 'NoData' $records[2].Failure 'NullNic（$null 戻り）→ Failure = NoData'
 
 # SentBytes / ReceivedBytes 欠如 → NoData（防御的分岐）
-Assert-Equal 'NoData' $records[4].Failure 'NoPropNic（カウンタプロパティ欠如）→ Failure = NoData'
+Assert-Equal 'NoData' $records[3].Failure 'NoPropNic（カウンタプロパティ欠如）→ Failure = NoData'
 
 # VELO-20: Source パススルー（ガッターが取得元を返した場合）
-Assert-True $records[5].Ok 'SourceNic → Ok'
-Assert-Equal 1 $records[5].SentBytes 'SourceNic → SentBytes = 1'
-Assert-Equal 'PerfCounterRaw' $records[5].Source 'SourceNic → Source = PerfCounterRaw（パススルー）'
+Assert-True $records[4].Ok 'SourceNic → Ok'
+Assert-Equal 1 $records[4].SentBytes 'SourceNic → SentBytes = 1'
+Assert-Equal 'PerfCounterRaw' $records[4].Source 'SourceNic → Source = PerfCounterRaw（パススルー）'
 
 # VELO-20: NoData + 理由（取得不能の診断情報を呼び出し側へ渡す）
-Assert-Equal 'NoData' $records[6].Failure 'NoDataReasonNic → Failure = NoData'
-Assert-True ($records[6].Detail -like '*統計インスタンスなし*') "NoDataReasonNic → Detail = ガッターの Reason（実際: '$($records[6].Detail)'）"
+Assert-Equal 'NoData' $records[5].Failure 'NoDataReasonNic → Failure = NoData'
+Assert-True ($records[5].Detail -like '*統計インスタンスなし*') "NoDataReasonNic → Detail = ガッターの Reason（実際: '$($records[5].Detail)'）"
 
 # VELO-20: NoData（理由指定なし）→ 汎用文言
-Assert-Equal 'NoData' $records[7].Failure 'NoDataBareNic（理由なし）→ Failure = NoData'
-Assert-True (-not [string]::IsNullOrWhiteSpace($records[7].Detail)) 'NoDataBareNic → Detail に汎用文言（空でない）'
+Assert-Equal 'NoData' $records[6].Failure 'NoDataBareNic（理由なし）→ Failure = NoData'
+Assert-True (-not [string]::IsNullOrWhiteSpace($records[6].Detail)) 'NoDataBareNic → Detail に汎用文言（空でない）'
+
+# ハング → タイムアウト。後続のアダプターは Error も正常取得も通常どおり処理される
+$hangAdapters = @(
+    [PSCustomObject]@{ Name = 'HangNic'; ifIndex = 12 },
+    [PSCustomObject]@{ Name = 'BadNic';  ifIndex = 13 },
+    [PSCustomObject]@{ Name = 'OkNic';   ifIndex = 11 }
+)
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$hangRecords = @(Invoke-AdapterStatisticsSnapshot -Adapters $hangAdapters `
+        -StatisticsGetterText $mockGetter -SelectorName 'Name' -TimeoutSec $hangTimeoutSec)
+$sw.Stop()
+Assert-Equal '12,13,11' (@($hangRecords | ForEach-Object { $_.IfIndex }) -join ',') 'ハング後も全アダプターを入力順に記録'
+Assert-Equal 'Timeout' $hangRecords[0].Failure 'HangNic（Start-Sleep 60）→ Failure = Timeout'
+Assert-True (-not [string]::IsNullOrWhiteSpace($hangRecords[0].Detail)) 'Timeout 時の Detail が空でない'
+Assert-True ($sw.Elapsed.TotalSeconds -lt 30) "ハング試験の elapsed < 30 秒（60 秒のハングを打ち切り、実際: $([math]::Round($sw.Elapsed.TotalSeconds, 1)) 秒）"
+Assert-Equal 'Error' $hangRecords[1].Failure 'タイムアウト直後のアダプターも処理が継続（BadNic → Error）'
+Assert-Equal 'VelocixTest-NoSuchCmdlet' $hangRecords[1].ErrorId 'タイムアウト直後の BadNic も ErrorId を捕捉'
+Assert-True $hangRecords[2].Ok 'タイムアウトと Error の後も正常取得できる（OkNic → Ok）'
+Assert-Equal 100 $hangRecords[2].SentBytes 'タイムアウトと Error の後の OkNic → SentBytes = 100'
 
 # セレクターがガッターへ渡される（第 2 引数）
 $selectorGetter = @'
@@ -234,10 +250,10 @@ else {
 }
 '@
 $one = @([PSCustomObject]@{ Name = 'X'; ifIndex = 21 })
-$r = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText $selectorGetter -SelectorName 'InterfaceDescription' -TimeoutSec 5)
+$r = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText $selectorGetter -SelectorName 'InterfaceDescription' -TimeoutSec $normalTimeoutSec)
 Assert-True $r[0].Ok 'セレクター渡し: InterfaceDescription → 分岐 1'
 Assert-Equal 1 $r[0].SentBytes 'セレクター渡し: SentBytes = 1（InterfaceDescription 分岐）'
-$r = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText $selectorGetter -SelectorName 'Name' -TimeoutSec 5)
+$r = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText $selectorGetter -SelectorName 'Name' -TimeoutSec $normalTimeoutSec)
 Assert-Equal 9 $r[0].SentBytes 'セレクター渡し: Name → SentBytes = 9（else 分岐）'
 
 # 空アダプター入力 → 空記録・例外なし
@@ -245,7 +261,7 @@ $empty = @(Invoke-AdapterStatisticsSnapshot -Adapters @() -StatisticsGetterText 
 Assert-Equal 0 $empty.Count '空アダプター入力 → 記録 0 件（例外なし）'
 
 # 不正なガッターテキスト（構文エラー）→ 全記録が Error（クラッシュしない）
-$broken = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText 'this is not (valid' -SelectorName 'Name' -TimeoutSec 5)
+$broken = @(Invoke-AdapterStatisticsSnapshot -Adapters $one -StatisticsGetterText 'this is not (valid' -SelectorName 'Name' -TimeoutSec $normalTimeoutSec)
 Assert-Equal 1 $broken.Count '不正ガッターテキスト → 記録 1 件'
 Assert-Equal 'Error' $broken[0].Failure '不正ガッターテキスト → Failure = Error（クラッシュせず捕捉）'
 
