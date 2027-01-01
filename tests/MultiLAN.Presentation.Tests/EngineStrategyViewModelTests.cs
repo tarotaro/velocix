@@ -283,20 +283,81 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         Assert.Equal(4, vm.Options.Count);
     }
 
-    [Fact]
-    public async Task Disconnected_WhileAsking_NothingIsSent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a restarted service reports the same saved revision, so it would accept the dropped choice
+    public async Task Disconnected_WhileAsking_NothingIsSent(bool reconnected)
     {
+        _service.Saved = RoundRobin;
         EngineStrategyViewModel vm = await ConnectAsync();
         vm.SelectedStrategy = Weighted;
+        string revision = _service.Revision;
         _answer = () =>
         {
             _service.IsDown = true;
+            _connection.RefreshAsync().GetAwaiter().GetResult();
+            if (!reconnected) return true;
+            _service.IsDown = false;
+            _service.Restart();
             _connection.RefreshAsync().GetAwaiter().GetResult();
             return true;
         };
         await vm.SaveAsync();
         Assert.Empty(_service.Saves);
-        Assert.Contains("connection to the service was lost", vm.ProblemMessage);
+        Assert.Contains("became unavailable", vm.ProblemMessage);
+        if (!reconnected) return;
+
+        Assert.Equal(revision, _service.Revision);
+        Assert.Equal(RoundRobin, vm.SelectedStrategy);
+        _answer = () => true;
+        vm.SelectedStrategy = Weighted; // a new choice and a new confirmation are needed, and enough
+        await vm.SaveAsync();
+        Assert.Equal(Weighted, _service.Saved);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedStrategyRead_KeepsTheRestOfTheDashboard_AndOnlyDisablesSaving(bool fromTheStart)
+    {
+        if (fromTheStart) _service.StrategyFailure = new TimeoutException("too slow");
+        EngineStrategyViewModel vm = await ConnectAsync();
+        vm.SelectedStrategy = Weighted;
+        _service.StrategyFailure = new TimeoutException("too slow");
+        await _connection.RefreshAsync();
+
+        Assert.Equal(ServiceAvailability.Connected, _connection.Current.Availability);
+        Assert.NotNull(_connection.Current.ServiceNics);
+        Assert.True(_dashboard!.IsServiceConnected);
+        Assert.Equal(Least, _dashboard.StrategyText);
+        Assert.StartsWith("The balancing strategy could not be read", vm.UnavailableText);
+        Assert.EndsWith("too slow", vm.UnavailableText);
+        Assert.False(vm.CanChoose || vm.CanSave);
+
+        _service.StrategyFailure = null;
+        await _connection.RefreshAsync();
+        Assert.Empty(vm.UnavailableText);
+        Assert.True(vm.CanChoose);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // services before VELO-103 do not report their process
+    public async Task OlderService_IsAskedOnce_EvenByOverlappingReads(bool reportsProcess)
+    {
+        _service.KnowsStrategy = false;
+        _service.ReportsProcess = reportsProcess;
+        _service.StrategyGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<EngineStrategyViewModel> connect = ConnectAsync();
+        Task reload = _connection.RefreshAsync();
+        Assert.Equal(2, _service.StatisticsReads); // both have come as far as the strategy
+        Assert.False(connect.IsCompleted || reload.IsCompleted);
+
+        _service.StrategyGate.SetResult();
+        EngineStrategyViewModel vm = await connect.WaitAsync(TimeSpan.FromSeconds(10));
+        await reload.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, _service.StrategyReads);
+        Assert.StartsWith("The connected service cannot save", vm.UnavailableText);
     }
 
     [Fact]
@@ -334,6 +395,15 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         public bool IsPersistent { get; set; } = true;
         public bool KnowsStrategy { get; set; } = true;
         public bool IsDown { get; set; }
+        public bool ReportsProcess { get; set; } = true;
+
+        /// <summary>Makes only the reading of the strategy fail.</summary>
+        public Exception? StrategyFailure { get; set; }
+
+        /// <summary>When set, the strategy is answered only after this has completed.</summary>
+        public TaskCompletionSource? StrategyGate { get; set; }
+
+        public int StatisticsReads { get; private set; }
 
         public int StrategyReads { get; private set; }
         public List<IpcEngineStrategySetParams> Saves { get; } = new();
@@ -350,8 +420,13 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
             Active = Saved ?? Active;
         }
 
-        public Task<IpcResponse> RequestAsync(IpcRequest request, CancellationToken cancellationToken = default)
-            => IsDown ? throw new TimeoutException("not running") : Task.FromResult(Answer(request));
+        public async Task<IpcResponse> RequestAsync(IpcRequest request, CancellationToken cancellationToken = default)
+        {
+            if (IsDown) throw new TimeoutException("not running");
+            IpcResponse response = Answer(request);
+            if (request.Method == IpcMethods.EngineStrategy && StrategyGate is { } gate) await gate.Task;
+            return response;
+        }
 
         private IpcResponse Answer(IpcRequest request)
         {
@@ -361,14 +436,16 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
                     return IpcResponse.Success(request.Id, new IpcStatusResult
                     {
                         State = IpcServiceState.Running, Version = "1", UptimeSeconds = _uptime++, AccelerationActive = false, CandidateNicCount = 2,
-                        Process = new IpcProcessUsage { ProcessId = _processId, CpuTimeMilliseconds = 0, ClockMilliseconds = 0, ProcessorCount = 1, WorkingSetBytes = 1 },
+                        Process = !ReportsProcess ? null : new IpcProcessUsage { ProcessId = _processId, CpuTimeMilliseconds = 0, ClockMilliseconds = 0, ProcessorCount = 1, WorkingSetBytes = 1 },
                     });
                 case IpcMethods.Nics:
                     return IpcResponse.Success(request.Id, new IpcNicListResult { Nics = Array.Empty<IpcNicInfo>() });
                 case IpcMethods.Statistics:
+                    StatisticsReads++;
                     return IpcResponse.Success(request.Id, MockServiceConnection.SampleStatistics());
                 case IpcMethods.EngineStrategy:
                     StrategyReads++;
+                    if (StrategyFailure is { } failure) throw failure;
                     if (KnowsStrategy) return State(request);
                     break;
                 case IpcMethods.EngineStrategySet when KnowsStrategy:

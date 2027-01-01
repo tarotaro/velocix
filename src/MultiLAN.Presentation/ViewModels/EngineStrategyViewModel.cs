@@ -25,6 +25,8 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
     private readonly PropertyChangedEventHandler _locHandler;
     private IpcEngineStrategyResult? _state;
     private bool _isServiceConnected;
+    private string? _readError;
+    private bool _lostWhileAsking;
     private bool _isBusy;
     private string? _draft; // null = no choice that differs from what the service reports
     private bool _isShowing;
@@ -80,7 +82,9 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
 
     /// <summary>Why nothing can be shown; empty when the service reports its strategy.</summary>
     public string UnavailableText => _state is not null ? string.Empty
-        : _loc.Get(_isServiceConnected ? "Strategy.Unsupported" : "Strategy.NotConnected");
+        : !_isServiceConnected ? _loc.Get("Strategy.NotConnected")
+        : _readError is { } error ? Format("Strategy.ReadFailed", error)
+        : _loc.Get("Strategy.Unsupported");
 
     /// <summary>Problems with the service's settings file; usually empty.</summary>
     public string NoticeText => _state is not { } state ? string.Empty
@@ -111,6 +115,8 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
         IpcEngineStrategyResult? old = _state;
         _state = snapshot.EngineStrategy;
         _isServiceConnected = snapshot.Availability == ServiceAvailability.Connected;
+        _readError = snapshot.EngineStrategyError;
+        if (_state is null) _lostWhileAsking = true;
 
         // A choice belongs to the state it was made from: the user must see what has replaced that state.
         bool replaced = old is not null && _state is not null && old.Revision != _state.Revision;
@@ -130,6 +136,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
         string revision = _state!.Revision;
         SetMessage(string.Empty);
         SetBusy(true);
+        _lostWhileAsking = false;
         try
         {
             if (_confirm is null || !_confirm(_loc.Get("Strategy.ConfirmTitle"), Format("Strategy.Confirm", LabelOf(strategy))))
@@ -137,7 +144,9 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
                 SetMessage(_confirm is null ? "Strategy.ConfirmUnavailable" : "Strategy.Declined");
                 return;
             }
-            if (_state is null) // disconnected in the meantime
+            // The choice was dropped with the state. A restarted service reports the same revision again, so it
+            // would not refuse the choice as outdated.
+            if (_lostWhileAsking)
             {
                 SetMessage("Strategy.NotSent");
                 return;

@@ -81,6 +81,11 @@ public sealed class ServiceSnapshot
     /// </summary>
     public IpcEngineStrategyResult? EngineStrategy { get; init; }
 
+    /// <summary>
+    /// Why <see cref="EngineStrategy"/> could not be read although the service is connected; null otherwise.
+    /// </summary>
+    public string? EngineStrategyError { get; init; }
+
     /// <summary>True when live statistics are present and can be shown as real data.</summary>
     public bool HasLiveStatistics => Availability == ServiceAvailability.Connected && Statistics is not null;
 
