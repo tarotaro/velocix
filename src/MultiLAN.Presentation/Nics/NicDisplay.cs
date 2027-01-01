@@ -29,10 +29,10 @@ public sealed class NicDisplay
 
     /// <summary>
     /// True for a physical wired LAN adapter: an Ethernet interface type that Core does not judge
-    /// virtual and Windows does not report as lacking hardware. An unknown hardware flag excludes
-    /// nothing, and a true one overrides neither of the other conditions. Independent of link
-    /// state, addresses and <see cref="IsCandidate"/>. Any other interface type is false rather
-    /// than assumed to be a LAN.
+    /// virtual and Windows reports neither as lacking hardware, nor as a filter, nor as NotPresent
+    /// with no device in the machine. An unknown value excludes nothing, and a true hardware flag
+    /// overrides none of the other conditions. Otherwise independent of link state, addresses and
+    /// <see cref="IsCandidate"/>. Any other interface type is false rather than assumed to be a LAN.
     /// </summary>
     public bool IsPhysicalWiredLan { get; init; }
 
@@ -45,7 +45,8 @@ public sealed class NicDisplay
     public string Address { get; init; } = string.Empty;
 
     /// <summary>Builds a display row from a Core <see cref="AdapterInfo"/> (reuse, not re-classify).</summary>
-    public static NicDisplay FromAdapterInfo(AdapterInfo info)
+    /// <param name="hardware">Used only for <see cref="IsPhysicalWiredLan"/>.</param>
+    public static NicDisplay FromAdapterInfo(AdapterInfo info, AdapterHardwareFacts hardware = default)
     {
         ArgumentNullException.ThrowIfNull(info);
         return new NicDisplay
@@ -58,7 +59,11 @@ public sealed class NicDisplay
             IsWireless = info.Descriptor.InterfaceType == NetworkInterfaceType.Wireless80211,
             IsPhysicalWiredLan = !info.IsVirtual
                 && IsEthernet(info.Descriptor.InterfaceType)
-                && info.Descriptor.HardwareInterface != false,
+                && info.Descriptor.HardwareInterface != false
+                && hardware.IsHardware != false
+                && hardware.IsFilter != true
+                && !(info.Descriptor.OperationalStatus == OperationalStatus.NotPresent
+                    && hardware.IsDevicePresent == false),
             IsExplicitlySelectable = info.IsExplicitlySelectable,
             ReportedLinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
             Address = FirstRoutableAddress(info),
