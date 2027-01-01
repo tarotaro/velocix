@@ -211,7 +211,22 @@ try {
     Assert-Case $r MATCHED 1 '' '' '再起動を伴わない stats-reset'
     Assert-Equal 'StatsReset' (@($r.FollowUps | ForEach-Object { $_.Code }) -join ',') 'stats-reset を追加照合として報告'
     Assert-Equal 1 @($r.FollowUps.Message -match '2027-01-02T00:00:40.000Z.*伴わないもの 1 件.*§9\.3').Count 'stats-reset の時刻と参照先'
-    Assert-Case (Invoke-Case 'ASRAA' @{ EditRows = { param($x) $x[4].processAlive = $false } }) INCONCLUSIVE 1 '' 'ProcessGone' 'プロセスの消失'
+    Assert-Case (Invoke-Case 'ASRAA' @{ EditRows = { param($x) $x[4].processAlive = $false } }) INCONCLUSIVE 1 '' 'ProcessGone' '遷移列の外でプロセスが消失'
+    # IPC が成功し uptime も増え続けていても、消失をまたぐ遷移列は数えない。
+    $goneCases = @(
+        @('ASRA', @(3, 4), 'ProcessGone+EndNotObserved'), @('ASSRA', @(3), 'ProcessGone'), @('ASRA', @(2), 'ProcessGone+StoppedNotObserved')
+        @('ASRRA', @(4), 'ProcessGone'), @('AASRA', @(2), 'ProcessGone'), @('ASRA', @(1, 2, 3, 4), '')
+    )
+    foreach ($case in $goneCases) {
+        $seqs = $case[1]
+        $edit = { param($x) foreach ($seq in $seqs) { $x[$seq - 1].processAlive = $false } }.GetNewClosure()
+        $r = Invoke-Case $case[0] @{ EditRows = $edit }
+        Assert-Case $r INCONCLUSIVE 0 $case[2] 'ProcessGone' "$($case[0]) の $($seqs -join ', ') 件目でプロセスが消失"
+        Assert-Equal INCONCLUSIVE $r.Nics[0].Status "$($case[0]) の $($seqs -join ', ') 件目で消失: NIC の結果"
+    }
+    Assert-Case (Invoke-Case 'ASRA' @{ EditRows = { param($x) foreach ($row in $x) { $row.processAlive = $null } } }) MATCHED 1 '' '' 'pid を追跡しない観測'
+    Assert-Case (Invoke-Case 'ASRA' @{ EditRows = { param($x) $x[2].processAlive = 'false' } }) INCONCLUSIVE $null '' `
+        'SampleInvalid,SummaryMismatch,EventsMismatch' 'processAlive が文字列'
     $r = Invoke-Case 'ASRA' @{ EditSummary = { param($x) $x.Verdict = 'FAIL' } }
     Assert-Case $r MATCHED 1 '' '' 'ハーネスが FAIL'
     Assert-Equal 'HarnessNotPass' $r.FollowUps[0].Code 'ハーネスが FAIL: 追加照合'
@@ -223,17 +238,60 @@ try {
         '並べ替え'             = { param($x) $x[0, 2, 1, 3] }
         '余分なイベント'       = { param($x) $x + $x[3] }
         '見出しだけ'           = { param($x) $x[0] }
-        '行の途中で切れている' = { param($x) $x[0, 1, 2]; $x[3].Substring(0, 60) }
         '時刻の変更'           = { param($x) $x -replace '00:00:20\.000Z', '00:00:21.000Z' }
         'NIC 名の変更'         = { param($x) $x -replace 'イーサネット', 'イーサネット 2' }
         '大文字と小文字の変更' = { param($x) $x -creplace '"Stopped"', '"stopped"' }
-        '空行だけの本文'       = { param($x) $x[0]; ''; '' }
     }
     foreach ($name in $csvCases.Keys) {
         $r = Invoke-Case 'ASRA' @{ EditCsv = $csvCases[$name] }
         Assert-Case $r INCONCLUSIVE $null '' 'EventsMismatch' "CSV の$name"
         Assert-Equal $true ($null -eq $r.Nics[0].ConfirmedCycles) "CSV の${name}: 回数は 0 ではなく null"
     }
+    # 列数や引用符が採取形式と違うレコードは、比較する列が一致していても拒否する。
+    $formatCases = [ordered]@{
+        '12 列目の追加'           = { param($x) $x[0, 1, 2]; $x[3] + ',"extra"' }
+        '空の 12 列目の追加'      = { param($x) $x[0]; $x[1] + ','; $x[2, 3] }
+        '最後の列の欠落'          = { param($x) $x[0, 1, 2]; $x[3].Substring(0, $x[3].LastIndexOf(',')) }
+        '見出しの 12 列目'        = { param($x) $x[0] + ',"Extra"'; $x[1..3] }
+        '行の途中で切れている'    = { param($x) $x[0, 1, 2]; $x[3].Substring(0, 60) }
+        '引用符の途中で切れている' = { param($x) $x[0, 1, 2]; $x[3].Substring(0, 10) }
+        '途中の空行'              = { param($x) $x[0, 1]; ''; $x[2, 3] }
+        '引用符の後の余分な文字'  = { param($x) $x[0, 1, 2]; $x[3].Replace('"health-change"', '"health-change"x') }
+    }
+    foreach ($name in $formatCases.Keys) {
+        Assert-Case (Invoke-Case 'ASRA' @{ EditCsv = $formatCases[$name] }) INCONCLUSIVE $null '' 'EventsUnreadable' "CSV の$name"
+    }
+    $odd = "LAN `"1`", a`r`nb"
+    $r = Invoke-Target (New-Evidence -Nics ([ordered]@{ $odd = 'ASRA' })) $odd
+    Assert-Case $r MATCHED 1 '' '' '引用符、コンマ、改行を含む NIC 名'
+
+    # --- 同じサンプルで追加、削除された NIC の行。順序は採取したプロセスごとに変わる ---
+    # 1 行目は対象の health-change、2〜5 行目は 4 NIC の追加（または削除）、6〜7 行目は後のサンプルの health-change。
+    foreach ($type in 'nic-added', 'nic-removed') {
+        $mark = if ($type -eq 'nic-added') { '--AAAA' } else { 'AA----' }
+        $many = @{ Nics = [ordered]@{ $lan1 = 'AASRAA'; n1 = $mark; n2 = $mark; n3 = $mark; n4 = $mark } }
+        $r = Invoke-Target (New-Evidence @many -EditCsv { param($x) $script:csvTypes = @($x | ForEach-Object { $_.Split('"')[5] }) -join ','; $x })
+        Assert-Equal "Type,health-change,$type,$type,$type,$type,health-change,health-change" $script:csvTypes "${type}: 前提の行の並び"
+        Assert-Case $r MATCHED 1 '' '' "${type}: 保存時の順序"
+        foreach ($order in @(0, 1, 5, 4, 3, 2, 6, 7), @(0, 1, 3, 5, 2, 4, 6, 7)) {
+            $edit = { param($x) $x[$order] }.GetNewClosure()
+            Assert-Case (Invoke-Target (New-Evidence @many -EditCsv $edit)) MATCHED 1 '' '' "${type}: 同じサンプル内の順序違い（$order）"
+        }
+        $badOrders = [ordered]@{
+            '1 行を別の行の重複に置換' = 0, 1, 2, 2, 4, 5, 6, 7; '重複の追加' = 0, 1, 2, 2, 3, 4, 5, 6, 7; '欠落' = 0, 1, 2, 3, 4, 6, 7
+            'health-change との入れ替え' = 0, 2, 1, 3, 4, 5, 6, 7; '後のサンプルとの入れ替え' = 0, 1, 2, 3, 4, 6, 5, 7
+        }
+        foreach ($name in $badOrders.Keys) {
+            $order = $badOrders[$name]
+            $edit = { param($x) $x[$order] }.GetNewClosure()
+            Assert-Case (Invoke-Target (New-Evidence @many -EditCsv $edit)) INCONCLUSIVE $null '' 'EventsMismatch' "${type}: $name"
+        }
+    }
+    # 隣のサンプルの追加どうしは、種類が同じでも入れ替えを認めない。
+    $edit = { param($x) $x[0, 2, 1] }
+    $r = Invoke-Target (New-Evidence -Nics ([ordered]@{ $lan1 = 'AAAA'; n1 = '-AAA'; n2 = '--AA' }) -EditCsv $edit)
+    Assert-Case $r INCONCLUSIVE $null '' 'EventsMismatch' '別のサンプルの nic-added の入れ替え'
+
     Assert-Case (Invoke-Case 'AAAA' @{ EditCsv = { param($x) $x; '"1","2027-01-02T00:00:10.000Z","health-change","Info","","Available","Stopped","x","","1",""' } }) `
         INCONCLUSIVE $null '' 'EventsMismatch' '変化なしの観測に CSV だけの遷移'
     foreach ($edit in { param($x) $x[1..3] }, { param($x) '' }, { param($x) $x -replace '"?Nic"?', 'Type' }) {

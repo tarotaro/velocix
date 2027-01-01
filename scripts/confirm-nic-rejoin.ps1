@@ -25,12 +25,15 @@
         UnexpectedTransition     製品の状態遷移にない変化で、間の状態を見落とした疑いがある
         IpcFailed / NicMissing / NicDuplicate / HealthUnknown
                                  IPC の失敗、対象の行がない、行が複数ある、健康状態が不明なサンプルを挟む
+        ProcessGone              サービスのプロセスが消失していたサンプルを挟む（IPC が成功していても、応答したのは
+                                 観測対象と別のプロセスの疑いがある）
         UptimeReset              サービスの再起動を挟む（再起動すると健康状態は Available から始まる）
 
     同じ観測と判断する条件（1 つでも満たさなければ、遷移列を数えず INCONCLUSIVE）:
       - 3 つのファイル名が summary の Artifacts の記録と一致する
       - samples に破損行、seq の欠番や重複、時刻の逆行や重複がない
-      - samples から再計算したイベントが events CSV の全行と、順序も含めて一致する
+      - events CSV の全レコードが採取形式と同じ 11 列で、samples から再計算したイベントと順序も含めて一致する
+        （同じサンプルで連続する nic-added どうし、nic-removed どうしの順序だけは、採取時に決まっていないため問わない）
       - samples から再計算した件数と時刻が summary と一致する
     イベントの比較は Index、TimestampUtc、Type、From、To、Nic、Count、Explained で行う。Detail などの表示用の列は
     比較しない。
@@ -125,7 +128,8 @@ function ConvertTo-UtcText {
 # 採取スクリプトが書く型かを、変換前の値で確かめる（変換関数は型を強制変換するため）。
 function Test-CollectorRecord {
     param($Raw)
-    if (-not (Test-Integer $Raw.seq) -or $Raw.ipcOk -isnot [bool] -or $null -eq (ConvertTo-UtcText $Raw.timestampUtc)) { return $false }
+    if (-not (Test-Integer $Raw.seq) -or $Raw.ipcOk -isnot [bool] -or $null -eq (ConvertTo-UtcText $Raw.timestampUtc) -or
+        ($null -ne $Raw.processAlive -and $Raw.processAlive -isnot [bool])) { return $false }
     if (-not $Raw.ipcOk) { return $true }
     if ($Raw.status.state -isnot [string] -or -not (Test-Integer $Raw.status.uptimeSeconds) -or
         -not (Test-Integer $Raw.statistics.totalBytesSent) -or $Raw.nics -isnot [array]) { return $false }
@@ -133,6 +137,49 @@ function Test-CollectorRecord {
         if ($nic.name -isnot [string] -or ($null -ne $nic.healthState -and $nic.healthState -isnot [string])) { return $false }
     }
     return $true
+}
+
+# CSV を列の値の配列に分ける。Import-Csv は余分な列や空行を黙って捨てるため使わない。
+# 引用符の中の改行は値の一部として扱う。形式や列数が違えば例外にする。
+$csvField = [regex]'\G(?:"(?<value>[^"]*(?:""[^"]*)*)"|(?<value>[^",\r\n]*))(?<end>,|\r\n|\r|\n|\z)'
+function Read-CsvRecords {
+    param([string]$Text, [int]$ColumnCount)
+    $position = 0
+    $number = 0
+    while ($position -lt $Text.Length) {
+        $number++
+        $values = New-Object 'System.Collections.Generic.List[string]'
+        do {
+            $match = $csvField.Match($Text, $position)
+            if (-not $match.Success) { throw "$number 件目のレコード（見出しを含む）の引用符または区切りが不正" }
+            $values.Add($match.Groups['value'].Value.Replace('""', '"'))
+            $position += $match.Length
+        } while ($match.Groups['end'].Value -ceq ',')
+        if ($values.Count -ne $ColumnCount) { throw "$number 件目のレコード（見出しを含む）が $($values.Count) 列（期待 $ColumnCount 列）" }
+        , $values.ToArray()
+    }
+}
+
+# イベントを比較用の文字列にする。lib は同じサンプルの nic-added と nic-removed をハッシュテーブルの列挙順で
+# 出力し、その順序はプロセスごとに変わる。連続するこれらの行だけを並べ替え、行の数と他の順序は保つ。
+function Get-EventKeys {
+    param([object[]]$Rows)
+    $keys = [string[]]@($Rows | ForEach-Object {
+            $row = $_
+            # 値の区切りが曖昧にならないよう、長さを付けてつなぐ。
+            -join @($comparedColumns | ForEach-Object { $text = "$($row.$_)"; "$($text.Length):$text" })
+        })
+    $start = 0
+    while ($start -lt $keys.Count) {
+        $end = $start + 1
+        if ($Rows[$start].Type -cin 'nic-added', 'nic-removed') {
+            while ($end -lt $keys.Count -and $Rows[$end].Type -ceq $Rows[$start].Type -and
+                "$($Rows[$end].Index)" -ceq "$($Rows[$start].Index)") { $end++ }
+            [Array]::Sort($keys, $start, $end - $start, [StringComparer]::Ordinal)
+        }
+        $start = $end
+    }
+    return , $keys
 }
 
 # 1 つの NIC の遷移列を調べる。$RestartIndexes は uptime の減少を検出したサンプルの位置。
@@ -154,7 +201,8 @@ function Get-NicResult {
         $gap = $null
         $current = $null
         # ipcOk が true でも、応答の途中で失敗すると ipcError が残る。
-        if (-not $sample.IpcOk -or $null -ne $sample.IpcError) { $gap = 'IpcFailed' }
+        if ($sample.ProcessAlive -eq $false) { $gap = 'ProcessGone' }
+        elseif (-not $sample.IpcOk -or $null -ne $sample.IpcError) { $gap = 'IpcFailed' }
         else {
             # lib は大文字と小文字の違う名前を同じ NIC として扱うため、そのような行も重複とみなす。
             $rows = @($sample.Nics | Where-Object { $_.Name -eq $Name })
@@ -282,26 +330,28 @@ else {
 # events CSV
 # ---------------------------------------------------------------------------
 
-# Import-Csv は余分な列を黙って捨て、足りない列を $null にする。見出しを先に確かめ、$null は不一致にする。
-$header = "$(Get-Content -LiteralPath $eventsFile.FullName -TotalCount 1 -Encoding UTF8)".Replace('"', '')
-if ($header -cne ($eventColumns -join ',')) { Add-Reason EventsUnreadable 'events CSV の見出しが採取形式と異なる' }
-else {
-    $stored = $null
-    try { $stored = @(Import-Csv -LiteralPath $eventsFile.FullName -Encoding UTF8) }
-    catch { Add-Reason EventsUnreadable "events CSV を読めない: $($_.Exception.Message)" }
-    if ($null -ne $stored) {
-        $mismatch = $null
-        for ($i = 0; $i -lt [Math]::Max($stored.Count, $events.Count) -and $null -eq $mismatch; $i++) {
-            if ($i -ge $stored.Count -or $i -ge $events.Count) { $mismatch = '行の過不足'; break }
-            foreach ($column in $comparedColumns) {
-                if ($null -eq $stored[$i].$column -or "$($stored[$i].$column)" -cne "$($events[$i].$column)") { $mismatch = $column; break }
-            }
-            if ($mismatch) { break }
-        }
-        if ($mismatch) {
-            Add-Reason EventsMismatch ("events CSV が samples からの再計算と一致しない（{0} 件目のイベント: {1}。CSV {2} 件 / 再計算 {3} 件）。別の観測か、欠落、重複、並べ替え、変更の疑い" -f `
-                ($i + 1), $mismatch, $stored.Count, $events.Count)
-        }
+$records = $null
+try {
+    $records = @(Read-CsvRecords ([System.IO.File]::ReadAllText($eventsFile.FullName)) $eventColumns.Count)
+    if ($records.Count -eq 0 -or ($records[0] -join ',') -cne ($eventColumns -join ',')) { throw '見出しが採取形式と異なる' }
+}
+catch {
+    Add-Reason EventsUnreadable "events CSV が採取形式と異なる: $($_.Exception.Message)"
+    $records = $null
+}
+if ($null -ne $records) {
+    $stored = @($records | Select-Object -Skip 1 | ForEach-Object {
+            $row = @{}
+            for ($i = 0; $i -lt $eventColumns.Count; $i++) { $row[$eventColumns[$i]] = $_[$i] }
+            [PSCustomObject]$row
+        })
+    $storedKeys = Get-EventKeys $stored
+    $expectedKeys = Get-EventKeys $events
+    $i = 0
+    while ($i -lt $storedKeys.Count -and $i -lt $expectedKeys.Count -and $storedKeys[$i] -ceq $expectedKeys[$i]) { $i++ }
+    if ($i -lt [Math]::Max($storedKeys.Count, $expectedKeys.Count)) {
+        Add-Reason EventsMismatch ("events CSV が samples からの再計算と一致しない（{0} 件目のイベントから。CSV {1} 件 / 再計算 {2} 件）。別の観測か、欠落、重複、並べ替え、変更の疑い" -f `
+            ($i + 1), $storedKeys.Count, $expectedKeys.Count)
     }
 }
 
@@ -324,10 +374,11 @@ $nics = @(foreach ($name in @($NicName | Select-Object -Unique)) {
 
 if ($evidenceConsistent) {
     $timesOf = { param($rows) "$(@($rows).Count) 件（$(@($rows | ForEach-Object { $_.TimestampUtc }) -join ', ')）" }
-    $gone = @($events | Where-Object { $_.Type -ceq 'process-gone' })
+    # 最初のサンプルから消失していると process-gone イベントは出ないため、サンプルで調べる。
+    $gone = @($samples | Where-Object { $_.ProcessAlive -eq $false })
     $resets = @($events | Where-Object { $_.Type -ceq 'stats-reset' })
     if ($restarts.Count) { Add-Reason UptimeReset "uptime-reset が $(& $timesOf $restarts)。B2 ではサービスの再起動がないことが期待値" }
-    if ($gone.Count) { Add-Reason ProcessGone "process-gone が $(& $timesOf $gone)。サービスの終了または再起動の疑い" }
+    if ($gone.Count) { Add-Reason ProcessGone "サービスのプロセスが消失していたサンプルが $($gone.Count) 件（最初は $(Format-LongRunUtc $gone[0].TimestampUtc)）。サービスの終了、再起動、または ServicePid の誤りの疑い" }
     if ($resets.Count) {
         $unexplained = @($resets | Where-Object { $_.Explained -ne $true }).Count
         Add-FollowUp StatsReset "stats-reset が $(& $timesOf $resets)。うち再起動を伴わないもの $unexplained 件。ランブック §9.3 に沿ってサービスログと照合する"
