@@ -2,6 +2,7 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using MultiLAN.Core.Models;
 
 namespace MultiLAN.Presentation.Nics;
@@ -31,18 +32,7 @@ public static class WindowsAdapterHardware
 
         try
         {
-            if (ConvertInterfaceGuidToLuid(in id, out ulong luid) != 0)
-                return default;
-            var row = new IfRow2 { InterfaceLuid = luid };
-            if (GetIfEntry2(ref row) != 0)
-                return default;
-
-            bool hardware = (row.InterfaceAndOperStatusFlags & 1) != 0;
-            bool filter = (row.InterfaceAndOperStatusFlags & 2) != 0;
-            bool? present = hardware && adapter.OperationalStatus == OperationalStatus.NotPresent
-                ? IsDevicePresent(id)
-                : null;
-            return new AdapterHardwareFacts(hardware, filter, present);
+            return Read(id, adapter.OperationalStatus);
         }
         catch (Exception)
         {
@@ -50,26 +40,54 @@ public static class WindowsAdapterHardware
         }
     }
 
+    [SupportedOSPlatform("windows")]
+    private static AdapterHardwareFacts Read(Guid id, OperationalStatus status)
+    {
+        if (ConvertInterfaceGuidToLuid(in id, out ulong luid) != 0)
+            return default;
+        var row = new IfRow2 { InterfaceLuid = luid };
+        return GetIfEntry2(ref row) == 0
+            ? ToFacts(row.InterfaceAndOperStatusFlags, status, () => IsDevicePresent(id))
+            : default;
+    }
+
+    /// <summary>A failed presence lookup leaves only that value unknown; the flags are kept.</summary>
+    internal static AdapterHardwareFacts ToFacts(byte flags, OperationalStatus status, Func<bool?> isDevicePresent)
+    {
+        bool hardware = (flags & 1) != 0;
+        bool filter = (flags & 2) != 0;
+        bool? present = null;
+        if (hardware && status == OperationalStatus.NotPresent)
+        {
+            try { present = isDevicePresent(); }
+            catch (Exception) { /* unknown */ }
+        }
+        return new AdapterHardwareFacts(hardware, filter, present);
+    }
+
     /// <summary>
     /// Looks for the adapter among the network devices currently in the machine. Disabled devices
     /// and devices with a driver problem are included; removed ones are not.
     /// </summary>
-    /// <returns>False only when every present network device was identified and none matches;
-    /// null when the list is incomplete.</returns>
     [SupportedOSPlatform("windows")]
-    public static bool? IsDevicePresent(Guid adapterId)
+    internal static bool? IsDevicePresent(Guid adapterId)
+        => IsDevicePresent(adapterId, ListPresentDevices(), ReadAdapterId);
+
+    /// <param name="adapterId">The adapter to look for.</param>
+    /// <param name="devices">The present network devices, or null when they cannot be listed.</param>
+    /// <param name="readAdapterId">The adapter of a device, or null when it cannot be identified.</param>
+    /// <returns>True when a device matches; false only when every device was identified and none
+    /// matches; null otherwise.</returns>
+    internal static bool? IsDevicePresent(
+        Guid adapterId, IReadOnlyList<string>? devices, Func<string, Guid?> readAdapterId)
     {
-        const uint PresentDevicesOfClass = 0x100 | 0x200; // CM_GETIDLIST_FILTER_PRESENT | _CLASS
-        if (CM_Get_Device_ID_List_SizeW(out uint length, NetworkClass, PresentDevicesOfClass) != 0)
-            return null;
-        var ids = new char[length];
-        if (CM_Get_Device_ID_ListW(NetworkClass, ids, length, PresentDevicesOfClass) != 0)
+        if (devices is null)
             return null;
 
         bool complete = true;
-        foreach (string device in new string(ids).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string device in devices)
         {
-            Guid? candidate = ReadAdapterId(device);
+            Guid? candidate = readAdapterId(device);
             if (candidate == adapterId)
                 return true;
             complete &= candidate is not null;
@@ -78,20 +96,33 @@ public static class WindowsAdapterHardware
     }
 
     [SupportedOSPlatform("windows")]
-    private static Guid? ReadAdapterId(string device)
+    internal static IReadOnlyList<string>? ListPresentDevices()
     {
-        const uint DriverKeyName = 0xA; // CM_DRP_DRIVER: "{class GUID}\0003"
+        const uint PresentDevicesOfClass = 0x100 | 0x200; // CM_GETIDLIST_FILTER_PRESENT | _CLASS
+        if (CM_Get_Device_ID_List_SizeW(out uint length, NetworkClass, PresentDevicesOfClass) != 0)
+            return null;
+        var ids = new char[length];
+        if (CM_Get_Device_ID_ListW(NetworkClass, ids, length, PresentDevicesOfClass) != 0)
+            return null;
+        return new string(ids).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static Guid? ReadAdapterId(string device)
+    {
+        const uint QueryValue = 1;   // KEY_QUERY_VALUE
+        const uint OpenExisting = 1; // RegDisposition_OpenExisting
+        const uint SoftwareKey = 1;  // CM_REGISTRY_SOFTWARE
         if (CM_Locate_DevNodeW(out uint node, device, 0) != 0)
             return null;
-        var buffer = new char[256];
-        uint bytes = (uint)buffer.Length * sizeof(char);
-        if (CM_Get_DevNode_Registry_PropertyW(node, DriverKeyName, out _, buffer, ref bytes, 0) != 0)
-            return null;
-
-        string driver = new string(buffer, 0, (int)bytes / sizeof(char)).TrimEnd('\0');
-        using RegistryKey? key = Registry.LocalMachine.OpenSubKey(
-            @"SYSTEM\CurrentControlSet\Control\Class\" + driver);
-        return Guid.TryParse(key?.GetValue("NetCfgInstanceId") as string, out Guid id) ? id : null;
+        uint result = CM_Open_DevNode_Key(node, QueryValue, 0, OpenExisting, out SafeRegistryHandle handle, SoftwareKey);
+        using (handle)
+        {
+            if (result != 0)
+                return null;
+            using RegistryKey key = RegistryKey.FromHandle(handle);
+            return Guid.TryParse(key.GetValue("NetCfgInstanceId") as string, out Guid id) ? id : null;
+        }
     }
 
     private const string NetworkClass = "{4d36e972-e325-11ce-bfc1-08002be10318}"; // GUID_DEVCLASS_NET
@@ -120,7 +151,7 @@ public static class WindowsAdapterHardware
     [DllImport("cfgmgr32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern uint CM_Locate_DevNodeW(out uint node, string deviceId, uint flags);
 
-    [DllImport("cfgmgr32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    private static extern uint CM_Get_DevNode_Registry_PropertyW(
-        uint node, uint property, out uint type, [Out] char[] buffer, ref uint bytes, uint flags);
+    [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+    private static extern uint CM_Open_DevNode_Key(
+        uint node, uint access, uint hardwareProfile, uint disposition, out SafeRegistryHandle key, uint flags);
 }

@@ -203,9 +203,63 @@ public sealed class DetectedWiredLanCountTests
             if (adapter.HardwareInterface is bool byIndex && facts.IsHardware is bool byId)
                 Assert.Equal(byIndex, byId);
             if (facts.IsHardware == true && adapter.OperationalStatus == OperationalStatus.Up)
-                Assert.NotEqual(false, WindowsAdapterHardware.IsDevicePresent(Guid.Parse(adapter.Id)));
+                Assert.Equal(true, WindowsAdapterHardware.IsDevicePresent(Guid.Parse(adapter.Id)));
         }
-        Assert.NotEqual(true, WindowsAdapterHardware.IsDevicePresent(Guid.NewGuid()));
+
+        // Windows always has network devices, so this fails if none can be identified.
+        IReadOnlyList<string>? devices = WindowsAdapterHardware.ListPresentDevices();
+        Assert.NotNull(devices);
+        Guid?[] ids = devices.Select(WindowsAdapterHardware.ReadAdapterId).ToArray();
+        Guid known = Assert.IsType<Guid>(ids.First(id => id is not null));
+        Assert.Equal(true, WindowsAdapterHardware.IsDevicePresent(known));
+        // A device without a working driver may have no adapter; the list is then incomplete.
+        Assert.Equal(ids.Contains(null) ? null : false, WindowsAdapterHardware.IsDevicePresent(Guid.NewGuid()));
+        Assert.Null(WindowsAdapterHardware.ReadAdapterId(@"ROOT\VELOCIX_TEST\NO_SUCH_DEVICE"));
+    }
+
+    [Theory]
+    [InlineData("other,wanted", true)]
+    [InlineData("unidentified,wanted", true)] // a match is enough, even in an incomplete list
+    [InlineData("other", false)]
+    [InlineData("", false)]
+    [InlineData("other,unidentified", null)]
+    [InlineData(null, null)]                  // the devices could not be listed
+    public void DevicePresence_IsFalseOnlyForACompleteListWithoutAMatch(string? devices, bool? expected)
+    {
+        Guid wanted = Guid.NewGuid();
+
+        bool? present = WindowsAdapterHardware.IsDevicePresent(
+            wanted,
+            devices?.Split(',', StringSplitOptions.RemoveEmptyEntries),
+            device => device switch { "wanted" => wanted, "other" => Guid.NewGuid(), _ => null });
+
+        Assert.Equal(expected, present);
+    }
+
+    [Theory]
+    [InlineData(1, true, false)]
+    [InlineData(3, true, true)]
+    public void FailedPresenceLookup_KeepsTheFlags(byte flags, bool hardware, bool filter)
+    {
+        AdapterHardwareFacts facts = WindowsAdapterHardware.ToFacts(
+            flags, OperationalStatus.NotPresent, () => throw new InvalidOperationException("lookup failed"));
+
+        Assert.Equal(new AdapterHardwareFacts(hardware, filter, null), facts);
+    }
+
+    [Theory]
+    [InlineData(1, OperationalStatus.NotPresent, true)]
+    [InlineData(0, OperationalStatus.NotPresent, false)]
+    [InlineData(2, OperationalStatus.NotPresent, false)]
+    [InlineData(1, OperationalStatus.Down, false)]
+    [InlineData(1, OperationalStatus.Up, false)]
+    public void Presence_IsLookedUpOnlyForNotPresentHardware(byte flags, OperationalStatus status, bool lookedUp)
+    {
+        bool called = false;
+        AdapterHardwareFacts facts = WindowsAdapterHardware.ToFacts(flags, status, () => called = true);
+
+        Assert.Equal(lookedUp, called);
+        Assert.Equal(lookedUp ? true : null, facts.IsDevicePresent);
     }
 
     [Fact]
