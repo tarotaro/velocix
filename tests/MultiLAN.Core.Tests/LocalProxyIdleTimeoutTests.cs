@@ -16,7 +16,10 @@ namespace MultiLAN.Core.Tests;
 public class LocalProxyIdleTimeoutTests
 {
     private static readonly TimeSpan Idle = TimeSpan.FromSeconds(1.5);
-    private static readonly TimeSpan Active = TimeSpan.FromSeconds(4); // well past the idle limit
+    // VELO-305: the proxy rightly closes a tunnel when the test itself stalls for the whole limit, and
+    // a busy CI runner can stall for over 1.5 s. Cases that must not be cut get a limit above that.
+    private static readonly TimeSpan TransferIdle = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Active = TimeSpan.FromSeconds(6.5); // well past TransferIdle
     private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
@@ -80,9 +83,14 @@ public class LocalProxyIdleTimeoutTests
     {
         var chunk = new byte[1024];
         long sent = 0;
-        for (var sw = Stopwatch.StartNew(); sw.Elapsed < Active; await Task.Delay(Tick))
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
             sent += await from.SendAsync(chunk);
-        from.Shutdown(SocketShutdown.Send);
+            if (sw.Elapsed >= Active) break;
+            await Task.Delay(Tick);
+        }
+        from.Shutdown(SocketShutdown.Send); // right after the last send: no idle wait before the FIN
         return sent;
     }
 
@@ -100,7 +108,7 @@ public class LocalProxyIdleTimeoutTests
     [InlineData(false)]
     public async Task ReceiveOnly_LongerThanIdleLimit_IsNotCut(bool accelerated)
     {
-        await using Tunnel t = await Tunnel.OpenAsync(accelerated, Idle);
+        await using Tunnel t = await Tunnel.OpenAsync(accelerated, TransferIdle);
         Task<long> received = DrainAsync(t.Client);
         long sent = await TrickleAsync(t.Origin);
         Assert.Equal(sent, await received);
@@ -118,7 +126,7 @@ public class LocalProxyIdleTimeoutTests
     [InlineData(false)]
     public async Task SendOnly_LongerThanIdleLimit_IsNotCut(bool accelerated)
     {
-        await using Tunnel t = await Tunnel.OpenAsync(accelerated, Idle);
+        await using Tunnel t = await Tunnel.OpenAsync(accelerated, TransferIdle);
         Task<long> received = DrainAsync(t.Origin);
         long sent = await TrickleAsync(t.Client);
         Assert.Equal(sent, await received);
@@ -153,7 +161,7 @@ public class LocalProxyIdleTimeoutTests
     [InlineData(false)]
     public async Task HalfClose_ResponseLongerThanIdleLimit_ArrivesInFull(bool accelerated)
     {
-        await using Tunnel t = await Tunnel.OpenAsync(accelerated, Idle);
+        await using Tunnel t = await Tunnel.OpenAsync(accelerated, TransferIdle);
         await t.Client.SendAsync(new byte[100]);
         t.Client.Shutdown(SocketShutdown.Send);
         Assert.Equal(100, await DrainAsync(t.Origin)); // the FIN reached the origin
