@@ -47,7 +47,7 @@ public static class IpcProtocol
 /// <summary>
 /// The RPC methods of the IPC contract (exact, case-sensitive names): the Phase 4 read-only
 /// methods, the VELO-31 proxy-control methods (docs/adr/0011), the VELO-56 NIC-selection
-/// method and the VELO-103 per-application rules. The write methods are additive extensions of protocol version 1 — an older service
+/// method, the VELO-103 per-application rules and the VELO-294 balancing strategy. The write methods are additive extensions of protocol version 1 — an older service
 /// answers them with <see cref="IpcErrorCode.UnknownMethod"/>, which the GUI maps to "this
 /// service version does not support &lt;feature&gt;".
 /// </summary>
@@ -92,14 +92,25 @@ public static class IpcMethods
     /// </summary>
     public const string AppRulesSet = "apps.rules.set";
 
+    /// <summary>Read: the balancing strategy in use and the saved one (VELO-294).</summary>
+    public const string EngineStrategy = "engine.strategy";
+
+    /// <summary>
+    /// Write: save the balancing strategy the service uses from its next start (VELO-294). Requires
+    /// <see cref="IpcEngineStrategySetParams.UserConsent"/>. The running engine and its connections
+    /// are not touched.
+    /// </summary>
+    public const string EngineStrategySet = "engine.strategy.set";
+
     private static readonly HashSet<string> KnownNames = new(StringComparer.Ordinal)
     {
         Status, Nics, Statistics, ProxyStatus, ProxyStart, ProxyStop, NicsSelect, AppRules, AppRulesSet,
+        EngineStrategy, EngineStrategySet,
     };
 
     private static readonly HashSet<string> WriteNames = new(StringComparer.Ordinal)
     {
-        ProxyStart, ProxyStop, NicsSelect, AppRulesSet,
+        ProxyStart, ProxyStop, NicsSelect, AppRulesSet, EngineStrategySet,
     };
 
     /// <summary>True when <paramref name="method"/> is a known method name (ordinal match).</summary>

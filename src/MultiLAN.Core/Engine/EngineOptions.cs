@@ -6,7 +6,7 @@ namespace MultiLAN.Core.Engine;
 /// Tuning for <see cref="ConnectionEngine"/>. All values are validated when the
 /// engine is constructed.
 /// </summary>
-public sealed class EngineOptions
+public sealed record EngineOptions
 {
     /// <summary>Per-attempt TCP connect timeout passed to the connector.</summary>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);

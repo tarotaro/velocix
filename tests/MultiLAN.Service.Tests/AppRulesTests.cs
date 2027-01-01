@@ -10,6 +10,7 @@ using MultiLAN.Presentation.Services.Ipc;
 using MultiLAN.Presentation.ViewModels;
 using MultiLAN.Service.Apps;
 using MultiLAN.Service.Ipc;
+using MultiLAN.Service.Settings;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -28,14 +29,14 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
 
     private AppRulesStore Store(string? path) => Store(path, ObservedMove(output.WriteLine));
 
-    private static AppRulesStore Store(string? path, AppRulesFileOperations files)
+    private static AppRulesStore Store(string? path, SettingsFileOperations files)
         => new(path, NullLogger.Instance, () => new[] { "Tailscale" }, files);
 
     private static IpcAppRulesSetParams Edit(string? revision, params AppRouteRule?[] rules)
         => new() { BaseRevision = revision, Rules = rules, UserConsent = true };
 
     private static IpcErrorCode Rejected(AppRulesStore store, IpcAppRulesSetParams edit)
-        => Assert.Throws<AppRulesRejectedException>(() => store.Set(edit)).Code;
+        => Assert.Throws<SettingsRejectedException>(() => store.Set(edit)).Code;
 
     // ---- storage ------------------------------------------------------------------------------
 
@@ -104,7 +105,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         {
             store.Set(Edit(store.Get().Revision, Pinned));
         }
-        catch (AppRulesRejectedException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
+        catch (SettingsRejectedException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
         {
             output.WriteLine(SaveFailureDiagnostic(ex.InnerException));
             throw;
@@ -126,7 +127,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         var snapshots = new List<string>();
         Exception? moveError = null;
         string? temporary = null;
-        var real = new AppRulesFileOperations();
+        var real = new SettingsFileOperations();
         AppRulesStore store = Store(FilePath, ObservedMove(snapshots.Add, (source, destination) =>
         {
             temporary = source;
@@ -145,7 +146,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
 
         using (File.OpenRead(FilePath))
         {
-            AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+            SettingsRejectedException error = Assert.Throws<SettingsRejectedException>(
                 () => store.Set(Edit(previous.Revision, Pinned)));
             Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
             Exception cause = Assert.IsAssignableFrom<Exception>(error.InnerException);
@@ -198,7 +199,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
             },
             (_, _) => throw moveError));
 
-        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+        SettingsRejectedException error = Assert.Throws<SettingsRejectedException>(
             () => store.Set(Edit(store.Get().Revision, Pinned)));
 
         Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
@@ -212,10 +213,10 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
     /// The product's file operations, except that a failed move is described to <paramref name="record"/>
     /// before the store cleans up (VELO-275). The move's own exception always propagates unchanged.
     /// </summary>
-    private static AppRulesFileOperations ObservedMove(Action<string> record, Action<string, string>? move = null)
+    private static SettingsFileOperations ObservedMove(Action<string> record, Action<string, string>? move = null)
     {
-        move ??= new AppRulesFileOperations().Replace;
-        return new AppRulesFileOperations
+        move ??= new SettingsFileOperations().Replace;
+        return new SettingsFileOperations
         {
             Replace = (temporary, destination) =>
             {
@@ -335,8 +336,8 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         var cleanupError = new IOException("cleanup denied");
         bool failing = true;
         string? temporary = null;
-        var real = new AppRulesFileOperations();
-        var files = new AppRulesFileOperations
+        var real = new SettingsFileOperations();
+        var files = new SettingsFileOperations
         {
             CreateTemporary = path =>
             {
@@ -361,7 +362,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         IpcAppRulesResult previous = store.Get();
         int loadEntries = log.Entries.Count;
 
-        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+        SettingsRejectedException error = Assert.Throws<SettingsRejectedException>(
             () => store.Set(Edit(previous.Revision, Pinned)));
 
         CapturedLogEntry[] logged = log.Entries.Skip(loadEntries).ToArray();
@@ -399,7 +400,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
     public void FailedSave_KeepsTheOriginalException_AlsoWhenLoggingFails(bool failCleanup)
     {
         var saveError = new UnauthorizedAccessException("replace denied");
-        var files = new AppRulesFileOperations
+        var files = new SettingsFileOperations
         {
             Replace = (_, _) => throw saveError,
             DeleteTemporary = path =>
@@ -412,7 +413,7 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         var store = new AppRulesStore(FilePath, logger, () => new[] { "Tailscale" }, files);
         IpcAppRulesResult previous = store.Get();
 
-        AppRulesRejectedException error = Assert.Throws<AppRulesRejectedException>(
+        SettingsRejectedException error = Assert.Throws<SettingsRejectedException>(
             () => store.Set(Edit(previous.Revision, Pinned)));
         Assert.Equal(IpcErrorCode.OperationFailed, error.Code);
         Assert.Same(saveError, error.InnerException);

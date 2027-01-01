@@ -62,7 +62,8 @@ public sealed class MultiLANServiceOptions
 
     /// <summary>
     /// Engine tuning passed to every <see cref="ConnectionEngine"/> the engine session
-    /// creates. Null = engine defaults (LeastConnections).
+    /// creates. Null = engine defaults (LeastConnections). A strategy saved by the user
+    /// (<see cref="EngineStrategyFile"/>) takes precedence over the one given here.
     /// </summary>
     public EngineOptions? Engine { get; init; }
 
@@ -85,6 +86,16 @@ public sealed class MultiLANServiceOptions
     public static string DefaultAppRulesFile => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VELOCIX", "config", "app-rules.json");
 
+    /// <summary>
+    /// File of the saved balancing strategy (VELO-294). Null = <see cref="DefaultEngineStrategyFile"/> as
+    /// a Windows service; in console mode and when embedded, no strategy is loaded or saved.
+    /// </summary>
+    public string? EngineStrategyFile { get; set; }
+
+    /// <summary><c>%ProgramData%\VELOCIX\config\engine-strategy.json</c>.</summary>
+    public static string DefaultEngineStrategyFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VELOCIX", "config", "engine-strategy.json");
+
     /// <summary>Throws <see cref="ArgumentOutOfRangeException"/> on invalid values.</summary>
     public MultiLANServiceOptions Validate()
     {
@@ -106,6 +117,8 @@ public sealed class MultiLANServiceOptions
             throw new ArgumentOutOfRangeException(nameof(MaxAcceptLoopRetries), "MaxAcceptLoopRetries must not be negative.");
         if (AppRulesFile is not null && !Path.IsPathFullyQualified(AppRulesFile))
             throw new ArgumentOutOfRangeException(nameof(AppRulesFile), "AppRulesFile must be an absolute path.");
+        if (EngineStrategyFile is not null && !Path.IsPathFullyQualified(EngineStrategyFile))
+            throw new ArgumentOutOfRangeException(nameof(EngineStrategyFile), "EngineStrategyFile must be an absolute path.");
         return this;
     }
 }

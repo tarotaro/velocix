@@ -203,6 +203,15 @@ public class IpcProtocolTests
     }
 
     [Fact]
+    public void EngineStrategyMethods_AreKnown_AndOnlySetIsAWrite()
+    {
+        Assert.True(IpcMethods.IsKnown("engine.strategy"));
+        Assert.True(IpcMethods.IsKnown("engine.strategy.set"));
+        Assert.False(IpcMethods.IsWrite("engine.strategy"));
+        Assert.True(IpcMethods.IsWrite("engine.strategy.set"));
+    }
+
+    [Fact]
     public void Request_Params_AreOptional_AndRoundTrip()
     {
         // A Phase 4 client frame (no params) still deserializes.

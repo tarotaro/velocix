@@ -1,5 +1,37 @@
 # DEVELOPMENT_STATUS
 
+VELO-294 — Windows Service の分散方式を明示的に保存し、再起動後に復元する
+
+利用者が選んだ分散方式（RoundRobin / WeightedByLinkSpeed / LeastConnections / Adaptive）をサービスが
+`%ProgramData%\VELOCIX\config\engine-strategy.json` に保存し、**次回のサービス起動から**使う。起動中の
+エンジンは作り直さないため、保存しても接続は切れない。同じ起動中に NIC の変更でエンジンが再構築されても、
+使用中の方式のまま変わらない。
+
+- **IPC**（v1 への追加）: `engine.strategy` は使用中の方式・保存済みの方式・再起動待ちかどうかを返す。
+  `engine.strategy.set` は `userConsent: true` と読み取り時の `revision` が必要で、古い `revision` は
+  `Conflict`（保存ごとに新しい値を発行して設定と一緒に書くため、同じ方式に戻しても古い値は有効にならない）、未対応の名前は `InvalidParams` になる。GUI の「分散方式」は従来どおり使用中の方式を示す。
+- **保存**: `AppRulesStore` の保存処理を `SettingsFile` に切り出して共用した。一時ファイルをディスクへ書き切って
+  から置き換えるため、途中で失敗しても元のファイルとメモリ上の選択は変わらない。ディスクへの書き切りは
+  アプリ別設定の保存にも加わった。
+- **ファイルがない**場合は現行の既定（LeastConnections、または `appsettings.json` の値）。**破損・非対応の
+  ファイル**でもサービスは既定の方式で起動し、ログと `detail` で知らせる。読み取れない
+  ファイルも「設定なし」とは扱わない。次の保存時に元のファイルを `.bak` に残し、残せなければ保存を失敗させる。
+- **コンソールモード**は `EngineStrategyFile` の指定がなければ読み込みも保存もせず、保存の要求は失敗を返す。
+- **変更なし**: プロキシは再起動後に停止、NIC 選択は自動、Wi-Fi の除外、アプリ規則の意味。
+- **操作**: `scripts/select-service-strategy.ps1`（`docs/USER_MANUAL.md` §5.9）。応答を受け取れず
+  保存できたか分からない場合は、失敗（終了コード 1）と区別して 2 を返す。専用 GUI は後続。
+
+回帰テストは Service 36 件（保存・再読み込み、既定との互換、破損データ、保存途中の失敗、競合、入力検証、名前付き
+パイプ経由の保存とホスト再起動、スクリプトの Windows PowerShell 5.1 実行）と Core 1 件。
+
+2027-01-01、main `8274d63` を起点とした Windows 11（非昇格）の Release テスト: Core 619、CLI 473、
+Presentation 339、Service 245 合格 + スキップ 1、
+WFP 52、失敗 0。コンソールモードのサービスを一時ディレクトリの設定ファイルで
+起動し、スクリプトで `WeightedByLinkSpeed` を保存した後、プロセスを起動し直すとその方式が使われることも確認した。
+
+インストール済みサービス（SCM・`LocalService`・`config` の ACL）での保存、電源断時の保全、物理 NIC での方式ごとの
+効果は未検証。
+
 VELO-292 — ローカルプロキシの無通信期限を送受信で共有し、片方向だけの長い通信を切らない
 
 `LocalProxyServer` は無通信期限（サービスと CLI の既定は5分）を送信・受信の操作ごとに計っていた。
@@ -2197,7 +2229,8 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   即時検知の実測は未検証**・`docs/ACCEPTANCE_RUNBOOK.md` §9.2）。CLI 単発経路には
   健康管理がない。
 - IPC の書き込みメソッドは `proxy.start` / `proxy.stop`（VELO-31）、`nics.select`
-  （VELO-56・NIC 候補の明示/自動選択）、`apps.rules.set`（VELO-103・アプリ別設定の保存）のみ。汎用の設定変更書き込みメソッドは持たない。
+  （VELO-56・NIC 候補の明示/自動選択）、`apps.rules.set`（VELO-103・アプリ別設定の保存）、
+  `engine.strategy.set`（VELO-294・分散方式の保存）のみ。汎用の設定変更書き込みメソッドは持たない。
 - Phase 4: エンジン再構築またぎの統計は VELO-60 以降**累積保持**（`EngineStatisticsAccumulator`・
   ADR 0015・ライブゲージは current engine のみ・**実機での境界実測は未検証** —
   `docs/ACCEPTANCE_RUNBOOK.md` §9.3）。スリープ復帰/NIC ホットプラグはイベント駆動の即時再検出 +
@@ -2207,7 +2240,7 @@ iperf3 ではなく**生 TCP シンク**（`multilan sink` 等）で充足 — i
   ADR 0016・VELO-60 と同一のイベントドレイン経路を再利用）だが、**Windows 実機での OS 電源通知の
   実発火・復帰からのレイテンシは未検証**（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 手順のみ・未実施）。
   IPC の書き込み経路は「IPC の書き込みメソッド」
-  項目どおり `proxy.start` / `proxy.stop` / `nics.select` / `apps.rules.set` に限定（汎用の設定変更は無い）。
+  項目どおり `proxy.start` / `proxy.stop` / `nics.select` / `apps.rules.set` / `engine.strategy.set` に限定（汎用の設定変更は無い）。
 - 観察事項（実機ゲート向け）: 開発 Mac で Tailscale の `utun12` が候補になるケースを確認
   （Phase 1 の名前パターンが macOS の `utun*` 名称を拾えない）。`AdapterFilter` の改善は
   検出フェーズの課題として Tailscale 併存検証（実機ゲート 5）とあわせて扱う。
