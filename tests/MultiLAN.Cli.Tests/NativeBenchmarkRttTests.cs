@@ -6,6 +6,7 @@ using MultiLAN.Core.Net;
 using MultiLAN.Core.Output;
 using Xunit;
 using Xunit.Abstractions;
+using Xunit.Sdk;
 
 namespace MultiLAN.Cli.Tests;
 
@@ -23,9 +24,11 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
         source.Start();
 
         // CLI discovery excludes loopback. Supply only the loopback binding, keeping the
-        // real connector, socket transfers and default TCP_INFO sampler.
+        // real connector, socket transfers and default TCP_INFO sampler. On the real clock a busy
+        // thread pool can hold the connection tasks back past the deadline, so the deadline fires
+        // once every connection has transferred; the watchdog limits the run in real time.
         NicBinding[] bindings = [new("loopback", IPAddress.Loopback, 0)];
-        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
+        var limit = TimeSpan.FromSeconds(60);
         bool both = mode == "both";
         var direction = mode == "download" ? BenchmarkDirection.Download : BenchmarkDirection.Upload;
         var options = new BenchmarkOptions
@@ -35,11 +38,33 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
             DurationSeconds = 3,
             ConnectionCount = 2,
             Direction = direction,
+            ConnectTimeout = limit,
         };
+        int directions = both ? 2 : 1;
+        var observer = new DeadlineAfterRtt(new NicBoundConnector(applyUnicastInterface: false),
+            directions * options.ConnectionCount, directions, TimeSpan.FromSeconds(options.DurationSeconds));
+        var benchmark = new MultiNicBenchmark(observer, new CurrentProcessResourceProbe(),
+            socketIo: observer, deadlineTimeProvider: observer.Clock);
 
-        IReadOnlyList<BenchmarkResult> legs = both
-            ? await benchmark.RunBidirectionalAsync(bindings, options, source.Port)
-            : [await benchmark.RunAsync(bindings, options)];
+        using var watchdog = new CancellationTokenSource(limit);
+        IReadOnlyList<BenchmarkResult> legs;
+        try
+        {
+            // The second limit covers a run that does not respond to the watchdog's cancellation.
+            legs = both
+                ? await benchmark.RunBidirectionalAsync(bindings, options, source.Port, watchdog.Token)
+                    .WaitAsync(limit + TimeSpan.FromSeconds(5))
+                : [await benchmark.RunAsync(bindings, options, watchdog.Token).WaitAsync(limit + TimeSpan.FromSeconds(5))];
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            throw new XunitException($"{mode}: {limit.TotalSeconds} s limit reached; {observer.Progress}", ex);
+        }
+        finally
+        {
+            // xUnit shows this output for a failed test, whether the limit or an assertion failed it.
+            foreach (string stage in observer.Stages) output.WriteLine(stage);
+        }
         foreach (var leg in legs)
         {
             output.WriteLine(FormattableString.Invariant(
@@ -131,6 +156,10 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
                 Assert.Equal(nic.TcpRttSamples, jsonRow.GetProperty("TcpRttSamples").GetInt32());
             }
         }
+
+        // A download also ends normally when the source closes, even if a connection moved nothing.
+        // Checked last, so the more specific failures above are reported first.
+        Assert.True(observer.Fired, $"{mode}: the run ended before the deadline fired; {observer.Progress}");
     }
 
     private sealed class WindowsTheoryAttribute : TheoryAttribute
