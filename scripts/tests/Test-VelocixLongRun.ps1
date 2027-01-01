@@ -10,6 +10,8 @@
 
     検証対象:
       - ConvertFrom-LongRunSample       : JSONL サンプルの検証・正規化 + 異常系
+      - NIC 候補フラグ（VELO-319）      : observe-longrun.ps1 の採取 → JSONL 保存 →
+                                          読み戻しで true / false / 不明を保つ
       - Get-LongRunEvents               : 状態遷移 / uptime・stats リセット /
                                           IPC gap / 健康状態 / プロセス生死 /
                                           時刻逆行の検出と重複なし記録
@@ -984,6 +986,90 @@ $sum = Get-LongRunSummary -Samples $sampleList -Events @(Get-LongRunEvents -Samp
 $v = Get-LongRunVerdict -Summary $sum
 Assert-Equal 'PASS' $v.Verdict '判定: 説明なし stats-reset は PASS（エンジン再構築は既知の挙動）'
 Assert-True (($v.Notes -join ' ') -like '*stats-reset*') '判定: stats-reset の注記'
+
+# ---------------------------------------------------------------------------
+# NIC 候補フラグ: 採取 → JSONL 保存 → 読み戻し（VELO-319）
+# ---------------------------------------------------------------------------
+
+function Assert-CandidateFlag {
+    # 型も確認する（Assert-Equal の -eq は 'False' や 0 を $false と同一視し得る）。
+    param($Expected, $Actual, [string]$Name)
+    $same = if ($null -eq $Expected) { $null -eq $Actual }
+            else { $Actual -is [bool] -and $Actual -eq $Expected }
+    Assert-True $same "$Name (期待: '$Expected' / 実際: '$Actual')"
+}
+
+# 観測スクリプト本体は実行せず、採取関数だけを AST から取り出す。IPC は合成応答に差し替える。
+$observePath = (Resolve-Path (Join-Path $PSScriptRoot '../observe-longrun.ps1')).Path
+$observeAst = [System.Management.Automation.Language.Parser]::ParseFile($observePath, [ref]$null, [ref]$null)
+$collector = @($observeAst.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq 'Get-LongRunSampleRecord'
+        }, $true))
+Assert-Equal 1 $collector.Count '候補フラグ: 採取関数を取り出せる'
+. ([scriptblock]::Create($collector[0].Extent.Text))
+
+$flagCases = @(
+    @{ Name = 'true'; Json = ',"isCandidate":true'; Expected = $true }
+    @{ Name = 'false'; Json = ',"isCandidate":false'; Expected = $false }
+    @{ Name = '欠落'; Json = ''; Expected = $null }
+    @{ Name = 'null'; Json = ',"isCandidate":null'; Expected = $null }
+    @{ Name = '文字列 false'; Json = ',"isCandidate":"false"'; Expected = $null }
+    @{ Name = '文字列 true'; Json = ',"isCandidate":"true"'; Expected = $null }
+    @{ Name = '空文字列'; Json = ',"isCandidate":""'; Expected = $null }
+    @{ Name = '数値 0'; Json = ',"isCandidate":0'; Expected = $null }
+    @{ Name = '数値 1'; Json = ',"isCandidate":1'; Expected = $null }
+    @{ Name = '配列 [true]'; Json = ',"isCandidate":[true]'; Expected = $null }
+    @{ Name = '空配列'; Json = ',"isCandidate":[]'; Expected = $null }
+    @{ Name = 'オブジェクト'; Json = ',"isCandidate":{}'; Expected = $null }
+)
+$flagNicsJson = '[' + (@($flagCases | ForEach-Object {
+            '{"name":"' + $_.Name + '"' + $_.Json + ',"healthState":"Healthy","healthReason":"ok"}'
+        }) -join ',') + ']'
+$flagStatusJson = '{"state":"Running","uptimeSeconds":100}'
+$flagStatisticsJson = '{"totalBytesSent":0}'
+
+function Invoke-VelocixIpcMethods {
+    param($PipeName, $Methods, $ConnectTimeoutMs, $ReadTimeoutMs)
+    return @{
+        status     = $flagStatusJson | ConvertFrom-Json
+        nics       = ('{"nics":' + $flagNicsJson + '}') | ConvertFrom-Json
+        statistics = $flagStatisticsJson | ConvertFrom-Json
+    }
+}
+$PipeName = 'synthetic'; $ConnectTimeoutMs = 500; $IpcReadTimeoutMs = 500
+
+$flagRecord = Get-LongRunSampleRecord -Seq 1 -ObservePid 0
+Assert-Equal $null $flagRecord.ipcError '候補フラグ: 採取でエラーなし'
+$flagFile = [System.IO.Path]::GetTempFileName()
+try {
+    # 観測スクリプトと同じ ConvertTo-Json の引数で保存する。
+    [System.IO.File]::WriteAllText($flagFile, ($flagRecord | ConvertTo-Json -Compress -Depth 6))
+    $flagLine = [System.IO.File]::ReadAllText($flagFile)
+}
+finally { Remove-Item -LiteralPath $flagFile -Force }
+$flagSaved = @(($flagLine | ConvertFrom-Json).nics)
+$flagSample = ConvertFrom-LongRunSample -Json $flagLine
+# 保存済み JSONL に Boolean 以外が直接入っている場合（採取側の正規化を経ない）。
+$flagDirect = ConvertFrom-LongRunSample -Json (
+    '{"timestampUtc":"2027-01-02T00:00:00.000Z","ipcOk":true,"status":' + $flagStatusJson +
+    ',"statistics":' + $flagStatisticsJson + ',"nics":' + $flagNicsJson + '}')
+
+Assert-Equal $flagCases.Count $flagSaved.Count '候補フラグ: 保存した NIC 件数'
+Assert-Equal $flagCases.Count $flagSample.Nics.Count '候補フラグ: 読み戻した NIC 件数'
+Assert-Equal $flagCases.Count $flagDirect.Nics.Count '候補フラグ: 直接解析した NIC 件数'
+for ($i = 0; $i -lt $flagCases.Count; $i++) {
+    $case = $flagCases[$i]
+    Assert-True ($null -ne $flagSaved[$i].PSObject.Properties['isCandidate']) "候補フラグ: $($case.Name) → JSONL に isCandidate が残る"
+    Assert-CandidateFlag $case.Expected $flagRecord.nics[$i].isCandidate "候補フラグ: $($case.Name) → 採取"
+    Assert-CandidateFlag $case.Expected $flagSaved[$i].isCandidate "候補フラグ: $($case.Name) → JSONL"
+    Assert-CandidateFlag $case.Expected $flagSample.Nics[$i].IsCandidate "候補フラグ: $($case.Name) → 読み戻し"
+    Assert-CandidateFlag $case.Expected $flagDirect.Nics[$i].IsCandidate "候補フラグ: $($case.Name) → 直接解析"
+    Assert-Equal 'Healthy' $flagSample.Nics[$i].HealthState "候補フラグ: $($case.Name) → 健康状態は不変"
+}
+Assert-Equal 1 @($flagSample.Nics | Where-Object { $false -eq $_.IsCandidate }).Count '候補フラグ: 確認済みの除外は false の 1 件だけ'
+Assert-Equal 1 @($flagSample.Nics | Where-Object IsCandidate).Count '候補フラグ: 確認済みの候補は true の 1 件だけ'
 
 # ---------------------------------------------------------------------------
 # Measure-ServiceLogEvidence

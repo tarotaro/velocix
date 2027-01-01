@@ -283,7 +283,7 @@ function Get-LongRunSampleRecord {
             $record.nics = @($res['nics'].nics | ForEach-Object {
                     [PSCustomObject]@{
                         name         = [string]$_.name
-                        isCandidate  = if ($_.PSObject.Properties['isCandidate']) { [bool]$_.isCandidate } else { $false }
+                        isCandidate  = Get-LongRunCandidateFlag $_  # 確認できなければ null（VELO-319）
                         healthState  = if ($_.PSObject.Properties['healthState'] -and $null -ne $_.healthState) { [string]$_.healthState } else { $null }
                         healthReason = if ($_.PSObject.Properties['healthReason'] -and $null -ne $_.healthReason) { [string]$_.healthReason } else { '' }
                     }

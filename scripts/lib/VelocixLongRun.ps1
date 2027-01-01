@@ -13,7 +13,7 @@
       status{state,version,uptimeSeconds,candidateNicCount,accelerationActive,detail} /
       statistics{totalBytesSent,totalBytesReceived,totalConnections,established,
                  closed,failed,cancelled,pending,strategy} /
-      nics[]{name,isCandidate,healthState,healthReason} /
+      nics[]{name,isCandidate,healthState,healthReason} /   （isCandidate: null = 不明）
       process{pid,workingSetMB}
     フィールドは IPC（IpcProtocol / IpcJson = camelCase・文字列 enum）の
     レスポンス形状をそのまま写像する。
@@ -147,6 +147,19 @@ function New-LongRunEvent {
     }
 }
 
+# NIC エントリの候補フラグを返す（VELO-319）。採取と JSONL 解析の両方で使う。
+# JSON の Boolean だけを $true / $false として返し、欠落・null・文字列・数値などは
+# $null（不明）にする。$null は真偽値の文脈で偽になるため、除外の確認には
+# 「-not IsCandidate」ではなく「$false -eq IsCandidate」を使うこと。
+# 制限: VELO-319 より前に採取した JSONL では欠測も false と保存されている。元の値は
+# 復元できないため、その false だけでは除外の証拠にならない。
+function Get-LongRunCandidateFlag {
+    param($Nic)
+    $property = $Nic.PSObject.Properties['isCandidate']
+    if ($null -ne $property -and $property.Value -is [bool]) { return $property.Value }
+    return $null
+}
+
 # ---------------------------------------------------------------------------
 # ConvertFrom-LongRunSample: JSONL 1 行の検証・正規化
 # ---------------------------------------------------------------------------
@@ -166,7 +179,7 @@ function New-LongRunEvent {
       State / Version / UptimeSeconds / CandidateNicCount / AccelerationActive /
       Detail / TotalBytesSent / TotalBytesReceived / TotalConnections /
       Established / Closed / Failed / Cancelled / Pending / Strategy /
-      Nics[] (Name, IsCandidate, HealthState, HealthReason) /
+      Nics[] (Name, IsCandidate, HealthState, HealthReason) /   （IsCandidate: $null = 不明）
       WorkingSetMB / Pid
 #>
 function ConvertFrom-LongRunSample {
@@ -273,7 +286,7 @@ function ConvertFrom-LongRunSample {
             }
             $nics += [PSCustomObject]@{
                 Name         = [string]$n.name
-                IsCandidate  = if ($n.PSObject.Properties['isCandidate']) { [bool]$n.isCandidate } else { $false }
+                IsCandidate  = Get-LongRunCandidateFlag $n
                 HealthState  = if ($n.PSObject.Properties['healthState'] -and $n.healthState) { [string]$n.healthState } else { $null }
                 HealthReason = if ($n.PSObject.Properties['healthReason'] -and $n.healthReason) { [string]$n.healthReason } else { '' }
             }
