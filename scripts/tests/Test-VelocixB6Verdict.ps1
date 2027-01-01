@@ -159,6 +159,25 @@ T 'source list missing in one hold row' UNMET '記録に必要な値' { $hold[3]
 T 'NIC row missing only at the end' UNMET '^使った NIC の受信量[^/]*/ 記録に必要な値[^/]*$' { $after[-1].statistics.perNic = @($after[-1].statistics.perNic[0]) }
 T 'NIC rows all missing at the end' UNMET '^使った NIC の受信量[^/]*/ 記録に必要な値[^/]*$' { $after[-1].statistics.perNic = @() }
 T 'NIC not listed while another row is unreadable' UNMET '記録に必要な値' { foreach ($q in $D) { $q.statistics.perNic = @($q.statistics.perNic[0]) }; $hold[3].statistics.perNic = $null }
+# 範囲外の数値も読めない値として扱う（有限でない、負、端数、製品の型の上限超え）
+foreach ($bad in [double]::NaN, [double]::PositiveInfinity, [double]::NegativeInfinity) {
+    T "t = $bad" UNMET '観測が' { $hold[3].t = $bad }
+    T "every t = $bad" UNMET '観測が' { foreach ($q in $D) { $q.t = $bad } }
+    T "nic counter = $bad" UNMET $nicOnly { $x1.B = $bad }
+}
+foreach ($bad in [double]::NaN, -1, 3.5, 2147483648L, 1e300) {
+    T "perNic active = $bad" UNMET '記録に必要な値' { $hold[3].proxy.perNic[0].active = $bad }
+    T "source count = $bad" UNMET '記録に必要な値' { $hold[3].tcp.local[0].count = $bad }
+    T "toDest = $bad" UNMET '記録に必要な値' { $hold[3].tcp.toDest = $bad }
+    T "established = $bad" UNMET $lostOnly { $hold[3].statistics.established = $bad }
+    T "totalConnections = $bad" UNMET $lostOnly { $hold[3].statistics.totalConnections = $bad }
+}
+foreach ($bad in [double]::NaN, [double]::PositiveInfinity, -1, 3.5, 1e300) {
+    T "totalBytesSent = $bad" UNMET $lostOnly { $hold[3].statistics.totalBytesSent = $bad }
+    T "uptimeSeconds = $bad" UNMET $lostOnly { $hold[3].status.uptimeSeconds = $bad }
+}
+T 'two large active counts' UNMET '保持を確認できない' { foreach ($z in $hold[3].proxy.perNic) { $z.active = 2147483647 } }
+T '64-bit counters' OK '^$' { foreach ($q in $D) { $q.statistics.totalBytesSent += 9000000000000000000L; $q.proxy.accepted += 5000000000L; $q.proxy.accelerated += 5000000000L } }
 # 型の違う値は読めない値として扱い、例外にもしない
 foreach ($path in 't', 'ok', 'hostAlive', 'status.uptimeSeconds', 'statistics.totalConnections', 'statistics.established', 'statistics.totalBytesSent', 'statistics.perNic',
     'proxy.accepted', 'proxy.active', 'proxy.accelerated', 'proxy.failed', 'proxy.perNic', 'tcp.toDest', 'tcp.other', 'tcp.local') {
@@ -197,6 +216,13 @@ T 'later sample at a slightly earlier time' UNMET $gapOnly { $D = & $insert 23 2
 T 'later sample repeated, then a real decrease' FAIL '^statistics の累積の減少 1 件 / 負荷前から' { $D[26].statistics.totalBytesSent = 1; $D = & $insert 23 24 $D[22].t }
 T 'one time far ahead' UNMET '観測が' { $D[12].t = 9999 }
 T 'one time far ahead and a real decrease' FAIL '^statistics の累積の減少 1 件 / 負荷前から' { $D[12].t = 9999; $D[26].statistics.totalBytesSent = 1 }
+$toC = { param($row) $row.tcp.local[1].address = '10.0.0.3'; $row.proxy.perNic[1].nicName = 'C' }
+$addC = { $nics += [pscustomobject]@{ name = 'C'; interfaceIndex = 3 }; $ix['10.0.0.3'] = 3; $x0.C = 0L; $x1.C = 5000L }
+T 'repeated time with another NIC' UNMET '^使った NIC の受信量[^/]*/ 負荷前から[^/]*$' { . $addC; $D = & $insert 23 22 $D[22].t; & $toC $D[23] }
+T 'row without a time with another NIC' UNMET $gapOnly { . $addC; $D = & $insert 23 22 $null; & $toC $D[23] }
+T 'another NIC in a certain row' FAIL '^受信した接続がある NIC の engineRx が増えていない' { . $addC; & $toC $D[22] }
+T 'NIC listed only in a repeated row' UNMET '観測が' { foreach ($q in $D) { $q.statistics.perNic = @($q.statistics.perNic[0]) }; $D = & $insert 23 22 $D[22].t; $D[23].statistics.perNic = @($D[23].statistics.perNic[0], [pscustomobject]@{ nicName = 'B'; bytesSent = 1; bytesReceived = 1 }) }
+T 'late sample at the time of an unreadable row' UNMET '記録に必要な値' { $D[8].ok = $null; $D = & $insert 9 35 $D[8].t }
 T 'hold sample repeated at the end' UNMET $gapOnly { $D = @($D) + (& $copy $D[25] $D[-1].t) }
 T 'late sample repeated before the load' UNMET $gapOnly { $D = & $insert 9 40 $D[8].t }
 # 終了後の接続残り・混入・Direct

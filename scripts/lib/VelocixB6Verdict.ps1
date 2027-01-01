@@ -12,12 +12,22 @@
     エンコーディング: UTF-8 (BOM 付き) / LF — PowerShell 5.1 で読むため BOM 必須（VELO-123）。
 #>
 
+function Get-B6Number($Value, [double]$Max = [double]::MaxValue, [switch]$Count) {
+    # 有限の数値だけを返す（読めない値は何も返さない）。-Count: 0 以上 $Max 未満の整数だけ
+    if (-not ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal])) { return }
+    $d = [double]$Value
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return }
+    if ($Count -and ($d -lt 0 -or $d -ge $Max -or [Math]::Floor($d) -ne $d)) { return }
+    $Value
+}
+
 function ConvertTo-B6Row($Row) {
-    # 判定に使う項目だけの写しを作る。読めない値（欠測・型違い）は $null にそろえ、以後は $null だけを欠測として扱う
-    $num = { param($v) if ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal]) { $v } }
+    # 判定に使う項目だけの写しを作る。読めない値（欠測・型違い・範囲外）は $null にそろえ、以後は $null だけを欠測として扱う
+    # 範囲は製品の IPC の型に合わせる: バイト数・秒・proxy の累積は 64 ビット、それ以外の件数は 32 ビット
+    $wide = 'uptimeSeconds', 'totalBytesSent', 'totalBytesReceived', 'bytesSent', 'bytesReceived', 'accepted', 'accelerated', 'direct', 'fallbackToDirect', 'rejected', 'failed'
     $bool = { param($v) if ($v -is [bool]) { $v } }
     $text = { param($v) if ($v -is [string] -and $v) { $v } }
-    $pick = { param($o, $keys) $h = [ordered]@{}; foreach ($k in $keys) { $h[$k] = & $num $o.$k }; $h }
+    $pick = { param($o, $keys) $h = [ordered]@{}; foreach ($k in $keys) { $h[$k] = Get-B6Number $o.$k $(if ($wide -contains $k) { 9223372036854775808.0 } else { 2147483648.0 }) -Count }; $h }
     $list = { param($items, $name, $keys)   # 配列でない・名前が重複する一覧は読めないものとする
         if ($items -isnot [array]) { return }
         $out = @(foreach ($x in $items) { $h = & $pick $x $keys; $h[$name] = & $text $x.$name; [pscustomobject]$h })
@@ -32,7 +42,7 @@ function ConvertTo-B6Row($Row) {
     if ($Row.proxy) {
         $proxy = & $pick $Row.proxy 'accepted', 'active', 'accelerated', 'direct', 'fallbackToDirect', 'rejected', 'failed'
         $proxy['perNic'] = & $list $Row.proxy.perNic 'nicName' 'active'; $proxy = [pscustomobject]$proxy }
-    [pscustomobject]@{ t = & $num $Row.t; ok = & $bool $Row.ok; hostAlive = & $bool $Row.hostAlive; tcp = $tcp; status = $status; statistics = $statistics; proxy = $proxy }
+    [pscustomobject]@{ t = $(if ($null -ne ($t = Get-B6Number $Row.t)) { [double]$t }); ok = & $bool $Row.ok; hostAlive = & $bool $Row.hostAlive; tcp = $tcp; status = $status; statistics = $statistics; proxy = $proxy }
 }
 
 function Select-B6OrderedRow($Rows) {
@@ -58,11 +68,11 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
     # 区間は時刻だけで決める（負荷が途中で落ちても hold の記録を残す）。hold = 開始 10 秒後から終了 5 秒前まで
     $Rows = @($Rows | Where-Object { $_ } | ForEach-Object { ConvertTo-B6Row $_ } | Select-Object -Property *, @{ n = 'phase'; e = { $s = $_.t - $LoadStart
         if ($null -eq $_.t) { 'unknown' } elseif ($s -lt 0) { 'before' } elseif ($s -ge $HoldSec + 5) { 'after' } elseif ($s -ge 10 -and $s -lt $HoldSec - 5) { 'hold' } else { 'edge' } } })
-    # 値の比較（$good・$pre・$hold・$end）には、順序に矛盾がない行だけを使う。除いた行があれば、下の観測の確認で必ず UNMET 以下になる
-    $good = @(Select-B6OrderedRow @($Rows | Where-Object ok)); $pre = @($good | Where-Object phase -eq 'before')[-1]
+    # 値の比較（$good・$pre・$hold・$end）には、順序に矛盾がない行だけを使う（順序は、IPC を読めなかった行も含めて確かめる）。除いた行があれば、下の観測の確認で必ず UNMET 以下になる
+    $good = @(Select-B6OrderedRow $Rows | Where-Object ok); $pre = @($good | Where-Object phase -eq 'before')[-1]
     $holdAll = @($Rows | Where-Object phase -eq 'hold'); $hold = @($good | Where-Object phase -eq 'hold')
     $afterAll = @($Rows | Where-Object phase -eq 'after'); $end = @($good | Where-Object phase -eq 'after')[-1]
-    $perNicSum = { param($r) [int](@($r.proxy.perNic | Where-Object { $_ }) | Measure-Object active -Sum).Sum }
+    $perNicSum = { param($r) [long](@($r.proxy.perNic | Where-Object { $_ }) | Measure-Object active -Sum).Sum }
     $min = { param($from, $f) if ($from.Count) { ($from | ForEach-Object $f | Measure-Object -Minimum).Minimum } }
     $inc = { param($a, $b) if ($null -ne $a -and $null -ne $b) { $a - $b } }
 
@@ -79,7 +89,8 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
 
     # --- 累積の減少: 順序が確かな行の間で、直近の読めた値と比べる（間に欠測や除いた行があっても減少は見逃さない）---
     $statDrop = 0; $uptimeDrop = 0; $proxyDrop = 0; $earlyDrop = $false; $holdDrop = $false
-    $last = @{}; $listed = @{}; $prev = $null
+    $last = @{}; $prev = $null
+    $listed = @{}; foreach ($y in @($Rows | ForEach-Object { $_.statistics.perNic } | Where-Object { $_.nicName })) { $listed[$y.nicName] = $true }
     $fell = { param($key, $value, $row)   # 減っていれば比較相手を返す
         if ($null -eq $value) { return }
         $old = $last[$key]; $last[$key] = [pscustomobject]@{ value = $value; phase = $row.phase }
@@ -87,7 +98,6 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
     foreach ($b in $good) {
         foreach ($k in 'totalConnections', 'totalBytesSent', 'totalBytesReceived') { if (& $fell $k $b.statistics.$k $b) { $statDrop++ } }
         foreach ($y in @($b.statistics.perNic | Where-Object { $_.nicName })) {
-            $listed[$y.nicName] = $true
             $rxFell = & $fell "rx/$($y.nicName)" $y.bytesReceived $b; $txFell = & $fell "tx/$($y.nicName)" $y.bytesSent $b
             if ($rxFell -or $txFell) { $statDrop++ }
         }
@@ -137,9 +147,11 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
     foreach ($l in @($holdAll | ForEach-Object { $_.tcp.local } | Where-Object { $_.address })) {
         $nicOf[$l.address] = @($Nics | Where-Object { $null -ne $IfIndexOf[$l.address] -and $_.interfaceIndex -eq $IfIndexOf[$l.address] })[0].name }
     $used = @($nicOf.Values | Where-Object { $_ } | Sort-Object -Unique)
+    # FAIL の根拠にする NIC は、順序が確かな行の送信元だけから決める（$used には不確かな行の送信元も含め、UNMET の確認に使う）
+    $sure = @($hold | ForEach-Object { $_.tcp.local } | Where-Object { $_.address } | ForEach-Object { $nicOf[$_.address] } | Where-Object { $_ } | Sort-Object -Unique)
     if (-not $nicOf.Count -or @($nicOf.Values | Where-Object { -not $_ }).Count) { $unmet += '送信元アドレスが候補 NIC のものと確認できない' }
     $split = @($hold | Where-Object tcp | Where-Object { $r = $_; @(@($used) + @($r.proxy.perNic.nicName) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { $name = $_
-        $t = [int](@($r.tcp.local | Where-Object { $_.address -and $nicOf[$_.address] -eq $name }) | Measure-Object count -Sum).Sum
+        $t = [long](@($r.tcp.local | Where-Object { $_.address -and $nicOf[$_.address] -eq $name }) | Measure-Object count -Sum).Sum
         $t -ne [int]@($r.proxy.perNic | Where-Object nicName -eq $name)[0].active }).Count })
     if ($split.Count) { $unmet += 'NIC 別の接続数が TCP と perNic[].active で一致しない' }
     $noRx = @()   # engineRx の元の値が欠測した NIC。全記録がそろっていて一度も一覧に出ない NIC は、欠測ではなく「増えていない」とする
@@ -148,9 +160,10 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
         $engineRx = $null; if ($is -and $pre) { $engineRx = & $inc $is.bytesReceived $(if ($was) { $was.bytesReceived } else { 0 }) }
         if ($null -eq $engineRx -and ($is -or $lost -or $listed[$name])) { $noRx += $name }
         $nicRx = $null   # 両時点に同じ NIC の値があり、減っていない場合だけ差を出す（$null = 照合不能）
-        if ($Rx0[$name] -is [ValueType] -and $Rx1[$name] -is [ValueType] -and $Rx1[$name] -ge $Rx0[$name]) { $nicRx = $Rx1[$name] - $Rx0[$name] }
+        $from = Get-B6Number $Rx0[$name] 9223372036854775808.0 -Count; $to = Get-B6Number $Rx1[$name] 9223372036854775808.0 -Count
+        if ($null -ne $from -and $null -ne $to -and $to -ge $from) { $nicRx = $to - $from }
         [pscustomobject]@{ nic = $name; used = $used -contains $name; engineRx = $engineRx; nicRx = $nicRx } })
-    if ($held -and $curlGot -and $pre -and $end -and @($perNic | Where-Object { $_.used -and $noRx -notcontains $_.nic -and -not ($_.engineRx -gt 0) }).Count) { $fail += '受信した接続がある NIC の engineRx が増えていない' }
+    if ($held -and $curlGot -and $pre -and $end -and @($perNic | Where-Object { $sure -contains $_.nic -and $noRx -notcontains $_.nic -and -not ($_.engineRx -gt 0) }).Count) { $fail += '受信した接続がある NIC の engineRx が増えていない' }
     if (@($perNic | Where-Object { $_.used -and -not ($_.engineRx -gt 0 -and $null -ne $_.nicRx -and $_.nicRx -ge $_.engineRx) }).Count) { $unmet += '使った NIC の受信量を照合できない' }
     if (@($perNic | Where-Object { -not $_.used -and $_.engineRx }).Count) { $unmet += '保持中の接続がない NIC の engineRx が変わった' }
 
