@@ -25,11 +25,14 @@ internal sealed class DashboardHost(
     Observation progress,
     TimeSpan? pauseIpcAfter,
     TimeSpan? strategyDelay,
+    TimeSpan? pipeStrategyDelay,
     CancellationToken stop,
     TaskCompletionSource<Outcome> outcome,
     ConcurrentQueue<string> errors)
 {
-    private readonly G2Transport _transport = new(progress, pauseIpcAfter, strategyDelay);
+    private const string StatusAnswer = "Mock status answer ";
+
+    private readonly G2Transport _transport = new(progress, pauseIpcAfter, strategyDelay, numbersStatus: pipeStrategyDelay is not null);
 
     public bool IpcPauseObserved => _transport.PauseObserved;
 
@@ -71,7 +74,13 @@ internal sealed class DashboardHost(
         };
 
         LocalizationProvider.Current.Language = AppLanguage.English;
-        var connection = new IpcServiceConnection(transport: _transport);
+        // With a pipe, the product's own client and its default timeouts are between the dashboard and the mock.
+        PipeResponder? responder = pipeStrategyDelay is { } firstDelay
+            ? new PipeResponder(_transport, firstDelay, progress, ReportError)
+            : null;
+        IpcServiceConnection connection = responder is null
+            ? new(transport: _transport)
+            : new(new IpcServiceConnectionOptions { PipeName = responder.PipeName });
         using var dashboard = new DashboardViewModel(
             new MockNicInventory(), connection, LocalizationProvider.Current,
             action => dispatcher.Invoke(action, DispatcherPriority.Normal, stop),
@@ -110,6 +119,14 @@ internal sealed class DashboardHost(
         DependencyPropertyDescriptor? enabledProperty = null;
         ComboBox? strategyChoice = null;
         EventHandler? onStrategyEnabled = null;
+        DependencyPropertyDescriptor? textProperty = null;
+        DependencyPropertyDescriptor? itemsProperty = null;
+        DependencyPropertyDescriptor? selectedProperty = null;
+        TextBlock? strategyMessage = null;
+        TextBlock? activeStrategy = null;
+        TextBlock? statusDetail = null;
+        EventHandler? onStrategyDisplay = null;
+        EventHandler? onStatusDisplay = null;
         try
         {
             stop.ThrowIfCancellationRequested();
@@ -169,7 +186,7 @@ internal sealed class DashboardHost(
             chartProperty.AddValueChanged(send, onChartChanged);
 
             // The selector is enabled once the service has answered what its strategy is.
-            TextBlock activeStrategy = Bound<TextBlock>(elements, TextBlock.TextProperty, "ActiveText");
+            activeStrategy = Bound<TextBlock>(elements, TextBlock.TextProperty, "ActiveText");
             strategyChoice = Bound<ComboBox>(elements, UIElement.IsEnabledProperty, "CanChoose");
             enabledProperty = DependencyPropertyDescriptor.FromProperty(UIElement.IsEnabledProperty, typeof(ComboBox));
             onStrategyEnabled = (_, _) => dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
@@ -179,6 +196,35 @@ internal sealed class DashboardHost(
                     progress.StrategyShown();
             });
             enabledProperty.AddValueChanged(strategyChoice, onStrategyEnabled);
+
+            if (responder is not null)
+            {
+                textProperty = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+
+                // What the strategy card says, whenever that changes. AppRules has an UnavailableText of its own.
+                strategyMessage = Bound<TextBlock>(
+                    elements.Where(element => element.DataContext == dashboard.EngineStrategy), TextBlock.TextProperty, "UnavailableText");
+                onStrategyDisplay = (_, _) => dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+                    progress.StrategyDisplayed(strategyMessage.Text, activeStrategy.Text, strategyChoice.IsEnabled,
+                        string.Join(", ", strategyChoice.Items.Cast<EngineStrategyOption>().Select(option => option.Name)),
+                        strategyChoice.SelectedValue as string));
+                textProperty.AddValueChanged(strategyMessage, onStrategyDisplay);
+                textProperty.AddValueChanged(activeStrategy, onStrategyDisplay);
+                enabledProperty.AddValueChanged(strategyChoice, onStrategyDisplay);
+                itemsProperty = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ComboBox));
+                itemsProperty.AddValueChanged(strategyChoice, onStrategyDisplay);
+                selectedProperty = DependencyPropertyDescriptor.FromProperty(Selector.SelectedValueProperty, typeof(ComboBox));
+                selectedProperty.AddValueChanged(strategyChoice, onStrategyDisplay);
+
+                // Each mock status answer has a text of its own, so the status card changes with every poll.
+                TextBlock statusText = Bound<TextBlock>(elements, TextBlock.TextProperty, "ServiceStatusText");
+                statusDetail = Bound<TextBlock>(elements, TextBlock.TextProperty, "ServiceDetail");
+                string connected = LocalizationProvider.Current.Get("Service.Connected");
+                onStatusDisplay = (_, _) => dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+                    progress.StatusDisplayed(statusText.Text == connected &&
+                        statusDetail.Text.StartsWith(StatusAnswer, StringComparison.Ordinal)));
+                textProperty.AddValueChanged(statusDetail, onStatusDisplay);
+            }
 
             progress.DisplayReady();
             connect = Task.Run(async () =>
@@ -206,6 +252,18 @@ internal sealed class DashboardHost(
             if (onStrategyEnabled is not null)
                 enabledProperty!.RemoveValueChanged(strategyChoice!, onStrategyEnabled);
 
+            if (onStrategyDisplay is not null)
+            {
+                textProperty!.RemoveValueChanged(strategyMessage!, onStrategyDisplay);
+                textProperty.RemoveValueChanged(activeStrategy!, onStrategyDisplay);
+                enabledProperty!.RemoveValueChanged(strategyChoice!, onStrategyDisplay);
+                itemsProperty!.RemoveValueChanged(strategyChoice!, onStrategyDisplay);
+                selectedProperty!.RemoveValueChanged(strategyChoice!, onStrategyDisplay);
+            }
+
+            if (onStatusDisplay is not null)
+                textProperty!.RemoveValueChanged(statusDetail!, onStatusDisplay);
+
             if (!dispatcher.HasShutdownStarted)
                 app.Shutdown();
 
@@ -215,6 +273,7 @@ internal sealed class DashboardHost(
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception) when (connect is { IsFaulted: true }) { /* Reported by the continuation. */ }
             connection.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            responder?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }
 
@@ -254,10 +313,12 @@ internal sealed class DashboardHost(
 
     // Same scripted IIpcTransport boundary and sample fixture as G2M-11 / VELO-257.
     // Advance the cumulative counters at each poll to produce positive RX and TX rates.
-    private sealed class G2Transport(Observation progress, TimeSpan? pauseIpcAfter, TimeSpan? strategyDelay) : IIpcTransport
+    private sealed class G2Transport(
+        Observation progress, TimeSpan? pauseIpcAfter, TimeSpan? strategyDelay, bool numbersStatus) : IIpcTransport
     {
         private readonly Stopwatch _uptime = Stopwatch.StartNew();
         private int _requests;
+        private int _statusAnswers;
         private volatile bool _pauseObserved;
 
         public bool PauseObserved => _pauseObserved;
@@ -285,6 +346,7 @@ internal sealed class DashboardHost(
                     UptimeSeconds = (long)_uptime.Elapsed.TotalSeconds,
                     CandidateNicCount = 2,
                     AccelerationActive = false,
+                    Detail = numbersStatus ? $"{StatusAnswer}{Interlocked.Increment(ref _statusAnswers)}" : null,
                 },
                 IpcMethods.Nics => new IpcNicListResult { Nics = [] },
                 IpcMethods.Statistics => Statistics(),
