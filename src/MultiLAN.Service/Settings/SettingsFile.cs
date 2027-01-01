@@ -19,12 +19,31 @@ internal sealed class SettingsFile(string path, string description, ILogger logg
 {
     public static JsonSerializerOptions Json { get; } = new(IpcJson.Options) { WriteIndented = true };
 
-    /// <param name="backUp">Keep a copy of the current file as <c>.bak</c>, because it could not be read completely.</param>
+    /// <summary>
+    /// The file's text, or null when it does not exist yet. Anything else that prevents reading throws:
+    /// <see cref="File.Exists"/> would report an unreadable file as a missing one.
+    /// </summary>
+    public string? Read()
+    {
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <param name="backUp">
+    /// Keep a copy of the current file as <c>.bak</c>, because it could not be read completely. If that
+    /// fails, so does the save: the file is never replaced without the copy.
+    /// </param>
     public void Save<T>(T content, bool backUp)
     {
         string directory = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(directory);
-        if (backUp && File.Exists(path)) File.Copy(path, path + ".bak", overwrite: true);
+        if (backUp) BackUp();
         string temporary = Path.Combine(directory, Path.GetRandomFileName());
         Stream stream = files.CreateTemporary(temporary);
         try
@@ -41,6 +60,18 @@ internal sealed class SettingsFile(string path, string description, ILogger logg
         {
             RemoveTemporary(temporary);
             throw;
+        }
+    }
+
+    private void BackUp()
+    {
+        try
+        {
+            File.Copy(path, path + ".bak", overwrite: true);
+        }
+        catch (FileNotFoundException)
+        {
+            // Removed since it was read: nothing left to keep.
         }
     }
 

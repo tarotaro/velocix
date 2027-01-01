@@ -21,7 +21,8 @@
     ./scripts/select-service-strategy.ps1 -Strategy WeightedByLinkSpeed
 
 .NOTES
-    終了コード: 0 = 表示・保存した、または確認で取り消した / 1 = 失敗（何も変更していない）。
+    終了コード: 0 = 表示・保存した、または確認で取り消した / 1 = 失敗（何も変更していない）/
+    2 = 保存を要求したが結果を確認できない（保存済みのことがある。-Strategy なしで実行して確認する）。
     エンコーディング: UTF-8 (BOM 付き) / LF（Windows PowerShell 5.1 のため）。
 #>
 
@@ -45,10 +46,12 @@ function Show-Strategy($State) {
     if ($State.detail) { Write-Output "注意: $($State.detail)" }
 }
 
+$requested = $false
 try {
     $state = (Invoke-VelocixIpcMethods -PipeName $PipeName -Methods 'engine.strategy' -ConnectTimeoutMs 5000).'engine.strategy'
     if ($Strategy -and $PSCmdlet.ShouldProcess('VELOCIX サービス', "分散方式 $Strategy を保存（次回のサービス起動から使用）")) {
         $change = @{ strategy = $Strategy; baseRevision = $state.revision; userConsent = $true }
+        $requested = $true
         $state = (Invoke-VelocixIpcMethods -PipeName $PipeName -Methods 'engine.strategy.set' -ConnectTimeoutMs 5000 `
                 -Parameters @{ 'engine.strategy.set' = $change }).'engine.strategy.set'
     }
@@ -56,6 +59,14 @@ try {
     exit 0
 }
 catch {
+    # サービスは保存を終えてから応答する。拒否と分かる応答以外（切断・タイムアウト・InternalError）では、
+    # 保存済みかどうかは分からない。
+    $refused = 'IPC エラー \(engine\.strategy\.set\): (UnknownMethod|ProtocolMismatch|InvalidRequest|PayloadTooLarge|ConsentRequired|InvalidParams|Conflict|OperationFailed)$'
+    if ($requested -and $_.Exception.Message -notmatch $refused) {
+        [Console]::Error.WriteLine("結果を確認できません（保存済みのことがあります）: $($_.Exception.Message)")
+        [Console]::Error.WriteLine("保存済みの方式を確認してください: ./scripts/select-service-strategy.ps1 -PipeName $PipeName")
+        exit 2
+    }
     $reason = switch -Regex ($_.Exception.Message) {
         ': UnknownMethod$' { 'このサービスは分散方式の保存に対応していません（古いバージョン）。'; break }
         ': Conflict$' { '別のクライアントが先に方式を変更しました。現在の設定を確認してから、もう一度実行してください。'; break }

@@ -39,11 +39,14 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
 
     private static readonly string[] SupportedNames = Supported.Select(s => s.ToString()).ToArray();
 
-    private readonly string? _path;
     private readonly ILogger _logger;
     private readonly SettingsFile? _file;
     private readonly object _lock = new();
     private LoadBalancingStrategy? _saved;
+
+    // New for every save, and stored with it: naming the strategy instead would make an outdated
+    // revision valid again once the same strategy is chosen a second time.
+    private string _revision = NewRevision();
     private string _loadProblem = string.Empty;
     private bool _backUpBeforeSave;
 
@@ -56,7 +59,6 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
 
     internal EngineStrategyStore(string? path, EngineOptions? configured, ILogger logger, SettingsFileOperations files)
     {
-        _path = path;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _file = path is null ? null : new SettingsFile(path, "balancing strategy", logger, files);
         Load();
@@ -89,9 +91,10 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
             if (_file is null)
                 throw new SettingsRejectedException(IpcErrorCode.OperationFailed, "This service runs without a settings file, so the strategy cannot be saved.");
 
+            string revision = NewRevision();
             try
             {
-                _file.Save(new StrategyFile(CurrentSchema, strategy.ToString()), _backUpBeforeSave);
+                _file.Save(new StrategyFile(CurrentSchema, revision, strategy.ToString()), _backUpBeforeSave);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -99,6 +102,7 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
                 throw new SettingsRejectedException(IpcErrorCode.OperationFailed, "The settings file could not be written (see service log).", ex);
             }
             _saved = strategy;
+            _revision = revision;
             _loadProblem = string.Empty;
             _backUpBeforeSave = false;
             return Current();
@@ -111,10 +115,12 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
         Saved = _saved?.ToString(),
         RestartRequired = _saved is { } saved && saved != EffectiveOptions.Strategy,
         Supported = SupportedNames,
-        Revision = _saved?.ToString() ?? "none",
+        Revision = _revision,
         IsPersistent = _file is not null,
         Detail = _loadProblem,
     };
+
+    private static string NewRevision() => Guid.NewGuid().ToString("N");
 
     /// <summary>By name only: <see cref="Enum.TryParse{TEnum}(string, out TEnum)"/> would also accept numbers and lists.</summary>
     private static LoadBalancingStrategy? Parse(string? name)
@@ -125,12 +131,14 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
 
     private void Load()
     {
-        if (_path is null || !File.Exists(_path)) return;
         try
         {
-            StrategyFile file = JsonSerializer.Deserialize<StrategyFile>(File.ReadAllText(_path), SettingsFile.Json) ?? throw new JsonException("The file is empty.");
+            if (_file?.Read() is not { } text) return;
+            StrategyFile file = JsonSerializer.Deserialize<StrategyFile>(text, SettingsFile.Json) ?? throw new JsonException("The file is empty.");
             if (file.Schema != CurrentSchema) throw new JsonException($"Unsupported file (schema {file.Schema}).");
+            if (string.IsNullOrWhiteSpace(file.Revision)) throw new JsonException("The file has no revision.");
             _saved = Parse(file.Strategy) ?? throw new JsonException("The file names no supported strategy.");
+            _revision = file.Revision;
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
@@ -140,5 +148,5 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
         }
     }
 
-    private sealed record StrategyFile(int Schema, string? Strategy);
+    private sealed record StrategyFile(int Schema, string? Revision, string? Strategy);
 }

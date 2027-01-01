@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using MultiLAN.Core.Balancing;
@@ -79,12 +80,13 @@ public sealed class EngineStrategyTests : IDisposable
     [InlineData("")]
     [InlineData("{ not json")]
     [InlineData("null")]
-    [InlineData("""{"strategy":"Adaptive"}""")]
-    [InlineData("""{"schema":2,"strategy":"Adaptive"}""")]
-    [InlineData("""{"schema":1}""")]
-    [InlineData("""{"schema":1,"strategy":3}""")]
-    [InlineData("""{"schema":1,"strategy":"3"}""")]
-    [InlineData("""{"schema":1,"strategy":"Fastest"}""")]
+    [InlineData("""{"revision":"r","strategy":"Adaptive"}""")]
+    [InlineData("""{"schema":2,"revision":"r","strategy":"Adaptive"}""")]
+    [InlineData("""{"schema":1,"strategy":"Adaptive"}""")]
+    [InlineData("""{"schema":1,"revision":"r"}""")]
+    [InlineData("""{"schema":1,"revision":"r","strategy":3}""")]
+    [InlineData("""{"schema":1,"revision":"r","strategy":"3"}""")]
+    [InlineData("""{"schema":1,"revision":"r","strategy":"Fastest"}""")]
     public void AnUnusableFile_FallsBackToTheConfiguredStrategy_AndIsBackedUpBeforeTheNextSave(string content)
     {
         WriteFile(content);
@@ -97,6 +99,34 @@ public sealed class EngineStrategyTests : IDisposable
         Assert.Empty(store.Set(Choose("Adaptive", store.Get().Revision)).Detail);
         Assert.Equal(content, File.ReadAllText(FilePath + ".bak"));
         Assert.Equal(LoadBalancingStrategy.Adaptive, Store(FilePath).EffectiveOptions.Strategy);
+    }
+
+    [Fact]
+    public void AnUnreadableFile_IsReported_AndNotReplacedWithoutABackup()
+    {
+        Directory.CreateDirectory(FilePath); // reading it fails with an access error, and File.Exists says false
+        string content = Path.Combine(FilePath, "content");
+        File.WriteAllText(content, "keep");
+
+        EngineStrategyStore store = Store(FilePath, files: new SettingsFileOperations
+        {
+            Replace = (_, _) => Assert.Fail("The settings were replaced without a backup."),
+        });
+        Assert.Equal(LoadBalancingStrategy.LeastConnections, store.EffectiveOptions.Strategy);
+        Assert.NotEmpty(store.Get().Detail);
+        Assert.Equal(IpcErrorCode.OperationFailed, Rejected(store, Choose("Adaptive", store.Get().Revision)));
+        Assert.NotEmpty(store.Get().Detail);
+        Assert.Equal("keep", File.ReadAllText(content));
+    }
+
+    [Fact]
+    public void ADamagedFileRemovedMeanwhile_DoesNotPreventASave()
+    {
+        WriteFile("{ not json");
+        EngineStrategyStore store = Store(FilePath);
+        File.Delete(FilePath);
+        store.Set(Choose("Adaptive", store.Get().Revision));
+        Assert.Equal("Adaptive", Store(FilePath).Get().Saved);
     }
 
     [Theory]
@@ -168,6 +198,21 @@ public sealed class EngineStrategyTests : IDisposable
         Assert.Equal(IpcErrorCode.Conflict, Rejected(store, Choose("RoundRobin", null)));
         Assert.Equal("Adaptive", store.Get().Saved);
         Assert.Equal(LoadBalancingStrategy.Adaptive, Store(FilePath).EffectiveOptions.Strategy);
+    }
+
+    [Fact]
+    public void AnOutdatedRevision_StaysOutdated_WhenTheSameStrategyIsChosenAgain()
+    {
+        EngineStrategyStore store = Store(FilePath);
+        string outdated = store.Set(Choose("RoundRobin", store.Get().Revision)).Revision;
+        string between = store.Set(Choose("Adaptive", outdated)).Revision;
+        string current = store.Set(Choose("RoundRobin", between)).Revision;
+
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(store, Choose("WeightedByLinkSpeed", outdated)));
+        EngineStrategyStore restarted = Store(FilePath);
+        Assert.Equal(IpcErrorCode.Conflict, Rejected(restarted, Choose("WeightedByLinkSpeed", outdated)));
+        Assert.Equal("RoundRobin", restarted.Get().Saved);
+        Assert.Equal(current, restarted.Get().Revision);
     }
 
     [Fact]
@@ -311,6 +356,37 @@ public sealed class EngineStrategyTests : IDisposable
         Assert.Equal(LoadBalancingStrategy.Adaptive, Store(FilePath).EffectiveOptions.Strategy);
     }
 
+    /// <summary>The service answers after saving, so a lost answer must not be reported as "nothing changed" (exit code 1).</summary>
+    [Fact]
+    public async Task TheScript_ReportsALostAnswerAsUnknown()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        string pipe = $"vs-{Guid.NewGuid():N}"[..15];
+        EngineStrategyStore store = Store(FilePath);
+        async Task ServeAsync()
+        {
+            foreach (bool answer in new[] { true, false })
+            {
+                await using NamedPipeServerStream server = TestPipes.CreateServer(pipe);
+                await server.WaitForConnectionAsync();
+                IpcRequest request = (await IpcFraming.ReadJsonFrameAsync<IpcRequest>(server, IpcProtocol.DefaultMaxRequestBytes))!;
+                IpcResponse response = Send(store, request.Method!, request.Params);
+                Assert.True(response.Ok, response.Error?.Message);
+                if (!answer) continue;
+                await IpcFraming.WriteJsonFrameAsync(server, response);
+                await IpcFraming.ReadFrameAsync(server, IpcProtocol.DefaultMaxRequestBytes); // until the client has read the answer and closes
+            }
+        }
+
+        Task serving = ServeAsync();
+        (int exitCode, string text) = await RunScript("-PipeName", pipe, "-Strategy", "Adaptive", "-Confirm:$false");
+        Assert.True(exitCode == 2, text);
+        Assert.Contains($"select-service-strategy.ps1 -PipeName {pipe}", text);
+        await serving.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("Adaptive", Store(FilePath).Get().Saved);
+    }
+
     private static async Task<(int ExitCode, string Output)> RunScript(params string[] arguments)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -324,7 +400,11 @@ public sealed class EngineStrategyTests : IDisposable
         start.Environment.Remove("PSModulePath"); // set by PowerShell 7 and wrong for 5.1
 
         using Process process = Process.Start(start)!;
-        Task<string> output = process.StandardOutput.ReadToEndAsync(), error = process.StandardError.ReadToEndAsync();
+        // On threads of their own: these pipes are synchronous on Windows, so ReadToEndAsync would hold two
+        // thread-pool threads for as long as the script runs and starve the tests running in parallel.
+        static Task<string> ReadAll(StreamReader reader)
+            => Task.Factory.StartNew(reader.ReadToEnd, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task<string> output = ReadAll(process.StandardOutput), error = ReadAll(process.StandardError);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         try
         {
