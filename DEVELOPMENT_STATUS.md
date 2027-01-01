@@ -1,5 +1,28 @@
 # DEVELOPMENT_STATUS
 
+VELO-302 — ダッシュボードのポーリングテストで、キューを一度だけ採取して検証する（テストのみ）
+
+Windows CI で `EngineStrategyViewModelTests.SlowStrategyRead_HoldsUpNeitherTheDashboard_NorTheNextPolls` が期待 9・実際 10 で失敗した
+（[失敗したジョブ](https://github.com/tarotaro/velocix/actions/runs/53108213242/job/164456064842)）。ポーリングが追加を続けるキューの
+件数と重複なしの件数を別々に読んでいたため、その間に 1 件増えると一致しなかった。
+
+- **採取**: 5 回目のポーリング後に `seen.ToArray()` で一度だけ採取し、接続状態・NIC・件数・重複を同じ配列で検証する。
+- **検証内容**: 変更していない。検証中もポーリングは続く。製品コードも変更していない。
+
+2027-01-01、`d43b2cc841911867a72a184777f7104065cdb174`（起点は main `192fa99`）を Windows 11 ビルド 26300、非昇格、Release で確認した。
+1 回の実行は 1 プロセスで、両パラメーターを実行する。
+
+| 確認 | 変更前 | 変更後 |
+|---|---|---|
+| 対象テストを 32 プロセス同時 × 3 回 | 96 回中 33 回失敗（すべて件数と重複の比較） | 96 回中 0 回失敗 |
+| Presentation 全体 | 未実施 | 381 件合格 |
+
+同じ SHA の Windows CI は 3 回とも、この変更と関係のない別々のテストで失敗した（VELO-304・305・306 で対応。Presentation 381 件と MSI
+ジョブは 3 回とも成功）。その修正を含む main `55b5002` を取り込んだ `bd1526e` の Release テスト: Core 619、CLI 473、Presentation 381、
+Service 248 合格 + スキップ 1、WFP 52、失敗 0。
+
+**残存リスク**: 並列反復は取り込み後に再実行していない（対象テストと製品コードは同一）。実機受入ゲートの状態は変更しない。
+
 VELO-306 — 重み付き双方向ベンチマークのテストを、全接続の確立後に終了させる（テストのみ）
 
 PR #235 の Windows CI（[試行 3](https://github.com/tarotaro/velocix/actions/runs/53110802131/attempts/3)）で
