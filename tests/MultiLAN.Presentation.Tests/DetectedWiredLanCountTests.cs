@@ -27,13 +27,15 @@ public sealed class DetectedWiredLanCountTests
         string name,
         NetworkInterfaceType type = NetworkInterfaceType.Ethernet,
         OperationalStatus status = OperationalStatus.Up,
-        string? address = "192.168.1.5") => new()
+        string? address = "192.168.1.5",
+        bool? hardware = null) => new()
     {
         Id = name,
         Name = name,
         Description = name + " Controller",
         InterfaceType = type,
         OperationalStatus = status,
+        HardwareInterface = hardware,
         UnicastAddresses = address is null
             ? Array.Empty<IpAddressInfo>()
             : new[] { new IpAddressInfo(IPAddress.Parse(address), 24) },
@@ -91,6 +93,45 @@ public sealed class DetectedWiredLanCountTests
         Assert.Equal(detected, vm.DetectedWiredLanCount);
         // Core's filter accepts these types as candidates; that decision is unchanged.
         Assert.Equal(1, vm.CandidateNicCount);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    [InlineData(null, 1)]
+    public void HardwareFlag_ExcludesOnlyWhenFalse_AndLeavesTheCandidateAlone(bool? hardware, int detected)
+    {
+        // A name Core's virtual patterns do not recognise.
+        using var vm = Build(new FakeSource(Adapter("Ethernet 9", hardware: hardware)));
+
+        Assert.Equal(detected, vm.DetectedWiredLanCount);
+        Assert.Equal(1, vm.CandidateNicCount);
+        Assert.False(Assert.Single(vm.Nics).Nic.IsVirtual);
+    }
+
+    [Theory]
+    [InlineData("vEthernet (WSL)", NetworkInterfaceType.Ethernet)]
+    [InlineData("Tailscale", NetworkInterfaceType.Ethernet)]
+    [InlineData("Wi-Fi", NetworkInterfaceType.Wireless80211)]
+    [InlineData("Adapter", NetworkInterfaceType.Unknown)]
+    public void HardwareFlagTrue_DoesNotOverrideTheOtherExclusions(string name, NetworkInterfaceType type)
+    {
+        using var vm = Build(new FakeSource(Adapter(name, type, hardware: true)));
+
+        Assert.Equal(0, vm.DetectedWiredLanCount);
+    }
+
+    [Theory]
+    [InlineData(OperationalStatus.Down, "192.168.1.5")]
+    [InlineData(OperationalStatus.NotPresent, null)]
+    [InlineData(OperationalStatus.Up, null)]
+    public void HardwareWiredLan_ThatIsNotACandidate_IsStillDetected(OperationalStatus status, string? address)
+    {
+        using var vm = Build(new FakeSource(
+            Adapter("Ethernet", status: status, address: address, hardware: true)));
+
+        Assert.Equal(1, vm.DetectedWiredLanCount);
+        Assert.Equal(0, vm.CandidateNicCount);
     }
 
     [Fact]

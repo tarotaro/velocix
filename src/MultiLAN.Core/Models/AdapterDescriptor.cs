@@ -27,7 +27,7 @@ public sealed class AdapterDescriptor
 
     /// <summary>
     /// True when the OS reports the adapter is backed by physical hardware (Windows
-    /// MIB_IF_ROW2.HardwareInterface). Diagnostics only; never used for NIC selection.
+    /// MIB_IF_ROW2.HardwareInterface). Diagnostics and display only; never used for NIC selection.
     /// Null on non-Windows or when the flag cannot be read.
     /// </summary>
     public bool? HardwareInterface { get; init; }

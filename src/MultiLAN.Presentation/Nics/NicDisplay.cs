@@ -29,8 +29,10 @@ public sealed class NicDisplay
 
     /// <summary>
     /// True for a physical wired LAN adapter: an Ethernet interface type that Core does not judge
-    /// virtual. Independent of link state, addresses and <see cref="IsCandidate"/>. Any other
-    /// interface type is false rather than assumed to be a LAN.
+    /// virtual and Windows does not report as lacking hardware. An unknown hardware flag excludes
+    /// nothing, and a true one overrides neither of the other conditions. Independent of link
+    /// state, addresses and <see cref="IsCandidate"/>. Any other interface type is false rather
+    /// than assumed to be a LAN.
     /// </summary>
     public bool IsPhysicalWiredLan { get; init; }
 
@@ -54,7 +56,9 @@ public sealed class NicDisplay
             ExclusionReason = info.ExclusionReason,
             IsVirtual = info.IsVirtual,
             IsWireless = info.Descriptor.InterfaceType == NetworkInterfaceType.Wireless80211,
-            IsPhysicalWiredLan = !info.IsVirtual && IsEthernet(info.Descriptor.InterfaceType),
+            IsPhysicalWiredLan = !info.IsVirtual
+                && IsEthernet(info.Descriptor.InterfaceType)
+                && info.Descriptor.HardwareInterface != false,
             IsExplicitlySelectable = info.IsExplicitlySelectable,
             ReportedLinkSpeedBitsPerSecond = info.Descriptor.SpeedBitsPerSecond,
             Address = FirstRoutableAddress(info),
