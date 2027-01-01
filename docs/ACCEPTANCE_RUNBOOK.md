@@ -892,7 +892,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 | B2 | NIC フラップ / 再参加 | 観測中にケーブル抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態確認 | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`uptime-reset` なし。**VELO-60 以降: エンジン再構築またぎに統計は累積保持（ADR 0015）ため `stats-reset` は再構築を原因として発生しない** — 発生時は回帰の疑いとしてサービスログと突き合わせ（§9.2/§9.3）。イベント駆動即時再検出の証跡は §9.2 が正本 | **あり**（ケーブル） |
 | B3 | サービス再起動 / 復旧 | **B3-a**（`sc.exe stop` → `start`・可用性下限 **93**）と **B3-b**（強制終了 → SCM 復旧・可用性下限 **83**）を**別々の観測**で実施する。手順・判定式は **§6.1 が正本** | `uptime-reset` 1 件 / `ipc-gap` / `process-gone`、再起動後の `Running` 復帰、B3-a は Graceful 停止の exit 0。`process-back` は**出ない**（§6.1） | なし（管理者操作） |
 | B4 | Tailscale 併存 | Tailscale 起動状態で観測 + `multilan transfer` トラフィック（§4 の環境と組み合わせ・H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉 | なし |
-| B5 | 停止後の復元 | サービス停止・削除後（管理者）にネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の `nic-inventory.ps1` スナップショットと比較）・残留ルートなし | なし（管理者操作） |
+| B5 | 停止後の復元 | サービス停止・削除後（管理者）にネットワーク状態チェック。手順・判定は **§6.3 が正本** | 既定ルート/DNS（順序を含む）・アダプタ設定の復元 — 停止前後の `nic-inventory.ps1` JSON スナップショットを `scripts/compare-nic-inventory.ps1`（VELO-318）で比較・残留ルートなし | なし（管理者操作） |
 | B6 | 多数接続 | 観測中に、**製品ホストのプロキシ経由・Accelerate 経路**で 100 接続以上を同時に保持する（先に少数接続で経路を確認）。宛先は所有者が承認した公開 IPv4。手順・判定は **§6.2 が正本** | `statistics` の totalConnections/established と `proxy.status` の accepted/active/accelerated が接続数どおりに増減、IPC 可用性低下なし、予期しない stats-reset なし | なし |
 | B7 | Speedtest 形式 | **定量ゲートは M1（§3/§4）が正本**。Speedtest 公式アプリ/ブラウザはユーザー向け参照のみ | M1 の定量判定（Aggregate >= 1.8x・CoV <= 0.10 等）。公式アプリの値は「参照値（公式アプリ・測定点不明）」として記録 | なし |
 | B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧。VELO-69 以降は復帰時のイベント駆動即時再検出も対象（§10 — 周期フォールバック観測はそのまま・両方 PASS で B8 完結） | **あり**（スリープ操作） |
@@ -1300,6 +1300,73 @@ N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` が�
 
 **エビデンス**: `artifacts/longrun/b6/` の `b6_*`（samples / result / curl）、同じ回の観測ハーネス一式、サービスログ、承認記録、
 開始条件 3 の経路確認の出力、対象コミットの SHA。URL に署名やトークンが含まれる場合は伏せてから添付する。
+
+### 6.3 B5 の手順と判定（VELO-318 — **B5 は未実施のまま**（BLOCKED: サービス停止・削除は管理者操作・§9.6））
+
+B5 は「サービス停止・削除後のネットワーク状態の復元」を確認するゲート。停止前後の証拠比較は
+`scripts/compare-nic-inventory.ps1`（VELO-318）を使う — `nic-inventory.ps1 -OutputDir` が保存する
+JSON スナップショット 2 件を照合する**純粋なオフライン比較**です。比較スクリプト自体は
+ネットワーク取得・OS 設定変更を行わず、PowerShell が動く任意の OS・管理者権限なしで動作します。
+停止・削除操作と B5 全体の判定は実施者が次の規則で行います（比較スクリプトは B5 全体の合否を出力しません）。
+
+比較する領域（JSON に存在する項目のみ。安定識別子で照合 — 既定経路 = InterfaceIndex、アダプター = IfIndex）:
+
+1. **既定経路**（`DefaultRoutes` — NextHop などの項目）
+2. **アダプター構成項目**（`Adapters` — Status / LinkSpeed / IPv4 / PrefixLength / DefaultGateway /
+   HasDefaultRoute / IPv6 など）
+3. **DNS サーバーとその順序**（`DnsIPv4` / `DnsIPv6` — 順序は照会優先順位そのもの。順序の変化は変更として扱います）
+
+比較しないもの（行順・カウンター・表示名の差は変更として数えません）: 行の並び順、トラフィック
+カウンター（`Get-NetAdapterStatistics` の SentDeltaBytes / ReceivedDeltaBytes 等）、`GeneratedAt`、
+アダプター表示名（Name）。判定は項目ごとに `Unchanged` / `Changed` / `Indeterminate` の 3 値です。
+**一致として数えないもの**: 取得失敗（QueryFailed 等）・データ欠落・曖昧な重複（同一 InterfaceIndex /
+IfIndex の行が複数）・他ホストの証拠・取得成功が保証できない空の既定経路リスト。1 項目内に
+Changed と Indeterminate が混在する場合は Changed を優先します（H4 の `Compare-DefaultRouteSnapshot`
+と同じ慣例。判定不能な部分は Detail に記載）。
+
+#### 開始条件（1 つでも満たさなければ停止操作をせず、B5 を BLOCKED のまま理由を記録する）
+
+1. サービス停止・削除操作には**所有者の承認**が記録されている（実施者・日時・対象サービス・操作内容）。
+2. 停止前・停止後の 2 スナップショットは**同一ホスト**（`ComputerName`）・**同一の収集パラメター**
+   （`IncludeWifi` を含む。`-SampleIntervalSec` も揃える — カウンタ差分の有無で JSON が変わるため。
+   カウンタは比較対象ではないが、収集条件の同一性を担保する）。比較スクリプトはホスト・収集条件が
+   違う、または `ComputerName` / `IncludeWifi` が欠けている場合、比較を全部スキップして
+   `Integrity` 項目を `Indeterminate` として 1 件だけ返します（一致にしない）。
+3. 停止前のスナップショットは**サービス停止前に**採取する（停止後にさかのぼって採取することはできない）。
+
+#### 手順
+
+```powershell
+# --- 実施側ホストで（採取は読み取り専用・管理者不要）---
+# 1. 停止前: 採取（生成される JSON ファイル名 nic-inventory_<日時>_<GUID>.json を控える）
+.\scripts\nic-inventory.ps1 -OutputDir .\artifacts\longrun\b5\before
+
+# 2. サービス停止・削除（管理者操作 — SCM。この節のスクリプトの範囲外。承認記録に残す）
+
+# 3. 停止後: 採取（手順 1 と同じパラメター）
+.\scripts\nic-inventory.ps1 -OutputDir .\artifacts\longrun\b5\after
+
+# 4. 比較（任意の OS・管理者不要。終了コード 0 = 全項目 Unchanged）
+.\scripts\compare-nic-inventory.ps1 `
+    -BeforePath .\artifacts\longrun\b5\before\nic-inventory_<before>.json `
+    -AfterPath  .\artifacts\longrun\b5\after\nic-inventory_<after>.json
+```
+
+#### 判定（比較スクリプトの出力から実施者が行う）
+
+| 条件 | B5 判定 |
+|---|---|
+| 全項目 `Unchanged`（終了コード 0） | **PASS** — 既定経路・DNS（順序含む）・アダプター構成の復元を確認 |
+| `Changed` が 1 件以上 | **FAIL** — 構成の変化が確認された。製品側の問題として報告する |
+| `Indeterminate` が 1 件以上（`Changed` なし） | **BLOCKED / PARTIAL** — 取得失敗・データ欠落・曖昧な重複・空の経路リストなど。一致として数えない。原因を記録して採取し直す |
+| 終了コード 2（入力エラー: ファイル不存在・不正な JSON・必須プロパティ欠落） | **BLOCKED** — 証拠が不完全。スナップショットを採取し直す |
+
+- 比較対象は JSON の既定経路リスト内の項目のみ。リストに載らない残留経路（既定経路以外など）は
+  比較範囲外 — 必要なら `Get-NetRoute` で別途確認する（B5 行の「残留ルートなし」はここで担保する）。
+- `Integrity` 項目の `Indeterminate`（開始条件 2 違反）は上の表の Indeterminate 行と同じ扱い。
+
+**エビデンス**: `artifacts/longrun/b5/` の before / after JSON 2 件、比較出力（Items 全件と Summary）、
+停止操作の記録（実施者・日時・コマンド）、採取パラメター、対象コミットの SHA。
 
 ## 7. エビデンス管理と報告ルール（全ゲート共通）
 

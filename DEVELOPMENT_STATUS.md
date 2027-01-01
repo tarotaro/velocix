@@ -1,5 +1,42 @@
 # DEVELOPMENT_STATUS
 
+VELO-318 — B5 の停止前後に保存したネットワーク証跡を比較する（スクリプト + 合成テスト + 文書）
+
+B5（サービス停止・削除後復元）の停止前後 `nic-inventory` JSON スナップショットの照合を、
+`scripts/compare-nic-inventory.ps1`（`scripts/lib/VelocixB5Evidence.ps1` の純粋関数 + CLI）で
+行う。ネットワーク取得も OS 設定変更もせず、PowerShell が動く任意の OS・管理者権限なしで
+動作する**純粋なオフライン比較**。`nic-inventory.ps1` の出力契約と H4 の
+`Compare-DefaultRouteSnapshot` の判定は変更していない。
+
+- **比較対象**（JSON に存在する項目のみ。安定識別子で照合 — 既定経路 = InterfaceIndex、
+  アダプター = IfIndex。行順・トラフィックカウンター・`GeneratedAt`・アダプター表示名は
+  変更として数えない): 既定経路（`DefaultRoutes`）、アダプター構成項目（`Adapters` —
+  Status / LinkSpeed / IPv4 / PrefixLength / DefaultGateway 等）、DNS サーバーとその順序
+  （`DnsIPv4` / `DnsIPv6` — 順序の変化は変更）。判定は項目ごとに `Unchanged` / `Changed` /
+  `Indeterminate` の 3 値。
+- **一致として数えないもの**: 取得失敗（QueryFailed 等）・データ欠落・曖昧な重複（同一識別子の
+  行が複数）・他ホストの証拠・取得成功が保証できない空の既定経路リスト。ホスト
+  （`ComputerName`）・収集条件（`IncludeWifi`）の相違・欠落は比較を全部スキップして
+  `Integrity` の `Indeterminate` を 1 件だけ返す（一致にしない）。
+- **範囲**: JSON の既定経路リスト内の項目のみ。リストに載らない残留経路は比較範囲外
+  （必要なら `Get-NetRoute` で別途確認）。スクリプトは **B5 全体の合否を出力しない** —
+  B5 判定は実施者が `docs/ACCEPTANCE_RUNBOOK.md` §6.3 の規則表で行う。
+- **CLI**: `-BeforePath` / `-AfterPath`。終了コード 0 = 全項目 `Unchanged`、1 = `Changed` または
+  `Indeterminate` が 1 件以上、2 = 入力エラー（ファイル不存在・不正な JSON・必須プロパティ欠落）。
+- **文書・CI**: `docs/ACCEPTANCE_RUNBOOK.md` §6.3 に B5 の手順と判定を追加（B5 は未実施のまま —
+  サービス停止・削除は管理者操作・§9.6 の BLOCKED）。`scripts/tests/Test-LongRunPs51Compat.ps1`
+  の `$targets` に新スクリプト 3 件を追加（PS 5.1 の BOM/デコード静的検査）。
+  `.github/workflows/windows-ci.yml` に pwsh と Windows PowerShell 5.1 の 2 ステップを追加。
+
+2027-01-02、macOS 本机・pwsh 7.7.1・**合成データのみ**（実機証跡なし・ネットワーク/トラフィックなし・
+管理者不要）で検証: `scripts/tests/Test-VelocixB5Evidence.ps1` **49/49 合格**（一致 / 実変更 / DNS 順序
+変化 / 取得失敗・データ欠落 / 曖昧な重複 / 行順・カウンター差の無視 / 整合性ゲート / CLI 終了コード）。
+`scripts/tests/Test-LongRunPs51Compat.ps1` **65/65 合格**（新スクリプト 3 件を含む）。
+
+**未検証（成功と書かない）**: 実機での B5 実施（実際のサービス停止・削除後の停止前後証跡の
+比較）は未実施 — B5 ゲートは BLOCKED のまま。Windows runner での新 CI ステップの実実行と、
+本物の Windows PowerShell 5.1 での実行は未検証（PS 5.1 対応は静的検査のみ — CI で確認する）。
+
 VELO-313 — ダッシュボードに検出した物理有線 LAN 数を表示する
 
 要求仕様の「物理 LAN 数」に対し、ダッシュボードは通信候補の数しか表示していなかった。候補から外れたものも含む検出数のタイルを追加した。
