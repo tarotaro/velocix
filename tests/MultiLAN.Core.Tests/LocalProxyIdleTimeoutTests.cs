@@ -22,6 +22,8 @@ public class LocalProxyIdleTimeoutTests
     private static readonly TimeSpan Active = TimeSpan.FromSeconds(6.5); // well past TransferIdle
     private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+    // VELO-311: bounded wait for the active-count decrement that follows the completion notify.
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
 
     /// <summary>One proxied tunnel: <see cref="Client"/> -> proxy -> <see cref="Origin"/>.</summary>
     private sealed class Tunnel : IAsyncDisposable
@@ -153,7 +155,17 @@ public class LocalProxyIdleTimeoutTests
         Assert.True(silent.Elapsed >= Idle - TimeSpan.FromMilliseconds(50), $"closed after only {silent.Elapsed}");
         Assert.Equal(LocalProxyServer.IdleTimeoutError, rec.Error);
         Assert.Equal(10, rec.BytesUp);
-        Assert.Equal(0, t.Proxy.Snapshot().Active);
+        // VELO-311: ConnectionCompleted is raised from HandleAsync's finally, but the active count
+        // is decremented in RunAsync's finally afterwards, so the decrement can still be in flight
+        // when the record arrives. Wait a bounded time for it instead of reading the count once.
+        int active = t.Proxy.Snapshot().Active;
+        var settle = Stopwatch.StartNew();
+        while (active != 0 && settle.Elapsed < Settle)
+        {
+            await Task.Delay(Tick);
+            active = t.Proxy.Snapshot().Active;
+        }
+        Assert.Equal(0, active);
     }
 
     [Theory]
