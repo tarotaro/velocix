@@ -120,7 +120,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
         _readError = snapshot.EngineStrategyError;
 
         // A choice belongs to the state it was made from: the user must see what has replaced that state.
-        // A restart replaces it too, although the service then reports the same saved revision again.
+        // A restart replaces it too, although a service older than VELO-296 then reports the same revision again.
         int? processId = snapshot.ProcessUsage?.ProcessId;
         bool restarted = (processId is not null && _processId is not null && processId != _processId)
             || snapshot.ServiceUptimeSeconds < _uptimeSeconds;
@@ -138,7 +138,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
     {
         if (!CanSave) return;
         // Taken before asking: snapshots keep arriving while the dialog is open, and consent covers only
-        // what the user saw. If the state has changed since, the service reports a conflict.
+        // what the user saw. If the state has changed or the service has restarted since, the service reports a conflict.
         string strategy = SelectedStrategy!;
         string revision = _state!.Revision;
         SetMessage(string.Empty);
@@ -151,7 +151,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
                 SetMessage(_confirm is null ? "Strategy.ConfirmUnavailable" : "Strategy.Declined");
                 return;
             }
-            // The choice was dropped. A restarted service would not refuse it as outdated (same revision).
+            // The choice was dropped. After a restart, a service older than VELO-296 would not refuse it (same revision).
             if (_lostWhileAsking)
             {
                 SetMessage("Strategy.NotSent");

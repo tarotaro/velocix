@@ -105,7 +105,8 @@ flowchart TD
   （`engine.strategy` / `engine.strategy.set`。同意必須・スキーマ version・楽観的ロック・temp + rename）。
   ファイルはサービス起動時に一度だけ読み、変更は次回の起動から使う。優先順位は 保存した選択 →
   `appsettings.json` の `Engine:Strategy` → LeastConnections。GUI は使用中の方式と次回起動時の方式を分けて表示し、
-  確認のうえ保存する（VELO-295）。ほかのグローバル設定の永続化は未実装。
+  確認のうえ保存する（VELO-295）。IPC の `revision` は「サービス起動ごとの識別子 + ファイルの `revision`」で、
+  再起動前に読んだ値での保存は `Conflict` になる（VELO-296）。ほかのグローバル設定の永続化は未実装。
 
 ## 6. 未確定事項の状況（Rev 2: レビュー回答を反映）
 

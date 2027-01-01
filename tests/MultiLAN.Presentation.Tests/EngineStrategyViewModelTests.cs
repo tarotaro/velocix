@@ -417,7 +417,10 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         Assert.Equal(new[] { null, Weighted }, seen.Take(2)); // makes the selector show the choice again
     }
 
-    /// <summary>Answers like a service with a strategy store; its state changes only through the members below.</summary>
+    /// <summary>
+    /// Answers like a service with a strategy store; its state changes only through the members below. Like a service
+    /// older than VELO-296, it keeps its revision over a restart, so the GUI's own checks are what is tested here.
+    /// </summary>
     private sealed class FakeService : IIpcTransport
     {
         private int _processId = 1;

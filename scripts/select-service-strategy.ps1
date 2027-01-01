@@ -69,7 +69,7 @@ catch {
     }
     $reason = switch -Regex ($_.Exception.Message) {
         ': UnknownMethod$' { 'このサービスは分散方式の保存に対応していません（古いバージョン）。'; break }
-        ': Conflict$' { '別のクライアントが先に方式を変更しました。現在の設定を確認してから、もう一度実行してください。'; break }
+        ': Conflict$' { '別のクライアントが先に方式を変更したか、サービスが再起動しました。現在の設定を確認してから、もう一度実行してください。'; break }
         ': OperationFailed$' { '保存できませんでした。サービスのログを確認してください（コンソールモードでは EngineStrategyFile の指定が必要です）。'; break }
         default { $_ }
     }

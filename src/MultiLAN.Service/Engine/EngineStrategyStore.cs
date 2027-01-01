@@ -47,6 +47,10 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
     // New for every save, and stored with it: naming the strategy instead would make an outdated
     // revision valid again once the same strategy is chosen a second time.
     private string _revision = NewRevision();
+
+    // Sent in front of the saved revision, which outlives a restart: a confirmation given before the restart
+    // must not save anything afterwards (VELO-296). Clients only echo the value, so older ones are covered too.
+    private readonly string _runPrefix = NewRevision() + ".";
     private string _loadProblem = string.Empty;
     private bool _backUpBeforeSave;
 
@@ -86,7 +90,9 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
         lock (_lock)
         {
             if (parameters.BaseRevision != Current().Revision)
-                throw new SettingsRejectedException(IpcErrorCode.Conflict, "The balancing strategy was changed by another client.");
+                throw new SettingsRejectedException(IpcErrorCode.Conflict, parameters.BaseRevision?.StartsWith(_runPrefix, StringComparison.Ordinal) == true
+                    ? "The balancing strategy was changed by another client."
+                    : "The choice was not based on a state reported since this service started.");
             // A choice only matters after a restart, so one that would not survive it is refused.
             if (_file is null)
                 throw new SettingsRejectedException(IpcErrorCode.OperationFailed, "This service runs without a settings file, so the strategy cannot be saved.");
@@ -115,7 +121,7 @@ public sealed class EngineStrategyStore : IEngineStrategyControl
         Saved = _saved?.ToString(),
         RestartRequired = _saved is { } saved && saved != EffectiveOptions.Strategy,
         Supported = SupportedNames,
-        Revision = _revision,
+        Revision = _runPrefix + _revision,
         IsPersistent = _file is not null,
         Detail = _loadProblem,
     };
