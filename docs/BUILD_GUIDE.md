@@ -699,7 +699,7 @@ PowerShell 5.1 以上（7 推奨）。再起動シナリオ（B3）は SCM 登�
 | B3 | サービス再起動 / 復旧 | 観測を 2 回に分ける（各 `-DurationSec 600 -SampleIntervalSec 10 -ExpectRestart`）。**B3-a**: `sc.exe stop` → `Stopped` を待って `sc.exe start`（`-MinAvailabilityPercent 93`）。**B3-b**: `Stop-Process -Name MultiLAN.Service -Force` → SCM 復旧設定による自動再起動（`-MinAvailabilityPercent 83`） | `uptime-reset` 1 件 / `ipc-gap` / `process-gone`、再起動後の `Running` 復帰、B3-a は Graceful 停止の exit 0。操作から復帰までの時間が B3-a 30 秒 / B3-b 90 秒以内（`measure-restart-recovery.ps1`・暫定基準・必須）。再起動中の失敗サンプルも可用性に含める。判定式と下限の根拠は `docs/ACCEPTANCE_RUNBOOK.md` §6.1 | **未実施** |
 | B4 | Tailscale 併存 | Tailscale 起動状態での観測 + `multilan transfer` トラフィック（M1 ゲートとの組み合わせ、H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉（`docs/VALIDATION_PLAN.md` の H3） | **未実施** |
 | B5 | 停止後の復元 | サービス停止・削除後のネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の読み取りスナップショットと比較 — `nic-inventory.ps1`）、残留ルートなし | **未実施** |
-| B6 | 多数接続 | `multilan transfer` で高接続数（例: 100 接続以上）を観測中に流す | `statistics`: totalConnections/established の増加、IPC の可用性低下なし、予期しない stats-reset なし | **未実施** |
+| B6 | 多数接続 | 観測中に、製品ホストのプロキシ経由・Accelerate 経路で 100 接続以上を同時に保持する。宛先は所有者が承認した公開 IPv4 とし、先に少数接続で経路と物理 NIC を確認する。`multilan transfer`（CLI 内の別エンジン）とループバック・プライベート宛て（Direct）は使えない | `statistics`: totalConnections/established の増加、`proxy.status`: accepted/active/accelerated が接続数と一致、IPC の可用性低下なし、予期しない stats-reset なし。手順・判定・保留条件は `docs/ACCEPTANCE_RUNBOOK.md` §6.2 | **未実施** |
 | B7 | Speedtest 形式 | 定量ゲートは M1（`multilan sink` + `verify-bandwidth.ps1`・セクション 9 / VALIDATION_PLAN）。Speedtest 公式アプリ/ブラウザは**ユーザー向け参照のみ**（11.6） | M1 の定量判定（Aggregate >= 1.8x・CoV <= 0.10 等）が正本。公式アプリの値は参照記録 | **未実施** |
 | B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN の T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧。VELO-69 以降は復帰時のイベント駆動即時再検出も対象（`docs/ACCEPTANCE_RUNBOOK.md` §10 — 周期フォールバック観測はそのまま） | **未実施** |
 
@@ -871,8 +871,9 @@ FAIL にしない）/ `-ExpectRestart` / `-OutputDir`（既定 `.\artifacts\long
   公式アプリの値は CDN / 並列接続 / 測定点の違いで再現性が低く、**定量ゲートにしない**。
   記録する場合は「参照値（公式アプリ・測定点不明）」と明記する。
 - Phase 4 サービスはトラフィックを誘導しないため、`observe-longrun.ps1` の単独実行では
-  統計はゼロのままで正常。トラフィックを伴う検証（B4/B6）は `multilan transfer` を
-  別途流し、観測ハーネスの events / availability と突き合わせる。
+  統計はゼロのままで正常。トラフィックを伴う検証は負荷を別途流し、観測ハーネスの events / availability と
+  突き合わせる。B4 は `multilan transfer`、B6 は製品ホストのプロキシ経由の負荷を使う（`multilan transfer` は
+  CLI 内のエンジンを使うため、サービスの `statistics` には現れない — runbook §6.2）。
 
 ### 11.7 検証状況（誠実な報告 — 2026-12-17・macOS / pwsh 7.7.1 / .NET SDK 11.0.101）
 
