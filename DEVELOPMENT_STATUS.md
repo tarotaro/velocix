@@ -5524,3 +5524,25 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **検証（2026-12-31・Windows 11 ビルド 26300・非昇格・.NET SDK 10.0.405）**: 起点は main の `97acbe9`。同じコマンドは終了コード 0、警告・エラー 0。`Program.cs` に未定義の名前を一時的に加えると CS0103 で終了コード 1 になり、元に戻すと 0 に戻った。
 - **CI の範囲**: 確認するのはコンパイルだけで、ハーネスは起動しない。
 - **未検証**: 実時間 24 時間の実走、画面表示、物理 NIC は対象外。**実機受入ゲートの状態は変更しない**。
+
+## VELO-312: CLI の NIC 一覧に NIC 別の送受信バイト数を追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceiveBytes` / `TransmitBytes`。
+  CSV は末尾（`IPv6Prefixes` の後）に 2 列追加、JSON は `NetLuid` の後に追加した。
+  既存のフィールド・列順・フィルタ・表形式の出力は変更なし。取得元は VELO-117 / VELO-127 と同じ
+  `GetIPStatistics()` の `BytesReceived` / `BytesSent`（Windows では `GetIfEntry2`・昇格不要）。
+  仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **未取得時**: 方向ごとの読み取り失敗・負値の場合、その方向だけ JSON は `null`、CSV は空欄で、
+  実測の `0` と区別する。`GetIPStatistics()` 全体が失敗した場合も、その NIC のカウンターだけが
+  欠測になり、列挙・候補判定・NIC 選択と他の NIC の値には影響しない。
+- **テスト**: 検出レベルで ゼロ・32 ビットを超える値（Int64 範囲）・片方向の欠測・NIC / 方向ごとの
+  マッピングを確認。フォーマッターレベルで JSON の `null`、CSV の空欄、既存 24 列の順序不変を確認。
+- **検証（macOS・Qwen4-mac）**: Release ビルド警告 0・エラー 0。Core テスト 622 件合格、
+  CLI テスト 470 件合格・1 件スキップ（`NativeRttReachesBenchmarkOutput` は既存のスキップ）。
+  実際の `list --all --json` / `--csv` で非ゼロ（lo0 / en0 / en11 等）・実測ゼロ（Down の
+  インターフェース）を確認。lo0 / en0 / en11 の値は `netstat -ib` の Ibytes / Obytes と
+  測定範囲内で一致（macOS の `struct if_data` は 32 ビットのバイトカウンターを公開するため、
+  値は netstat の下位 32 ビットと一致 — macOS 固有の挙動。Windows の `GetIfEntry2` は 64 ビット
+  の値を返す）。
+- **未検証**: Windows 実機での読み取り専用照合は本 Run で未実施。Windows CI の結果は PR の
+  チェックとして別記録（Issue コメント）。GUI への表示はスコープ外。**実機ゲートの状態は変更なし。**
