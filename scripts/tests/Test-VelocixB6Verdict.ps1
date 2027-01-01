@@ -145,6 +145,13 @@ T 'nic counter reset to 0' UNMET $nicOnly { $x0.B = 7000L; $x1.B = 0L }
 T 'ifIndex unknown on both sides' UNMET '候補 NIC のものと確認できない' { $ix['10.0.0.2'] = $null; $nics[1].interfaceIndex = $null }
 T 'curl output missing' UNMET '^curl が 206/28 x4 でない$' { $c = @() }
 T 'one curl line missing' UNMET '^curl が 206/28 x4 でない$' { $c = @($c[0..2]) }
+$curlBad = '^curl の出力に欠けた値か不正な値がある$'
+foreach ($line in '206,28', '206,28,,20', '206,28,50', '206,28,bad,20', '206,28,-1,20', '206,28,50,bad', '206,28,99999999999999999999,20', '206,28,50,20,1') {
+    T "curl line '$line' in every row" UNMET $curlBad { $c = @($line) * 4 }
+    T "curl line '$line' in one row" UNMET $curlBad { $c[2] = $line }
+    T "curl line '$line', engineRx 0" UNMET '^使った NIC の受信量[^/]*/ curl の出力に[^/]*$' { foreach ($q in $D) { $q.statistics.perNic[1].bytesReceived = 1000 }; $c[2] = $line }
+}
+T 'curl size with decimals' OK '^$' { $c = @('206,28,50.000,20.001') * 4 }
 # 製品異常の証拠は、欠測や観測の空きがあっても優先する
 T 'IPC failure in one hold row' FAIL '^IPC 失敗 1 件' { $q = $hold[3]; $q.ok = $false; $q.status = $null; $q.statistics = $null; $q.proxy = $null }
 T 'host gone in one row' FAIL '^製品ホストの停止・再起動$' { $hold[3].hostAlive = $false }
@@ -160,6 +167,13 @@ T 'bytes decrease while the NIC row is gone' FAIL '^statistics の累積の減�
 T 'two hold rows swapped' UNMET $gapOnly { $D[20], $D[21] = $D[21], $D[20] }
 T 'rows reversed' UNMET '観測が' { [array]::Reverse($D) }
 T 'swapped rows and a real decrease' FAIL '^statistics の累積の減少 1 件 / 負荷前から' { $D[20], $D[21] = $D[21], $D[20]; $after[-2].statistics.totalBytesSent = 1 }
+# 同じ時刻の行や時刻のない行とは前後を決められない。その前後で確定できる減少は FAIL のまま
+$copy = { param($row, $time) $new = $row | ConvertTo-Json -Depth 6 | ConvertFrom-Json; $new.t = $time; $new }
+T 'older sample repeated at the same time' UNMET $gapOnly { $D = @($D[0..22]) + (& $copy $D[21] $D[22].t) + @($D[23..($D.Count - 1)]) }
+T 'real decrease after a repeated time' FAIL '^statistics の累積の減少 1 件 / 負荷前から' { $D[24].statistics.totalBytesSent = 1; $D = @($D[0..22]) + (& $copy $D[21] $D[22].t) + @($D[23..($D.Count - 1)]) }
+T 'restart across a repeated time' FAIL '^製品ホストの停止・再起動 / 負荷前から' { foreach ($q in $D[23..($D.Count - 1)]) { $q.status.uptimeSeconds -= 505 }; $D = @($D[0..22]) + (& $copy $D[22] $D[22].t) + @($D[23..($D.Count - 1)]) }
+T 'older sample without a time' UNMET '観測が' { $D = @($D[0..22]) + (& $copy $D[21] $null) + @($D[23..($D.Count - 1)]) }
+T 'real decrease across a row without a time' FAIL '^statistics の累積の減少 1 件 / 負荷前から' { $D[22].t = $null; $D[23].statistics.totalBytesSent = 1 }
 # 終了後の接続残り・混入・Direct
 T 'connection left after the load' UNMET '^終了後に接続が残る$' { foreach ($q in $after) { $q.tcp.toDest = 1; $q.statistics.established = 1; $q.proxy.active = 1; $q.proxy.perNic[0].active = 1 } }
 T 'only TCP left after the load' UNMET '^終了後に接続が残る$' { foreach ($q in $after) { $q.tcp.toDest = 1 } }

@@ -38,27 +38,34 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
                 @($_.statistics.perNic | Where-Object { & $lack $_ 'nicName', 'bytesSent', 'bytesReceived' }).Count -or
                 @($_.proxy.perNic | Where-Object { & $lack $_ 'nicName', 'active' }).Count)) }).Count -gt 0
 
-    # --- 累積の減少: 直近の読めた値と比べる（間に欠測があっても減少は見逃さない）---
-    $statDrop = 0; $uptimeDrop = 0; $proxyDrop = 0; $earlyDrop = $false; $holdDrop = $false; $back = $false
-    $last = @{}; $acceptedPhase = $null
-    $fell = { param($key, $value) if ($null -eq $value) { return $false }; $old = $last[$key]; $last[$key] = $value; $null -ne $old -and $value -lt $old }
-    for ($i = 0; $i -lt $good.Count; $i++) {
-        $b = $good[$i]; $a = if ($i) { $good[$i - 1] }
-        # 記録の順序が逆の箇所では、値の減少は製品異常の証拠にならない（比べずに、この行から続ける）
-        $ordered = -not ($a -and $null -ne $a.t -and $null -ne $b.t -and $b.t -lt $a.t); if (-not $ordered) { $back = $true }
-        foreach ($k in 'totalConnections', 'totalBytesSent', 'totalBytesReceived') { if ((& $fell $k $b.statistics.$k) -and $ordered) { $statDrop++ } }
+    # --- 累積の減少: 記録の順序と時刻の両方で前と確定できる、直近の読めた値と比べる ---
+    # 時刻が同じ・逆・欠測の行とは比べない（見かけの減少を製品異常にしない）。欠測などをはさんだ減少は見逃さない
+    $statDrop = 0; $uptimeDrop = 0; $proxyDrop = 0; $earlyDrop = $false; $holdDrop = $false
+    $seen = @{}
+    $fell = { param($key, $value, $row)   # 減っていれば比較相手を返す
+        if ($null -eq $value -or $null -eq $row.t) { return }
+        if (-not $seen.ContainsKey($key)) { $seen[$key] = New-Object System.Collections.Generic.List[object] }
+        $list = $seen[$key]; $n = $list.Count - 1
+        while ($n -ge 0 -and $list[$n].t -ge $row.t) { $n-- }
+        $old = if ($n -ge 0) { $list[$n] }
+        $list.Add([pscustomobject]@{ t = $row.t; value = $value; phase = $row.phase })
+        if ($old -and $value -lt $old.value) { $old } }
+    $prev = $null
+    foreach ($b in $good) {
+        foreach ($k in 'totalConnections', 'totalBytesSent', 'totalBytesReceived') { if (& $fell $k $b.statistics.$k $b) { $statDrop++ } }
         foreach ($y in @($b.statistics.perNic | Where-Object { $_ })) {
-            $rxFell = & $fell "rx/$($y.nicName)" $y.bytesReceived; $txFell = & $fell "tx/$($y.nicName)" $y.bytesSent
-            if (($rxFell -or $txFell) -and $ordered) { $statDrop++ }
+            $rxFell = & $fell "rx/$($y.nicName)" $y.bytesReceived $b; $txFell = & $fell "tx/$($y.nicName)" $y.bytesSent $b
+            if ($rxFell -or $txFell) { $statDrop++ }
         }
         # 製品は、一度出した NIC の累積の行を消さない
-        if (@($a.statistics.perNic | Where-Object { $_ -and @($b.statistics.perNic.nicName) -notcontains $_.nicName }).Count) { $lost = $true }
-        if ((& $fell 'uptime' $b.status.uptimeSeconds) -and $ordered) { $uptimeDrop++ }
-        if ((& $fell 'accepted' $b.proxy.accepted) -and $ordered) {
+        if (@($prev.statistics.perNic | Where-Object { $_ -and @($b.statistics.perNic.nicName) -notcontains $_.nicName }).Count) { $lost = $true }
+        if (& $fell 'uptime' $b.status.uptimeSeconds $b) { $uptimeDrop++ }
+        $a = & $fell 'accepted' $b.proxy.accepted $b
+        if ($a) {
             $proxyDrop++
-            if ($acceptedPhase -eq 'hold' -and $b.phase -eq 'hold') { $holdDrop = $true } elseif ($acceptedPhase -in 'before', 'edge' -and $b.phase -in 'before', 'edge', 'hold') { $earlyDrop = $true }
+            if ($a.phase -eq 'hold' -and $b.phase -eq 'hold') { $holdDrop = $true } elseif ($a.phase -in 'before', 'edge' -and $b.phase -in 'before', 'edge', 'hold') { $earlyDrop = $true }
         }
-        if ($null -ne $b.proxy.accepted) { $acceptedPhase = $b.phase }
+        $prev = $b
     }
     $ipcFailed = @($Rows | Where-Object { $_.ok -eq $false }).Count
     if (@($Rows | Where-Object { $_.hostAlive -eq $false }).Count -or $uptimeDrop) { $fail += '製品ホストの停止・再起動' }
@@ -68,7 +75,10 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
     # --- 保持と経路: statistics・accepted・active を使わず、perNic[].active と製品 PID の TCP 接続で決める ---
     $held = $hold.Count -gt 0 -and -not @($hold | Where-Object { (& $perNicSum $_) -ne $N }).Count -and
         -not @($holdAll | Where-Object { -not $_.tcp -or $_.tcp.toDest -ne $N }).Count
-    $curlGot = @($CurlLines).Count -eq $N -and -not @($CurlLines | Where-Object { [long]($_ -split ',')[2] -le 0 }).Count
+    # curl の行は http_code,exitcode,size_download,time_total。1 行でも読めなければ、受信した証拠にしない
+    $CurlLines = @($CurlLines | Where-Object { $_ })
+    $curlBad = @($CurlLines | Where-Object { $_ -notmatch '^\d{3},\d+,\d{1,18}(\.\d+)?,\d+(\.\d+)?$' }).Count -gt 0
+    $curlGot = $CurlLines.Count -eq $N -and -not $curlBad -and -not @($CurlLines | Where-Object { [double]($_ -split ',')[2] -le 0 }).Count
     $delta = [ordered]@{ totalConnections = & $inc $end.statistics.totalConnections $pre.statistics.totalConnections }
     foreach ($k in 'accepted', 'accelerated', 'direct', 'fallbackToDirect', 'rejected', 'failed') { $delta[$k] = & $inc $end.proxy.$k $pre.proxy.$k }
     # N より多い accepted / active は、ほかのクライアントが混ざった回（判定不能）。混ざっていなければ、各カウンターは N と一致するはず
@@ -112,9 +122,10 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
 
     # --- 観測の不足・負荷の不成立 ---
     # IPC と TCP の両方がそろった記録が、負荷前から終了後まで $MaxGapSec 以内の間隔で続いていること（保持区間の前後と途中の空きを含む）
-    $full = @($Rows | Where-Object { $_.ok -and $_.tcp -and $null -ne $_.t }); $maxGap = $null
+    $full = @($Rows | Where-Object { $_.ok -and $_.tcp -and $null -ne $_.t }); $maxGap = $null; $back = $false
     for ($i = 1; $i -lt $full.Count; $i++) {
-        $gap = $full[$i].t - $full[$i - 1].t; if ($gap -le 0) { $back = $true }; if ($null -eq $maxGap -or $gap -gt $maxGap) { $maxGap = $gap } }
+        $gap = $full[$i].t - $full[$i - 1].t; if ($null -eq $maxGap -or $gap -gt $maxGap) { $maxGap = $gap } }
+    $timed = @($Rows | Where-Object { $null -ne $_.t }); for ($i = 1; $i -lt $timed.Count; $i++) { if ($timed[$i].t -le $timed[$i - 1].t) { $back = $true } }
     if ($full.Count -lt 2 -or $full[0].phase -ne 'before' -or $full[-1].phase -ne 'after' -or $back -or $maxGap -gt $MaxGapSec -or
         @($Rows | Where-Object phase -eq 'unknown').Count) { $unmet += "負荷前から終了後までの観測が $MaxGapSec 秒以内の間隔で続いていない" }
     if ($lost) { $unmet += '記録に必要な値が欠けている' }
@@ -125,7 +136,8 @@ function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [ha
     if ($proxyDrop) { $unmet += 'プロキシの再起動・エンジン再構築と重なった' }
     foreach ($k in 'direct', 'fallbackToDirect', 'rejected', 'failed') { if ($delta[$k]) { $unmet += "$k が $($delta[$k]) 増えた" } }
     if (@($Rows | Where-Object { $_.tcp.other }).Count) { $unmet += '承認した宛先以外への接続がある' }
-    $curlOut = @($CurlLines | Where-Object { $_ } | ForEach-Object { ($_ -split ',')[0..1] -join '/' } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" })
+    $curlOut = @($CurlLines | ForEach-Object { ($_ -split ',')[0..1] -join '/' } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" })
+    if ($curlBad) { $unmet += 'curl の出力に欠けた値か不正な値がある' }
     if (($curlOut -join ';') -ne "206/28 x$N") { $unmet += "curl が 206/28 x$N でない" }
 
     [pscustomobject][ordered]@{
