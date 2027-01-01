@@ -1022,12 +1022,14 @@ JSON と照合結果を証跡に残す。
 
 #### 開始条件（1 つでも満たさなければ負荷をかけず、B6 を **BLOCKED** のまま理由を記録する）
 
-1. **所有者の承認**が記録されている: URL（ホスト・ポート）、接続先の IPv4（1 つ）、同時接続数、保持時間、転送量の上限（全手順の合計）、
-   実施日時。公開の速度測定サイトや CDN を承認なしで使わない。
+1. **所有者の承認**が記録されている: URL（ホスト・ポート）、接続先の IPv4（1 つ）、同時接続数、保持時間、
+   **応答本文の量**の上限（全手順の合計・バイト）、実施日時。公開の速度測定サイトや CDN を承認なしで使わない。
    **接続先をその IPv4 に固定できること**: 製品プロキシは、渡されたホスト名を接続ごとに解決するため、事前の名前解決では承認外への接続を
    防げない。下のスクリプトは `--connect-to` で IPv4 をプロキシへ渡す。ほかの負荷ツールを使う場合も、プロキシに IPv4 を渡せなければ BLOCKED。
+   **上限の単位を承認記録に書く**: この手順が抑えられるのは応答本文の量だけで、NIC 上の実通信量（ヘッダー、TLS、再送、ほかの通信を含む）は
+   本文より多く、上限を保証できない。実通信量に厳密な上限がある場合は、別の手段（宛先側・回線側の制限など）で担保できるまで BLOCKED。
 2. 宛先が上の Direct 条件に当たらない公開 IPv4 で、HTTP(S) で 16 MB 以上のファイルを返し、Range 要求に
-   206 で応じる（転送量を制限するため）。`curl.exe --version` が 8.4 以上。
+   206 で応じる（本文の量を制限するため）。`curl.exe --version` が 8.4 以上。
 3. その IPv4 の最適経路が候補 NIC である: `multilan list --json` の候補の ifIndex を指定し、
    `.\scripts\diagnose-destination-route.ps1 -Destination <IPv4> -ExpectedIfIndex <ifIndex>` がいずれかの候補で `Status = Match`。
 4. 製品ホスト（SCM サービス、または §9.1 のコンソールモード）のプロキシが、利用者の同意操作で有効になっている（§5.3 手順 1）。
@@ -1051,7 +1053,7 @@ JSON と照合結果を証跡に残す。
 # --- ターミナル B: 準備（リポジトリのルートで。値は承認記録に合わせる）---
 $url      = '<承認済み URL>'          # [ ] { } を含む場合は % エンコードする
 $ip       = '<承認済み IPv4>'         # 接続先はこの 1 アドレスに固定する
-$maxBytes = 700MB                     # 承認された転送量の上限（手順 1 と 3、やり直しを含む合計）
+$maxBytes = 600MB                     # 承認された応答本文の上限（手順 1 と 3、やり直しを含む合計。実通信量の上限ではない）
 $pipe     = 'MultiLAN.Ipc.v1'
 $port     = 18080
 $hostPid  = (Get-CimInstance -ClassName Win32_Service -Filter "Name='MultiLAN'").ProcessId   # コンソールモードではその PID
@@ -1080,12 +1082,109 @@ function Get-B6Tcp([int]$RemotePort) {   # 製品 PID から承認済み宛先�
         local = @($to | Group-Object LocalAddress | ForEach-Object { [pscustomobject]@{ address = $_.Name; count = $_.Count } }) }
 }
 
+# 判定。データだけを受け取るので、保存した記録や合成データでも同じ判定を確かめられる。
+#   $IfIndexOf = 送信元アドレス → ifIndex、$Rx0 / $Rx1 = NIC 名 → 負荷前後の受信バイト、$CurlLines = curl の出力行
+function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [hashtable]$Rx1, $CurlLines, [int]$N) {
+    $fail = @(); $unmet = @(); $Rows = @($Rows | ForEach-Object { $_ })   # List を配列にする（@(List) は型エラーになる）
+    $good = @($Rows | Where-Object ok); $pre = @($good | Where-Object phase -eq 'before')[-1]
+    $holdAll = @($Rows | Where-Object phase -eq 'hold'); $hold = @($holdAll | Where-Object ok)
+    $afterAll = @($Rows | Where-Object phase -eq 'after'); $end = @($afterAll | Where-Object ok)[-1]
+    $perNicSum = { param($r) [int](@($r.proxy.perNic | Where-Object { $_ }) | Measure-Object active -Sum).Sum }
+    $min = { param($from, $f) if ($from.Count) { ($from | ForEach-Object $f | Measure-Object -Minimum).Minimum } }
+    $inc = { param($a, $b) if ($null -ne $a -and $null -ne $b) { $a - $b } }
+
+    # --- 累積の減少 ---
+    $statDrop = 0; $uptimeDrop = 0; $proxyDrop = 0; $earlyDrop = $false; $holdDrop = $false
+    for ($i = 1; $i -lt $good.Count; $i++) {
+        $a = $good[$i - 1]; $b = $good[$i]
+        foreach ($k in 'totalConnections', 'totalBytesSent', 'totalBytesReceived') { if ($b.statistics.$k -lt $a.statistics.$k) { $statDrop++ } }
+        foreach ($x in @($a.statistics.perNic | Where-Object { $_ })) {
+            $y = @($b.statistics.perNic | Where-Object nicName -eq $x.nicName)[0]
+            if ($y -and ($y.bytesReceived -lt $x.bytesReceived -or $y.bytesSent -lt $x.bytesSent)) { $statDrop++ }
+        }
+        if ($b.status.uptimeSeconds -lt $a.status.uptimeSeconds) { $uptimeDrop++ }
+        if ($b.proxy.accepted -lt $a.proxy.accepted) {
+            $proxyDrop++
+            if ($a.phase -eq 'hold' -and $b.phase -eq 'hold') { $holdDrop = $true } elseif ($a.phase -in 'before', 'edge' -and $b.phase -in 'before', 'edge', 'hold') { $earlyDrop = $true }
+        }
+    }
+    $ipcFailed = @($Rows | Where-Object { -not $_.ok }).Count
+    if (@($Rows | Where-Object { -not $_.hostAlive }).Count -or $uptimeDrop) { $fail += '製品ホストの停止・再起動' }
+    if ($ipcFailed) { $fail += "IPC 失敗 $ipcFailed 件" }
+    if ($statDrop) { $fail += "statistics の累積の減少 $statDrop 件" }
+
+    # --- 保持と経路: statistics・accepted・active を使わず、perNic[].active と製品 PID の TCP 接続で決める ---
+    $held = $hold.Count -gt 0 -and -not @($hold | Where-Object { (& $perNicSum $_) -ne $N }).Count -and
+        -not @($holdAll | Where-Object { -not $_.tcp -or $_.tcp.toDest -ne $N }).Count
+    $curlGot = @($CurlLines).Count -eq $N -and -not @($CurlLines | Where-Object { [long]($_ -split ',')[2] -le 0 }).Count
+    $delta = [ordered]@{ totalConnections = & $inc $end.statistics.totalConnections $pre.statistics.totalConnections }
+    foreach ($k in 'accepted', 'accelerated', 'direct', 'fallbackToDirect', 'rejected', 'failed') { $delta[$k] = & $inc $end.proxy.$k $pre.proxy.$k }
+    # N より多い accepted / active は、ほかのクライアントが混ざった回（判定不能）。混ざっていなければ、各カウンターは N と一致するはず
+    $mixed = $delta.accepted -gt $N -or @($hold | Where-Object { $_.proxy.active -gt $N -or (& $inc $_.proxy.accepted $pre.proxy.accepted) -gt $N }).Count -gt 0
+    $off = { param($v) $null -eq $v -or $v -lt $N -or (-not $mixed -and $v -ne $N) }
+    if ($mixed) { $unmet += 'ほかのクライアントの接続が混ざった' }
+    if ($held -and $pre) {
+        if (@($hold | Where-Object { & $off $_.proxy.active }).Count) { $fail += "保持中の active が $N でない" }
+        if (@($hold | Where-Object { & $off $_.statistics.established }).Count) { $fail += "保持中の established が $N でない" }
+        if (@($hold | Where-Object { & $off (& $inc $_.statistics.totalConnections $pre.statistics.totalConnections) }).Count) { $fail += "保持中の totalConnections の増分が $N でない" }
+        if ($holdDrop) { $fail += '接続を保持したまま accepted が減った' }
+        elseif (-not $earlyDrop -and @($hold | Where-Object { & $off (& $inc $_.proxy.accepted $pre.proxy.accepted) }).Count) { $fail += "保持中の accepted の増分が $N でない" }
+        if ($end) {
+            if (& $off $delta.totalConnections) { $fail += "終了後の totalConnections の増分が $N でない" }
+            if (-not $proxyDrop) { foreach ($k in 'accepted', 'accelerated') { if (& $off $delta[$k]) { $fail += "終了後の $k の増分が $N でない" } } }
+        }
+    } elseif (-not $held) { $unmet += "$N 接続の Accelerate 保持を確認できない" }
+    if ($end.tcp -and $end.tcp.toDest -eq 0 -and ($end.statistics.established -ne 0 -or (& $perNicSum $end) -ne 0)) { $fail += '接続がないのに established / perNicActive が 0 に戻らない' }
+
+    # --- 使った NIC: 保持中の送信元アドレスから決める（受信量の集計からは決めない）---
+    $nicOf = @{}
+    foreach ($l in @($holdAll | ForEach-Object { $_.tcp.local } | Where-Object { $_ })) {
+        $nicOf[$l.address] = @($Nics | Where-Object { $IfIndexOf.ContainsKey($l.address) -and $_.interfaceIndex -eq $IfIndexOf[$l.address] })[0].name }
+    $used = @($nicOf.Values | Where-Object { $_ } | Sort-Object -Unique)
+    if (-not $nicOf.Count -or @($nicOf.Values | Where-Object { -not $_ }).Count) { $unmet += '送信元アドレスが候補 NIC のものと確認できない' }
+    $split = @($hold | Where-Object { $r = $_; @(@($used) + @($r.proxy.perNic.nicName) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { $name = $_
+        $t = [int](@($r.tcp.local | Where-Object { $_ -and $nicOf[$_.address] -eq $name }) | Measure-Object count -Sum).Sum
+        $t -ne [int]@($r.proxy.perNic | Where-Object nicName -eq $name)[0].active }).Count })
+    if ($split.Count) { $unmet += 'NIC 別の接続数が TCP と perNic[].active で一致しない' }
+    $perNic = @(foreach ($name in @(@($used) + @($end.statistics.perNic.nicName) | Where-Object { $_ } | Sort-Object -Unique)) {
+        $is = @($end.statistics.perNic | Where-Object nicName -eq $name)[0]; $was = @($pre.statistics.perNic | Where-Object nicName -eq $name)[0]
+        $engineRx = $null; if ($is -and $pre) { $engineRx = $is.bytesReceived - $(if ($was) { $was.bytesReceived } else { 0 }) }
+        $nicRx = $null   # 両時点に同じ NIC の値があり、減っていない場合だけ差を出す（$null = 照合不能）
+        if ($Rx0.ContainsKey($name) -and $Rx1.ContainsKey($name) -and $Rx1[$name] -ge $Rx0[$name]) { $nicRx = $Rx1[$name] - $Rx0[$name] }
+        [pscustomobject]@{ nic = $name; used = $used -contains $name; engineRx = $engineRx; nicRx = $nicRx } })
+    if ($held -and $curlGot -and $end -and @($perNic | Where-Object { $_.used -and -not ($_.engineRx -gt 0) }).Count) { $fail += '受信した接続がある NIC の engineRx が増えていない' }
+    if (@($perNic | Where-Object { $_.used -and -not ($_.engineRx -gt 0 -and $null -ne $_.nicRx -and $_.nicRx -ge $_.engineRx) }).Count) { $unmet += '使った NIC の受信量を照合できない' }
+    if (@($perNic | Where-Object { -not $_.used -and $_.engineRx }).Count) { $unmet += '保持中の接続がない NIC の engineRx が変わった' }
+
+    # --- 観測の不足・負荷の不成立 ---
+    if (-not $pre -or -not $hold.Count -or -not $end) { $unmet += '負荷前・保持中・終了後のいずれかに IPC の成功サンプルがない' }
+    if (@($Rows | Where-Object { $_.phase -ne 'edge' -and -not $_.tcp }).Count -or -not $afterAll.Count) { $unmet += 'TCP の記録が欠けている' }
+    if ($pre -and ($pre.statistics.established -ne 0 -or $pre.proxy.active -ne 0 -or $pre.tcp.toDest)) { $unmet += '負荷前にほかの接続がある' }
+    if ($end -and ($end.statistics.established -ne 0 -or $end.proxy.active -ne 0 -or $end.tcp.toDest)) { $unmet += '終了後に接続が残る' }
+    if ($proxyDrop) { $unmet += 'プロキシの再起動・エンジン再構築と重なった' }
+    foreach ($k in 'direct', 'fallbackToDirect', 'rejected', 'failed') { if ($delta[$k]) { $unmet += "$k が $($delta[$k]) 増えた" } }
+    if (@($Rows | Where-Object { $_.tcp.other }).Count) { $unmet += '承認した宛先以外への接続がある' }
+    $curlOut = @($CurlLines | Where-Object { $_ } | ForEach-Object { ($_ -split ',')[0..1] -join '/' } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" })
+    if (($curlOut -join ';') -ne "206/28 x$N") { $unmet += "curl が 206/28 x$N でない" }
+
+    [pscustomobject][ordered]@{
+        verdict = $(if ($fail) { 'FAIL' } elseif ($unmet) { 'UNMET' } else { 'OK' }); fail = $fail; unmet = $unmet; connections = $N
+        samples = @($Rows).Count; ipcFailed = $ipcFailed; statisticsDecreases = $statDrop; uptimeDecreases = $uptimeDrop; proxyDecreases = $proxyDrop
+        holdMin = [ordered]@{   # 保持中の最小値（totalConnections / accepted は負荷前からの増分）。判定は全サンプルで行う
+            samples = $holdAll.Count; ipcOk = $hold.Count; tcpRead = @($holdAll | Where-Object tcp).Count
+            tcpToDest = & $min @($holdAll | Where-Object tcp) { $_.tcp.toDest }; perNicActive = & $min $hold { & $perNicSum $_ }
+            active = & $min $hold { $_.proxy.active }; accepted = & $inc (& $min $hold { $_.proxy.accepted }) $pre.proxy.accepted
+            established = & $min $hold { $_.statistics.established }
+            totalConnections = & $inc (& $min $hold { $_.statistics.totalConnections }) $pre.statistics.totalConnections }
+        delta = $delta; perNic = $perNic; curl = $curlOut }
+}
+
 function Invoke-B6Load([string]$Label, [int]$Connections, [string]$Rate, [int]$HoldSec, [long]$RangeBytes) {
     # --- 負荷前の確認。ここで止まった場合は接続を 1 本も作らない（BLOCKED）---
     $addr = $null
     if (-not [ipaddress]::TryParse($ip, [ref]$addr) -or $addr.AddressFamily -ne 'InterNetwork' -or $addr.ToString() -ne $ip) { throw "IPv4 ではない: $ip" }
-    $plan = [long]($Connections * $RangeBytes * 1.1)   # 本文の上限 + ヘッダー・再送の余裕 10 %
-    if ($script:plannedBytes + $plan -gt $maxBytes) { throw "転送量の上限を超える: 計画済み $script:plannedBytes + 今回 $plan > 承認 $maxBytes" }
+    $plan = $Connections * $RangeBytes   # 応答本文の上限
+    if ($script:plannedBytes + $plan -gt $maxBytes) { throw "応答本文の上限を超える: 計画済み $script:plannedBytes + 今回 $plan > 承認 $maxBytes" }
     $owner = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
     if ($owner.Count -ne 1 -or $owner[0] -ne $hostPid) { throw "ポート $port の所有者が製品ホストではない: $owner" }
     $nics = @((Invoke-VelocixIpcMethods -PipeName $pipe -Methods 'nics' -ConnectTimeoutMs 5000 -ReadTimeoutMs 5000)['nics'].nics | Where-Object isCandidate)
@@ -1129,70 +1228,14 @@ function Invoke-B6Load([string]$Label, [int]$Connections, [string]$Rate, [int]$H
     finally { if ($curl -and -not $curl.HasExited) { Stop-Process -Id $curl.Id -Force } }
     $rx1 = Get-B6NicRx
 
-    # --- 集計。成功サンプルがない区間は $null のまま残し、中断しない ---
-    $good = @($rows | Where-Object ok); $pre = @($good | Where-Object phase -eq 'before')[-1]
-    $holdAll = @($rows | Where-Object phase -eq 'hold'); $hold = @($holdAll | Where-Object ok)
-    $end = @($good | Where-Object phase -eq 'after')[-1]; $endTcp = @($rows | Where-Object { $_.phase -eq 'after' -and $_.tcp })[-1]
-    $min = { param($from, $f) if ($from.Count) { ($from | ForEach-Object $f | Measure-Object -Minimum).Minimum } }
-    $inc = { param($a, $b) if ($null -ne $a -and $null -ne $b) { $a - $b } }
-    $statDrop = 0; $uptimeDrop = 0; $proxyDrop = 0
-    for ($i = 1; $i -lt $good.Count; $i++) {
-        $a = $good[$i - 1]; $b = $good[$i]
-        foreach ($k in 'totalConnections', 'totalBytesSent', 'totalBytesReceived') { if ($b.statistics.$k -lt $a.statistics.$k) { $statDrop++ } }
-        if ($b.status.uptimeSeconds -lt $a.status.uptimeSeconds) { $uptimeDrop++ }
-        if ($b.proxy.accepted -lt $a.proxy.accepted) { $proxyDrop++ }
-    }
-    $tcpRows = @($holdAll | Where-Object tcp)
-    $holdMin = [ordered]@{   # 保持中の最小値（totalConnections / accepted は負荷前からの増分）
-        samples = $holdAll.Count; ipcOk = $hold.Count; tcpRead = $tcpRows.Count
-        tcpToDest = & $min $tcpRows { $_.tcp.toDest }
-        perNicActive = & $min $hold { [int]($_.proxy.perNic | Measure-Object active -Sum).Sum }
-        active = & $min $hold { $_.proxy.active }
-        accepted = & $inc (& $min $hold { $_.proxy.accepted }) $pre.proxy.accepted
-        established = & $min $hold { $_.statistics.established }
-        totalConnections = & $inc (& $min $hold { $_.statistics.totalConnections }) $pre.statistics.totalConnections }
-    $delta = [ordered]@{ totalConnections = & $inc $end.statistics.totalConnections $pre.statistics.totalConnections }
-    foreach ($k in 'accepted', 'accelerated', 'direct', 'fallbackToDirect', 'rejected', 'failed') { $delta[$k] = & $inc $end.proxy.$k $pre.proxy.$k }
-    $local = @($tcpRows | ForEach-Object { $_.tcp.local } | Group-Object address | ForEach-Object { $_.Name })
-    $perNic = @(foreach ($n in @($end.statistics.perNic | Where-Object { $_ })) {
-        $was = @($pre.statistics.perNic | Where-Object nicName -eq $n.nicName)[0]
-        $nicRx = $null   # 両時点に同じ NIC の値があり、減っていない場合だけ差を出す（$null = 照合不能）
-        if ($rx0.ContainsKey($n.nicName) -and $rx1.ContainsKey($n.nicName) -and $rx1[$n.nicName] -ge $rx0[$n.nicName]) { $nicRx = $rx1[$n.nicName] - $rx0[$n.nicName] }
-        $engineRx = $n.bytesReceived - $(if ($was) { $was.bytesReceived } else { 0 })
-        if ($engineRx -ne 0) { [pscustomobject]@{ nic = $n.nicName; candidate = @($nics.name) -contains $n.nicName; engineRx = $engineRx; nicRx = $nicRx } } })
-    $curlOut = @(if (Test-Path "$base.curl.csv") { Get-Content "$base.curl.csv" | ForEach-Object { ($_ -split ',')[0..1] -join '/' } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" } })
-
-    # --- 判定。製品異常の証跡（fail）を、保持や観測の不足（unmet）より優先する ---
-    $fail = @(); $unmet = @(); $N = $Connections
-    $ipcFailed = @($rows | Where-Object { -not $_.ok }).Count
-    if (@($rows | Where-Object { -not $_.hostAlive }).Count -or $uptimeDrop) { $fail += '製品ホストの停止・再起動' }
-    if ($ipcFailed) { $fail += "負荷開始後の IPC 失敗 $ipcFailed 件" }
-    if ($statDrop) { $fail += "statistics の累積の減少 $statDrop 件" }
-    # 保持と経路は statistics を使わず、perNic[].active と製品 PID の TCP 接続で決める
-    $held = $holdMin.perNicActive -eq $N -and $holdMin.tcpToDest -eq $N
-    if ($held) {
-        if ($holdMin.established -ne $N) { $fail += "保持中の established が $N でない" }
-        if ($holdMin.totalConnections -lt $N) { $fail += "totalConnections の増分が $N 未満" }
-        if (-not $proxyDrop -and $end -and $delta.accelerated -ne $N) { $fail += "accelerated の増分が $N でない" }
-    } else { $unmet += "$N 接続の Accelerate 保持を確認できない" }
-    if ($end -and $endTcp -and $endTcp.tcp.toDest -eq 0 -and $end.proxy.active -eq 0 -and $end.statistics.established -ne 0) { $fail += '終了後も established が残る' }
-    if (-not $hold.Count -or -not $end -or $tcpRows.Count -ne $holdAll.Count) { $unmet += '保持中・終了後の観測が欠けている' }
-    if ($pre.statistics.established -ne 0 -or $pre.proxy.active -ne 0) { $unmet += '負荷前にほかの接続がある' }
-    if ($end -and ($end.statistics.established -ne 0 -or $end.proxy.active -ne 0)) { $unmet += '終了後に接続が残る' }
-    if ($proxyDrop) { $unmet += 'プロキシの再起動・エンジン再構築と重なった' }
-    foreach ($k in 'direct', 'fallbackToDirect', 'rejected', 'failed') { if ($delta[$k]) { $unmet += "$k が $($delta[$k]) 増えた" } }
-    if (@($rows | Where-Object { $_.tcp.other }).Count) { $unmet += '承認した宛先以外への接続がある' }
-    $notNic = @($local | Where-Object { @($nics.interfaceIndex) -notcontains @(Get-NetIPAddress -IPAddress $_ -ErrorAction SilentlyContinue)[0].InterfaceIndex })
-    if (-not $local.Count -or $notNic.Count) { $unmet += '送信元アドレスが候補 NIC のものと確認できない' }
-    if (-not $perNic.Count -or @($perNic | Where-Object { -not $_.candidate -or $null -eq $_.nicRx -or $_.nicRx -lt $_.engineRx }).Count) { $unmet += '物理 NIC の受信量を照合できない' }
-    if (($curlOut -join ';') -ne "206/28 x$N") { $unmet += "curl が 206/28 x$N でない" }
-
-    [pscustomobject][ordered]@{
-        label = $Label; verdict = $(if ($fail) { 'FAIL' } elseif ($unmet) { 'UNMET' } else { 'OK' }); fail = $fail; unmet = $unmet
-        connections = $N; holdSec = $HoldSec; hostPid = $hostPid; destination = "${ip}:$destPort"; bodyLimitBytes = $N * $RangeBytes
-        samples = $rows.Count; ipcFailed = $ipcFailed; statisticsDecreases = $statDrop; uptimeDecreases = $uptimeDrop; proxyDecreases = $proxyDrop
-        holdMin = $holdMin; delta = $delta; localAddresses = $local; perNic = $perNic; curl = $curlOut
-    } | ConvertTo-Json -Depth 5 | Tee-Object "$base.result.json"
+    $ifIndexOf = @{}
+    foreach ($l in @($rows | ForEach-Object { $_.tcp.local } | Where-Object { $_ } | Group-Object address)) {
+        $found = @(Get-NetIPAddress -IPAddress $l.Name -ErrorAction SilentlyContinue)[0]; if ($found) { $ifIndexOf[$l.Name] = $found.InterfaceIndex } }
+    $lines = @(if (Test-Path "$base.curl.csv") { Get-Content "$base.curl.csv" })
+    $result = [ordered]@{ label = $Label; holdSec = $HoldSec; hostPid = $hostPid; destination = "${ip}:$destPort"; bodyLimitBytes = $plan }
+    (Get-B6Verdict $rows $nics $ifIndexOf $rx0 $rx1 $lines $Connections).PSObject.Properties | ForEach-Object { $result[$_.Name] = $_.Value }
+    $result['input'] = [ordered]@{ nics = $nics; ifIndexOf = $ifIndexOf; rx0 = $rx0; rx1 = $rx1 }   # samples / curl と合わせて再判定できる
+    [pscustomobject]$result | ConvertTo-Json -Depth 5 | Tee-Object "$base.result.json"
 }
 
 # --- 1. 少数接続で経路を確認する（verdict が OK になるまで 2 へ進まない）---
@@ -1205,10 +1248,11 @@ Invoke-B6Load -Label route -Connections 4 -Rate 256k -HoldSec 30 -RangeBytes 16M
 Invoke-B6Load -Label load -Connections 120 -Rate 8k -HoldSec 60 -RangeBytes 4MB
 ```
 
-- 転送量の上限は、レートからの概算ではなく **接続数 × `-RangeBytes`** で決まる（手順 1 は 64 MB、手順 3 は 480 MB）。サーバーは
-  要求された範囲しか送らず、Range を無視する応答は `--max-filesize` が打ち切る（curl 63）。スクリプトは余裕 10 % を足した計画量が
-  `$maxBytes` の残りを超えると、接続を作らずに止まる。やり直しも合計に入るので、新しいターミナルでは `$plannedBytes` に使用済みの計画量を入れる。
-- 手順 1 で `206/28` 以外（200 など）が出たら、上限の根拠が成り立たないので手順 3 に進まない。
+- **応答本文**の上限は、レートからの概算ではなく 接続数 × `-RangeBytes` で決まる（手順 1 は 64 MB、手順 3 は 480 MB）。サーバーは
+  要求された範囲しか送らず、Range を無視する応答は `--max-filesize` が打ち切る（curl 63。その時点までの先読み分は届く）。
+  スクリプトは、計画した本文量の合計が `$maxBytes` を超えると、接続を作らずに止まる。やり直しも合計に入るので、新しいターミナルでは
+  `$plannedBytes` に使用済みの計画量を入れる。**NIC 上の実通信量の上限にはならない**（開始条件 1）。
+- 手順 1 で `206/28` 以外（200 など）が出たら、本文の上限の根拠が成り立たないので手順 3 に進まない。
 - 手順 1 と 3 の間でホスト・プロキシ・NIC 構成・宛先を変えない。変えたら手順 1 からやり直す。
 - プロキシの同時接続は 512 まで。
 - 少数接続では全接続が 1 本の NIC に寄ることがある。B6 は分散比を判定しないので、それだけでは不合格にしない。
@@ -1222,8 +1266,10 @@ N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` が�
    - 予期しない製品ホストの停止・再起動（PID の消失、`uptimeSeconds` の減少、ハーネスの `Summary.RestartCount` > 0）
    - 負荷開始後の IPC 失敗（`ipcFailed` > 0、または負荷前に成功していたハーネスの `Summary.FailedSampleCount` > 0）
    - `statistics` の累積の減少（`statisticsDecreases` > 0、またはハーネスの `Summary.StatsResetCount` > 0）
-   - `holdMin` の perNicActive と tcpToDest が N（= 保持は成立）なのに、established ≠ N、totalConnections の増分 < N、
-     または終了後の accelerated の増分 ≠ N。終了後に接続がないのに established が 0 に戻らない場合も同じ
+   - 保持中の全サンプルで perNicActive と tcpToDest が N（= 保持は成立）なのに、製品のカウンターが合わない:
+     active・established・accepted / totalConnections の増分、または終了後の accepted / accelerated / totalConnections の増分が N でない。
+     受信した接続がある NIC の `engineRx` が増えない場合も同じ
+   - 終了後に宛先への TCP 接続がないのに、established または perNicActive が 0 に戻らない
 2. **BLOCKED — 本負荷に進まない。** 開始条件を満たさない、スクリプトが負荷前に止まった、または手順 1 が `UNMET`。
    開始条件を満たすのに Accelerate にならない場合は、製品側の問題として別に報告する。
 3. **PARTIAL — 判定不能。** 手順 3 が `UNMET`、または観測ハーネスが手順 3 の負荷前から終了後までを含まない。宛先の拒否・切断、観測の欠損、
@@ -1239,11 +1285,11 @@ N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` が�
 | 確認 | 条件 |
 |---|---|
 | 負荷の成立 | `curl` が `206/28 xN` だけ（28 は `--max-time` での終了 = 最後まで保持） |
-| 負荷前・終了後 | established・active が 0 |
-| 保持と経路 | `holdMin` の perNicActive・tcpToDest が N。direct・fallbackToDirect・rejected・failed の増分が 0 |
+| 負荷前・終了後 | established・active・宛先への TCP 接続が 0 |
+| 保持と経路 | 保持中の全サンプルで perNicActive・tcpToDest・active・established が N、accepted・totalConnections の増分も N。終了後の accelerated の増分が N。direct・fallbackToDirect・rejected・failed の増分が 0 |
 | 宛先 | 製品 PID の外向き接続が、承認した IPv4・ポートだけ |
-| 物理 NIC | 送信元アドレスが候補 NIC のもの。受信した各 NIC が候補で、`nicRx` ≧ `engineRx`。開始値・終了値の欠損やカウンターの減少は `nicRx` = `null`（照合不能） |
-| 観測 | 保持中・終了後の IPC と TCP の記録がそろい、プロキシの再起動と重なっていない |
+| 物理 NIC | 使った NIC は、保持中の送信元アドレスから決める。すべて候補 NIC で、NIC 別の接続数が `perNic[].active` と一致し、**使った NIC ごとに** `nicRx` ≧ `engineRx` > 0。開始値・終了値の欠損やカウンターの減少は `nicRx` = `null`（照合不能） |
+| 観測 | 負荷前・保持中・終了後の IPC と TCP の記録がすべてそろい、プロキシの再起動やほかのクライアントの接続と重なっていない |
 
 **エビデンス**: `artifacts/longrun/b6/` の `b6_*`（samples / result / curl）、同じ回の観測ハーネス一式、サービスログ、承認記録、
 開始条件 3 の経路確認の出力、対象コミットの SHA。URL に署名やトークンが含まれる場合は伏せてから添付する。
