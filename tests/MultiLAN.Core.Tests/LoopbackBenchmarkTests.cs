@@ -350,17 +350,16 @@ public class LoopbackBenchmarkTests
         // The deadline also caps connecting, so on the real clock a busy runner could reach it with
         // no connection established. Fire it once every connection has received data instead.
         var clock = new FakeTimeProvider();
-        void FireDeadline() => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds));
-        var io = new DeadlineOnceAllReceived(options.ConnectionCount, FireDeadline);
-        // Hang prevention only. It ends the run through the deadline, not by cancelling the caller,
-        // so that a connection that never gets there still shows up in the result checked below.
+        var io = new DeadlineOnceAllReceived(options.ConnectionCount,
+            () => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds)));
+        // Hang prevention only. It cancels the caller's token, so it ends the run with a failure
+        // even if the deadline itself stops reaching the connections.
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        using var onHang = watchdog.Token.Register(FireDeadline);
 
         int sampleCalls = 0;
         var benchmark = new MultiNicBenchmark(new DelayedConnector(TimeSpan.FromMilliseconds(connectDelayMs)),
             new CurrentProcessResourceProbe(), _ => (uint)Interlocked.Increment(ref sampleCalls), io, clock);
-        BenchmarkResult result = await benchmark.RunAsync(nics, options);
+        BenchmarkResult result = await benchmark.RunAsync(nics, options, watchdog.Token);
 
         Assert.Equal(0, sampleCalls);
         Assert.Null(result.ObservedRetransmittedBytes);
