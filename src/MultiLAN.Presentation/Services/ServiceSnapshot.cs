@@ -67,6 +67,12 @@ public sealed record ServiceSnapshot
     public long? ServiceUptimeSeconds { get; init; }
 
     /// <summary>
+    /// Changes when the service is found to have restarted (VELO-297); null when unknown. Unlike the uptime, it does
+    /// not go back when overlapping observations are published in another order than the service answered them.
+    /// </summary>
+    public long? ServiceRunNumber { get; init; }
+
+    /// <summary>
     /// Resource counters of the service process (VELO-103); null when not reported.
     /// </summary>
     public IpcProcessUsage? ProcessUsage { get; init; }

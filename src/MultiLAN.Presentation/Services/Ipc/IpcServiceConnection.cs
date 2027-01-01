@@ -61,6 +61,8 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
     // VELO-297: the balancing strategy is read beside the observations (all under _publishLock).
     private ServiceRun? _run;            // the newest observed run of the service
+    private long _runNumber;             // counts the runs; published as ServiceSnapshot.ServiceRunNumber
+    private long _stoppedObservation;    // observations up to this one started before the last stop, and read no strategy any more
     private StrategyRead? _strategyRead; // the newest read for that run; the answer of any other one is ignored
     private StrategyState? _strategy;    // what that run has answered; null = nothing yet
     private bool _runKnowsStrategy;      // it has answered at least once
@@ -113,8 +115,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
         try
         {
+            TimeSpan requested = Stopwatch.GetElapsedTime(0);
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
-            ServiceRun run = ServiceRun.Of(observation, status);
+            ServiceRun run = ServiceRun.Of(observation, requested, status);
             IpcNicListResult nics = await RequestAsync<IpcNicListResult>(IpcMethods.Nics, cancellationToken).ConfigureAwait(false);
             EngineStatistics statistics = await RequestAsync<EngineStatistics>(IpcMethods.Statistics, cancellationToken).ConfigureAwait(false);
             (IpcProxyStatusResult? proxy, bool proxySupported) = await TryGetProxyStatusAsync(cancellationToken).ConfigureAwait(false);
@@ -153,8 +156,9 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
         try
         {
+            TimeSpan requested = Stopwatch.GetElapsedTime(0);
             IpcStatusResult status = await RequestAsync<IpcStatusResult>(IpcMethods.Status, cancellationToken).ConfigureAwait(false);
-            ServiceRun run = ServiceRun.Of(observation, status);
+            ServiceRun run = ServiceRun.Of(observation, requested, status);
 
             // VELO-56: re-fetch the NIC list on every refresh (it is a cheap local read on
             // the service), so per-NIC health — link down, cooldown, rejoin — and the current
@@ -261,7 +265,12 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
             _pollCts = null;
         }
         StrategyRead? read;
-        lock (_publishLock) read = DetachStrategyRead();
+        lock (_publishLock)
+        {
+            read = DetachStrategyRead();
+            // A refresh that is waiting for this read, or has not come as far yet, must not ask again.
+            _stoppedObservation = Interlocked.Read(ref _observationSequence);
+        }
         read?.Cancel();
         return loop ?? Task.CompletedTask;
     }
@@ -437,18 +446,26 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
     // ---- balancing strategy (VELO-295) ----------------------------------------------------
 
     /// <summary>One run of the service process, as far as the status read by an observation tells.</summary>
-    private sealed record ServiceRun(long Observation, int? ProcessId, string Version, long UptimeSeconds, TimeSpan StartedAt)
+    /// <param name="Requested">When the status was requested; the service read its uptime between this and <paramref name="Answered"/>.</param>
+    private sealed record ServiceRun(long Observation, int? ProcessId, string Version, long UptimeSeconds, TimeSpan Requested, TimeSpan Answered)
     {
         // The uptime has whole seconds and its answer can be delayed by up to the request timeout.
         private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(10);
 
-        public static ServiceRun Of(long observation, IpcStatusResult status) => new(observation, status.Process?.ProcessId, status.Version,
-            status.UptimeSeconds, Stopwatch.GetElapsedTime(0) - TimeSpan.FromSeconds(status.UptimeSeconds));
+        public static ServiceRun Of(long observation, TimeSpan requested, IpcStatusResult status) => new(
+            observation, status.Process?.ProcessId, status.Version, status.UptimeSeconds, requested, Stopwatch.GetElapsedTime(0));
 
-        /// <summary>The uptime never falls within a run; this alone reveals a quick restart when no process is reported.</summary>
+        private TimeSpan StartedAt => Answered - TimeSpan.FromSeconds(UptimeSeconds);
+
         public bool IsSameAs(ServiceRun other) => ProcessId == other.ProcessId && Version == other.Version
             && (StartedAt - other.StartedAt).Duration() < Tolerance
-            && (Observation >= other.Observation ? UptimeSeconds >= other.UptimeSeconds : UptimeSeconds <= other.UptimeSeconds);
+            && !HasFallenSince(other) && !other.HasFallenSince(this);
+
+        /// <summary>
+        /// The uptime never falls within a run; this alone reveals a quick restart when no process is reported. It says
+        /// nothing when the two requests overlapped: the service may have answered them in either order.
+        /// </summary>
+        private bool HasFallenSince(ServiceRun earlier) => Requested >= earlier.Answered && UptimeSeconds < earlier.UptimeSeconds;
     }
 
     /// <summary>A finished strategy read; neither a result nor an error = the service is older than VELO-294.</summary>
@@ -485,7 +502,7 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
 
     /// <summary>
     /// Makes sure that the strategy of this run is being read, and returns the read to wait for; null when there is
-    /// none (older service, outdated observation, closed connection). At most one read is under way: an observation
+    /// none (older service, outdated observation, polling stopped since, closed connection). At most one read is under way: an observation
     /// joins it, unless it needs an answer requested after its own start (<paramref name="mustBeFresh"/>). Even then
     /// it joins the first read of a run, because a service older than VELO-294 logs a warning for every unknown
     /// method and must be asked only once. A read for an earlier run is given up.
@@ -496,13 +513,14 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         StrategyRead read;
         lock (_publishLock)
         {
-            if (_disposed) return null;
+            if (_disposed || run.Observation <= _stoppedObservation) return null;
             bool isSameRun = _run is not null && _run.IsSameAs(run);
             if (_run is null || run.Observation >= _run.Observation)
             {
                 _run = run;
                 if (!isSameRun)
                 {
+                    _runNumber++;
                     outdated = DetachStrategyRead();
                     _strategy = null;
                     _runKnowsStrategy = false;
@@ -762,7 +780,8 @@ public sealed class IpcServiceConnection : IServiceConnection, IProxyControlConn
         {
             if (run is not null)
             {
-                snapshot = WithStrategy(snapshot, _run is not null && _run.IsSameAs(run) ? _strategy : null);
+                bool isNewestRun = _run is not null && _run.IsSameAs(run);
+                snapshot = WithStrategy(snapshot, isNewestRun ? _strategy : null) with { ServiceRunNumber = isNewestRun ? _runNumber : null };
             }
             if (!TryPublish(observation, snapshot, serviceNics)) return Task.CompletedTask;
             if (run is null)

@@ -522,6 +522,72 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
 
     [Theory]
     [InlineData(false)]
+    [InlineData(true)] // it has not come as far as the strategy
+    public async Task Stopping_AlsoEndsARefreshUnderWay_WithoutAskingAgain(bool beforeTheStrategy)
+    {
+        EngineStrategyViewModel vm = await ConnectAsync();
+        TaskCompletionSource gate = NewGate();
+        if (beforeTheStrategy) _service.Delay = method => method == IpcMethods.Nics ? gate.Task : Task.CompletedTask;
+        else _service.StrategyGate = gate;
+        int reads = _service.StrategyReads + (beforeTheStrategy ? 0 : 1);
+        Task refresh = _connection.RefreshAsync();
+        Assert.Equal(reads, _service.StrategyReads);
+        _service.SaveElsewhere(RoundRobin); // would be shown by another read
+
+        await _connection.StopPollingAsync();
+        if (beforeTheStrategy) gate.SetResult();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(10));
+        ServiceSnapshot last = _connection.Current;
+        gate.TrySetResult();
+        await Task.Delay(50);
+        Assert.Equal(reads, _service.StrategyReads);
+        Assert.Same(last, _connection.Current);
+        Assert.StartsWith("Nothing saved", vm.NextStartText);
+
+        _service.StrategyGate = null;
+        await _connection.RefreshAsync(); // a new request works as before
+        Assert.StartsWith("In turn", vm.NextStartText);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task UptimesReadInAnotherOrder_AreNotARestart(bool knowsStrategy, bool reportsProcess)
+    {
+        _service.KnowsStrategy = knowsStrategy;
+        _service.ReportsProcess = reportsProcess;
+        EngineStrategyViewModel vm = await ConnectAsync();
+        vm.SelectedStrategy = Weighted;
+        int reads = _service.StrategyReads;
+
+        // The status request of the first refresh is delayed; the second one gets its status, then waits for the NICs.
+        TaskCompletionSource firstStatus = NewGate(), secondNics = NewGate();
+        _service.Delay = method => method == IpcMethods.Status ? firstStatus.Task : Task.CompletedTask;
+        Task first = _connection.RefreshAsync();
+        _service.Delay = method => method == IpcMethods.Nics ? secondNics.Task : Task.CompletedTask;
+        Task second = _connection.RefreshAsync();
+        _service.Delay = null;
+        firstStatus.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        long? uptime = _connection.Current.ServiceUptimeSeconds;
+
+        TaskCompletionSource strategy = _service.StrategyGate = NewGate();
+        secondNics.SetResult();
+        await Until(() => _connection.Current.ServiceUptimeSeconds < uptime); // published in the other order
+        Assert.Equal(knowsStrategy, vm.CanSave); // still known while the next answer is awaited
+        Assert.Equal(knowsStrategy ? Weighted : null, vm.SelectedStrategy);
+        Assert.Empty(vm.ProblemMessage);
+
+        strategy.SetResult();
+        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(knowsStrategy ? Weighted : null, vm.SelectedStrategy);
+        if (!knowsStrategy) Assert.Equal(reads, _service.StrategyReads); // an older service is not asked again
+    }
+
+    [Theory]
+    [InlineData(false)]
     [InlineData(true)]
     public async Task ReloadAndSave_DoNotSettleForAnAnswerRequestedEarlier(bool save)
     {
@@ -596,6 +662,9 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
         /// <summary>When set, the strategy is answered only after this has completed.</summary>
         public TaskCompletionSource? StrategyGate { get; set; }
 
+        /// <summary>When set, a request for the given method reaches the service only after the returned task.</summary>
+        public Func<string, Task>? Delay { get; set; }
+
         /// <summary>Of the latest request for the strategy. The gate ignores it, like an answer already on its way.</summary>
         public CancellationToken StrategyToken { get; private set; }
 
@@ -618,6 +687,7 @@ public sealed class EngineStrategyViewModelTests : IAsyncDisposable
 
         public async Task<IpcResponse> RequestAsync(IpcRequest request, CancellationToken cancellationToken = default)
         {
+            if (Delay is { } delay) await delay(request.Method);
             if (IsDown) throw new TimeoutException("not running");
             if (request.Method == IpcMethods.EngineStrategy) StrategyToken = cancellationToken;
             IpcResponse response = Answer(request);

@@ -27,8 +27,7 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
     private bool _isServiceConnected;
     private string? _readError;
     private bool _isPending;
-    private int? _processId;
-    private long? _uptimeSeconds;
+    private long? _runNumber;
     private bool _lostWhileAsking;
     private bool _isBusy;
     private string? _draft; // null = no choice that differs from what the service reports
@@ -124,10 +123,8 @@ public sealed class EngineStrategyViewModel : ObservableObject, IDisposable
 
         // A choice belongs to the state it was made from: the user must see what has replaced that state.
         // A restart replaces it too, although a service older than VELO-296 then reports the same revision again.
-        int? processId = snapshot.ProcessUsage?.ProcessId;
-        bool restarted = (processId is not null && _processId is not null && processId != _processId)
-            || snapshot.ServiceUptimeSeconds < _uptimeSeconds;
-        (_processId, _uptimeSeconds) = (processId, snapshot.ServiceUptimeSeconds);
+        bool restarted = snapshot.ServiceRunNumber is { } run && _runNumber is { } before && run != before;
+        _runNumber = snapshot.ServiceRunNumber;
         bool replaced = old is not null && _state is not null && (restarted || old.Revision != _state.Revision);
         if (_state is null || restarted) _lostWhileAsking = true;
         // After a restart, the new state usually follows in a later snapshot (VELO-297).
