@@ -11,6 +11,8 @@ namespace MultiLAN.Throughput.WpfSoak;
 /// </summary>
 internal sealed class PipeResponder : IAsyncDisposable
 {
+    public const string PipeNamePrefix = "VELOCIX.WpfSoak.";
+
     private readonly IIpcTransport _answers;
     private readonly TimeSpan _firstStrategyDelay;
     private readonly Observation _progress;
@@ -29,7 +31,7 @@ internal sealed class PipeResponder : IAsyncDisposable
         _accepting = Task.Run(() => AcceptAsync(first));
     }
 
-    public string PipeName { get; } = $"VELOCIX.WpfSoak.{Guid.NewGuid():N}";
+    public string PipeName { get; } = $"{PipeNamePrefix}{Guid.NewGuid():N}";
 
     public async ValueTask DisposeAsync()
     {

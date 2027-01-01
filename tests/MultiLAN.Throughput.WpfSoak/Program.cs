@@ -7,6 +7,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
+using MultiLAN.Core.Ipc;
+using MultiLAN.Presentation.Localization;
+using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
 
 namespace MultiLAN.Throughput.WpfSoak;
@@ -216,20 +219,44 @@ internal static class Program
     {
         if (reading.StatusUpdates < 2 || reading.MaxStatusGap >= GapLimit || reading.StatusInterrupted)
             return "The status display did not keep updating as connected.";
-        if (!(reading.StrategyShown <= duration) || reading.StrategyDisplay[^1] is not { CanChoose: true, Message: "" })
-            return "The balancing strategy was not shown, or did not stay shown, within the requested duration.";
 
-        double shown = reading.StrategyShown.Value.TotalSeconds;
-        StrategyDisplay[] failures = reading.StrategyDisplay.Where(display => display.ReadFailed).ToArray();
-        if (delay == TimeSpan.Zero)
-            return failures.Length == 0 ? null : "A failed strategy read was shown although no answer was late.";
-        if (failures is not [{ CanChoose: false } failure] || failure.Seconds < RequestTimeout.TotalSeconds || failure.Seconds >= shown)
-            return "The timeout was not shown once, with the selector disabled, before the strategy.";
-        if (!reading.StrategyPipe.Any(e => e is { Request: 1, Event: "lateAnswerUndeliverable" }))
-            return "The late answer was not held back until after the client had given up.";
-        // The write can complete just after the client has read the answer, so look at the request.
-        if (!reading.StrategyPipe.Any(e => e is { Request: > 1, Event: "requested" } && e.Seconds <= shown))
-            return "The strategy was shown without a later request.";
+        // Judge the recorded control values against what the product shows for the mock's answer.
+        var text = new LocalizationManager(AppLanguage.English);
+        IpcEngineStrategyResult answer = MockServiceConnection.SampleStrategy(saved: null);
+        string active = text.Get("Strategy.Name." + answer.Active);
+        string choices = string.Join(", ", answer.Supported);
+        string timeout = string.Format(CultureInfo.InvariantCulture, text.Get("Strategy.ReadFailed"),
+            $"Timed out after {RequestTimeout} talking to service pipe '{PipeResponder.PipeNamePrefix}");
+        bool IsEmpty(StrategyDisplay display) => display is { Active: "\u2014", CanChoose: false, Choices: "", Selected: null };
+        bool IsWaiting(StrategyDisplay display) => IsEmpty(display) &&
+            (display.Message == text.Get("Strategy.NotConnected") || display.Message == text.Get("Strategy.Reading"));
+        bool IsAnswer(StrategyDisplay display) => display is { Message: "", CanChoose: true } &&
+            display.Active == active && display.Choices == choices && display.Selected == answer.Active;
+
+        // The whole run: waiting, then the timeout if the first answer is late, then the answer until the end.
+        StrategyDisplay[] displays = reading.StrategyDisplay.SkipWhile(IsWaiting).ToArray();
+        StrategyDisplay? failure = null;
+        if (delay > TimeSpan.Zero)
+        {
+            failure = displays.FirstOrDefault();
+            if (failure is null || !IsEmpty(failure) || !failure.Message.StartsWith(timeout, StringComparison.Ordinal))
+                return "The request timeout was not shown, with an empty and disabled selector, before the strategy.";
+            displays = displays[1..];
+        }
+        if (displays.Length == 0 || !displays.All(IsAnswer) || displays[0].Seconds > duration.TotalSeconds)
+            return "The answered strategy, its choices and its selection were not shown, or did not stay shown, within the requested duration.";
+        if (failure is null)
+            return null;
+
+        double? At(int request, string what) => reading.StrategyPipe.FirstOrDefault(e => e.Request == request && e.Event == what)?.Seconds;
+        // The responder sees the request slightly after the client has started its timer.
+        double? earliest = At(1, "requested") + RequestTimeout.TotalSeconds - 0.1;
+        if (!(At(1, "clientClosed") >= earliest && failure.Seconds >= earliest && At(1, "clientClosed") < At(1, "lateAnswerUndeliverable")))
+            return "The client did not close the first request at its timeout, before the late answer.";
+        // The write can complete just after the client has read the answer, so only the request is ordered.
+        if (!reading.StrategyPipe.Any(e => e is { Request: > 1, Event: "requested" } && e.Seconds >= earliest &&
+            e.Seconds <= displays[0].Seconds && At(e.Request, "answered") is not null))
+            return "The strategy was shown without an answered later request.";
         return null;
     }
 
@@ -342,8 +369,8 @@ internal sealed record Reading(TimeSpan Elapsed, TimeSpan? DisplayElapsed, long 
     ImmutableList<StrategyDisplay> StrategyDisplay, ImmutableList<StrategyPipeEvent> StrategyPipe);
 
 /// <summary>The strategy card from this time on (seconds since the dashboard was displayed).</summary>
-internal sealed record StrategyDisplay(double Seconds, string Message, bool ReadFailed, string Active,
-    bool CanChoose, int Choices, string? Selected, long ChartUpdates);
+internal sealed record StrategyDisplay(double Seconds, string Message, string Active,
+    bool CanChoose, string Choices, string? Selected, long ChartUpdates);
 
 /// <summary>What the pipe responder saw of one engine.strategy request, on the same clock.</summary>
 internal sealed record StrategyPipeEvent(double Seconds, int Request, string Event);
@@ -414,12 +441,12 @@ internal sealed class Observation
         }
     }
 
-    public void StrategyDisplayed(string message, bool readFailed, string active, bool canChoose, int choices, string? selected)
+    public void StrategyDisplayed(string message, string active, bool canChoose, string choices, string? selected)
     {
         lock (_gate)
         {
             if (_ready is not { } ready || _final is not null) return;
-            var display = new StrategyDisplay((_clock.Elapsed - ready).TotalSeconds, message, readFailed, active,
+            var display = new StrategyDisplay((_clock.Elapsed - ready).TotalSeconds, message, active,
                 canChoose, choices, selected, _updates);
             // One change of the card raises several events.
             if (_strategyDisplay.IsEmpty ||

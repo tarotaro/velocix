@@ -120,6 +120,8 @@ internal sealed class DashboardHost(
         ComboBox? strategyChoice = null;
         EventHandler? onStrategyEnabled = null;
         DependencyPropertyDescriptor? textProperty = null;
+        DependencyPropertyDescriptor? itemsProperty = null;
+        DependencyPropertyDescriptor? selectedProperty = null;
         TextBlock? strategyMessage = null;
         TextBlock? activeStrategy = null;
         TextBlock? statusDetail = null;
@@ -202,13 +204,17 @@ internal sealed class DashboardHost(
                 // What the strategy card says, whenever that changes. AppRules has an UnavailableText of its own.
                 strategyMessage = Bound<TextBlock>(
                     elements.Where(element => element.DataContext == dashboard.EngineStrategy), TextBlock.TextProperty, "UnavailableText");
-                string failure = LocalizationProvider.Current.Get("Strategy.ReadFailed").Split("{0}")[0];
                 onStrategyDisplay = (_, _) => dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
-                    progress.StrategyDisplayed(strategyMessage.Text, strategyMessage.Text.StartsWith(failure, StringComparison.Ordinal),
-                        activeStrategy.Text, strategyChoice.IsEnabled, strategyChoice.Items.Count, strategyChoice.SelectedValue as string));
+                    progress.StrategyDisplayed(strategyMessage.Text, activeStrategy.Text, strategyChoice.IsEnabled,
+                        string.Join(", ", strategyChoice.Items.Cast<EngineStrategyOption>().Select(option => option.Name)),
+                        strategyChoice.SelectedValue as string));
                 textProperty.AddValueChanged(strategyMessage, onStrategyDisplay);
                 textProperty.AddValueChanged(activeStrategy, onStrategyDisplay);
                 enabledProperty.AddValueChanged(strategyChoice, onStrategyDisplay);
+                itemsProperty = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ComboBox));
+                itemsProperty.AddValueChanged(strategyChoice, onStrategyDisplay);
+                selectedProperty = DependencyPropertyDescriptor.FromProperty(Selector.SelectedValueProperty, typeof(ComboBox));
+                selectedProperty.AddValueChanged(strategyChoice, onStrategyDisplay);
 
                 // Each mock status answer has a text of its own, so the status card changes with every poll.
                 TextBlock statusText = Bound<TextBlock>(elements, TextBlock.TextProperty, "ServiceStatusText");
@@ -251,6 +257,8 @@ internal sealed class DashboardHost(
                 textProperty!.RemoveValueChanged(strategyMessage!, onStrategyDisplay);
                 textProperty.RemoveValueChanged(activeStrategy!, onStrategyDisplay);
                 enabledProperty!.RemoveValueChanged(strategyChoice!, onStrategyDisplay);
+                itemsProperty!.RemoveValueChanged(strategyChoice!, onStrategyDisplay);
+                selectedProperty!.RemoveValueChanged(strategyChoice!, onStrategyDisplay);
             }
 
             if (onStatusDisplay is not null)
