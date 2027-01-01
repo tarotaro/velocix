@@ -7,7 +7,7 @@ VELO-300 — M1 T2b の成果物で NIC ごとの接続数を実レコードか�
 レコードを `IfIndex` で候補 NIC に割り当てて数え直し、次のどれかに当たれば `INCONSISTENT_PASS` にする。
 
 - **NIC ごとの実接続数**が、4 と宣言された `ConnectionsPerNic` の大きい方に満たない。合計が合っていても偏りは通さない。
-- **レコード**の `Error` が `null` でない（空白文字列も含む）、`Error` 欄がない、転送量が正でない、NIC が未知、または `BindIp` が候補 NIC の IPv4 と違う。
+- **レコード**の `Error` が `null` でない（空白文字列や空配列も含む）、`Error` 欄がない、転送量が正でない、NIC が未知、または `BindIp` が候補 NIC の IPv4 と違う。
 - **`PerNic`** が候補 NIC と 1 対 1 でない（欠落・重複・未知）、または接続数が実レコードと違う。
 - **件数の宣言**（`ExpectedConnections`、`ConnectionErrors`、`Streams`、`ConnectionDistribution.Count`、`NicCount`、`T2b.PerRun`、
   `Parameters.ConnectionsPerNic`）が実レコードや互いと矛盾する。
@@ -20,14 +20,15 @@ T2b が FAIL / PARTIAL / 未実施の成果物は対象外で、従来どおり�
 
 | 確認 | 結果 |
 |---|---|
-| `Test-VelocixArtifactCheck.ps1`（pwsh 7.6.11） | PASS 371 / FAIL 0 |
-| 同（Windows PowerShell 5.1） | PASS 371 / FAIL 0 |
-| 新しいテストを変更前の検査に適用 | 負例 42 件がすべて失敗（検出力の確認） |
+| `Test-VelocixArtifactCheck.ps1`（pwsh 7.6.11） | PASS 379 / FAIL 0 |
+| 同（Windows PowerShell 5.1） | PASS 379 / FAIL 0 |
+| 新しいテストを変更前の検査に適用 | 負例 50 件がすべて失敗（検出力の確認） |
 | `verify-bandwidth.ps1` の MultiConn 行と T2b の生成部分を、ソケットと NIC カウンタだけ偽物に替えて実行し、出力を検査 | 2×4・3×4・2×8 の PASS、エラー・無転送の FAIL、接続数・反復不足の PARTIAL で、T2b の誤検出なし |
 
 最後の確認は一時的なスクリプトで行い、コミットしていない。
 
-独立レビューで、同じ Run の重複と空白だけの `Error` を通す穴が見つかり、上の検査に加えた。その前の `496ae0a` は macOS 26.5.2 の
+独立レビューで、同じ Run の重複、空白だけの `Error`、`[]` / `[null]` の `Error` を通す穴が見つかり、上の検査に加えた。件数や
+`BindIp` などが 1 要素の配列の場合も同様に弾く。修正前の `496ae0a` は macOS 26.5.2 の
 pwsh 7.7.1 でも PASS 364 / FAIL 0 だった。
 
 **未確認**: レビュー修正後の macOS pwsh での結果は、この記載の時点で未取得（Issue に記録する）。実機で生成した T2b PASS の

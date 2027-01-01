@@ -397,11 +397,21 @@ function Get-ArtifactVerdict {
 # velocix-verify_<stamp>.json（verify-bandwidth.ps1 — M1 正本定量ゲート）
 # ---------------------------------------------------------------------------
 
-# 0 以上の整数として読める値だけを返す。欠落・文字列・負値・小数は $null（[int] の丸めで
-# 4.4 接続や ifIndex 12.4 を整数扱いしない）。
+# JSON の値を配列も展開せずに返す（欠落は $null）。Get-ArtifactJsonField は戻り値の配列が
+# 展開され、[] / [null] が $null に、[4] が 4 に見える。
+function Get-ArtifactRawField {
+    param($Object, [Parameter(Mandatory = $true)][string]$Name)
+    if (-not (Test-ArtifactJsonHasField -Object $Object -Name $Name)) { return $null }
+    return , $Object.PSObject.Properties[$Name].Value
+}
+
+# 0 以上の整数として読める値だけを返す。欠落・配列・数値でない文字列・負値・小数は $null
+# （[int] の丸めで 4.4 接続や ifIndex 12.4 を整数扱いしない）。
 function Get-ArtifactWholeNumber {
     param($Object, [Parameter(Mandatory = $true)][string]$Name)
-    $number = Get-VelocixNumericOrNull -Value (Get-ArtifactJsonField -Object $Object -Name $Name)
+    $value = Get-ArtifactRawField -Object $Object -Name $Name
+    if ($value -is [array]) { return $null }
+    $number = Get-VelocixNumericOrNull -Value $value
     if ($null -eq $number -or $number -lt 0 -or $number -ge [double][long]::MaxValue -or
         $number -ne [math]::Floor($number)) { return $null }
     return [long]$number
@@ -463,8 +473,9 @@ function Get-T2bConnectionProblems {
         $perNicSeen["$ifIndex"] = $true
         $nic = $nics["$ifIndex"]
         $nic.Declared = $connections
-        if ([string](Get-ArtifactJsonField -Object $entry -Name 'Nic') -ne $nic.Name -or
-            [string](Get-ArtifactJsonField -Object $entry -Name 'IPv4') -ne $nic.IPv4) {
+        $entryName = Get-ArtifactRawField -Object $entry -Name 'Nic'
+        $entryIp = Get-ArtifactRawField -Object $entry -Name 'IPv4'
+        if ($entryName -isnot [string] -or $entryIp -isnot [string] -or $entryName -ne $nic.Name -or $entryIp -ne $nic.IPv4) {
             $problems.Add("PerNic ifIndex $ifIndex Nic / IPv4 disagrees with Candidates")
         }
     }
@@ -478,8 +489,8 @@ function Get-T2bConnectionProblems {
         if (-not (Test-ArtifactJsonHasField -Object $record -Name 'Error')) {
             $problems.Add("Connections[$recordIndex] has no Error field (cannot show it was error-free)")
         }
-        elseif ($null -ne (Get-ArtifactJsonField -Object $record -Name 'Error')) {
-            # 生成側の正常値は null だけ。空白文字列や false も正常とみなさない
+        elseif ($null -ne (Get-ArtifactRawField -Object $record -Name 'Error')) {
+            # 生成側の正常値は null だけ。空白文字列・false・配列も正常とみなさない
             $errorCount++
             $problems.Add("Connections[$recordIndex] recorded an error")
             continue
@@ -495,8 +506,8 @@ function Get-T2bConnectionProblems {
         }
         $nic = $nics["$ifIndex"]
         $nic.Actual++
-        $bindIp = [string](Get-ArtifactJsonField -Object $record -Name 'BindIp')
-        if ([string]::IsNullOrWhiteSpace($bindIp) -or $bindIp -ne $nic.IPv4) {
+        $bindIp = Get-ArtifactRawField -Object $record -Name 'BindIp'
+        if ($bindIp -isnot [string] -or [string]::IsNullOrWhiteSpace($bindIp) -or $bindIp -ne $nic.IPv4) {
             $problems.Add("Connections[$recordIndex] BindIp '$bindIp' disagrees with candidate ifIndex $ifIndex ('$($nic.IPv4)')")
         }
     }

@@ -747,6 +747,15 @@ Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = 'timeout' }
 foreach ($value in @(' ', '', $false)) {
     Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = $value } 'Connections\[8\] recorded an error' "Error が null 以外（'$value'）"
 }
+# 配列は PowerShell の出力で展開されるため、null や中の値に化けないこと
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = @() } 'Connections\[8\] recorded an error' 'Error が空配列 []'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].Error = @($null) } 'Connections\[8\] recorded an error' 'Error が [null]'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BytesWritten = @(3750000) } 'Connections\[8\] BytesWritten is not positive' 'BytesWritten が配列'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].IfIndex = @(13) } 'Connections\[8\] IfIndex ''13'' is not a candidate' 'IfIndex が配列'
+Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BindIp = @('192.168.1.11') } 'Connections\[8\] BindIp' 'BindIp が配列'
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].IPv4 = @('192.168.1.11') } 'PerNic ifIndex 13 Nic / IPv4 disagrees' 'PerNic の IPv4 が配列'
+Assert-T2bProblem { param($a, $rows) $rows[0].PerNic[1].Connections = @(4) } 'PerNic ''Ethernet 2'' has no valid ifIndex / Connections' 'PerNic の接続数が配列'
+Assert-T2bProblem { param($a, $rows) $rows[0].ExpectedConnections = @(8) } 'ExpectedConnections='''' disagrees' 'ExpectedConnections が配列'
 Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].PSObject.Properties.Remove('Error') } 'Connections\[8\] has no Error field' '接続の Error フィールド欠落'
 foreach ($bytes in @(0, -1, $null)) {
     Assert-T2bProblem { param($a, $rows) $rows[0].Connections[7].BytesWritten = $bytes } 'Connections\[8\] BytesWritten is not positive' "転送なし（BytesWritten='$bytes'）"
