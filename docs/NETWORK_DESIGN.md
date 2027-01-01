@@ -108,6 +108,17 @@
     影響しない。
   - 既存のフィールドと列順は変えず、CSV の 1 列は末尾に追加した。表形式の出力は変更なし。
 
+- **検出した物理有線 LAN 数（VELO-316）**: ダッシュボードの表示専用。上の番号による読み取りでは、フィルター項目や
+  `NotPresent` の NIC の値を取得できない。Presentation の `WindowsAdapterHardware` が、NIC の GUID で別に読む（昇格不要）。
+  CLI の `HardwareInterface`、候補判定、NIC 選択には使わない。
+  - **フィルター**: `MIB_IF_ROW2.FilterInterface` が立つ項目を除く。表示名は見ない。
+  - **非ハードウェア**: `HardwareInterface` が立たない項目を除く（カーネルデバッガーなど）。
+  - **取り外した NIC**: `NotPresent` かつハードウェアの NIC だけ、PC に現存する PnP ネットワークデバイス（構成マネージャー API）と
+    `NetCfgInstanceId` で照合し、該当がなければ除く。無効化したデバイスやドライバーに異常があるデバイスは「現存」として扱う。
+  - **ケーブル未接続・IP 未割当**: `NotPresent` でなければ、現存の照合をせずに数える。
+  - **不明**: 読み取りに失敗した場合や、現存デバイスを 1 つでも特定できず照合が不完全な場合は数える。実在する NIC を
+    隠すより、多く数えるほうを選ぶ。
+
 ## 5. NIC 固定送出（`docs/adr/0002`・`docs/PHASE0_FINDINGS.md` §7.1）
 
 - **`bind`（送信元 IP）+ `IP_UNICAST_IF`/`IPV6_UNICAST_IF`（送出 IF）の併用**が基本。
