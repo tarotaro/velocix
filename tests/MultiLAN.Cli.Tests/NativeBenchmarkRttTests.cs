@@ -156,6 +156,10 @@ public class NativeBenchmarkRttTests(ITestOutputHelper output)
                 Assert.Equal(nic.TcpRttSamples, jsonRow.GetProperty("TcpRttSamples").GetInt32());
             }
         }
+
+        // A download also ends normally when the source closes, even if a connection moved nothing.
+        // Checked last, so the more specific failures above are reported first.
+        Assert.True(observer.Fired, $"{mode}: the run ended before the deadline fired; {observer.Progress}");
     }
 
     private sealed class WindowsTheoryAttribute : TheoryAttribute

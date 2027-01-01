@@ -30,6 +30,9 @@ internal sealed class DeadlineAfterRtt(INicBoundConnector connector, int connect
     public FakeTimeProvider Clock { get; } = new();
     public IEnumerable<string> Stages => _stages;
 
+    /// <summary>Whether the condition was met. A run can also end early, e.g. when the source closes.</summary>
+    public bool Fired { get { lock (_transferred) return _fired; } }
+
     /// <summary>How far the run got; "started" below "planned" means connection tasks never ran.</summary>
     public string Progress
     {
