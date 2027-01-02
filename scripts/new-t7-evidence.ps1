@@ -114,6 +114,13 @@ function Test-Number {
 function Test-Near { param($A, $B, [double]$Tolerance) return ((Test-Number $A) -and [math]::Abs([double]$A - [double]$B) -le $Tolerance) }
 function Assert-Field { param([bool]$Valid, [string]$Name) if (-not $Valid) { throw "$Name がない、不正、または他の記録と矛盾しています。" } }
 
+# ドット区切りの IPv4 アドレスか。-Usable では、NIC の送信元にならない範囲（0/8、127/8、169.254/16、224 以上）も除く。
+function Test-IPv4 {
+    param($Value, [switch]$Usable)
+    if ($Value -isnot [string] -or $Value -cnotmatch '^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?!\z)|\z)){4}\z') { return $false }
+    return (-not $Usable -or $Value -cnotmatch '^(?:0|127|169\.254|22[4-9]|2[3-5][0-9])\.')
+}
+
 function ConvertTo-LocalTime {
     param($Value, [string]$Name, [string]$Format = $timeFormat)
     $parsed = [DateTime]::MinValue
@@ -153,19 +160,28 @@ function Read-Snapshot {
         Assert-JsonObject $Data.Summary @('TotalAdapters', 'CandidateCount') 'Summary'
         Assert-Field ($Data.Adapters -is [array] -and $Data.Adapters.Count -gt 0) 'Adapters'
         $indexes = @{}
+        $names = @()
+        $addresses = @()   # 候補 NIC の IPv4
         for ($i = 0; $i -lt $Data.Adapters.Count; $i++) {
             $name = "Adapters[$i]"
             $a = $Data.Adapters[$i]
             Assert-JsonObject $a @('Name', 'IfIndex', 'Description', 'MacAddress', 'Status', 'Virtual', 'IPv4', 'Candidate') $name
-            Assert-Field (Test-Text $a.Name) "$name.Name"
+            # 証跡は NIC を名前で記録する。判定関数と同じ比べ方（大文字と小文字を区別しない）で重複を調べる。
+            Assert-Field ((Test-Text $a.Name) -and $names -notcontains $a.Name) "$name.Name（重複を含む）"
+            $names += $a.Name
             Assert-Field ((Test-Count $a.IfIndex 1) -and -not $indexes.ContainsKey("$($a.IfIndex)")) "$name.IfIndex（重複を含む）"
             $indexes["$($a.IfIndex)"] = $true
             foreach ($field in 'Description', 'MacAddress') { Assert-Field ($a.$field -is [string]) "$name.$field" }
             Assert-Field (Test-Text $a.Status) "$name.Status"
             Assert-Field ($null -eq $a.Virtual -or $a.Virtual -is [bool]) "$name.Virtual"
-            Assert-Field ($null -eq $a.IPv4 -or $a.IPv4 -is [string]) "$name.IPv4"
+            $own = @(if ($null -ne $a.IPv4) { "$($a.IPv4)" -split ', ' })
+            Assert-Field (($null -eq $a.IPv4 -or $a.IPv4 -is [string]) -and @($own | Where-Object { -not (Test-IPv4 $_) }).Count -eq 0) "$name.IPv4"
             Assert-Field ($a.Candidate -is [bool]) "$name.Candidate"
-            Assert-Field (-not $a.Candidate -or ((Test-SameText $a.Status 'Up') -and (Test-Text $a.IPv4) -and $a.Virtual -ne $true)) "$name.Candidate"
+            Assert-Field (-not $a.Candidate -or ((Test-SameText $a.Status 'Up') -and $own.Count -gt 0 -and $a.Virtual -ne $true)) "$name.Candidate"
+            if ($a.Candidate) {
+                Assert-Field (@($own | Where-Object { -not (Test-IPv4 $_ -Usable) -or $addresses -ccontains $_ }).Count -eq 0) "$name.IPv4（候補 NIC どうしの重複を含む）"
+                $addresses += $own
+            }
         }
         Assert-Field ((Test-JsonInteger $Data.Summary.TotalAdapters) -and $Data.Summary.TotalAdapters -eq $Data.Adapters.Count) 'Summary.TotalAdapters'
         Assert-Field ((Test-JsonInteger $Data.Summary.CandidateCount) -and $Data.Summary.CandidateCount -eq @($Data.Adapters | Where-Object { $_.Candidate }).Count) 'Summary.CandidateCount'
@@ -255,7 +271,8 @@ function Read-Measurement {
         $nics = @{}
         foreach ($c in $Data.Candidates) {
             Assert-JsonObject $c @('Name', 'ifIndex', 'IPv4') 'Candidates の要素'
-            Assert-Field ((Test-Text $c.Name) -and (Test-Count $c.ifIndex 1) -and (Test-Text $c.IPv4) -and -not $nics.ContainsKey("$($c.ifIndex)")) 'Candidates の要素（重複を含む）'
+            Assert-Field ((Test-Text $c.Name) -and (Test-Count $c.ifIndex 1) -and (Test-IPv4 $c.IPv4 -Usable) -and -not $nics.ContainsKey("$($c.ifIndex)") -and
+                @($nics.Values | Where-Object { $_.Name -eq $c.Name -or $_.IPv4 -ceq $c.IPv4 }).Count -eq 0) 'Candidates の要素（重複を含む）'
             $nics["$($c.ifIndex)"] = [PSCustomObject]@{ Name = $c.Name; IfIndex = $c.ifIndex; IPv4 = $c.IPv4; Recorded = 0; Good = 0; Bytes = [long]0; Seen = $false }
         }
 
@@ -327,7 +344,7 @@ function Read-Measurement {
         $endedAt = ConvertTo-LocalTime $row.Timestamp 'Results[0].Timestamp'
         $savedAt = ConvertTo-LocalTime $Data.GeneratedAt 'GeneratedAt'
         # どちらの時刻も秒未満を切り捨てているため、差は実際より最大 1 秒短い。
-        Assert-Field (($endedAt - $startedAt).TotalSeconds + 1 -ge $maxSeconds -and $endedAt -le $savedAt) '計測の時刻（ファイル名、Timestamp、接続の Seconds、GeneratedAt）'
+        Assert-Field ($endedAt -ge $startedAt -and ($endedAt - $startedAt).TotalSeconds + 1 -ge $maxSeconds -and $endedAt -le $savedAt) '計測の時刻（ファイル名、Timestamp、接続の Seconds、GeneratedAt）'
 
         return [PSCustomObject]@{
             StartedAt = $startedAt; EndedAt = $endedAt; Nics = @($nics.Values); Failed = $failed; Idle = $idle

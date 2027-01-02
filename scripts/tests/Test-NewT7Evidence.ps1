@@ -215,6 +215,34 @@ try {
         Assert-Insufficient "一覧の時刻 '$value'" 'FieldInvalid:After' (Invoke-Case { $a.GeneratedAt = $value })
     }
 
+    # 全接続が 0 秒で失敗した計測でも、終了が開始より前なら証跡にしない
+    $failAtOnce = { foreach ($c in $row.Connections) { $c.Error = 'refused'; $c.Seconds = 0; $c.BytesWritten = 0 }; Update-Totals $m }
+    Assert-Insufficient '開始の 1 秒前の終了' 'FieldInvalid:Measurement' (Invoke-Case { . $failAtOnce; $row.Timestamp = '2027-01-02T10:01:59' })
+    Assert-Created '開始と同じ秒の終了' 'FAIL' (Invoke-Case { . $failAtOnce; $row.Timestamp = '2027-01-02T10:02:00' })
+
+    # --- すべての記録で一致していても、不正な IPv4 や重複した NIC は証跡にしない ---
+    # 1 本目の NIC の IPv4 を、前後の一覧と計測のすべてで置き換える。
+    $setAddress = {
+        param($Value)
+        $b.Adapters[0].IPv4 = $Value; $a.Adapters[0].IPv4 = $Value; $m.Candidates[0].IPv4 = $Value; $row.PerNic[0].IPv4 = $Value
+        foreach ($c in $row.Connections[0..3]) { $c.BindIp = $Value }
+    }
+    $allInvalid = 'FieldInvalid:Before FieldInvalid:After FieldInvalid:Measurement'
+    foreach ($value in 'invalid', '192.0.2', '192.0.2.256', '192.0.2.01', '1', '192.0.2.1/24', ' 192.0.2.1', "192.0.2.1`n", 'fd00::1', '0.0.0.0', '127.0.0.1', '169.254.1.1', '224.0.0.1', '255.255.255.255', '192.0.2.2') {
+        Assert-Insufficient "すべての記録で IPv4 が '$value'" $allInvalid (Invoke-Case { . $setAddress $value })
+    }
+    Assert-Created 'すべての記録で別の正しい IPv4' 'PASS' (Invoke-Case { . $setAddress '10.0.0.255' })
+    foreach ($value in '192.0.2.1, invalid', '192.0.2.1,192.0.2.7', '192.0.2.1, ', '192.0.2.1, 192.0.2.2') {
+        Assert-Insufficient "復帰後の IPv4 の一覧が '$value'" 'FieldInvalid:After' (Invoke-Case { $a.Adapters[0].IPv4 = $value })
+    }
+    Assert-Insufficient '計測だけ IPv4 が不正' 'FieldInvalid:Measurement' (Invoke-Case { $m.Candidates[0].IPv4 = 'invalid'; $row.PerNic[0].IPv4 = 'invalid'; foreach ($c in $row.Connections[0..3]) { $c.BindIp = 'invalid' } })
+    Assert-Insufficient '候補ではない NIC の IPv4 が不正' 'FieldInvalid:After' (Invoke-Case { $a.Adapters[2].IPv4 = 'invalid' })
+    Assert-Insufficient '復帰前の NIC 名の重複' 'FieldInvalid:Before' (Invoke-Case { $b.Adapters[1].Name = $b.Adapters[0].Name })
+    Assert-Insufficient '復帰後の NIC 名の重複' 'FieldInvalid:After' (Invoke-Case { $a.Adapters[1].Name = $a.Adapters[0].Name })
+    Assert-Insufficient '候補ではない NIC と同じ名前' 'FieldInvalid:Before' (Invoke-Case { $b.Adapters[2].Name = $b.Adapters[0].Name })
+    Assert-Insufficient '大文字と小文字だけが違う NIC 名' 'FieldInvalid:Before' (Invoke-Case { $b.Adapters[0].Name = 'LAN'; $b.Adapters[1].Name = 'lan' })
+    Assert-Insufficient '計測の NIC 名の重複' 'FieldInvalid:Measurement' (Invoke-Case { $m.Candidates[1].Name = $m.Candidates[0].Name; $row.PerNic[1].Nic = $m.Candidates[0].Name })
+
     # --- 送出判定、8 接続・60 秒 ---
     $r = Invoke-Case { $row.PerNic[0].CounterSentMB = 100; Update-Totals $m }
     Assert-Created '送出 FAIL' 'FAIL' $r
