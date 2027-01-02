@@ -10,11 +10,12 @@ VELO-331 — 帯域計測の前後に Tailscale のアダプターとルート�
   ルートは宛先の範囲ではなくインターフェイスごとに記録する。
 - **共用**: 「該当なし」エラーの判別と数値の変換は `lib/VelocixDefaultRoute.ps1` を使う。
 - **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 測定後の採取を、集計と判定の前に移した。照合例の比較キーに識別結果と説明を加えた。
 - **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。測定中の一時的な変化、Tailscale の通信、変化の原因は確認できない。
 
-2027-01-02、Windows 11 ビルド 26300、非昇格で `3d327bace88bbc135eda37b8e221e56cdcdf77f3` を確認した。
+2027-01-02、Windows 11 ビルド 26300、非昇格で `829a1c882caf8daf047b9e3e5260ec0829f56f0c` を確認した。
 
-- **実装者**: 両シェルで専用テスト 87 件、`Test-VerifyBandwidthPorts.ps1` 145 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+- **実装者**: 両シェルで専用テスト 104 件、`Test-VerifyBandwidthPorts.ps1` 145 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
   `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、失敗 0。
   ほかに、この PC の Tailscale アダプターとルートを採取関数で読み取れることを両シェルで確認した（読み取りのみ）。
 - **独立レビューと Windows CI**: 対象 SHA と結果は VELO-331 と PR に記録する。
