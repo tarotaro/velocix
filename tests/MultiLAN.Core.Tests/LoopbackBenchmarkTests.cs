@@ -327,8 +327,10 @@ public class LoopbackBenchmarkTests
         Assert.True(received > 0, "expected the source to stream some bytes");
     }
 
-    [Fact]
-    public async Task Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1500)] // longer than the measurement: a deadline on the real clock would end with 0 connections
+    public async Task Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback(int connectDelayMs)
     {
         await using var source = new TcpSource(IPAddress.Loopback, 0);
         source.Start();
@@ -340,32 +342,85 @@ public class LoopbackBenchmarkTests
             Port = source.Port,
             ConnectionCount = 4,
             DurationSeconds = 1,
+            ConnectTimeout = TimeSpan.FromSeconds(60), // real time: keep it out of the way
             Strategy = LoadBalancingStrategy.RoundRobin,
             Direction = BenchmarkDirection.Download,
         };
 
+        // The deadline also caps connecting, so on the real clock a busy runner could reach it with
+        // no connection established. Fire it once every connection has received data instead.
+        var clock = new FakeTimeProvider();
+        var io = new DeadlineOnceAllReceived(options.ConnectionCount,
+            () => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds)));
+        // Hang prevention only. It cancels the caller's token, so it ends the run with a failure
+        // even if the deadline itself stops reaching the connections.
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
         int sampleCalls = 0;
-        var benchmark = new MultiNicBenchmark(new NicBoundConnector(false), new CurrentProcessResourceProbe(),
-            _ => (uint)Interlocked.Increment(ref sampleCalls));
-        BenchmarkResult result = await benchmark.RunAsync(nics, options);
+        var benchmark = new MultiNicBenchmark(new DelayedConnector(TimeSpan.FromMilliseconds(connectDelayMs)),
+            new CurrentProcessResourceProbe(), _ => (uint)Interlocked.Increment(ref sampleCalls), io, clock);
+        BenchmarkResult result = await benchmark.RunAsync(nics, options, watchdog.Token);
 
         Assert.Equal(0, sampleCalls);
         Assert.Null(result.ObservedRetransmittedBytes);
         Assert.Equal(0, result.RetransmissionObservations);
-        Assert.Single(result.PerNic);
-        var nic = result.PerNic[0];
+        var nic = Assert.Single(result.PerNic);
 
-        // Same timing-independent invariants as the upload path (VELO-23): the whole plan is
-        // reported, at least one connection is established and its RECEIVE transfer is measured.
+        // The whole plan is reported, and every connection is established and its RECEIVE
+        // transfer is measured: the total is exactly what the sockets returned.
+        Assert.Empty(nic.Errors);
         Assert.Equal(BenchmarkDirection.Download, result.Direction);
         Assert.Equal(options.ConnectionCount, nic.ConnectionsPlanned);
-        Assert.InRange(nic.ConnectionsEstablished, 1, options.ConnectionCount);
-        Assert.True(nic.BytesReceived > 0, "expected some bytes to be received over loopback");
+        Assert.Equal(options.ConnectionCount, nic.ConnectionsEstablished);
+        Assert.Equal(options.ConnectionCount, io.BytesBySocket.Count);
+        Assert.All(io.BytesBySocket.Values, bytes => Assert.True(bytes > 0));
+        Assert.Equal(io.BytesBySocket.Values.Sum(), nic.BytesReceived);
         Assert.Equal(0, nic.BytesSent);
         Assert.Equal(nic.BytesReceived, nic.TransferredBytes);
-        Assert.True(result.TotalBytesReceived > 0);
+        Assert.Equal(nic.BytesReceived, result.TotalBytesReceived);
         Assert.True(result.TotalMbitsPerSecond > 0);
         Assert.Contains("read", result.MeasurementBasis);
+    }
+
+    /// <summary>Really connects over loopback, after a delay that stands in for a busy runner.</summary>
+    private sealed class DelayedConnector(TimeSpan delay) : INicBoundConnector
+    {
+        private readonly NicBoundConnector _loopback = new(false);
+
+        public async Task<NicBoundConnection> ConnectAsync(NicBinding binding, IPEndPoint remote,
+            TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return await _loopback.ConnectAsync(binding, remote, timeout, cancellationToken);
+        }
+    }
+
+    /// <summary>Real socket I/O that ends the run when the expected number of sockets have received data.</summary>
+    private sealed class DeadlineOnceAllReceived(int expected, Action fireDeadline) : ISocketTransfer
+    {
+        private readonly SocketTransfer _socketIo = new();
+        private int _receiving;
+
+        public ConcurrentDictionary<Socket, long> BytesBySocket { get; } = new();
+
+        public ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
+            => _socketIo.SendAsync(socket, payload, cancellationToken);
+
+        public async ValueTask<int> ReceiveAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken)
+        {
+            int received = await _socketIo.ReceiveAsync(socket, buffer, cancellationToken);
+            if (received <= 0) return received;
+            // Each socket has one receive at a time, so only its first one can add the entry.
+            if (BytesBySocket.TryAdd(socket, received))
+            {
+                if (Interlocked.Increment(ref _receiving) == expected) fireDeadline();
+            }
+            else
+            {
+                BytesBySocket[socket] += received;
+            }
+            return received;
+        }
     }
 
     [Fact]
