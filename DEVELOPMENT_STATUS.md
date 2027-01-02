@@ -1,5 +1,30 @@
 # DEVELOPMENT_STATUS
 
+VELO-318 — B5 の復元確認に使うネットワーク証跡を比較する（スクリプト + 合成テスト + 文書）
+
+`nic-inventory.ps1` が保存した JSON 2 件を、`scripts/compare-nic-inventory.ps1`（判定は `scripts/lib/VelocixB5Evidence.ps1`）で
+オフライン比較する。ネットワーク取得も設定変更もせず、管理者権限は不要。`nic-inventory.ps1` の出力契約と H4 の判定は変更していない。
+
+- **比較対象**: 既定経路（InterfaceIndex で照合）、アダプターの構成項目（IfIndex で照合）、DNS サーバーとその順序。
+  行順、トラフィックカウンター、`GeneratedAt`、アダプター表示名の差は数えない。判定は項目ごとに `Unchanged` / `Changed` / `Indeterminate`。
+- **一致として数えないもの**: 取得失敗、空の既定経路一覧、同じ識別子の重複に加え、両側に同じ欠落・型の不正・矛盾がある場合
+  （合計メトリック、DNS の状態とサーバー配列、NIC の既定経路・ゲートウェイと経路一覧の食い違いなど）。採取側が書く正当な「なし」は値として比較する。
+- **採取条件**: `ComputerName`、`IncludeWifi`、`SampleIntervalSec` が異なるか不正なら、比較せず `Integrity` の `Indeterminate` だけを返す。
+- **終了コード**: 0 = 全項目 `Unchanged`、1 = `Changed` または `Indeterminate` あり、2 = 入力エラー。B5 全体の合否は出力しない。
+- **B5 の手順と判定**（`docs/ACCEPTANCE_RUNBOOK.md` §6.3）: **製品起動前の基準と停止後**を照合して決める。停止直前との比較では、製品が加えて
+  停止後も残った変更が「差なし」に見えるため、原因の切り分けだけに使う。JSON に含まれない経路は、IPv4 / IPv6 の全経路を別に保存して照合する。
+  採取に失敗した段階や、空・欠落のある経路 CSV では比較が止まる。
+- **CI**: `windows-ci.yml` に PowerShell 7 と Windows PowerShell 5.1 の 2 ステップを追加し、互換性の静的検査に新スクリプト 3 件を加えた。
+
+2027-01-02、Windows 11、非昇格で、main `e4115d4` を取り込んだ状態を確認した。
+
+- **実装者**: PowerShell 7 と Windows PowerShell 5.1 の両方で、`Test-VelocixB5Evidence.ps1` **441/441**、`Test-LongRunPs51Compat.ps1` **65/65** 合格。
+  Runbook の採取・比較関数は、取り込み前の `91ab7105d57c1ee94ffc8476731b2ac1f9ec1128` で、合成の経路データ（残留、正常な消滅、採取失敗、空の CSV）を使い両版で確認した。
+- **独立再レビュー**: `91ab7105d57c1ee94ffc8476731b2ac1f9ec1128` に追加の指摘はなかった。PowerShell 7 で 441/441 と 65/65 を再現した。
+  Windows PowerShell 5.1 は `AuthorizationManager check failed` で起動できず、独立には未確認。
+
+**未確認**: Windows CI は承認・結果待ち。B5 の実機受入は未実施で、ゲートは **BLOCKED** のまま（サービス停止・削除は管理者操作）。
+
 VELO-324 — ダウンロード測定テストを、全接続の受信後に終了させる（テストのみ）
 
 `LoopbackBenchmarkTests.Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback` が Windows CI で 1 回、確立 0 件（期待 1～4 件）で
