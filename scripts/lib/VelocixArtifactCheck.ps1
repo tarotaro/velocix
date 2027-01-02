@@ -729,7 +729,11 @@ function Test-VelocixVerifyArtifact {
                     -Message "velocix-verify: Gate.Verdict=$verdict requires both Single and Aggregate results, but found Single=$($singleRows.Count) / Aggregate=$($aggRows.Count) (single/aggregate measurement confusion)"))
         }
         $checks = Get-ArtifactJsonArray -Object $gate -Name 'Checks'
-        $failedChecks = @($checks | Where-Object { -not [bool](Get-ArtifactJsonField -Object $_ -Name 'Pass') })
+        # VELO-340: Evaluated と同じく、各項目の Pass も JSON の真偽値 true だけを受け入れる
+        $failedChecks = @($checks | Where-Object {
+                $checkPass = Get-ArtifactRawField -Object $_ -Name 'Pass'
+                -not ($checkPass -is [bool] -and $checkPass)
+            })
         if ($checks.Count -eq 0) {
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                     -Message "velocix-verify: Gate.Verdict=$verdict but Gate.Checks is empty"))
@@ -737,7 +741,7 @@ function Test-VelocixVerifyArtifact {
         elseif ($failedChecks.Count -gt 0) {
             $items = ($failedChecks | ForEach-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Item') }) -join ' | '
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                    -Message "velocix-verify: Gate.Verdict=$verdict but $($failedChecks.Count) check(s) have Pass=false: $items"))
+                    -Message "velocix-verify: Gate.Verdict=$verdict but $($failedChecks.Count) check(s) have Pass not strictly true (JSON boolean true required): $items"))
         }
         # SendCheckCounts 内部検証（VELO-78 独立レビュー修正 — Codex-mac）:
         # PASS 証跡には PASS / FAIL / NOT_OBSERVABLE の 3 フィールドが揃り、
@@ -783,10 +787,11 @@ function Test-VelocixVerifyArtifact {
                         -Message "velocix-verify: Gate.Verdict=$verdict but SendCheckCounts shows FAIL=$($counts['FAIL']) / NOT_OBSERVABLE=$($counts['NOT_OBSERVABLE']) (incomplete evidence must not be PASS)"))
             }
         }
-        $runsComplete = Get-ArtifactJsonField -Object $gate -Name 'RunsComplete'
-        if (-not [bool]$runsComplete) {
+        # VELO-340: JSON の真偽値 true だけを受け入れる
+        $runsComplete = Get-ArtifactRawField -Object $gate -Name 'RunsComplete'
+        if (-not ($runsComplete -is [bool] -and $runsComplete)) {
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                    -Message "velocix-verify: Gate.Verdict=$verdict but Gate.RunsComplete is not true"))
+                    -Message "velocix-verify: Gate.Verdict=$verdict but Gate.RunsComplete is not strictly true (JSON boolean true required)"))
         }
         # Get-M1GateVerdict: PASS は候補 2 本のみ。PASS_WITH_NOTE は 2 本以外。
         $nicCount = [int](Get-ArtifactJsonField -Object $gate -Name 'CandidateNicCount')
