@@ -21,7 +21,7 @@
     installer remain future gates (docs/RELEASE_AND_INSTALL.md section 8).
   -->
   <PropertyGroup>
-    <VelocixProductVersion>0.1.7</VelocixProductVersion>
+    <VelocixProductVersion>0.1.8</VelocixProductVersion>
   </PropertyGroup>
 
   <PropertyGroup>
