@@ -405,6 +405,15 @@ function Get-ArtifactRawField {
     return , $Object.PSObject.Properties[$Name].Value
 }
 
+# JSON オブジェクトだけを返す（欠落・null・配列・スカラーは $null）。[PSCustomObject] は PSObject の
+# 別名で、PSObject に包まれた配列やスカラーにも一致しうるため、実体の型名で判定する。
+function Get-ArtifactJsonObjectOrNull {
+    param($Object, [Parameter(Mandatory = $true)][string]$Name)
+    $value = Get-ArtifactRawField -Object $Object -Name $Name
+    if ($value -is [System.Management.Automation.PSCustomObject]) { return $value }
+    return $null
+}
+
 # 0 以上の整数として読める値だけを返す。欠落・配列・数値でない文字列・負値・小数は $null
 # （[int] の丸めで 4.4 接続や ifIndex 12.4 を整数扱いしない）。
 function Get-ArtifactWholeNumber {
@@ -584,7 +593,7 @@ function Get-T2bConnectionProblems {
     $expectations = @(
         @{ Object = $Row; Label = 'ExpectedConnections'; Field = 'ExpectedConnections'; Value = $records.Count }
         @{ Object = $Row; Label = 'ConnectionErrors'; Field = 'ConnectionErrors'; Value = $errorCount }
-        @{ Object = (Get-ArtifactJsonField -Object $Row -Name 'ConnectionDistribution'); Label = 'ConnectionDistribution.Count'; Field = 'Count'; Value = $records.Count - $errorCount }
+        @{ Object = (Get-ArtifactJsonObjectOrNull -Object $Row -Name 'ConnectionDistribution'); Label = 'ConnectionDistribution.Count'; Field = 'Count'; Value = $records.Count - $errorCount }
     )
     if (Test-ArtifactJsonHasField -Object $Row -Name 'Streams') {
         $expectations += @{ Object = $Row; Label = 'Streams'; Field = 'Streams'; Value = $records.Count }
@@ -1034,11 +1043,16 @@ function Test-VelocixVerifyArtifact {
                         # VELO-334: AllPositive も厳密な JSON 真偽値を検査する。
                         # VELO-334 独立レビュー指摘: Get-ArtifactRawField で単一要素
                         # 配列 [true] のアンラップによる素通りを塞ぐ。
-                        $mcDistribution = Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionDistribution'
+                        # VELO-335: ConnectionDistribution 自体も JSON オブジェクトに限る。
+                        $mcDistribution = Get-ArtifactJsonObjectOrNull -Object $mcRow -Name 'ConnectionDistribution'
                         $mcAllPositive = Get-ArtifactRawField -Object $mcDistribution -Name 'AllPositive'
                         if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'ConnectionDistribution')) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no ConnectionDistribution field (distribution evidence incomplete)"))
+                        }
+                        elseif ($null -eq $mcDistribution) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] ConnectionDistribution is not a JSON object (distribution evidence malformed)"))
                         }
                         elseif (-not ($mcAllPositive -is [bool] -and $mcAllPositive)) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
