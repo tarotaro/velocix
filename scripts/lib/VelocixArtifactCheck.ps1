@@ -716,10 +716,11 @@ function Test-VelocixVerifyArtifact {
     # PASS 系 verdict の整合性（不完全な証跡を PASS 扱いしない — VELO-78）
     $passFamily = @('PASS', 'PASS_WITH_NOTE') -contains $verdict
     if ($passFamily -and $null -ne $gate) {
-        $evaluated = Get-ArtifactJsonField -Object $gate -Name 'Evaluated'
-        if (-not [bool]$evaluated) {
+        # VELO-339: JSON の真偽値 true だけを受け入れる（"false" / 1 / {} / [true] は [bool] で真になる）
+        $evaluated = Get-ArtifactRawField -Object $gate -Name 'Evaluated'
+        if (-not ($evaluated -is [bool] -and $evaluated)) {
             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                    -Message "velocix-verify: Gate.Verdict=$verdict but Gate.Evaluated is not true"))
+                    -Message "velocix-verify: Gate.Verdict=$verdict but Gate.Evaluated is not strictly true (JSON boolean true required)"))
         }
         $singleRows = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'Single' })
         $aggRows = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'Aggregate' })
