@@ -1377,18 +1377,26 @@ function Save-B5Stage([string]$Stage) {
 }
 function Compare-B5Stage([string]$Before, [string]$After) {
     $ErrorActionPreference = 'Stop'
+    $routes = @{}
     foreach ($stage in $Before, $After) {
         if (-not (Test-Path -LiteralPath "$b5\$stage")) { throw "$stage の採取が成功していません。比較しません" }
+        # 両側とも空・欠落だと差が 0 件に見えるため、比較の前に調べる
+        $routes[$stage] = @(Import-Csv -LiteralPath "$b5\$stage\routes.csv")
+        if ($routes[$stage].Count -eq 0) { throw "$stage の routes.csv に経路がありません。比較しません" }
+        foreach ($row in $routes[$stage]) {
+            foreach ($key in $routeKeys) {
+                if ([string]::IsNullOrWhiteSpace($row.$key)) { throw "$stage の routes.csv に $key のない行があります。比較しません" }
+            }
+        }
     }
     .\scripts\compare-nic-inventory.ps1 `
         -BeforePath (Get-ChildItem -LiteralPath "$b5\$Before" -Filter *.json).FullName `
         -AfterPath (Get-ChildItem -LiteralPath "$b5\$After" -Filter *.json).FullName
     "比較スクリプトの終了コード ($Before → $After): $LASTEXITCODE"
     # 経路の差: => は After だけ、<= は Before だけにある経路
-    $diff = @(Compare-Object @(Import-Csv -LiteralPath "$b5\$Before\routes.csv") `
-        @(Import-Csv -LiteralPath "$b5\$After\routes.csv") -Property $routeKeys)
+    $diff = @(Compare-Object $routes[$Before] $routes[$After] -Property $routeKeys)
     $diff | Format-Table -AutoSize | Out-Host
-    "経路の差 ($Before → $After): $($diff.Count) 件"
+    "経路の差 ($Before → $After): $($diff.Count) 件（経路数 $($routes[$Before].Count) → $($routes[$After].Count)）"
 }
 
 # 1. 基準: 製品を起動する前に採取する（開始条件 2）
@@ -1428,7 +1436,7 @@ Compare-B5Stage 'running' 'after'
 | 1 | 開始条件を満たさない、稼働・停止操作の記録がない、手順 6 の比較スクリプトが終了コード 2、または `Integrity` 項目が `Indeterminate` | **BLOCKED** — 比較する前提がない |
 | 2 | 手順 6 の差（`Changed` または経路の差）のうち、製品の復元不良・経路の残留だと証跡で確認できたものがある | **FAIL** — 製品側の問題として報告する |
 | 3 | 手順 6 に差があり、製品以外の変動だと別の証跡で確認できたか、原因を切り分けられない | **PARTIAL** — 復元を確認できる条件で基準から採取し直す |
-| 4 | 手順 6 に `Indeterminate` がある、または 3 回の採取・経路の比較のどれかが失敗・未実施 | **PARTIAL** — 判定不能。原因を記録して採取し直す |
+| 4 | 手順 6 に `Indeterminate` がある、または 3 回の採取・経路の比較のどれかが失敗・未実施（`routes.csv` が空、または値が欠けて比較が止まった場合を含む） | **PARTIAL** — 判定不能。原因を記録して採取し直す |
 | 5 | 手順 6 が全項目 `Unchanged`（終了コード 0）**かつ**基準 → 停止後の経路の差が 0 件 | **PASS** |
 
 - 残留の典型は、手順 6 と「基準 → 稼働中」の両方で `=>` に出て、「稼働中 → 停止後」に出ない経路。
