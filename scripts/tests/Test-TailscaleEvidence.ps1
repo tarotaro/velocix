@@ -56,7 +56,8 @@ $lan.Virtual = $false; $lan.PhysicalMediaType = '802.3'; $lan.LinkSpeed = '2.5 G
 $tailscale = New-Adapter 'Tailscale' 'Tailscale Tunnel' 12 $tailscaleGuid
 
 # State は現在の環境、StateAfter は測定（偽の iperf3）が始まった後の環境
-$world = @{ State = $null; StateAfter = $null }
+# StateLate は集計が始まった後の環境（指定時だけ切り替える）
+$world = @{ State = $null; StateAfter = $null; StateLate = $null }
 
 # --- 実行環境の置き換え（関数はコマンドレットより優先される）---------------
 function Get-NetAdapter {
@@ -73,6 +74,12 @@ function Get-NetRoute {
     # 実際のコマンドレットは 0 件でもエラーを返す
     if ($rows.Count -eq 0) { Write-Error 'No matching MSFT_NetRoute objects' -ErrorId 'CmdletizationQuery_NotFound_InterfaceIndex' -Category ObjectNotFound; return }
     $rows
+}
+# 本体の最初の集計表示（サマリー）を合図に、測定後の環境変化を起こす
+function Write-Host {
+    param($Object, $ForegroundColor)
+    if ($world.StateLate -and "$Object" -eq '=== サマリー ===') { $world.State = $world.StateLate; $world.StateLate = $null }
+    Microsoft.PowerShell.Utility\Write-Host @PSBoundParameters
 }
 function Get-NetIPAddress {
     [CmdletBinding()] param($InterfaceIndex, $AddressFamily)
@@ -115,7 +122,7 @@ function Compare-Evidence {
     $lines = {
         param($side)
         foreach ($a in $side.Adapters) {
-            "$($a.InterfaceGuid)|$($a.Name)|$($a.InterfaceIndex)|$($a.Status)"
+            "$($a.InterfaceGuid)|$($a.Name)|$($a.InterfaceIndex)|$($a.Status)|$($a.Identity)|$($a.InterfaceDescription)"
             foreach ($r in $a.Routes) { "$($a.InterfaceGuid)|$($r.DestinationPrefix)|$($r.NextHop)|$($r.RouteMetric)" }
         }
     }
@@ -149,7 +156,17 @@ Assert-Equal "<=$tailscaleGuid|100.64.0.2/32|0.0.0.0|0 =>$tailscaleGuid|100.64.0
 
 # アダプターの変化
 $down = Get-SavedEvidence @{ Adapters = @($lan, (New-Adapter 'Tailscale' 'Tailscale Tunnel' 12 $tailscaleGuid 'Disconnected')); Routes = $routesA }
-Assert-Equal "<=$tailscaleGuid|Tailscale|12|Up =>$tailscaleGuid|Tailscale|12|Disconnected" (Compare-Evidence $e $down) 'アダプターの状態変化: 差分で分かる'
+Assert-Equal "<=$tailscaleGuid|Tailscale|12|Up|Tailscale|Tailscale Tunnel =>$tailscaleGuid|Tailscale|12|Disconnected|Tailscale|Tailscale Tunnel" (Compare-Evidence $e $down) 'アダプターの状態変化: 差分で分かる'
+
+# 説明だけが変わり、Tailscale と特定できなくなった場合（GUID・名前・ifIndex・状態・ルートは同じ）
+$identified = Get-SavedEvidence @{ Adapters = @(New-Adapter 'vpn' 'Tailscale Tunnel' 12 $otherGuid); Routes = $routesA }
+$unconfirmed = Get-SavedEvidence @{ Adapters = @(New-Adapter 'vpn' 'Wintun Userspace Tunnel' 12 $otherGuid); Routes = $routesA }
+Assert-Equal 'Ok|Ok' "$($identified.Status)|$($unconfirmed.Status)" '識別結果の変化: 前後とも Ok'
+Assert-Equal "<=$otherGuid|vpn|12|Up|Tailscale|Tailscale Tunnel =>$otherGuid|vpn|12|Up|Unconfirmed|Wintun Userspace Tunnel" (Compare-Evidence $identified $unconfirmed) '識別結果の変化: 差分で分かる'
+$recipe = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../docs/ACCEPTANCE_RUNBOOK.md'))
+foreach ($line in ([regex]::Matches(${function:Compare-Evidence}.ToString(), '(?m)^.*\$\(\$a\.InterfaceGuid\).*$'))) {
+    Assert-Equal $true $recipe.Contains($line.Value.Trim()) "runbook の照合例と同じ比較キー: $($line.Value.Trim())"
+}
 
 # 要求したインターフェイス以外の行が返っても含めない
 $foreign = Get-SavedEvidence @{ Adapters = @($lan, $tailscale); IgnoreIndex = $true; Routes = @((New-Route 12 '100.64.0.1/32'), (New-Route 9001 '100.64.0.5/32')) }
@@ -214,12 +231,15 @@ try {
     foreach ($case in @(
             @{ Key = 'same'; After = $base; Diff = '' }
             @{ Key = 'swapped'; After = $swappedState; Diff = "<=$tailscaleGuid|100.64.0.2/32|0.0.0.0|0 =>$tailscaleGuid|100.64.0.9/32|0.0.0.0|0" }
+            # 測定が終わり、集計が始まってからの変化は After に入れない
+            @{ Key = 'late'; After = $base; Late = $swappedState; Diff = '' }
             @{ Key = 'routeError'; After = @{ Adapters = @($lan, $tailscale); RouteError = 'Access is denied' } }
             @{ Key = 'adapterError'; After = @{ AdapterError = 'Access is denied' } })) {
         $key = $case.Key
         $out = Join-Path $root $key
         $world.State = $base
         $world.StateAfter = $case.After
+        $world.StateLate = $case.Late
         $message = ''
         try {
             & (Join-Path $PSScriptRoot '../verify-bandwidth.ps1') -ServerIp '192.0.2.100' -Mode Both -Runs 1 -DurationSec 5 `
@@ -227,6 +247,7 @@ try {
         }
         catch { $message = $_.Exception.Message }
         Assert-Equal '' $message "${key}: 最後まで完了する"
+        Assert-Equal $null $world.StateLate "${key}: 集計中の変化を起こした"
         $file = @(Get-ChildItem -Path $out -Filter 'velocix-verify_*.json' -ErrorAction SilentlyContinue)
         Assert-Equal 1 $file.Count "${key}: 結果 JSON 1 件"
         if ($file.Count -ne 1) { continue }

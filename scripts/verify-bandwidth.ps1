@@ -1166,6 +1166,9 @@ if ($runModes -contains 'MultiConn') {
     }
 }
 
+# VELO-331: 最後の測定の直後に採取する（集計・判定中の変化を測定後の状態として残さない）
+$tailscaleEvidenceAfter = Get-TailscaleEvidence
+
 # ---------------------------------------------------------------------------
 # 統計と出力
 # ---------------------------------------------------------------------------
@@ -1633,7 +1636,7 @@ $report = [PSCustomObject]@{
     TailscaleEvidence = [PSCustomObject]@{
         SchemaVersion = 1
         Before        = $tailscaleEvidenceBefore
-        After         = Get-TailscaleEvidence
+        After         = $tailscaleEvidenceAfter
     }
     Gate       = $gateResult
     # VELO-93: M1 受入判定（T2b / T7 / 反復充足）— 中核ゲート (Gate) とは別に

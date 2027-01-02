@@ -668,7 +668,7 @@ $e.Before.Status; $e.After.Status
 $lines = {
     param($side)
     foreach ($a in $side.Adapters) {
-        "$($a.InterfaceGuid)|$($a.Name)|$($a.InterfaceIndex)|$($a.Status)"
+        "$($a.InterfaceGuid)|$($a.Name)|$($a.InterfaceIndex)|$($a.Status)|$($a.Identity)|$($a.InterfaceDescription)"
         foreach ($r in $a.Routes) { "$($a.InterfaceGuid)|$($r.DestinationPrefix)|$($r.NextHop)|$($r.RouteMetric)" }
     }
 }
