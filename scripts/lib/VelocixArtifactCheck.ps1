@@ -442,6 +442,26 @@ function Get-ArtifactFiniteNumberOrNull {
     return $number
 }
 
+# Parameters のしきい値が値を持つのに有限数でないときの指摘を返す（VELO-337 / VELO-338）。
+# [double]::TryParse は "NaN" / "Infinity" と文字列化した [0.9] を受理し、解析できない値は
+# 検査ごと飛ばしていた。null を含め有限数でない値は、固定基準で測った証明にならない。
+# PASS 主張があれば ERROR、なければ WARN。有限数とフィールドの欠落では何も返さない。
+function Get-ArtifactInvalidThresholdFinding {
+    param(
+        $Parameters,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][bool]$PassClaimed,
+        [Parameter(Mandatory = $true)][string]$Claims,
+        [Parameter(Mandatory = $true)][string]$Criterion
+    )
+    if (-not (Test-ArtifactJsonHasField -Object $Parameters -Name $Name)) { return }
+    $raw = Get-ArtifactRawField -Object $Parameters -Name $Name
+    if ($null -ne (Get-ArtifactFiniteNumberOrNull -Value $raw)) { return }
+    New-ArtifactFinding -Level $(if ($PassClaimed) { 'ERROR' } else { 'WARN' }) `
+        -Code $(if ($PassClaimed) { 'INCONSISTENT_PASS' } else { 'THRESHOLD_INVALID' }) `
+        -Message "velocix-verify: Parameters.$Name='$raw' is not a single finite number ($Claims) — cannot show that $Criterion"
+}
+
 # 点字書式の IPv4 を厳密に検証する（VELO-334）。正規形式 0-255.0-255.0-255.0-255
 # のみ受理: 各 octet は 1〜3 桁の数字・先頭 0 禁止・空白や改行を含まない・4 parts。
 # IPAddress.TryParse は先頭 0（10 進/8 進/16 進）や短縮形式を受理しカルチャ依存の
@@ -1378,10 +1398,17 @@ function Test-VelocixVerifyArtifact {
     # WARN（情報）のみ — 緩和したしきい値での「未達」記録自体は truthful。
     # -----------------------------------------------------------------------
     if ($null -ne $parameters) {
-        $pAggRatioRaw = Get-ArtifactJsonField -Object $parameters -Name 'MinAggregationRatio'
-        $pAggRatio = 0.0
-        if ($null -ne $pAggRatioRaw -and [double]::TryParse([string]$pAggRatioRaw, [ref]$pAggRatio) -and
-            $pAggRatio -lt $script:VelocixM1MinAggregationRatio) {
+        # 有限数でない値は Get-ArtifactInvalidThresholdFinding が指摘する（欠落は指摘しない）。
+        # T2b は合算比と静寂確認を使わないため、T2b の PASS 主張は MinSentRatio だけで数える。
+        $gatePassClaimed = @('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass
+        $gateClaims = "Gate=$verdict / Acceptance=$accVerdictOut"
+        $pAggRatioRaw = Get-ArtifactRawField -Object $parameters -Name 'MinAggregationRatio'
+        $pAggRatio = Get-ArtifactFiniteNumberOrNull -Value $pAggRatioRaw
+        foreach ($finding in @(Get-ArtifactInvalidThresholdFinding -Parameters $parameters -Name 'MinAggregationRatio' -PassClaimed $gatePassClaimed `
+                    -Claims $gateClaims -Criterion "the aggregation ratio was judged at the fixed criterion $($script:VelocixM1MinAggregationRatio) (condition 5)")) {
+            $findings.Add($finding)
+        }
+        if ($null -ne $pAggRatio -and $pAggRatio -lt $script:VelocixM1MinAggregationRatio) {
             $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
                     -Message "velocix-verify: Parameters.MinAggregationRatio=$pAggRatioRaw < fixed M1 criterion $($script:VelocixM1MinAggregationRatio) (condition 5) — judged at the fixed threshold"))
             if (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass) {
@@ -1389,21 +1416,13 @@ function Test-VelocixVerifyArtifact {
                         -Message "velocix-verify: Gate/Acceptance PASS is supported by relaxed MinAggregationRatio=$pAggRatioRaw (< fixed criterion $($script:VelocixM1MinAggregationRatio)) — relaxing the runtime knob must not relax acceptance (runbook §4.4)"))
             }
         }
-        # VELO-337: 生値を有限数として検証する。[double]::TryParse は "NaN" / "Infinity" と
-        # 文字列化した [0.9] を受理し、解析できない値は検査ごと飛ばしていた。値を持つのに
-        # 有限数でなければ（null を含む）、固定基準 0.9 で測った証明にならない。PASS 主張が
-        # あれば ERROR、なければ WARN。フィールドの欠落は従来どおり指摘しない。
         $pSentRatioRaw = Get-ArtifactRawField -Object $parameters -Name 'MinSentRatio'
         $pSentRatio = Get-ArtifactFiniteNumberOrNull -Value $pSentRatioRaw
-        if ($null -eq $pSentRatio) {
-            if (Test-ArtifactJsonHasField -Object $parameters -Name 'MinSentRatio') {
-                $sentPassClaimed = @('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass -or $t2bVerdictOut -eq 'PASS'
-                $findings.Add((New-ArtifactFinding -Level $(if ($sentPassClaimed) { 'ERROR' } else { 'WARN' }) `
-                        -Code $(if ($sentPassClaimed) { 'INCONSISTENT_PASS' } else { 'THRESHOLD_INVALID' }) `
-                        -Message "velocix-verify: Parameters.MinSentRatio='$pSentRatioRaw' is not a single finite number (Gate=$verdict / T2b=$t2bVerdictOut / Acceptance=$accVerdictOut) — cannot show that send verification used the fixed criterion $($script:VelocixM1MinSentRatio) (condition 7)"))
-            }
+        foreach ($finding in @(Get-ArtifactInvalidThresholdFinding -Parameters $parameters -Name 'MinSentRatio' -PassClaimed ($gatePassClaimed -or $t2bVerdictOut -eq 'PASS') `
+                    -Claims "Gate=$verdict / T2b=$t2bVerdictOut / Acceptance=$accVerdictOut" -Criterion "send verification used the fixed criterion $($script:VelocixM1MinSentRatio) (condition 7)")) {
+            $findings.Add($finding)
         }
-        elseif ($pSentRatio -lt $script:VelocixM1MinSentRatio) {
+        if ($null -ne $pSentRatio -and $pSentRatio -lt $script:VelocixM1MinSentRatio) {
             $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
                     -Message "velocix-verify: Parameters.MinSentRatio=$pSentRatioRaw < fixed M1 criterion $($script:VelocixM1MinSentRatio) (condition 7) — judged at the fixed threshold"))
             if (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass -or $t2bVerdictOut -eq 'PASS') {
@@ -1415,19 +1434,25 @@ function Test-VelocixVerifyArtifact {
         # 対象外 NIC 増分 <= max(1 MB, 転送量 x 0.5%)）も固定基準。緩和は値を
         # 大きくする方向（QuietThresholdMB > 1.0 / QuietRelativePercent > 0.5）。
         # T2b は静寂確認を使わないため対象外（Gate / Acceptance の PASS 主張のみ）。
-        $pQuietThrRaw = Get-ArtifactJsonField -Object $parameters -Name 'QuietThresholdMB'
-        $pQuietThr = 0.0
+        $pQuietThrRaw = Get-ArtifactRawField -Object $parameters -Name 'QuietThresholdMB'
+        $pQuietThr = Get-ArtifactFiniteNumberOrNull -Value $pQuietThrRaw
+        foreach ($finding in @(Get-ArtifactInvalidThresholdFinding -Parameters $parameters -Name 'QuietThresholdMB' -PassClaimed $gatePassClaimed `
+                    -Claims $gateClaims -Criterion "the quiet-NIC check used the fixed criterion $($script:VelocixM1QuietThresholdMB) MB (condition 7)")) {
+            $findings.Add($finding)
+        }
         $quietRelaxed = $false
-        if ($null -ne $pQuietThrRaw -and [double]::TryParse([string]$pQuietThrRaw, [ref]$pQuietThr) -and
-            $pQuietThr -gt $script:VelocixM1QuietThresholdMB) {
+        if ($null -ne $pQuietThr -and $pQuietThr -gt $script:VelocixM1QuietThresholdMB) {
             $quietRelaxed = $true
             $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
                     -Message "velocix-verify: Parameters.QuietThresholdMB=$pQuietThrRaw > fixed M1 criterion $($script:VelocixM1QuietThresholdMB) (condition 7) — judged at the fixed threshold"))
         }
-        $pQuietRelRaw = Get-ArtifactJsonField -Object $parameters -Name 'QuietRelativePercent'
-        $pQuietRel = 0.0
-        if ($null -ne $pQuietRelRaw -and [double]::TryParse([string]$pQuietRelRaw, [ref]$pQuietRel) -and
-            $pQuietRel -gt $script:VelocixM1QuietRelativePercent) {
+        $pQuietRelRaw = Get-ArtifactRawField -Object $parameters -Name 'QuietRelativePercent'
+        $pQuietRel = Get-ArtifactFiniteNumberOrNull -Value $pQuietRelRaw
+        foreach ($finding in @(Get-ArtifactInvalidThresholdFinding -Parameters $parameters -Name 'QuietRelativePercent' -PassClaimed $gatePassClaimed `
+                    -Claims $gateClaims -Criterion "the quiet-NIC check used the fixed criterion $($script:VelocixM1QuietRelativePercent)% (condition 7)")) {
+            $findings.Add($finding)
+        }
+        if ($null -ne $pQuietRel -and $pQuietRel -gt $script:VelocixM1QuietRelativePercent) {
             $quietRelaxed = $true
             $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
                     -Message "velocix-verify: Parameters.QuietRelativePercent=$pQuietRelRaw > fixed M1 criterion $($script:VelocixM1QuietRelativePercent) (condition 7) — judged at the fixed threshold"))
