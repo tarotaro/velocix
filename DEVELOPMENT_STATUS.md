@@ -1,5 +1,40 @@
 # DEVELOPMENT_STATUS
 
+VELO-330 — VELO-327 で同時失敗した 3 つの Service テストに失敗時タイムライン診断を追加する（テストのみ）
+
+VELO-327 で同時失敗した 3 つの Service テスト（`AppRulesTests`、`MultiLANServiceHostTests`、`NicChangeSignalHostTests`）に、
+失敗時タイムライン診断を追加した。`tests/MultiLAN.Service.Tests/FailureTimeline.cs`（経過時間揃えのイベントタイムライン、
+上限 128 件 + 破棄カウント、失敗時の ThreadPool スナップショット）と `FailureTimelineTests.cs`（合成データの自己テスト +
+回帰ガード）を新設。プロダクトコード、通信設定、タイムアウト、リトライ、並列度設定は一切変更していない。
+目的は VELO-327 の再現ではなく、次回の実失敗の原因を捕まえることである。
+
+- **記録する内容**: 固定された操作名、定義済みの状態／エラーコード、数値カウンタ、経過時間、例外の型名のみ。
+  例外メッセージ、`Current.Detail`、リビジョン値、レスポンス `Error` 本文は一切記録しない（パイプ経由のリクエスト結果は
+  `Success` / `ErrorCode` のメタデータのみ）。元例外は `throw;` でそのまま再スローし、`Assert.Fail` のメッセージは従来と同一。
+- **レビュー対応**: 初回納品（`fafe8a7`）で独立レビューが指摘したフリーフォーム値の混入を除去した（`f3c1fbc`）。
+  シークレットの例外メッセージがどの記録経路（void／generic `TrackAsync`、`Dump` の失敗行）を経てもダンプに到達せず
+  型名のみが記録されることを証明するシネルテストと、計測対象 4 ファイルの記録トークン行および `catch (Exception)` 本体を走査し、
+  禁止された `.Message` / `Current.Detail` / `.Error` / revision の補間を file:line で報告するソーススキャンの回帰ガードを追加した。
+- **検証（macOS・実装者）**: Service 一式 262/262 件パス（Release、.NET SDK 11.0.101 + `DOTNET_ROLL_FORWARD=LatestMajor`）。
+  ソーススキャンガードは negative test も実施し、一時挿入した violation を `AppRulesTests.cs:648` として報告させ、除去後に緑へ戻した。
+- **検証（Windows・Codex-win の独立確認）**: `f3c1fbc` で焦点 10 件（対象 3 + 補助 7）全件成功。
+  同じ head の Windows CI Run `53261771670` は必須の 2 ジョブ（restore/build/test、package + MSI 静的検査）とも成功。
+- **制御付き失敗の検証範囲**: 制御付き失敗の検証は旧 SHA `fafe8a7` でのみ実施した（ローカルの隔離コピー、CI と同じ既定ロガー）。
+  `f3c1fbc` では再実施していない。
+
+2027-01-02、macOS（.NET SDK 11.0.101、Release）と Windows 11 CI で `f3c1fbcb11e748db7605964ed4db9b309d78897c` を確認した。
+
+- **独立再レビュー**: 前回の統合ブロッカー（フリーフォーム値の混入）の解消を確認し、現行差分に新たな統合阻害の指摘はなし。
+  ソースガードは `{revision}` の直接補間は検出するが別名変数を経由するものは検出しない — 既知の補間パターン向けの回帰ガードであり、
+  現行の全呼び出しは差分から別途確認した。
+- **イベントの読み方の注意点**: 並行記録では表示順と時刻順がずれ得て、上限到達後は終端行も欠け得る。NIC のハンドラ帰還行は
+  同期エントリの完了のみ示す。`NicChangeSignalHostTests.cs:61–63` は購読者 0 件でも帰還行を出すため、その場合は直前の
+  `subscribers=0` が呼び出しなしを示す。
+
+**未確認**: VELO-327 の原因。旧 SHA `a525f593` の Run `53244203785` で 3 件がクライアント側の接続／待ちタイムアウトで失敗したままで、
+再現時点で原因は特定できていない。本レコードの docs 追記コミットと main 取り込みマージを含む新 head の Windows CI と独立レビューは
+統合条件として保留中（マージ前に他人が確認する）。製品コードと実機受入ゲートの状態は変更しない。
+
 VELO-332 — 保存済み Tailscale 証跡の前後差分と判定不能を区別する（スクリプト + テスト）
 
 `scripts/compare-tailscale-evidence.ps1` を追加した。`verify-bandwidth.ps1` の結果 JSON から `TailscaleEvidence.Before` / `After` を読み、
