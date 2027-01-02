@@ -59,6 +59,27 @@ main `6109b45` で 3 件を再現した: (1) 候補 NIC の IPv4 を一様に `b
   残りの 1 件は数値文字列 `"0.9"` 受理の阳性対照）、修正後は 421 件すべて合格。
 - **未検証**: Windows PowerShell 5.1 と Windows CI での実行。T2b の実機受入ゲートは未実施のまま（VELO-91 で追跡）で、合否の基準は変更していない。
 
+VELO-335 — T2b の接続分布証跡で JSON オブジェクトの形状を検証する（スクリプト + テスト）
+
+保存済み証跡の M1 T2b PASS 検査で、MultiConn 行の `ConnectionDistribution` が単一要素配列 `[{…}]` や入れ子の配列 `[[{…}]]` でも、
+指摘 0 件で通っていた。`Get-ArtifactJsonField` の戻り値で配列が展開されるためで、VELO-334 の独立レビューで後続として記録した不備。
+
+- **修正**: `Get-ArtifactRawField` の値が JSON オブジェクトのときだけ返す `Get-ArtifactJsonObjectOrNull` を追加し、`AllPositive` と `Count` の
+  照合に使う。配列、null、スカラーは例外や通過ではなく ERROR INCONSISTENT_PASS（`is not a JSON object`）になる。
+- **維持したもの**: 正しいオブジェクトでの `AllPositive` と `Count` の照合、フィールド欠落時の指摘。他のフィールドと T7 は変更していない。
+- **回帰**: 単一要素、8 要素、入れ子、空、null だけの各配列、null、文字列、数値、真偽値と、正常なオブジェクト、`AllPositive=false`、`Count` の
+  不一致、空のオブジェクト。
+- **記録の位置**: 未統合の PR #250 が先頭に記録を追加しているため、競合を避けて VELO-334 の直後に置いた。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-335 と PR に記録する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で main `0f3c6b1` を基点に確認した（Windows PowerShell 5.1.26100.10248 と PowerShell 7.6.11）。
+
+- **修正前**: 新しいテストを先に実行し、両シェルとも 448 件合格、14 件失敗、終了コード 1。
+- **修正後**: 両シェルとも `Test-VelocixArtifactCheck.ps1` 462 件合格、失敗 0、終了コード 0。
+- **同じライブラリを使うテスト**: 両シェルで `Test-VerifyBandwidthPorts.ps1` 147 件（呼び出す専用テストを含めて終了コード 0）、
+  `Test-VerifyBandwidthRatio.ps1` 936 件、`Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **未検証**: 実機で保存した T2b の JSON。T2b の実機受入は未実施のままで、VELO-91 で追跡する。
+
 VELO-333 — 保存済みの NIC 一覧と帯域計測から T7 の受入証跡を作る（スクリプト + テスト）
 
 `scripts/new-t7-evidence.ps1` を追加した。復帰前後の `nic-inventory.ps1` の JSON、復帰時刻、復帰後の `verify-bandwidth.ps1 -Mode MultiConn` の
