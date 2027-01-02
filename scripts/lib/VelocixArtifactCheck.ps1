@@ -417,6 +417,22 @@ function Get-ArtifactWholeNumber {
     return [long]$number
 }
 
+# 数値フィールドを「有限数」としてだけ変換する（VELO-334 独立レビュー指摘の対策）。
+# Get-VelocixNumericOrNull の 2 つの穴を塞ぐ: (1) 配列を渡されたら文字列化せず
+# $null（[string]@([30]) は "30" になり TryParse を通る — 単一要素配列アンラップと
+# 合わせて固定基準を素通りしていた）。(2) TryParse が受理する "NaN" / "Infinity" /
+# "-Infinity" は有限数でないため $null（NaN は大小比較が常に false で固定基準
+# 「>= 30 秒」を、Infinity は「>= 0.9」を素通りしていた）。数値文字列 "30" / "0.9"
+# は従来どおり [double] に変換して受理する。Get-ArtifactRawField の戻り値用。
+function Get-ArtifactFiniteNumberOrNull {
+    param($Value)
+    if ($Value -is [array]) { return $null }
+    $number = Get-VelocixNumericOrNull -Value $Value
+    if ($null -eq $number) { return $null }
+    if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { return $null }
+    return $number
+}
+
 # 点字書式の IPv4 を厳密に検証する（VELO-334）。正規形式 0-255.0-255.0-255.0-255
 # のみ受理: 各 octet は 1〜3 桁の数字・先頭 0 禁止・空白や改行を含まない・4 parts。
 # IPAddress.TryParse は先頭 0（10 進/8 進/16 進）や短縮形式を受理しカルチャ依存の
@@ -891,7 +907,9 @@ function Test-VelocixVerifyArtifact {
             # 未実行フラグの PASS 化（VELO-93 回帰要点）
             # 厳密 bool: [bool] キャストは "false" 文字列を $true に化けさせる
             # ため不可（VELO-93 再レビュー指摘 — Get-T7EvidenceOutcome と同じ規約）。
-            $t2bExecVal = Get-ArtifactJsonField -Object $t2b -Name 'Executed'
+            # VELO-334 独立レビュー指摘: Get-ArtifactRawField で取得し、単一要素
+            # 配列 [true] のアンラップで厳密 bool 検査を素通りするのを塞ぐ。
+            $t2bExecVal = Get-ArtifactRawField -Object $t2b -Name 'Executed'
             if ($t2bVerdictOut -eq 'PASS' -and -not ($t2bExecVal -is [bool] -and $t2bExecVal)) {
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                         -Message 'velocix-verify: Acceptance.T2b.Verdict=PASS but T2b.Executed is not strictly true (not-executed must not be PASS)'))
@@ -926,9 +944,11 @@ function Test-VelocixVerifyArtifact {
                             -Message "velocix-verify: T2b PASS but ConnectionsPerNic='$t2bConnPerNicRaw' is missing or not a whole number >= $($script:VelocixM1RequiredConnectionsPerNic) (VALIDATION_PLAN §3.2)"))
                 }
                 # VELO-334: [double] キャストは非数値文字列で例外を投げるため、
-                # Get-VelocixNumericOrNull で検証する（MinSentRatio と同じ規約）。
+                # Get-ArtifactFiniteNumberOrNull で検証する（MinSentRatio と同じ規約）。
+                # VELO-334 独立レビュー指摘: 配列と "NaN"/"Infinity"（TryParse が
+                # 受理する）を有限数でなくして固定基準 30 秒の未充足として検出する。
                 $t2bDurSecRaw = Get-ArtifactRawField -Object $t2b -Name 'DurationSec'
-                $t2bDurSec = Get-VelocixNumericOrNull -Value $t2bDurSecRaw
+                $t2bDurSec = Get-ArtifactFiniteNumberOrNull -Value $t2bDurSecRaw
                 if ($null -eq $t2bDurSec -or $t2bDurSec -lt $script:VelocixM1RequiredDurationSec) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                             -Message "velocix-verify: T2b PASS but DurationSec='$t2bDurSecRaw' is missing or not a number >= $($script:VelocixM1RequiredDurationSec)s (VALIDATION_PLAN §3.2)"))
@@ -950,8 +970,10 @@ function Test-VelocixVerifyArtifact {
                 # も固定 0.9。実行時 -MinSentRatio の緩和では SendCheck 自体が
                 # 甘くなるため PASS にしない。フィールド欠落も未充足扱い
                 # （ConnectionsPerNic / DurationSec と同じ規約 — 基準を証明できない）。
-                $t2bMinSentRaw = Get-ArtifactJsonField -Object $t2b -Name 'MinSentRatio'
-                $t2bMinSent = Get-VelocixNumericOrNull -Value $t2bMinSentRaw
+                # VELO-334 独立レビュー指摘: Get-ArtifactRawField +
+                # Get-ArtifactFiniteNumberOrNull で配列 / "Infinity" の素通りを塞ぐ。
+                $t2bMinSentRaw = Get-ArtifactRawField -Object $t2b -Name 'MinSentRatio'
+                $t2bMinSent = Get-ArtifactFiniteNumberOrNull -Value $t2bMinSentRaw
                 if ($null -eq $t2bMinSent -or $t2bMinSent -lt $script:VelocixM1MinSentRatio) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                             -Message "velocix-verify: T2b PASS but MinSentRatio='$t2bMinSentRaw' < fixed criterion $($script:VelocixM1MinSentRatio) (condition 7 — a relaxed send-verification threshold must not support PASS)"))
@@ -998,7 +1020,9 @@ function Test-VelocixVerifyArtifact {
                         # （旧実装はフィールド欠落を黙って通していた）
                         # VELO-334: 厳密な JSON 真偽値を検査する（[bool] キャストは
                         # 文字列 "false" を $true に化けさせる — VELO-334 の再現 2）。
-                        $mcCarried = Get-ArtifactJsonField -Object $mcRow -Name 'AllConnectionsCarried'
+                        # VELO-334 独立レビュー指摘: Get-ArtifactRawField で単一要素
+                        # 配列 [true] のアンラップによる素通りを塞ぐ。
+                        $mcCarried = Get-ArtifactRawField -Object $mcRow -Name 'AllConnectionsCarried'
                         if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'AllConnectionsCarried')) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no AllConnectionsCarried field (distribution evidence incomplete)"))
@@ -1008,8 +1032,10 @@ function Test-VelocixVerifyArtifact {
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] AllConnectionsCarried is not strictly true (JSON boolean true required; idle/errored connections present)"))
                         }
                         # VELO-334: AllPositive も厳密な JSON 真偽値を検査する。
+                        # VELO-334 独立レビュー指摘: Get-ArtifactRawField で単一要素
+                        # 配列 [true] のアンラップによる素通りを塞ぐ。
                         $mcDistribution = Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionDistribution'
-                        $mcAllPositive = Get-ArtifactJsonField -Object $mcDistribution -Name 'AllPositive'
+                        $mcAllPositive = Get-ArtifactRawField -Object $mcDistribution -Name 'AllPositive'
                         if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'ConnectionDistribution')) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no ConnectionDistribution field (distribution evidence incomplete)"))
@@ -1046,8 +1072,10 @@ function Test-VelocixVerifyArtifact {
                         # 実測継続時間を固定 30 秒と突合する（ブロック記録が
                         # 30 秒でも行が 5 秒なら矛盾 — 内部矛盾 / 生成後の編集で
                         # 起こる偽 PASS をふさぐ）。欠落も未充足扱い。
-                        $mcRowDurRaw = Get-ArtifactJsonField -Object $mcRow -Name 'DurationSec'
-                        $mcRowDur = Get-VelocixNumericOrNull -Value $mcRowDurRaw
+                        # VELO-334 独立レビュー指摘: raw + 有限数変換で配列と
+                        # "NaN"/"Infinity" の素通りを塞ぐ。
+                        $mcRowDurRaw = Get-ArtifactRawField -Object $mcRow -Name 'DurationSec'
+                        $mcRowDur = Get-ArtifactFiniteNumberOrNull -Value $mcRowDurRaw
                         if ($null -eq $mcRowDur -or $mcRowDur -lt $script:VelocixM1RequiredDurationSec) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] DurationSec='$mcRowDurRaw' < fixed criterion $($script:VelocixM1RequiredDurationSec)s (row-level duration must meet the criterion)"))
@@ -1058,9 +1086,10 @@ function Test-VelocixVerifyArtifact {
         }
         # MultiConn 行があるのに T2b が未実行記録 → 矛盾（実施したが記録していない）
         # 厳密 bool（"false" 文字列を $true に化けさせない — 再レビュー指摘）。
+        # VELO-334 独立レビュー指摘: Get-ArtifactRawField で [true] のアンラップを塞ぐ。
         $mcRowsExist = @($results | Where-Object { [string](Get-ArtifactJsonField -Object $_ -Name 'Mode') -eq 'MultiConn' })
         if ($mcRowsExist.Count -gt 0 -and $null -ne $t2b) {
-            $t2bExecRecorded = Get-ArtifactJsonField -Object $t2b -Name 'Executed'
+            $t2bExecRecorded = Get-ArtifactRawField -Object $t2b -Name 'Executed'
             if (-not ($t2bExecRecorded -is [bool] -and $t2bExecRecorded)) {
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                         -Message "velocix-verify: Results has $($mcRowsExist.Count) MultiConn row(s) but Acceptance.T2b.Executed is not strictly true (executed but not recorded)"))

@@ -595,6 +595,55 @@ Assert-Equal 4 @($rNicBad.Findings | Where-Object { $_.Level -eq 'ERROR' }).Coun
 $rConnErrBad = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution', '"ConnectionErrors": "bad", "AllConnectionsCarried": true, "ConnectionDistribution'))
 Assert-Equal 6 @($rConnErrBad.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn ConnectionErrors="bad" → ERROR 6 件（行レベル 3 + 接続レコード突合 3）'
 
+# (4) VELO-334 独立レビュー指摘（Codex-win）: 単一要素 JSON 配列と非数値文字列の通し穴
+#     修正前の穴: Get-ArtifactJsonField は単一要素配列をアンラップするため [true] が
+#     厳密 bool 検査を素通りし、Get-VelocixNumericOrNull は配列を文字列化して
+#     [double]::TryParse が "NaN"/"Infinity" も受理するため、固定基準（30 秒 / 0.9）を
+#     素通りした。修正後は Get-ArtifactRawField（配列を素のまま返す）で取得し、
+#     Get-ArtifactFiniteNumberOrNull が配列・NaN・Infinity を $null にする。
+#     注意: Edit-T2bFixture は JSON 再シリアライズで単一要素配列を潰すため、
+#     この節はフィクスチャの文字列置換（.Replace — 全 occurrence 置換）で変異を作る。
+
+# T2b.Executed = [true]: 厳密 bool 検査を素通りできない → primary（T2b 検査）と
+# 行ループ外 secondary（MultiConn 行と Executed フラグの整合）の 2 件を検出。
+$rArrExec = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T2b": { "Executed": true', '"T2b": { "Executed": [true]'))
+Assert-Equal 2 @($rArrExec.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b.Executed=[true] → ERROR 2 件（単一要素配列アンラップで厳密 bool を素通りできない — primary + secondary）'
+Assert-True (Test-HasFinding $rArrExec.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b.Executed=[true] → INCONSISTENT_PASS（PASS 主張と矛盾）'
+
+# MultiConn 行 AllConnectionsCarried = [true]（3 行すべて）: 行ごとの厳密 bool 検査で 3 件。
+$rArrCarried = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllConnectionsCarried": true, "ConnectionDistribution', '"AllConnectionsCarried": [true], "ConnectionDistribution'))
+Assert-Equal 3 @($rArrCarried.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn 行 AllConnectionsCarried=[true] x3 → ERROR 3 件（配列アンラップの穴を塞いだ）'
+Assert-True (Test-HasFinding $rArrCarried.Findings 'ERROR' 'INCONSISTENT_PASS') 'MultiConn 行 AllConnectionsCarried=[true] → INCONSISTENT_PASS'
+
+# MultiConn 行 ConnectionDistribution.AllPositive = [true]（3 行すべて）: 同上 3 件。
+$rArrAllPos = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllPositive": true', '"AllPositive": [true]'))
+Assert-Equal 3 @($rArrAllPos.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn 行 AllPositive=[true] x3 → ERROR 3 件'
+Assert-True (Test-HasFinding $rArrAllPos.Findings 'ERROR' 'INCONSISTENT_PASS') 'MultiConn 行 AllPositive=[true] → INCONSISTENT_PASS'
+
+# T2b DurationSec = "NaN" / "Infinity" / [30]: [double]::TryParse が受理する非数値と
+# 配列を、欠落・不正値と同じく固定基準（>= 30 秒）未充足の ERROR 1 件で検出。
+$rDurNan = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": "NaN"'))
+Assert-Equal 1 @($rDurNan.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b DurationSec="NaN" → ERROR 1 件（NaN は有限数でない — TryParse の穴を塞いだ）'
+$rDurInf = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": "Infinity"'))
+Assert-Equal 1 @($rDurInf.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b DurationSec="Infinity" → ERROR 1 件'
+$rDurArr = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": [30]'))
+Assert-Equal 1 @($rDurArr.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b DurationSec=[30] → ERROR 1 件（単一要素配列アンラップで素通りできない）'
+
+# MultiConn 行 DurationSec = "NaN" / [30]: 行ごとの下限突合で 3 件検出。
+$rRowDurNan = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 8, "DurationSec": 30', '"Streams": 8, "DurationSec": "NaN"'))
+Assert-Equal 3 @($rRowDurNan.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn 行 DurationSec="NaN" x3 → ERROR 3 件'
+$rRowDurArr = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 8, "DurationSec": 30', '"Streams": 8, "DurationSec": [30]'))
+Assert-Equal 3 @($rRowDurArr.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn 行 DurationSec=[30] x3 → ERROR 3 件'
+
+# T2b MinSentRatio = "Infinity" / [0.9]: 固定基準 0.9（条件 7）の欠落・未充足と同じ
+# 規約で ERROR 1 件。数値文字列 "0.9" は従来どおり受理する。
+$rRatioInf = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MinSentRatio": 0.9, "ServerIp"', '"MinSentRatio": "Infinity", "ServerIp"'))
+Assert-Equal 1 @($rRatioInf.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b MinSentRatio="Infinity" → ERROR 1 件（Infinity は有限数でない）'
+$rRatioArr = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MinSentRatio": 0.9, "ServerIp"', '"MinSentRatio": [0.9], "ServerIp"'))
+Assert-Equal 1 @($rRatioArr.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b MinSentRatio=[0.9] → ERROR 1 件（配列アンラップの穴を塞いだ）'
+$rRatioStr = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MinSentRatio": 0.9, "ServerIp"', '"MinSentRatio": "0.9", "ServerIp"'))
+Assert-Equal 0 $rRatioStr.Findings.Count 'T2b MinSentRatio="0.9"（数値文字列）→ finding なし（有限数の文字列は受理）'
+
 # ---------------------------------------------------------------------------
 # VELO-93 独立レビュー修正の回帰（Claude-mac レビュー指摘 1〜6 + 軽微項目）
 #   共通方針: バリデーターは成果物の自己申告値を信用せず、固定基準値

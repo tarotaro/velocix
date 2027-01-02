@@ -11,23 +11,35 @@ main `6109b45` で 3 件を再現した: (1) 候補 NIC の IPv4 を一様に `b
 - **IPv4 の形式**: 決定論的な厳密ドットクアド検査 `Test-ArtifactStrictIPv4` を追加した（4 分割・各 octet 0〜255・
   先頭ゼロ不可・空白不可・ロケール非依存 — `IPAddress.TryParse` は使わない）。`Get-T2bConnectionProblems` の
   候補 NIC の `IPv4`、PerNic の `IPv4`、接続の `BindIp` の 3 箇所に適用した。
-- **厳密な真偽値**: MultiConn の `AllConnectionsCarried` と `ConnectionDistribution.AllPositive` は JSON の `true` のみ受け入れ、
-  文字列や数値は拒否する。
-- **数値**: T2b の `Runs`、`ConnectionsPerNic`、`DurationSec`、`NicCount` と MultiConn の `ConnectionErrors` は、
-  例外を投げる `[int]` / `[double]` キャストを指摘を出す検証に置き換えた。解析不能な値は例外の代わりに
-  ERROR INCONSISTENT_PASS になる。`DurationSec` は数値文字列を引き続き受け入れる（MinSentRatio の慣習に準拠）。
-  `Runs` / `NicCount` の欠落時の従来動作（フォールバック）は維持した。
+- **厳密な真偽値**: MultiConn の `AllConnectionsCarried` と `ConnectionDistribution.AllPositive`、T2b の `Executed` は
+  JSON の `true` のみ受け入れ、文字列や数値は拒否する。取得は `Get-ArtifactRawField`（単一要素配列をアンラップしない）を
+  使いため、`[true]` も厳密検査を素通りできない。
+- **数値**: T2b の `Runs`、`ConnectionsPerNic`、`DurationSec`、`NicCount`、`MinSentRatio` と MultiConn の
+  `ConnectionErrors`、`DurationSec` は、例外を投げる `[int]` / `[double]` キャストを指摘を出す検証に置き換えた。
+  解析不能な値は例外の代わりに ERROR INCONSISTENT_PASS になる。`DurationSec` は数値文字列を引き続き受け入れる
+  （MinSentRatio の慣習に準拠）。`Runs` / `NicCount` の欠落時の従来動作（フォールバック）は維持した。
+  固定基準（`DurationSec` >= 30 秒、`MinSentRatio` >= 0.9）に照らす値は `Get-ArtifactFiniteNumberOrNull` で
+  有限数だけ受理する — 配列と `NaN` / `Infinity`（`[double]::TryParse` が受理する）は欠落・不正値と同じく検出する。
 - **回帰**: `scripts/tests/Test-VelocixArtifactCheck.ps1` に上記 3 再現と近接する型・境界ケース（`Test-ArtifactStrictIPv4` の
   直接ユニット検査を含む）のテストを追加した。正常な 2 NIC × 4 接続 × 30 秒 × 3 回と既存の診断証跡の例は引き続き通る。
+- **独立レビューの指摘への対応（P2・Codex-win）**: PR #267 の独立レビューで 2 件の素通り穴を指摘された。(1) 単一要素 JSON 配列
+  `[true]` は `Get-ArtifactJsonField` のアンラップで厳密 bool 検査（`T2b.Executed`、MultiConn 行の `AllConnectionsCarried` /
+  `ConnectionDistribution.AllPositive`）を素通りしていた → `Get-ArtifactRawField` に置き換えて塞いだ。
+  (2) `DurationSec` / `MinSentRatio` に `NaN` / `Infinity` / 配列 `[30]` を入れると `[double]::TryParse` の受理と配列の文字列化で
+  固定基準を素通りしていた → `Get-ArtifactFiniteNumberOrNull`（配列・NaN・Infinity を $null）で塞いだ。数値文字列 `"30"` /
+  `"0.9"` は従来どおり受理する。指摘の message 文面は変更していない。
 - **対象外（後続として記録）**: `Iterations` / `Gate.Evaluated` / T7 の真偽値の数値キャスト、T2b ブロックレベルの
-  `AllNicsCarried` / `AllConnectionsCarried`、MultiConn の `Verified`、PerRun の `AllConnectionsCarried` は今回検証しない。
-  帯域計測、T7 の受入基準、CI、実機受入ゲートの判定は変更していない。
+  `AllNicsCarried` / `AllConnectionsCarried`、MultiConn の `Verified`、PerRun の `AllConnectionsCarried` は今回検証しない
+  （独立レビューでも見送りで合意）。同レビューの P2 範囲外として `Parameters.MinSentRatio` と T7 の `Executed` の
+  同一穴も後続として記録する。帯域計測、T7 の受入基準、CI、実機受入ゲートの判定は変更していない。
 - **独立レビューと Windows CI**: 対象 SHA と結果は VELO-334 の issue と PR に記録する。
 
 2027-01-02、macOS（pwsh 7.7.1）で main `6109b45` を基点に `a706c3b`（#266 取り込み済み）へリベースして確認した。
 
-- **実装者**: `Test-VelocixArtifactCheck.ps1` 407 件合格（VELO-334 追加分を含む）、失敗 0（pwsh 7.7.1・macOS）。
+- **実装者**: `Test-VelocixArtifactCheck.ps1` 421 件合格（VELO-334 追加分と独立レビュー指摘への回帰 14 件を含む）、失敗 0（pwsh 7.7.1・macOS）。
   3 再現は修正前に (1)(2) が指摘 0 で通過し (3) が例外を投げ、修正後はそれぞれ 18 / 3 / 1 件の ERROR INCONSISTENT_PASS を出し、例外なし。
+  レビュー指摘（P2）の回帰は TDD で確認した: 修正前のコードでは新規 14 件のうち 13 件が「指摘 0 件」で FAIL（408 合格 / 13 失敗、
+  残りの 1 件は数値文字列 `"0.9"` 受理の阳性対照）、修正後は 421 件すべて合格。
 - **未検証**: Windows PowerShell 5.1 と Windows CI での実行。T2b の実機受入ゲートは未実施のまま（VELO-91 で追跡）で、合否の基準は変更していない。
 
 VELO-333 — 保存済みの NIC 一覧と帯域計測から T7 の受入証跡を作る（スクリプト + テスト）
