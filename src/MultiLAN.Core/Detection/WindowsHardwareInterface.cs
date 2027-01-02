@@ -4,7 +4,7 @@ namespace MultiLAN.Core.Detection;
 
 /// <summary>
 /// Reads whether a Windows adapter is backed by physical hardware
-/// (MIB_IF_ROW2.HardwareInterface). Diagnostics only — never used for NIC selection.
+/// (MIB_IF_ROW2.HardwareInterface). Diagnostics and display only — never used for NIC selection.
 /// </summary>
 internal static class WindowsHardwareInterface
 {

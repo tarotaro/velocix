@@ -98,7 +98,8 @@
 - **ハードウェアインターフェースフラグ（VELO-314）**: `multilan list` の JSON / CSV に、NIC 別の
   物理ハードウェア裏付けフラグ `HardwareInterface` を出す。取得元は `GetIfEntry2` の
   `MIB_IF_ROW2.HardwareInterface`（Windows・昇格不要）で、エラーカウンターと同じインターフェース
-  インデックスを使う。**診断専用** — 候補判定・仮想判定・NIC 選択には使わない（仮想判定の正本は
+  インデックスを使う。**診断と表示専用** — ダッシュボードの「検出した物理有線 LAN 数」は `false` の
+  NIC を除く（VELO-315）。候補判定・仮想判定・NIC 選択には使わない（仮想判定の正本は
   MSFT_NetAdapter の `Virtual` / `ConnectorPresent` / `HardwareInterface` のまま）。
   - OS の報告する `true`（物理ハードウェア）・`false`（非ハードウェア）・取得不能を区別する。
     取得できない場合（非 Windows・読み取り失敗・インターフェース番号なし）は JSON で `null`、
