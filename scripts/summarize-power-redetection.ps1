@@ -14,6 +14,7 @@
     「NIC detection failed (<event|periodic|manual>); keeping the previous inventory <例外>」を数える。
     ログ時刻の「:」は、採取した PC の地域設定の時刻の区切り（「.」など）に変わることがある。
     文字コードは UTF-8、BOM 付き UTF-16（5.1 の Tee-Object の出力）、CP932 に対応する。
+    BOM があればその文字コードとして読み、対象行に不正なバイトがあれば MalformedLine にする。
     ファイルログ（service-*.jsonl）とイベントログは対象外。
 
     Status（ログに残った行の集計で、B8 の合否ではない）:
@@ -130,16 +131,28 @@ function Test-TargetRemnant {
     return $false
 }
 
-# Latin-1 で読んだ時刻を元の文字に戻す。UTF-8 でも CP932 でもなければ $null。
-function ConvertFrom-LogTime {
+# 照合用に読んだ文字列を元の文字に戻す。ログの文字コードとして不正なら $null。
+function ConvertFrom-RawText {
     param([string]$Text)
-    if (-not $isByteText) { return $Text }
-    foreach ($candidate in $timeEncodings) {
-        try { $decoded = $candidate.GetString($encoding.GetBytes($Text)) } catch [System.Text.DecoderFallbackException] { continue }
-        # CP932 の未定義のバイト（0x80、0xA0、0xFD～0xFF）は、例外にならずこれらの文字になる。
-        if ($decoded -cnotmatch '[\u0080\uF8F0-\uF8F3]') { return $decoded }
+    if (-not $isByteText) {
+        if ($Text.IndexOf($invalidUtf16, [StringComparison]::Ordinal) -ge 0) { return $null }
+        return $Text
+    }
+    foreach ($candidate in $textEncodings) {
+        try { return $candidate.GetString($encoding.GetBytes($Text)) } catch [System.Text.DecoderFallbackException] { continue }
     }
     return $null
+}
+
+# 対象行の時刻を元の文字で返す。時刻が読めないか、BOM 付きのログで行のどこかが不正なら $null。
+function Get-LogTime {
+    param([string]$Line, [string]$Time)
+    if ($hasBom -and $null -eq (ConvertFrom-RawText $Line)) { return $null }
+    $decoded = ConvertFrom-RawText $Time
+    # U+FFFD は保存前に失われた文字。ほかは、CP932 の未定義のバイト（0x80、0xA0、0xFD～0xFF）が
+    # 例外にならずに変わる文字。
+    if ($decoded -cmatch '[\u0080\uF8F0-\uF8F3\uFFFD]') { return $null }
+    return $decoded
 }
 
 # 完了行の値を返す。範囲外の値や無効な時刻なら $null。
@@ -169,18 +182,28 @@ if ($file -isnot [System.IO.FileInfo]) { throw "ファイルではありませ�
 
 # 対象行は ASCII だけなので、UTF-16 以外は 1 バイトを 1 文字に写す Latin-1 で読む。
 # CP932 や壊れたバイトが混じっても、対象行の照合に影響しない。時刻だけは出力前に元の文字に戻す。
+# 不正な UTF-16 は、元からある U+FFFD と区別できるよう、文字ではない U+FFFF に置き換えて読む。
+$invalidUtf16 = [string][char]0xFFFF
+function New-Utf16Encoding {
+    param([string]$Name)
+    return [System.Text.Encoding]::GetEncoding($Name, [System.Text.EncoderFallback]::ExceptionFallback,
+        (New-Object System.Text.DecoderReplacementFallback($invalidUtf16)))
+}
+
 $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
 $encoding = [System.Text.Encoding]::GetEncoding(28591)
 $offset = 0
-if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $encoding = [System.Text.Encoding]::Unicode; $offset = 2 }
-elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $encoding = [System.Text.Encoding]::BigEndianUnicode; $offset = 2 }
+if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $encoding = New-Utf16Encoding 'utf-16'; $offset = 2 }
+elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $encoding = New-Utf16Encoding 'utf-16BE'; $offset = 2 }
 elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $offset = 3 }
 
 $isByteText = $encoding.CodePage -eq 28591
-$timeEncodings = @(
-    (New-Object System.Text.UTF8Encoding($false, $true))
-    [System.Text.Encoding]::GetEncoding(932, [System.Text.EncoderFallback]::ExceptionFallback, [System.Text.DecoderFallback]::ExceptionFallback)
-)
+$hasBom = $offset -gt 0
+# BOM があればその文字コードだけで読む。UTF-8 か CP932 かを推定するのは、BOM がないときだけ。
+$textEncodings = @(New-Object System.Text.UTF8Encoding($false, $true))
+if (-not $hasBom) {
+    $textEncodings += [System.Text.Encoding]::GetEncoding(932, [System.Text.EncoderFallback]::ExceptionFallback, [System.Text.DecoderFallback]::ExceptionFallback)
+}
 
 $completions = New-Object System.Collections.Generic.List[object]
 $failures = New-Object System.Collections.Generic.List[object]
@@ -199,7 +222,7 @@ foreach ($rawLine in $encoding.GetString($bytes, $offset, $bytes.Length - $offse
     $hostMatch = $hostLine.Match($line)
     $message = $hostMatch.Groups['message'].Value
     if ($hostMatch.Success -and $hostMatch.Groups['gap'].Value -ceq ' ') {
-        $logTime = ConvertFrom-LogTime $hostMatch.Groups['time'].Value
+        $logTime = Get-LogTime $line $hostMatch.Groups['time'].Value
         $level = $hostMatch.Groups['level'].Value
         $completion = $null
         $match = $completedMessage.Match($message)

@@ -211,6 +211,42 @@ try {
         Assert-Case "時刻が UTF-8 でも CP932 でもない ($byte)" (Invoke-Target -Bytes ([System.Text.Encoding]::GetEncoding(28591).GetBytes($line))) 'INSUFFICIENT' '' '' 'MalformedLine:1@1 NoCompletion:1@'
     }
 
+    # BOM が示す文字コードとして不正な対象行。単独でも、有効な完了行と混在しても根拠にしない。
+    $cp932Encoding = [System.Text.Encoding]::GetEncoding(932)
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $kanjiTime = '12時04時05.135'
+    # 各行の '~' を、その文字コードで不正なバイト列に置き換える。
+    function Get-BrokenBytes {
+        param([System.Text.Encoding]$Encoding, [byte[]]$Invalid, [string]$Text)
+        $parts = $Text.Split('~')
+        $buffer = New-Object System.Collections.Generic.List[byte]
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            if ($i -gt 0) { $buffer.AddRange($Invalid) }
+            $buffer.AddRange([byte[]]$Encoding.GetBytes($parts[$i]))
+        }
+        return , $buffer.ToArray()
+    }
+    $brokenTime = New-Completion -Time '12~04~05.135'
+    $brokenFailure = (New-Failure).Replace('12:10:00.000', '12~10~00.000')
+    foreach ($case in @(
+            @('UTF-8 BOM に CP932', [byte[]](0xEF, 0xBB, 0xBF), $utf8, $cp932Encoding.GetBytes('時')),
+            @('UTF-8 BOM に途中で切れた UTF-8', [byte[]](0xEF, 0xBB, 0xBF), $utf8, [byte[]](0xE6, 0x99)),
+            @('UTF-16LE の未対の上位サロゲート', [byte[]](0xFF, 0xFE), [System.Text.Encoding]::Unicode, [byte[]](0x00, 0xD8)),
+            @('UTF-16LE の未対の下位サロゲート', [byte[]](0xFF, 0xFE), [System.Text.Encoding]::Unicode, [byte[]](0x00, 0xDC)),
+            @('UTF-16BE の未対の上位サロゲート', [byte[]](0xFE, 0xFF), [System.Text.Encoding]::BigEndianUnicode, [byte[]](0xD8, 0x00)),
+            @('UTF-16LE の U+FFFD', [byte[]](0xFF, 0xFE), [System.Text.Encoding]::Unicode, [byte[]](0xFD, 0xFF)))) {
+        $name, $bom, $textEncoding, $invalid = $case
+        Assert-Case "$name → 単独" (Invoke-Target -Bytes ($bom + (Get-BrokenBytes $textEncoding $invalid $brokenTime))) 'INSUFFICIENT' '' '' 'MalformedLine:1@1 NoCompletion:1@'
+        $r = Invoke-Target -Bytes ($bom + (Get-BrokenBytes $textEncoding $invalid ((New-Completion -Time $kanjiTime), $brokenTime, $brokenFailure, $good -join "`r`n")))
+        Assert-Case "$name → 混在" $r 'INSUFFICIENT' '1:1/12/False 4:1/12/False' '' 'MalformedLine:2@2'
+        Assert-Equal $kanjiTime $r.Completions[0].LogTime "$name → 有効な行の時刻"
+        if ($name -notlike '*U+FFFD') {
+            # 対象行は例外の本文まで検証し、無関係な行の不正なバイトは問わない。
+            Assert-Case "$name → 例外の本文" (Invoke-Target -Bytes ($bom + (Get-BrokenBytes $textEncoding $invalid "$good`r`n$(New-Failure)~"))) 'INSUFFICIENT' '1:1/12/False' '' 'MalformedLine:1@2'
+            Assert-Case "$name → 無関係な行" (Invoke-Target -Bytes ($bom + (Get-BrokenBytes $textEncoding $invalid "$periodic~`r`n$good"))) 'COMPLETED' '2:1/12/False'
+        }
+    }
+
     # ホストのほかの文言を製品ソースから集め、対象行の残りと誤らないこと。
     $others = @([regex]::Matches($hostSource, '_logger\.Log\w*\((?:\s*ex,)?\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } |
             Where-Object { $_ -cne $completedTemplate -and $_ -cne $failedTemplate })
