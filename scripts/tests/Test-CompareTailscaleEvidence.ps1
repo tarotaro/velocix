@@ -44,7 +44,7 @@ function New-Adapter {
     param([string]$Guid = $tsGuid, [object[]]$Routes = @((New-Route '100.64.0.1/32' '0.0.0.0' 256), (New-Route '100.64.0.2/32'), (New-Route 'fd7a:115c:a1e0::/48' 'fd7a:115c:a1e0::53')))
     [PSCustomObject]@{
         Name = 'Tailscale'; InterfaceDescription = 'Tailscale Tunnel'; InterfaceGuid = $Guid; InterfaceIndex = 12; Status = 'Up'
-        Identity = 'Tailscale'; IdentityBasis = @('InterfaceDescription', 'Name'); RouteStatus = 'Ok'; RouteDetail = ''; Routes = $Routes
+        Identity = 'Tailscale'; IdentityBasis = @($(if ($Guid -eq $tsGuid) { 'InterfaceGuid' }); 'InterfaceDescription'; 'Name'); RouteStatus = 'Ok'; RouteDetail = ''; Routes = $Routes
     }
 }
 function New-Side {
@@ -127,7 +127,8 @@ try {
     Assert-Compared 'ルートが別のアダプターへ移動' (New-Json {
             $b.Adapters = @((New-Adapter $tsGuid @(New-Route '100.64.0.2/32')), (New-Adapter $otherGuid @())); $a.Adapters = @((New-Adapter $tsGuid @()), (New-Adapter $otherGuid @(New-Route '100.64.0.2/32')))
         }) "RouteAdded [>$row] RouteRemoved [$row>]"
-    Assert-Compared '識別状態' (New-Json { $a.Adapters[0].Identity = 'Unconfirmed'; $a.Adapters[0].IdentityBasis = @('Name'); $a.Adapters[0].InterfaceDescription = 'Wintun' }) `
+    Assert-Compared '識別状態' (New-Json { $b.Adapters = @(New-Adapter $otherGuid); $a.Adapters = @(New-Adapter $otherGuid)
+            $a.Adapters[0].Identity = 'Unconfirmed'; $a.Adapters[0].IdentityBasis = @('Name', 'WintunDescription'); $a.Adapters[0].InterfaceDescription = 'Wintun' }) `
         'AdapterChanged Identity[Tailscale>Unconfirmed] AdapterChanged InterfaceDescription[Tailscale Tunnel>Wintun]'
     Assert-Compared 'アダプターの状態' (New-Json { $a.Adapters[0].Status = 'Disconnected' }) 'AdapterChanged Status[Up>Disconnected]'
     Assert-Compared 'ifIndex' (New-Json { $a.Adapters[0].InterfaceIndex = 13 }) 'AdapterChanged InterfaceIndex[12>13]'
@@ -190,6 +191,41 @@ try {
             @('負のメトリック', { $a.Adapters[0].Routes[1].RouteMetric = -1 }), @('小数のメトリック', { $a.Adapters[0].Routes[1].RouteMetric = 1.5 }))) {
         Assert-Insufficient $case[0] (New-Json $case[1]) 'FieldInvalid:After'
     }
+    # 前後に同じ不正値があっても、差分なしにしない。
+    foreach ($value in '999.64.0.2/32', '100.64.0.256/32', '100.64.0/24', '100.064.0.2/32', '1/32', '100.64.0.2/33', '100.64.0.2/032', '100.64.0.2/', '/32',
+        'fd7a::/129', 'fd7a:::1/64', 'fd7a::1::2/64', '12345::/16', '1:2:3:4:5:6:7:8:9/64', ':/0', '100.64.0.2/32/32') {
+        Assert-Insufficient "不正な宛先 $value" (New-Json { foreach ($s in $b, $a) { $s.Adapters[0].Routes[1].DestinationPrefix = $value } }) 'FieldInvalid:Before FieldInvalid:After'
+    }
+    foreach ($value in '999.0.0.1', '0.0.0', '0', '0.0.0.0.0', '0.0.0.0/0', 'fd7a:::1', '::', "0.0.0.0`n") {
+        Assert-Insufficient "不正なネクストホップ $value" (New-Json { foreach ($s in $b, $a) { $s.Adapters[0].Routes[1].NextHop = $value } }) 'FieldInvalid:Before FieldInvalid:After'
+    }
+    foreach ($pair in @(@('0.0.0.0/0', '255.255.255.255'), @('::/0', 'fe80::1%12'), @('fd7a:115c:a1e0::1/128', '::'), @('::ffff:192.0.2.1/128', '::'))) {
+        Assert-Compared "正しいルート $($pair[0])" (New-Json { foreach ($s in $b, $a) { $s.Adapters[0].Routes[1].DestinationPrefix = $pair[0]; $s.Adapters[0].Routes[1].NextHop = $pair[1] } })
+    }
+    # GUID、説明、名前と、保存された根拠の矛盾。編集内容は前後に同じものを入れる。
+    foreach ($case in @(
+            @('説明が根拠と違う', $otherGuid, { $x.InterfaceDescription = 'Ordinary VPN' }),
+            @('説明だけを根拠とする', $otherGuid, { $x.Name = 'vpn'; $x.InterfaceDescription = 'Ordinary VPN'; $x.IdentityBasis = @('InterfaceDescription') }),
+            @('名前が根拠と違う', $otherGuid, { $x.Name = 'vpn' }), @('GUID が根拠と違う', $tsGuid, { $x.InterfaceGuid = $otherGuid }),
+            @('固定 GUID が根拠にない', $tsGuid, { $x.IdentityBasis = @('InterfaceDescription', 'Name') }),
+            @('Wintun が根拠にない', $otherGuid, { $x.InterfaceDescription = 'Tailscale Wintun' }),
+            @('根拠の重複', $otherGuid, { $x.IdentityBasis = @('InterfaceDescription', 'InterfaceDescription') }),
+            @('どの根拠もない', $otherGuid, { $x.Name = 'vpn'; $x.InterfaceDescription = 'Ordinary VPN'; $x.Identity = 'Unconfirmed'; $x.IdentityBasis = @() }))) {
+        Assert-Insufficient $case[0] (New-Json { foreach ($s in $b, $a) { $s.Adapters = @(New-Adapter $case[1]); $x = $s.Adapters[0]; . $case[2] } }) 'FieldInvalid:Before FieldInvalid:After'
+    }
+    # 採取時刻は保存された表記のまま検査する（pwsh 7 が DateTime に変える形式も同じ結果になる）。
+    foreach ($value in '2027-01-02T01:05:00Z', '2027-01-02T01:05:00.000Z', '2027-01-02T01:05:00.0000000', '2027-01-02T01:05:00.0000000+00:00', '2027-01-02T01:05:00.00000000Z',
+        '2027-13-02T01:05:00.0000000Z', '2027-02-30T01:05:00.0000000Z', '2027-01-02 01:05:00.0000000Z', '/Date(1798851900000)/', ' 2027-01-02T01:05:00.0000000Z') {
+        Assert-Insufficient "採取時刻 $value" (New-Json { $a.CapturedAt = $value }) 'FieldInvalid:After'
+    }
+    Assert-Insufficient '\/Date() 形式の採取時刻' ((New-Json { $a.CapturedAt = 'AT' }) -replace '"AT"', '"\/Date(1798851900000)\/"') 'FieldInvalid:After'
+    $r = Invoke-Target (New-Json { $a.CapturedAt = '2027-01-02T01:00:00.0000001Z' })
+    Assert-Equal 'NO_DIFFERENCE 2027-01-02T01:00:00.0000001Z' "$($r.Status) $($r.After.CapturedAt)" '採取時刻: 小数 7 桁まで比べる'
+    Assert-Compared '時刻に見える名前' (New-Json { $a.Adapters[0].Name = '2027-01-02T01:05:00Z Tailscale'; $b.Adapters[0].Name = '2027-01-02T01:05:00Z Tailscale' })
+    Assert-Compared '時刻だけの名前' (New-Json {
+            foreach ($s in $b, $a) { $s.Adapters[0].Name = '2027-01-02T01:05:00Z'; $s.Adapters[0].IdentityBasis = @('InterfaceGuid', 'InterfaceDescription') }
+        })
+    Assert-Compared '引用符と逆斜線を含む名前' (New-Json { $a.Adapters[0].Name = 'Tailscale "a:\" :' }) 'AdapterChanged Name[Tailscale>Tailscale "a:\" :]'
     Assert-Insufficient '採取時刻の逆転' (New-Json { $b.CapturedAt = '2027-01-02T02:00:00.0000000Z' }) 'CaptureOrderInvalid:'
     Assert-Insufficient '同じ採取時刻' (New-Json { $a.CapturedAt = $b.CapturedAt }) 'CaptureOrderInvalid:'
 

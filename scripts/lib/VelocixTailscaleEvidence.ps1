@@ -16,6 +16,16 @@
 # Tailscale の Windows クライアントが Wintun アダプターの作成時に指定する固定 GUID
 $script:TailscaleInterfaceGuid = '{37217669-42DA-4657-A55B-0D995D328250}'
 
+# アダプターが Tailscale である可能性を示す根拠（なければ空）。保存済み証跡の照合
+# （compare-tailscale-evidence.ps1）も同じ条件で確かめる。
+function Get-TailscaleIdentityBasis {
+    param([string]$Name, [string]$Description, [string]$Guid)
+    if ($Guid -eq $script:TailscaleInterfaceGuid) { 'InterfaceGuid' }
+    if ($Description -like '*Tailscale*') { 'InterfaceDescription' }
+    if ($Name -like '*Tailscale*') { 'Name' }
+    if ($Description -like '*Wintun*') { 'WintunDescription' }
+}
+
 # 管理者権限の有無。確認できなければ $null
 function Get-IsElevatedOrNull {
     try {
@@ -96,12 +106,7 @@ function Get-TailscaleEvidence {
                 $name = [string]$a.Name
                 $description = [string]$a.InterfaceDescription
                 $guid = [string]$a.InterfaceGuid
-                $basis = @(
-                    if ($guid -eq $script:TailscaleInterfaceGuid) { 'InterfaceGuid' }
-                    if ($description -like '*Tailscale*') { 'InterfaceDescription' }
-                    if ($name -like '*Tailscale*') { 'Name' }
-                    if ($description -like '*Wintun*') { 'WintunDescription' }
-                )
+                $basis = @(Get-TailscaleIdentityBasis -Name $name -Description $description -Guid $guid)
                 if ($basis.Count -eq 0) {
                     if (-not $name -or -not $description) { $problems += "名前または説明が欠測し、Tailscale か判別できないアダプターがある（名前: '$name'）" }
                     continue
