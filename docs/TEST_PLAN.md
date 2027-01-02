@@ -49,6 +49,7 @@ SCM の挙動、実NICでの帯域。macOS 上では `IP_UNICAST_IF` が拒否�
 - `Test-VerifyBrowserProxy.ps1` — `verify-browser-proxy.ps1` の接続失敗の判定と速度統計からの除外（模擬 curl・VELO-147）、各モードの測定経路（実 curl・ループバックのみ・VELO-149）。
 - `Test-VerifyBandwidthRatio.ps1` — `verify-bandwidth.ps1` の最速単独 NIC 比を未丸めで判定すること（境界直下・一致・直上・基準ゼロ・欠測・VELO-140）。3 NIC 構成で 3 本目が集計に入り、その欠測・失敗や 3 NIC の定量充足を M1 の PASS にしないこと（VELO-267）。Windows PowerShell 5.1 でも実行する。
 - `Test-VerifyBandwidthPorts.ps1` — `verify-bandwidth.ps1` の測定モード別のポート割り当て（Single / MultiConn は 1 ポート、Aggregate / Both は NIC 別の連続ポートと範囲超過の拒否・VELO-276）。Windows PowerShell 5.1 でも実行する。
+- `Test-TailscaleEvidence.ps1` — `verify-bandwidth.ps1` が測定前後に残す Tailscale のアダプターとルートの証跡（合成データ・VELO-331）。`Test-VerifyBandwidthPorts.ps1` から呼び出し、Windows PowerShell 5.1 でも実行する。
 - `Test-PublishComponents.ps1` — `publish-components.ps1` の出力先の保護、再実行、失敗後の再実行（模擬 publish・VELO-152）。
 - `Test-VelocixIpc.ps1` — IPC クライアント ロジック + 読み取り/書き込みタイムアウト（VELO-74）。
 - `Test-NicInventoryStatistics.ps1` — `nic-inventory` の統計互換ロジック（VELO-18/20）。

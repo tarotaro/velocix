@@ -647,6 +647,42 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 - `iperf3_single_if<N>_run<R>_<stamp>.json` / `iperf3_aggregate_if<N>_run<R>_<stamp>.json` — iperf3 生 JSON。対応する標準エラーは各ファイル名の末尾に `.err` が付く。
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
+**Tailscale の証跡（VELO-331・T5 / H3 / B4 の資料）** — `velocix-verify_<stamp>.json` の `TailscaleEvidence.Before` / `After` に、
+測定の直前と直後のアダプターとルートが残る。合否の判定には使わない。
+
+| 記録 | 意味 |
+|---|---|
+| `Status=Ok`、`Adapters=[]` | 取得に成功し、該当するアダプターがなかった |
+| `Status=Failed`、`Adapters=null` | アダプターの取得に失敗した。未検出とは扱わない |
+| `Status=Partial` | 一部の値かルートを取得できなかった。理由は `Detail` |
+| `RouteStatus=Ok`、`Routes=[]` | 取得に成功し、ルートがなかった |
+| `RouteStatus=Failed`、`Routes=null` | ルートの取得に失敗した |
+| `Identity=Tailscale` | 固定 GUID、またはアダプターの説明が Tailscale を示す |
+| `Identity=Unconfirmed` | 接続名、または Wintun という説明だけが一致した。別の VPN の可能性がある |
+
+`IsElevated` は採取時の管理者権限の有無（不明なら `null`）。前後の比較には `compare-tailscale-evidence.ps1` を使う（VELO-332）。
+保存済みのファイルを読むだけで、昇格は不要。
+
+```powershell
+.\scripts\compare-tailscale-evidence.ps1 -Path <velocix-verify_*.json> | ConvertTo-Json -Depth 4
+```
+
+| `Status`（終了コード） | 意味 |
+|---|---|
+| `NO_DIFFERENCE`（0） | 前後とも完全に採取され、差分がない。前後とも 0 件の場合を含む |
+| `DIFFERENCE_FOUND`（3） | 前後とも完全に採取され、差分がある。内容は `Differences`、種類ごとの件数は `DifferenceCounts` |
+| `INSUFFICIENT`（2） | 判定不能。採取失敗、部分取得、旧形式（VELO-331 より前）、不正なデータなど。理由は `Reasons`。`Differences` は `null` で、差分なしを意味しない |
+
+比べるのは、アダプターの GUID、名前、説明、ifIndex、状態、`Identity` と、ルートの宛先、ネクストホップ、メトリック。並び順の違いは差分にしない。
+
+- `NO_DIFFERENCE` でも、`Before` / `After` の `TailscaleAdapterCount` が 0 なら、Tailscale との共存を示す資料にはならない。
+- H3 / T5 / B4 の合否は判定しない（`AcceptanceVerdict` は常に `NOT_EVALUATED`）。
+- 確認できるのは、測定の直前と直後の 2 時点だけ。測定中に変化して元に戻った場合は分からない。
+- Tailscale の通信が正常か、変化の原因が VELOCIX かは分からない。H3 / T5 には `tailscale status` と ping の確認が別に必要。
+- ピアの追加や削除でもルートは変わるため、差分があるだけでは干渉とは言えない。
+- インターフェースメトリックは記録しない。
+- 結果 JSON と `Differences` には Tailscale のアドレスと広告ルートが含まれる。公開の場には `Status`、`Reasons`、`DifferenceCounts` だけを貼る。
+
 ### 4.4 判定（PASS / PARTIAL / FAIL）
 
 **M1 ゲート 9 条件（VALIDATION_PLAN §3.3）をすべて満たすこと**:

@@ -1,5 +1,76 @@
 # DEVELOPMENT_STATUS
 
+VELO-332 — 保存済み Tailscale 証跡の前後差分と判定不能を区別する（スクリプト + テスト）
+
+`scripts/compare-tailscale-evidence.ps1` を追加した。`verify-bandwidth.ps1` の結果 JSON から `TailscaleEvidence.Before` / `After` を読み、
+前後のアダプターとルートを比べる。採取、測定、ゲート判定、採取スキーマは変えていない。
+
+- **Status**: 前後とも完全に採取された場合だけ `NO_DIFFERENCE` か `DIFFERENCE_FOUND`。採取失敗、部分取得、旧形式、項目の欠損、不正な値、
+  壊れた JSON は `INSUFFICIENT` とし、`Differences` を空配列ではなく `null` にする。
+- **置き換えたもの**: ランブック §4.3 の照合例。取得に失敗しても比較結果が空になり、差分なしと読み違えるおそれがあった。
+- **共用関数の修正**: `lib/VelocixSampleReader.ps1` の JSON 検査は、`Count` というキーを含む正しい JSON を、キーの重複と誤判定することがあった。
+  帯域計測の結果 JSON が該当する。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 不正な IP アドレスとプレフィックス長、GUID・説明・名前と保存された識別根拠の矛盾を `INSUFFICIENT` にした。
+  識別根拠の条件は採取側と共用する（採取結果は変えていない）。採取時刻は JSON の自動変換を受けない文字列で検査し、両シェルの判定差をなくした。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `696691befbc8621969d280fa9e64f93417666c97` を確認した。
+
+- **実装者**: 両シェルで専用テスト 617 件、`Test-TailscaleEvidence.ps1` 112 件（`verify-bandwidth.ps1` 本体が保存した JSON の照合を含む）、
+  `Test-VerifyBandwidthPorts.ps1` 146 件、`Test-VerifyBandwidthRatio.ps1` 936 件、`Test-VerifyBandwidthTransport.ps1` 2253 件、
+  `Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、`Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **レビュー前の `4913c2f5b635fa2bbf45f67281c0b37c75f41b17` で確認し、再実施していないもの**: JSON 検査を共用するテスト 5 本
+  （351、386、486、624、351 件、失敗 0。以後 JSON 検査は変更なし）と、この PC の Tailscale を続けて 2 回採取した証跡の照合
+  （`NO_DIFFERENCE`。保存と照合のシェルを入れ替えても同じ。読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-332 と PR に記録する。
+- **未検証**: 実際の帯域計測で保存した証跡。H3 / T5 と B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-331 — 帯域計測の前後に Tailscale のアダプターとルートの証跡を残す（スクリプト + テスト）
+
+`verify-bandwidth.ps1` の結果 JSON に `TailscaleEvidence` を追加した。測定の直前と直後のアダプター（GUID、ifIndex、状態）と、そのインターフェイスの
+ルート（宛先、ネクストホップ、メトリック）を記録する。既存の `TailscaleBefore` / `TailscaleAfter`、測定、ゲート判定は変えていない。
+
+- **区別できるもの**: 未検出は空配列、取得失敗は `null` と `Failed`、一部の欠測は `Partial`。同数のルートの入れ替わりも差分で分かる。
+- **対象の特定**: Tailscale の固定 GUID かアダプターの説明で特定する。接続名か Wintun という説明だけが一致したものは `Unconfirmed` とし、
+  ルートは宛先の範囲ではなくインターフェイスごとに記録する。
+- **共用**: 「該当なし」エラーの判別と数値の変換は `lib/VelocixDefaultRoute.ps1` を使う。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 測定後の採取を、集計と判定の前に移した。照合例の比較キーに識別結果と説明を加えた。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。測定中の一時的な変化、Tailscale の通信、変化の原因は確認できない。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `829a1c882caf8daf047b9e3e5260ec0829f56f0c` を確認した。
+
+- **実装者**: 両シェルで専用テスト 104 件、`Test-VerifyBandwidthPorts.ps1` 145 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+  `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、失敗 0。
+  ほかに、この PC の Tailscale アダプターとルートを採取関数で読み取れることを両シェルで確認した（読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-331 と PR に記録する。
+- **未検証**: 実際の帯域計測での証跡。H3 / T5 と B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-329 — B1 の保存済み長時間観測と集計結果を照合する（スクリプト + テスト）
+
+`scripts/confirm-longrun-summary.ps1` を追加した。保存済みの samples JSONL から、有効サンプル数、観測時間、IPC 可用性、Error 状態、再起動を
+採取時と同じ関数で再集計し、同じ回の summary JSON と照合する。B1 の合否は判定しない。
+
+- **既存機能との違い**: `validate-artifacts.ps1` は各ファイルを単独で検査し、samples と summary を突き合わせない。
+  `confirm-restart-evidence.ps1` は再集計と照合を行うが、B3 の条件（600 秒、再起動を予期、復帰レポートが必要）に固定されている。
+- **Status**: 証跡の不足、破損、summary との不一致があれば `INSUFFICIENT`。なければ、条件に反する事象を観測した場合は
+  `FAILURE_OBSERVED`、観測しなかった場合は `CONDITIONS_MET`。`INSUFFICIENT` でも、読めた範囲の事象は `ObservedFailures` に残す。
+- **B1 の採取条件**: 5 時間以上、可用性の下限 99% 以上、再起動を予期しない、attach モード、ServicePid あり。違えば `INSUFFICIENT`。
+- **採取側より厳しい点**: 行の欠番や重複、採取の空白、予定した最後のサンプルの欠落、サービスプロセスの消失は、採取側の Verdict が PASS でも指摘する。
+- **独立レビューの指摘への対応**: 末尾の欠落の検査を追加した。採取側が出力できない PID と終了コード（範囲外、文字列など）は証跡不足とする。
+- **メモリ傾向**: 参考値として出力し、Status に影響しない。
+- **共用**: 観測時間の下限の式を `Get-LongRunMinObservedSec`、連続性の検査を `lib/VelocixSampleReader.ps1` にまとめた。判定は変えていない。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `e8a70cec5436f9462b96371c2db722da36ee58d1` を確認した。
+
+- **実装者**: 両シェルで専用テスト 486 件、`Test-VelocixLongRun.ps1` 351 件、`Test-VelocixArtifactCheck.ps1` 379 件、残りの長時間観測テスト 4 本が
+  合格し、失敗 0。24 時間分（8,640 行）の合成データも、作成と照合のシェルを入れ替えて同じ結果になった。すべて合成データ。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-329 と PR に記録する。
+- **限界**: 実機の Windows Service を観測したこと、サービスログの保存、ファイルが変更されていないことは確認できない。
+- **未検証**: 実サービスから採取した証跡。B1 の実機受入は未実施のままで、実施条件を待っている。
+
 VELO-328 — B4 の保存済み観測から物理 NIC の健康状態遷移と欠測を確認する（スクリプト + テスト）
 
 `scripts/summarize-nic-health.ps1` を追加した。長時間観測の samples JSONL から、指定した NIC ごとに、確認できた件数、時刻付きの状態遷移、

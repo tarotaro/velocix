@@ -58,6 +58,9 @@
         upload / download / MultiConn / T7 の成果物一式で構成する
         （runbook §4.4 / 付録F.2・validate-artifacts.ps1 の構成チェック）。
 
+    Tailscale の証跡 (VELO-331): 結果 JSON の TailscaleEvidence に、測定前後のアダプターと
+      ルートを記録する。判定には使わない。照合方法と確認できる範囲は runbook §4.3 を参照。
+
     物理 NIC 判定 (F5): MSFT_NetAdapter の Virtual / ConnectorPresent / HardwareInterface
       プロパティを主判定に使い、名前文字列一致は補助とする。
       PhysicalMediaType は USB NIC で 802.3 を返さない個体があるため、
@@ -189,6 +192,7 @@ $ErrorActionPreference = 'Stop'
 # （実測: USB Ethernet）は PerfCounterRaw にフォールバックし、取得不能は
 # NOT_OBSERVABLE として扱う（旧版は増分 0 として FAIL / 黙ってスキップしていた）。
 . (Join-Path $PSScriptRoot 'lib/VelocixAcceptance.ps1')
+. (Join-Path $PSScriptRoot 'lib/VelocixTailscaleEvidence.ps1')
 
 # ---------------------------------------------------------------------------
 # 除外パターン: 仮想 / VPN / 疑似アダプター（指示書の既定除外リスト・補助判定）
@@ -799,6 +803,9 @@ if ($T7EvidenceFile) {
     }
 }
 
+# VELO-331: 測定後の証跡と照合する Tailscale のアダプターとルート（判定には使わない）
+$tailscaleEvidenceBefore = Get-TailscaleEvidence
+
 Initialize-CounterCollection
 Write-Host ("NIC カウンタ採取: セレクター={0}, PerfCounter インスタンス {1} 件{2}" -f `
     $(if ($script:StatisticsPlan.Available) { $script:StatisticsPlan.Selector } else { "利用不可 ($($script:StatisticsPlan.Reason))" }),
@@ -1158,6 +1165,9 @@ if ($runModes -contains 'MultiConn') {
         }
     }
 }
+
+# VELO-331: 最後の測定の直後に採取する（集計・判定中の変化を測定後の状態として残さない）
+$tailscaleEvidenceAfter = Get-TailscaleEvidence
 
 # ---------------------------------------------------------------------------
 # 統計と出力
@@ -1622,6 +1632,12 @@ $report = [PSCustomObject]@{
     }
     TailscaleBefore = $tailscaleBefore
     TailscaleAfter  = (Get-TailscaleState)
+    # VELO-331: 上の 2 つの文字列では区別できない取得失敗・未検出・ルートの入れ替わりを照合する
+    TailscaleEvidence = [PSCustomObject]@{
+        SchemaVersion = 1
+        Before        = $tailscaleEvidenceBefore
+        After         = $tailscaleEvidenceAfter
+    }
     Gate       = $gateResult
     # VELO-93: M1 受入判定（T2b / T7 / 反復充足）— 中核ゲート (Gate) とは別に
     # 「未実施を PASS にしない」機械判定項目を永続化する。

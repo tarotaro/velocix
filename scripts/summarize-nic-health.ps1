@@ -90,39 +90,6 @@ function Format-OptionalUtc {
     if ($null -ne $Sample) { return (Format-LongRunUtc $Sample.TimestampUtc) }
 }
 
-# NIC によらない欠測を各行に付ける。Unusable はサンプルを使えない理由、Breaks は直前から連続しない理由。
-function Add-ContinuityCodes {
-    param([object[]]$Entries)
-    $previous = $null       # 直前に読めたサンプル
-    $previousUptime = $null # 直前に IPC が成功したサンプルの uptime
-    $lastSeq = 0            # 読めない行も 1 件と数えた、直前の seq
-    foreach ($entry in $Entries) {
-        $unusable = $null
-        $breaks = @()
-        $sample = $entry.Sample
-        if ($null -eq $sample) { $unusable = 'CorruptLine'; $lastSeq++ }
-        elseif ($null -ne $previous -and $sample.Seq -le $previous.Seq) { $unusable = 'SequenceRepeated' }
-        else {
-            if ($sample.Seq -ne $lastSeq + 1) { $breaks += 'SequenceGap' }
-            if ($null -ne $previous) {
-                $elapsed = ($sample.TimestampUtc - $previous.TimestampUtc).TotalSeconds
-                if ($elapsed -le 0) { $breaks += 'ClockNotIncreasing' }
-                elseif ($elapsed -gt $SampleIntervalSec * ([double]$sample.Seq - $previous.Seq + 1)) { $breaks += 'TimeGap' }
-            }
-            $previous = $sample
-            $lastSeq = $sample.Seq
-
-            if ($sample.ProcessAlive -eq $false) { $unusable = 'ProcessGone' }
-            elseif ($entry.IpcFailed) { $unusable = 'IpcFailed' }
-            else {
-                if ($null -ne $previousUptime -and $sample.UptimeSeconds -lt $previousUptime) { $breaks += 'UptimeReset' }
-                $previousUptime = $sample.UptimeSeconds
-            }
-        }
-        $entry | Add-Member -NotePropertyMembers @{ Unusable = $unusable; Breaks = $breaks }
-    }
-}
-
 function Get-NicHealth {
     param([string]$Name, [object[]]$Entries)
     $transitions = New-Object System.Collections.ArrayList
@@ -212,7 +179,7 @@ if ($file -isnot [System.IO.FileInfo]) { throw "ファイルではありませ�
 $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
 
 $entries = @(Read-LongRunSampleEntries $bytes)
-Add-ContinuityCodes $entries
+Add-ContinuityCodes $entries $SampleIntervalSec
 $nics = @($NicName | Select-Object -Unique | ForEach-Object { Get-NicHealth $_ $entries })
 
 $status = 'ALL_AVAILABLE'
