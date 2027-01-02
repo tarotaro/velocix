@@ -107,7 +107,15 @@ try {
         $format.TimeSeparator = $separator
         $time = $logTime.ToString('HH:mm:ss.fff', $format)
         $lines = @((New-Completion -Time $time), (New-Failure).Replace('12:10:00.000', $time), $started.Replace('12:00:00.000', $time))
-        Assert-Case "区切り '$separator'" (Invoke-Target $lines) 'DETECTION_FAILED' '1:1/12/False' '2:event'
+        foreach ($name in 'utf-8', 'utf-8 BOM', 'utf-16', 'utf-16BE', 'shift_jis') {
+            $encoding = if ($name -eq 'utf-8 BOM') { New-Object System.Text.UTF8Encoding($true) }
+            elseif ($name -eq 'utf-8') { New-Object System.Text.UTF8Encoding($false) }
+            else { [System.Text.Encoding]::GetEncoding($name) }
+            if ($encoding.GetString($encoding.GetBytes($separator)) -cne $separator) { continue }
+            $r = Invoke-Target $lines $encoding
+            Assert-Case "区切り '$separator' ($name)" $r 'DETECTION_FAILED' '1:1/12/False' '2:event'
+            Assert-Equal "$time $time" "$($r.Completions[0].LogTime) $($r.DetectionFailures[0].LogTime)" "区切り '$separator' ($name) → ログの時刻"
+        }
     }
 
     # --- 有効な別イベントの本文に似た語がある ---
@@ -186,6 +194,28 @@ try {
             $r.Status -cne 'INSUFFICIENT' -or $r.CompletionCount -ne 0 -or $r.Reasons[0].Code -cne 'MalformedLine'
         })
     Assert-Equal '' ($accepted -join ' ') '途中で切れた完了行は、どの位置でも MalformedLine'
+
+    # 本文の先頭がどこまで欠けても、有効な完了行と一緒にあるときに見逃さない。
+    foreach ($case in @(@('完了行', $good, $good.Length), @('検出失敗', (New-Failure), (New-Failure).IndexOf(' System.')))) {
+        $start = $case[1].IndexOf($category) + $category.Length + 1
+        $prefix = $case[1].Substring(0, $start)
+        $bodies = @(($start + 1)..($case[2] - 1) | ForEach-Object { $prefix + $case[1].Substring($_) })
+        $r = Invoke-Target (@($good) + $bodies)
+        Assert-Case "$($case[0])の本文の先頭が欠けた行" $r 'INSUFFICIENT' '1:1/12/False' '' "MalformedLine:$($bodies.Count)@2"
+    }
+    Assert-Case '本文の両端が欠けた行' (Invoke-Target @($good, "12:05:00.000 info: $category display state notif")) 'INSUFFICIENT' '1:1/12/False' '' 'MalformedLine:1@2'
+    $tail = $good.Substring($good.IndexOf('FirstNotified'))
+    Assert-Case '選択イベントの NIC 名が完了行の後半と同じ' (Invoke-Target @($good, "12:05:00.000 info: $category NIC selection set to explicit: $tail", "12:05:01.000 info: $category NIC selection set to explicit: Ethernet, $tail")) 'COMPLETED' '1:1/12/False'
+    foreach ($byte in 0x80, 0x81, 0xA0, 0xFF) {
+        $line = New-Completion -Time "12$([char]$byte)04$([char]$byte)05.135"
+        Assert-Case "時刻が UTF-8 でも CP932 でもない ($byte)" (Invoke-Target -Bytes ([System.Text.Encoding]::GetEncoding(28591).GetBytes($line))) 'INSUFFICIENT' '' '' 'MalformedLine:1@1 NoCompletion:1@'
+    }
+
+    # ホストのほかの文言を製品ソースから集め、対象行の残りと誤らないこと。
+    $others = @([regex]::Matches($hostSource, '_logger\.Log\w*\((?:\s*ex,)?\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } |
+            Where-Object { $_ -cne $completedTemplate -and $_ -cne $failedTemplate })
+    Assert-Equal 'True' ($others.Count -ge 10) 'ホストのほかの文言を集められる'
+    Assert-Case 'ホストのほかの文言' (Invoke-Target (@($good) + @($others | ForEach-Object { "12:05:00.000 info: $category $_" }))) 'COMPLETED' '1:1/12/False'
 
     # --- 実行できない入力 ---
     foreach ($path in (Join-Path $tempDir 'none.log'), $tempDir) {

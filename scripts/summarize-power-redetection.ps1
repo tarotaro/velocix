@@ -90,9 +90,13 @@ $completedMessage = [regex]('^' + [regex]::Escape($completedText) +
     '(?<count>[1-9][0-9]*) FirstNotifiedAtUtc=(?<utc>[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{7}Z) ElapsedMs=(?<elapsed>0|[1-9][0-9]*) BindingsChanged=(?<changed>True|False)\z')
 $failedMessage = [regex]'^NIC detection failed \((?<trigger>event|periodic|manual)\); keeping the previous inventory [^ ]'
 
+$failedFull = @('event', 'periodic', 'manual' | ForEach-Object { "$failedText$_); keeping the previous inventory" })
+
 # 別のイベントとして読める行は、本文の先頭が対象の文言のときだけ対象行とみなす。NIC 名などの
 # 自由な文字列に同じ語が含まれることがあるため、本文の途中は調べない。
 $targetStart = [regex]'(?i)^\s*NIC (?:re-detection|detection failed)'
+# 値の途中または次の項目から始まる、完了行の後半。
+$fieldStart = [regex]'^(?:[0-9A-Za-z:.-]* )?(?:FirstNotifiedAtUtc|ElapsedMs|BindingsChanged)='
 # 行が連結して、別の行の途中から対象行が始まっている場合。
 $joinedTarget = [regex]('(?i).(?<time>' + $header + $hostCategory + '\s*NIC (?:re-detection|detection failed)')
 # 行頭が壊れて、どのイベントか分からない行に残った対象行の語。
@@ -100,12 +104,51 @@ $fragment = [regex]'(?i)NIC re-detection completed|display state notification\)|
 
 $maxElapsedMs = [long][Math]::Floor([TimeSpan]::MaxValue.Ticks / [decimal][TimeSpan]::TicksPerMillisecond)
 
+# ホストの本文が、対象の文言の一部だけか、対象行の前を失った残りなら $true。本文の先頭から
+# 照合するので、NIC 名など、別のイベントの途中にある同じ語には一致しない。
+function Test-TargetRemnant {
+    param([string]$Message)
+    $ordinal = [StringComparison]::Ordinal
+    foreach ($text in @($completedText) + $failedFull) {
+        if ($text.IndexOf($Message, $ordinal) -ge 0) { return $true }
+    }
+    if ($fieldStart.IsMatch($Message) -or 'True'.EndsWith($Message, $ordinal) -or 'False'.EndsWith($Message, $ordinal)) { return $true }
+
+    # 最初の「=」までが、固定の文言か項目名の後半か。
+    $head = $Message.Substring(0, $Message.IndexOf('=') + 1)
+    if ($head.Length -gt 0) {
+        foreach ($text in $completedText, 'FirstNotifiedAtUtc=', 'ElapsedMs=', 'BindingsChanged=') {
+            if ($text.EndsWith($head, $ordinal)) { return $true }
+        }
+    }
+    # 失敗の文言の後半に、例外の本文が続いているか。
+    foreach ($text in $failedFull) {
+        for ($i = 0; $i -lt $text.Length; $i++) {
+            if ($Message.StartsWith($text.Substring($i) + ' ', $ordinal)) { return $true }
+        }
+    }
+    return $false
+}
+
+# Latin-1 で読んだ時刻を元の文字に戻す。UTF-8 でも CP932 でもなければ $null。
+function ConvertFrom-LogTime {
+    param([string]$Text)
+    if (-not $isByteText) { return $Text }
+    foreach ($candidate in $timeEncodings) {
+        try { $decoded = $candidate.GetString($encoding.GetBytes($Text)) } catch [System.Text.DecoderFallbackException] { continue }
+        # CP932 の未定義のバイト（0x80、0xA0、0xFD～0xFF）は、例外にならずこれらの文字になる。
+        if ($decoded -cnotmatch '[\u0080\uF8F0-\uF8F3]') { return $decoded }
+    }
+    return $null
+}
+
 # 完了行の値を返す。範囲外の値や無効な時刻なら $null。
 function ConvertTo-Completion {
     param([System.Text.RegularExpressions.Match]$Match, [int]$LineNumber, [string]$LogTime)
     $count = 0
     $elapsed = [long]0
     $utc = [DateTime]::MinValue
+    if (-not $LogTime) { return $null }
     if (-not [int]::TryParse($Match.Groups['count'].Value, [ref]$count)) { return $null }
     if (-not [long]::TryParse($Match.Groups['elapsed'].Value, [ref]$elapsed) -or $elapsed -gt $maxElapsedMs) { return $null }
     $styles = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
@@ -125,13 +168,19 @@ $file = Get-Item -LiteralPath $LogPath
 if ($file -isnot [System.IO.FileInfo]) { throw "ファイルではありません: $LogPath" }
 
 # 対象行は ASCII だけなので、UTF-16 以外は 1 バイトを 1 文字に写す Latin-1 で読む。
-# CP932 や壊れたバイトが混じっても、対象行の照合に影響しない。
+# CP932 や壊れたバイトが混じっても、対象行の照合に影響しない。時刻だけは出力前に元の文字に戻す。
 $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
 $encoding = [System.Text.Encoding]::GetEncoding(28591)
 $offset = 0
 if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $encoding = [System.Text.Encoding]::Unicode; $offset = 2 }
 elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $encoding = [System.Text.Encoding]::BigEndianUnicode; $offset = 2 }
 elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $offset = 3 }
+
+$isByteText = $encoding.CodePage -eq 28591
+$timeEncodings = @(
+    (New-Object System.Text.UTF8Encoding($false, $true))
+    [System.Text.Encoding]::GetEncoding(932, [System.Text.EncoderFallback]::ExceptionFallback, [System.Text.DecoderFallback]::ExceptionFallback)
+)
 
 $completions = New-Object System.Collections.Generic.List[object]
 $failures = New-Object System.Collections.Generic.List[object]
@@ -150,19 +199,20 @@ foreach ($rawLine in $encoding.GetString($bytes, $offset, $bytes.Length - $offse
     $hostMatch = $hostLine.Match($line)
     $message = $hostMatch.Groups['message'].Value
     if ($hostMatch.Success -and $hostMatch.Groups['gap'].Value -ceq ' ') {
+        $logTime = ConvertFrom-LogTime $hostMatch.Groups['time'].Value
         $level = $hostMatch.Groups['level'].Value
         $completion = $null
         $match = $completedMessage.Match($message)
         if ($level -ceq 'info' -and $match.Success) {
-            $completion = ConvertTo-Completion $match $lineNumber $hostMatch.Groups['time'].Value
+            $completion = ConvertTo-Completion $match $lineNumber $logTime
         }
         if ($null -ne $completion) { $completions.Add($completion); continue }
 
         $match = $failedMessage.Match($message)
-        if ($level -ceq 'fail' -and $match.Success) {
+        if ($level -ceq 'fail' -and $match.Success -and $logTime) {
             $failures.Add([PSCustomObject][ordered]@{
                     LineNumber = $lineNumber
-                    LogTime    = $hostMatch.Groups['time'].Value
+                    LogTime    = $logTime
                     Trigger    = $match.Groups['trigger'].Value
                 })
             if ($joinedTarget.IsMatch($line)) { Add-Reason MalformedLine $lineNumber }
@@ -174,9 +224,7 @@ foreach ($rawLine in $encoding.GetString($bytes, $offset, $bytes.Length - $offse
     $anyMatch = $anyLine.Match($line)
     $damaged = $joinedTarget.IsMatch($line)
     if ($hostMatch.Success) {
-        # 対象の文言の途中で切れた行も含む。
-        $damaged = $damaged -or $targetStart.IsMatch($message) -or
-            $completedText.StartsWith($message, [StringComparison]::Ordinal) -or $failedText.StartsWith($message, [StringComparison]::Ordinal)
+        $damaged = $damaged -or $targetStart.IsMatch($message) -or (Test-TargetRemnant $message.TrimStart())
     }
     elseif ($anyMatch.Success) { $damaged = $damaged -or $targetStart.IsMatch($anyMatch.Groups['message'].Value) }
     else { $damaged = $damaged -or $fragment.IsMatch($line) }
