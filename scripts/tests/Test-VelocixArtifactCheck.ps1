@@ -538,6 +538,63 @@ Assert-True (Test-HasFinding $rT7SendFail.Findings 'ERROR' 'INCONSISTENT_PASS') 
 $rT2bShort = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Runs": 3, "RequiredRuns": 3', '"Runs": 2, "RequiredRuns": 3'))
 Assert-True (Test-HasFinding $rT2bShort.Findings 'ERROR' 'INSUFFICIENT_RUNS') 'T2b PASS だが Runs=2 < 3 → INSUFFICIENT_RUNS（VELO-93 回帰要点）'
 
+# --- VELO-334: T2b PASS エビデンスの厳密検証（IPv4 書式 / JSON 真偽値 / 数値）------
+# 保存済みエビデンスの不正値は素通りさせない。再現パターン 3 種（main 6109b45 で再現済み）:
+#   (1) bad-ipv4 等の不正 IPv4 を候補 NIC / PerNic / 接続レコード一貫して不正値
+#       → 旧実装は文字列一致のみで素通りしていた。
+#   (2) MultiConn 行の AllConnectionsCarried を JSON 文字列 "false" に
+#       → 旧実装は [bool]"false" = $true となり素通りしていた。
+#   (3) Acceptance.T2b.DurationSec に解析不能値 "bad"
+#       → 旧実装は [double] キャストで例外を送出し finding を返していなかった。
+# フィクスチャは内部整合な full-PASS 主張への .Replace 変形で突く（VELO-93 回帰と同じ方針）。
+
+# (1) IPv4 書式: 厳密点字四つ組み（0-255・先頭 0 禁止・空白なし・4 parts）
+$rBadIp = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('192.168.1.10', 'bad-ipv4'))
+Assert-Equal 18 @($rBadIp.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'bad-ipv4 を候補/PerNic/接続レコード一貫して不正 → ERROR 18 件（MultiConn 行あたり候補 1 + PerNic 1 + BindIp 4 × 3 行）'
+Assert-True (Test-HasFinding $rBadIp.Findings 'ERROR' 'INCONSISTENT_PASS') 'IPv4 書式違反 → INCONSISTENT_PASS（VELO-334 回帰要点）'
+# BindIp のみ不正（候補側は有効）: 書式検査と候補不一致検査が同時に発火する
+$rBindBad = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"BindIp": "192.168.1.11"', '"BindIp": "192.168.1.999"'))
+Assert-True (Test-HasFinding $rBindBad.Findings 'ERROR' 'INCONSISTENT_PASS') 'BindIp=192.168.1.999（octet 256 超）で候補側が有効 → ERROR（書式 + 候補不一致）'
+
+# Test-ArtifactStrictIPv4 の直接ユニット検査（ IPAddress.TryParse を使わない決定論的な実装）
+foreach ($okIp in '192.168.1.10', '0.0.0.0', '255.255.255.255', '10.0.0.1') {
+    Assert-True (Test-ArtifactStrictIPv4 -Value $okIp) "Test-ArtifactStrictIPv4 有効形式を受理: $okIp"
+}
+foreach ($badIp in 'bad-ipv4', '', '192.168.1.256', '0192.168.1.10', '192.168.01.10', '192.168.1', '192.168.1.1.1', ' 192.168.1.10', '192.168.1.10 ', '192.168.1.-10') {
+    Assert-True (-not (Test-ArtifactStrictIPv4 -Value $badIp)) "Test-ArtifactStrictIPv4 不正形式を拒否: '$badIp'"
+}
+Assert-True (-not (Test-ArtifactStrictIPv4 -Value $null)) 'Test-ArtifactStrictIPv4 は $null を拒否'
+Assert-True (-not (Test-ArtifactStrictIPv4 -Value 12345)) 'Test-ArtifactStrictIPv4 は非文字列（int）を拒否'
+
+# (2) JSON 真偽値の厳密性: boolean の true のみ受理（文字列や JSON false は通さない）
+$rStrFalse = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllConnectionsCarried": true, "ConnectionDistribution', '"AllConnectionsCarried": "false", "ConnectionDistribution'))
+Assert-Equal 3 @($rStrFalse.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn AllConnectionsCarried="false"（文字列）→ ERROR 3 件（[bool]"false"=$true の穴を塞いだ、VELO-334 回帰要点）'
+$rJsonFalse = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllConnectionsCarried": true, "ConnectionDistribution', '"AllConnectionsCarried": false, "ConnectionDistribution'))
+Assert-Equal 3 @($rJsonFalse.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn AllConnectionsCarried=false（JSON boolean false）→ ERROR 3 件（true のみ受理）'
+$rStrTrue = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllPositive": true', '"AllPositive": "true"'))
+Assert-Equal 3 @($rStrTrue.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'ConnectionDistribution.AllPositive="true"（文字列）→ ERROR 3 件'
+
+# (3) 数値: 解析不能値は例外を投げず ERROR finding にする。数値文字列は受理する
+#     （MinSentRatio の Get-VelocixNumericOrNull 扱いですり合わせ）。
+$rDurBadThrew = $false
+$rDurBad = $null
+try {
+    $rDurBad = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": "bad"'))
+}
+catch {
+    $rDurBadThrew = $true
+}
+Assert-True (-not $rDurBadThrew) 'DurationSec="bad" → 例外を送出しない（旧実装は [double] キャストで投げていた）'
+Assert-Equal 1 @($rDurBad.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'DurationSec="bad" → ERROR 1 件（数値検証の失敗を finding で報告）'
+$rDurStr = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": "30"'))
+Assert-Equal 0 $rDurStr.Findings.Count 'DurationSec="30"（数値文字列）→ finding なし（MinSentRatio と同じく数値文字列は受理）'
+$rRunsBad = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Runs": 3, "RequiredRuns": 3', '"Runs": "bad", "RequiredRuns": 3'))
+Assert-Equal 1 @($rRunsBad.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b Runs="bad" → ERROR 1 件（例外なし・Runs と行数の突合はスキップ）'
+$rNicBad = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"NicCount": 2, "RequiredNicCount": 2', '"NicCount": "bad", "RequiredNicCount": 2'))
+Assert-Equal 4 @($rNicBad.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'T2b NicCount="bad" → ERROR 4 件（ブロック 1 + MultiConn 行あたり 3）'
+$rConnErrBad = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionErrors": 0, "AllConnectionsCarried": true, "ConnectionDistribution', '"ConnectionErrors": "bad", "AllConnectionsCarried": true, "ConnectionDistribution'))
+Assert-Equal 6 @($rConnErrBad.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn ConnectionErrors="bad" → ERROR 6 件（行レベル 3 + 接続レコード突合 3）'
+
 # ---------------------------------------------------------------------------
 # VELO-93 独立レビュー修正の回帰（Claude-mac レビュー指摘 1〜6 + 軽微項目）
 #   共通方針: バリデーターは成果物の自己申告値を信用せず、固定基準値

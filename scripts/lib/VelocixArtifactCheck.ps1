@@ -417,6 +417,26 @@ function Get-ArtifactWholeNumber {
     return [long]$number
 }
 
+# 点字書式の IPv4 を厳密に検証する（VELO-334）。正規形式 0-255.0-255.0-255.0-255
+# のみ受理: 各 octet は 1〜3 桁の数字・先頭 0 禁止・空白や改行を含まない・4 parts。
+# IPAddress.TryParse は先頭 0（10 進/8 進/16 進）や短縮形式を受理しカルチャ依存の
+# ため使わない。純粋関数・PS 5.1 / pwsh 7 で決定論的。
+function Test-ArtifactStrictIPv4 {
+    param($Value)
+    if ($Value -isnot [string]) { return $false }
+    $parts = $Value.Split('.')
+    if ($parts.Count -ne 4) { return $false }
+    foreach ($part in $parts) {
+        if ($part.Length -lt 1 -or $part.Length -gt 3) { return $false }
+        foreach ($ch in $part.ToCharArray()) {
+            if ($ch -lt '0' -or $ch -gt '9') { return $false }
+        }
+        if ($part.Length -gt 1 -and $part[0] -eq '0') { return $false }
+        if ([int]$part -gt 255) { return $false }
+    }
+    return $true
+}
+
 # T2b PASS を主張する MultiConn 行 1 件を、接続レコードから再計算して突合する（VELO-300）。
 # 集計値（ConnectionsPerNic / PerNic.Connections / ExpectedConnections 等）は自己申告なので、
 # Connections の各レコードを ifIndex で NIC に割り当てて数え直す。生成側は
@@ -448,6 +468,11 @@ function Get-T2bConnectionProblems {
         $ifIndex = Get-ArtifactWholeNumber -Object $candidate -Name 'ifIndex'
         if ($null -eq $ifIndex) { $problems.Add('a Candidates entry has no valid ifIndex'); continue }
         if ($nics.Contains("$ifIndex")) { $problems.Add("Candidates has duplicate ifIndex $ifIndex"); continue }
+        # VELO-334: IPv4 は書式も検証する（同一不正値の一致で通さない — 厳密点字四つ組み）
+        $candidateIp = Get-ArtifactRawField -Object $candidate -Name 'IPv4'
+        if (-not (Test-ArtifactStrictIPv4 -Value $candidateIp)) {
+            $problems.Add("Candidates entry ifIndex $ifIndex has invalid IPv4 '$candidateIp' (strict dotted-quad required)")
+        }
         $nics["$ifIndex"] = [PSCustomObject]@{
             Name = [string](Get-ArtifactJsonField -Object $candidate -Name 'Name')
             IPv4 = [string](Get-ArtifactJsonField -Object $candidate -Name 'IPv4')
@@ -475,6 +500,11 @@ function Get-T2bConnectionProblems {
         $nic.Declared = $connections
         $entryName = Get-ArtifactRawField -Object $entry -Name 'Nic'
         $entryIp = Get-ArtifactRawField -Object $entry -Name 'IPv4'
+        # VELO-334: 候補との一致検査に依らず、PerNic 自身の IPv4 書式も検証する
+        # （候補側も同じ不正値なら一致検査は素通りするため）。
+        if (-not (Test-ArtifactStrictIPv4 -Value $entryIp)) {
+            $problems.Add("PerNic ifIndex $ifIndex has invalid IPv4 '$entryIp' (strict dotted-quad required)")
+        }
         if ($entryName -isnot [string] -or $entryIp -isnot [string] -or $entryName -ne $nic.Name -or $entryIp -ne $nic.IPv4) {
             $problems.Add("PerNic ifIndex $ifIndex Nic / IPv4 disagrees with Candidates")
         }
@@ -507,6 +537,10 @@ function Get-T2bConnectionProblems {
         $nic = $nics["$ifIndex"]
         $nic.Actual++
         $bindIp = Get-ArtifactRawField -Object $record -Name 'BindIp'
+        # VELO-334: BindIp の書式検証（一致検査は候補側が同じ不正値だと素通りする）
+        if (-not (Test-ArtifactStrictIPv4 -Value $bindIp)) {
+            $problems.Add("Connections[$recordIndex] BindIp '$bindIp' is not a strict dotted-quad IPv4")
+        }
         if ($bindIp -isnot [string] -or [string]::IsNullOrWhiteSpace($bindIp) -or $bindIp -ne $nic.IPv4) {
             $problems.Add("Connections[$recordIndex] BindIp '$bindIp' disagrees with candidate ifIndex $ifIndex ('$($nic.IPv4)')")
         }
@@ -866,30 +900,49 @@ function Test-VelocixVerifyArtifact {
                 # 反復充足（T2b マトリクス: 3 回以上 — VALIDATION_PLAN §3.2）。
                 # VELO-93 レビュー修正: 必要回数は固定値（成果物の自己申告
                 # RequiredRuns を信用しない）。
-                $t2bRuns = 0
-                $tr = Get-ArtifactJsonField -Object $t2b -Name 'Runs'
-                if ($null -ne $tr) { $t2bRuns = [int]$tr }
+                # VELO-334: [int] キャストは非数値文字列で例外を投げるため、
+                # Get-ArtifactWholeNumber で検証し、不正値は ERROR finding にする。
+                # 欠落時は従来どおり 0 扱い（INSUFFICIENT_RUNS を発火）。
+                $t2bRunsRaw = Get-ArtifactRawField -Object $t2b -Name 'Runs'
+                $t2bRuns = Get-ArtifactWholeNumber -Object $t2b -Name 'Runs'
+                if ($null -ne $t2bRunsRaw -and $null -eq $t2bRuns) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: Acceptance.T2b.Verdict=PASS but Runs='$t2bRunsRaw' is not a whole number"))
+                }
+                elseif ($null -eq $t2bRuns) { $t2bRuns = 0 }
                 $t2bRequired = $script:VelocixM1MultiConnRequiredRuns
-                if ($t2bRuns -lt $t2bRequired) {
+                if ($null -ne $t2bRuns -and $t2bRuns -lt $t2bRequired) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INSUFFICIENT_RUNS' `
                             -Message "velocix-verify: Acceptance.T2b.Verdict=PASS but Runs=$t2bRuns < fixed RequiredRuns=$t2bRequired (T2b requires >= $t2bRequired runs)"))
                 }
                 # VELO-93 レビュー修正: T2b criteria（NIC 数 / 接続数/NIC /
                 # 継続時間）を固定基準値で検査する（通常実行の偽 PASS を防ぐ —
                 # -ConnectionsPerNic 1 / -DurationSec 5 / 候補 NIC 1 本）。
-                $t2bConnPerNic = Get-ArtifactJsonField -Object $t2b -Name 'ConnectionsPerNic'
-                if ($null -eq $t2bConnPerNic -or [int]$t2bConnPerNic -lt $script:VelocixM1RequiredConnectionsPerNic) {
+                # VELO-334: 欠落と不正値の両方を 1 件の finding で報告（MinSentRatio と同じ規約）。
+                $t2bConnPerNicRaw = Get-ArtifactRawField -Object $t2b -Name 'ConnectionsPerNic'
+                $t2bConnPerNic = Get-ArtifactWholeNumber -Object $t2b -Name 'ConnectionsPerNic'
+                if ($null -eq $t2bConnPerNic -or $t2bConnPerNic -lt $script:VelocixM1RequiredConnectionsPerNic) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                            -Message "velocix-verify: T2b PASS but ConnectionsPerNic='$t2bConnPerNic' < fixed criterion $($script:VelocixM1RequiredConnectionsPerNic) (VALIDATION_PLAN §3.2)"))
+                            -Message "velocix-verify: T2b PASS but ConnectionsPerNic='$t2bConnPerNicRaw' is missing or not a whole number >= $($script:VelocixM1RequiredConnectionsPerNic) (VALIDATION_PLAN §3.2)"))
                 }
-                $t2bDurSec = Get-ArtifactJsonField -Object $t2b -Name 'DurationSec'
-                if ($null -eq $t2bDurSec -or [double]$t2bDurSec -lt $script:VelocixM1RequiredDurationSec) {
+                # VELO-334: [double] キャストは非数値文字列で例外を投げるため、
+                # Get-VelocixNumericOrNull で検証する（MinSentRatio と同じ規約）。
+                $t2bDurSecRaw = Get-ArtifactRawField -Object $t2b -Name 'DurationSec'
+                $t2bDurSec = Get-VelocixNumericOrNull -Value $t2bDurSecRaw
+                if ($null -eq $t2bDurSec -or $t2bDurSec -lt $script:VelocixM1RequiredDurationSec) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                            -Message "velocix-verify: T2b PASS but DurationSec='$t2bDurSec' < fixed criterion $($script:VelocixM1RequiredDurationSec)s (VALIDATION_PLAN §3.2)"))
+                            -Message "velocix-verify: T2b PASS but DurationSec='$t2bDurSecRaw' is missing or not a number >= $($script:VelocixM1RequiredDurationSec)s (VALIDATION_PLAN §3.2)"))
                 }
-                $t2bNicCount = Get-ArtifactJsonField -Object $t2b -Name 'NicCount'
-                if ($null -eq $t2bNicCount) { $t2bNicCount = $candidates.Count }
-                if ([int]$t2bNicCount -lt $script:VelocixM1RequiredNicCount) {
+                # VELO-334: NicCount も整数として検証する（[int] キャストの例外防止）。
+                # フィールド欠落時は従来どおり候補 NIC 数へフォールバックする。
+                $t2bNicCountRaw = Get-ArtifactRawField -Object $t2b -Name 'NicCount'
+                $t2bNicCount = Get-ArtifactWholeNumber -Object $t2b -Name 'NicCount'
+                if ($null -eq $t2bNicCountRaw) { $t2bNicCount = $candidates.Count }
+                if ($null -eq $t2bNicCount) {
+                    $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                            -Message "velocix-verify: T2b PASS but NicCount='$t2bNicCountRaw' is not a whole number"))
+                }
+                elseif ($t2bNicCount -lt $script:VelocixM1RequiredNicCount) {
                     $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                             -Message "velocix-verify: T2b PASS but NicCount=$t2bNicCount < fixed criterion $($script:VelocixM1RequiredNicCount) (per-NIC distribution requires >= 2 NICs)"))
                 }
@@ -912,7 +965,9 @@ function Test-VelocixVerifyArtifact {
                 else {
                     # VELO-93 レビュー修正: T2b.Runs と Results の MultiConn 行数の
                     # 突合（ブロック記録と実証跡の不一致 = 偽 PASS）
-                    if ($t2bRuns -ne $mcRows.Count) {
+                    # VELO-334: Runs が不正値で未解決（$null）なら突合をスキップ
+                    # （既に INCONSISTENT_PASS を報告済み — 二重報告を避ける）。
+                    if ($null -ne $t2bRuns -and $t2bRuns -ne $mcRows.Count) {
                         $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                 -Message "velocix-verify: T2b PASS but T2b.Runs=$t2bRuns != MultiConn row count in Results ($($mcRows.Count)) (block record disagrees with evidence)"))
                     }
@@ -927,28 +982,41 @@ function Test-VelocixVerifyArtifact {
                     $mcRowIndex = 0
                     foreach ($mcRow in $mcRows) {
                         $mcRowIndex++
-                        $mcErr = Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionErrors'
-                        if ($null -ne $mcErr -and [int]$mcErr -gt 0) {
+                        # VELO-334: [int] キャストの例外を防ぎ、不正値を ERROR finding にする。
+                        # 欠落は接続レコードとの突合（Get-T2bConnectionProblems）が捕捉する。
+                        $mcErrRaw = Get-ArtifactRawField -Object $mcRow -Name 'ConnectionErrors'
+                        $mcErr = Get-ArtifactWholeNumber -Object $mcRow -Name 'ConnectionErrors'
+                        if ($null -ne $mcErrRaw -and $null -eq $mcErr) {
+                            $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] ConnectionErrors='$mcErrRaw' is not a whole number"))
+                        }
+                        elseif ($null -ne $mcErr -and $mcErr -gt 0) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has ConnectionErrors=$mcErr"))
                         }
                         # VELO-93 レビュー修正: 証跡必須フィールドの欠落を拒否する
                         # （旧実装はフィールド欠落を黙って通していた）
+                        # VELO-334: 厳密な JSON 真偽値を検査する（[bool] キャストは
+                        # 文字列 "false" を $true に化けさせる — VELO-334 の再現 2）。
+                        $mcCarried = Get-ArtifactJsonField -Object $mcRow -Name 'AllConnectionsCarried'
                         if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'AllConnectionsCarried')) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no AllConnectionsCarried field (distribution evidence incomplete)"))
                         }
-                        elseif (-not [bool](Get-ArtifactJsonField -Object $mcRow -Name 'AllConnectionsCarried')) {
+                        elseif (-not ($mcCarried -is [bool] -and $mcCarried)) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] AllConnectionsCarried is not true (idle/errored connections present)"))
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] AllConnectionsCarried is not strictly true (JSON boolean true required; idle/errored connections present)"))
                         }
+                        # VELO-334: AllPositive も厳密な JSON 真偽値を検査する。
+                        $mcDistribution = Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionDistribution'
+                        $mcAllPositive = Get-ArtifactJsonField -Object $mcDistribution -Name 'AllPositive'
                         if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'ConnectionDistribution')) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                                     -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] has no ConnectionDistribution field (distribution evidence incomplete)"))
                         }
-                        elseif (-not [bool](Get-ArtifactJsonField -Object (Get-ArtifactJsonField -Object $mcRow -Name 'ConnectionDistribution') -Name 'AllPositive')) {
+                        elseif (-not ($mcAllPositive -is [bool] -and $mcAllPositive)) {
                             $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
-                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] ConnectionDistribution.AllPositive is not true (distribution not established)"))
+                                    -Message "velocix-verify: T2b PASS but MultiConn row[$mcRowIndex] ConnectionDistribution.AllPositive is not strictly true (JSON boolean true required; distribution not established)"))
                         }
                         # PerNic: 必須 + 2 NIC 以上の接続分散（1 NIC 集中の偽 PASS を防ぐ）
                         if (-not (Test-ArtifactJsonHasField -Object $mcRow -Name 'PerNic')) {

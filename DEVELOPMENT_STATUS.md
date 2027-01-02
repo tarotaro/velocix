@@ -1,5 +1,35 @@
 # DEVELOPMENT_STATUS
 
+VELO-334 — 成果物検査の T2b 証跡で IPv4 の形式・JSON 真偽値・数値を厳密に検証する（スクリプト + テスト）
+
+保存済み証跡の M1 T2b PASS 検査（`scripts/lib/VelocixArtifactCheck.ps1`）で、不正な値が完全な証跡として通っていた。
+main `6109b45` で 3 件を再現した: (1) 候補 NIC の IPv4 を一様に `bad-ipv4` へ変えても検出しなかった、
+(2) MultiConn の `AllConnectionsCarried` が文字列 `"false"` でも真として扱った（PowerShell では `[bool]"false"` が `$true`）、
+(3) `Acceptance.T2b.DurationSec` が文字列 `"bad"` のときキャストが例外を投げて指摘も出さなかった。
+いずれも例外や通過ではなく ERROR INCONSISTENT_PASS の指摘を出すよう修正した。
+
+- **IPv4 の形式**: 決定論的な厳密ドットクアド検査 `Test-ArtifactStrictIPv4` を追加した（4 分割・各 octet 0〜255・
+  先頭ゼロ不可・空白不可・ロケール非依存 — `IPAddress.TryParse` は使わない）。`Get-T2bConnectionProblems` の
+  候補 NIC の `IPv4`、PerNic の `IPv4`、接続の `BindIp` の 3 箇所に適用した。
+- **厳密な真偽値**: MultiConn の `AllConnectionsCarried` と `ConnectionDistribution.AllPositive` は JSON の `true` のみ受け入れ、
+  文字列や数値は拒否する。
+- **数値**: T2b の `Runs`、`ConnectionsPerNic`、`DurationSec`、`NicCount` と MultiConn の `ConnectionErrors` は、
+  例外を投げる `[int]` / `[double]` キャストを指摘を出す検証に置き換えた。解析不能な値は例外の代わりに
+  ERROR INCONSISTENT_PASS になる。`DurationSec` は数値文字列を引き続き受け入れる（MinSentRatio の慣習に準拠）。
+  `Runs` / `NicCount` の欠落時の従来動作（フォールバック）は維持した。
+- **回帰**: `scripts/tests/Test-VelocixArtifactCheck.ps1` に上記 3 再現と近接する型・境界ケース（`Test-ArtifactStrictIPv4` の
+  直接ユニット検査を含む）のテストを追加した。正常な 2 NIC × 4 接続 × 30 秒 × 3 回と既存の診断証跡の例は引き続き通る。
+- **対象外（後続として記録）**: `Iterations` / `Gate.Evaluated` / T7 の真偽値の数値キャスト、T2b ブロックレベルの
+  `AllNicsCarried` / `AllConnectionsCarried`、MultiConn の `Verified`、PerRun の `AllConnectionsCarried` は今回検証しない。
+  帯域計測、T7 の受入基準、CI、実機受入ゲートの判定は変更していない。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-334 の issue と PR に記録する。
+
+2027-01-02、macOS（pwsh 7.7.1）で main `6109b45` を基点に `a706c3b`（#266 取り込み済み）へリベースして確認した。
+
+- **実装者**: `Test-VelocixArtifactCheck.ps1` 407 件合格（VELO-334 追加分を含む）、失敗 0（pwsh 7.7.1・macOS）。
+  3 再現は修正前に (1)(2) が指摘 0 で通過し (3) が例外を投げ、修正後はそれぞれ 18 / 3 / 1 件の ERROR INCONSISTENT_PASS を出し、例外なし。
+- **未検証**: Windows PowerShell 5.1 と Windows CI での実行。T2b の実機受入ゲートは未実施のまま（VELO-91 で追跡）で、合否の基準は変更していない。
+
 VELO-333 — 保存済みの NIC 一覧と帯域計測から T7 の受入証跡を作る（スクリプト + テスト）
 
 `scripts/new-t7-evidence.ps1` を追加した。復帰前後の `nic-inventory.ps1` の JSON、復帰時刻、復帰後の `verify-bandwidth.ps1 -Mode MultiConn` の
