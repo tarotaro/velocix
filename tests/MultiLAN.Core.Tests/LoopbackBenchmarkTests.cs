@@ -267,8 +267,10 @@ public class LoopbackBenchmarkTests
         Assert.Equal(total, sink.BytesReceived);
     }
 
-    [Fact]
-    public async Task Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1500)] // longer than the measurement: a deadline on the real clock would end with 0 connections
+    public async Task Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback(int connectDelayMs)
     {
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
         sink.Start();
@@ -280,25 +282,33 @@ public class LoopbackBenchmarkTests
             Port = sink.Port,
             ConnectionCount = 4,
             DurationSeconds = 1,
+            ConnectTimeout = TimeSpan.FromSeconds(60), // real time: keep it out of the way
             Strategy = LoadBalancingStrategy.RoundRobin,
         };
 
-        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
-        BenchmarkResult result = await benchmark.RunAsync(nics, options);
+        // The deadline also caps connecting, so on the real clock a busy runner could reach it with
+        // few or no connections established (VELO-23). Fire it once every connection has sent data.
+        var clock = new FakeTimeProvider();
+        var io = new DeadlineOnceAllTransferred(BenchmarkDirection.Upload, options.ConnectionCount,
+            () => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds)));
+        // Hang prevention only: cancels the caller's token, so the run ends with a failure.
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
-        Assert.Single(result.PerNic);
-        var nic = result.PerNic[0];
+        var benchmark = new MultiNicBenchmark(new DelayedConnector(TimeSpan.FromMilliseconds(connectDelayMs)),
+            new CurrentProcessResourceProbe(), socketIo: io, deadlineTimeProvider: clock);
+        BenchmarkResult result = await benchmark.RunAsync(nics, options, watchdog.Token);
 
-        // The duration deadline caps connect establishment as well as sending, so how
-        // many planned connections are established within the fixed window depends on
-        // machine speed — a loaded CI runner can miss some in time (VELO-23: intermittent
-        // "Expected: 4 / Actual: 2" on Windows). Assert the timing-independent invariants
-        // instead of an exact count: the full plan is reported, at least one connection
-        // is established and its transfer is measured, and the established count never
-        // exceeds the plan.
+        // The whole plan is reported, and every connection is established and its SEND
+        // transfer is measured: the total is exactly what the sockets accepted.
+        var nic = Assert.Single(result.PerNic);
+        Assert.Empty(nic.Errors);
+        Assert.Equal(BenchmarkDirection.Upload, result.Direction);
         Assert.Equal(options.ConnectionCount, nic.ConnectionsPlanned);
-        Assert.InRange(nic.ConnectionsEstablished, 1, options.ConnectionCount);
-        Assert.True(nic.BytesSent > 0, "expected some bytes to be sent over loopback");
+        Assert.Equal(options.ConnectionCount, nic.ConnectionsEstablished);
+        Assert.Equal(options.ConnectionCount, io.BytesBySocket.Count);
+        Assert.All(io.BytesBySocket.Values, bytes => Assert.True(bytes > 0));
+        Assert.Equal(io.BytesBySocket.Values.Sum(), nic.BytesSent);
+        Assert.Equal(0, nic.BytesReceived);
         Assert.True(result.TotalMbitsPerSecond > 0);
     }
 
@@ -350,7 +360,7 @@ public class LoopbackBenchmarkTests
         // The deadline also caps connecting, so on the real clock a busy runner could reach it with
         // no connection established. Fire it once every connection has received data instead.
         var clock = new FakeTimeProvider();
-        var io = new DeadlineOnceAllReceived(options.ConnectionCount,
+        var io = new DeadlineOnceAllTransferred(BenchmarkDirection.Download, options.ConnectionCount,
             () => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds)));
         // Hang prevention only. It cancels the caller's token, so it ends the run with a failure
         // even if the deadline itself stops reaching the connections.
@@ -395,31 +405,56 @@ public class LoopbackBenchmarkTests
         }
     }
 
-    /// <summary>Real socket I/O that ends the run when the expected number of sockets have received data.</summary>
-    private sealed class DeadlineOnceAllReceived(int expected, Action fireDeadline) : ISocketTransfer
+    /// <summary>
+    /// Real socket I/O that reports when the expected number of sockets have transferred data in
+    /// <paramref name="direction"/>. A transfer the other way is not performed or counted: it fails its connection.
+    /// </summary>
+    private sealed class DeadlineOnceAllTransferred(BenchmarkDirection direction, int expected,
+        Action onAllTransferred) : ISocketTransfer
     {
         private readonly SocketTransfer _socketIo = new();
-        private int _receiving;
+        private int _transferring;
 
         public ConcurrentDictionary<Socket, long> BytesBySocket { get; } = new();
 
-        public ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
-            => _socketIo.SendAsync(socket, payload, cancellationToken);
+        /// <summary>The token the run passes to its transfers; set before the callback runs.</summary>
+        public CancellationToken RunToken { get; private set; }
+
+        public async ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
+        {
+            RequireDirection(BenchmarkDirection.Upload);
+            return Record(socket, await _socketIo.SendAsync(socket, payload, cancellationToken), cancellationToken);
+        }
 
         public async ValueTask<int> ReceiveAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken)
         {
-            int received = await _socketIo.ReceiveAsync(socket, buffer, cancellationToken);
-            if (received <= 0) return received;
-            // Each socket has one receive at a time, so only its first one can add the entry.
-            if (BytesBySocket.TryAdd(socket, received))
+            RequireDirection(BenchmarkDirection.Download);
+            return Record(socket, await _socketIo.ReceiveAsync(socket, buffer, cancellationToken), cancellationToken);
+        }
+
+        private void RequireDirection(BenchmarkDirection actual)
+        {
+            if (actual != direction)
+                throw new InvalidOperationException($"Expected only {direction} transfers, but got {actual}.");
+        }
+
+        private int Record(Socket socket, int bytes, CancellationToken cancellationToken)
+        {
+            if (bytes <= 0) return bytes;
+            // Each socket has one transfer at a time, so only its first one can add the entry.
+            if (BytesBySocket.TryAdd(socket, bytes))
             {
-                if (Interlocked.Increment(ref _receiving) == expected) fireDeadline();
+                if (Interlocked.Increment(ref _transferring) == expected)
+                {
+                    RunToken = cancellationToken;
+                    onAllTransferred();
+                }
             }
             else
             {
-                BytesBySocket[socket] += received;
+                BytesBySocket[socket] += bytes;
             }
-            return received;
+            return bytes;
         }
     }
 
@@ -448,8 +483,10 @@ public class LoopbackBenchmarkTests
             async () => { await benchmark.RunAsync(nics, options, cts.Token); });
     }
 
-    [Fact]
-    public async Task Benchmark_DurationElapsed_ReturnsNormalPartialResult()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1500)] // longer than the measurement: a deadline on the real clock would end with 0 connections
+    public async Task Benchmark_DurationElapsed_ReturnsNormalPartialResult(int connectDelayMs)
     {
         await using var sink = new TcpSink(IPAddress.Loopback, 0);
         sink.Start();
@@ -461,20 +498,43 @@ public class LoopbackBenchmarkTests
             Port = sink.Port,
             ConnectionCount = 2,
             DurationSeconds = 1,
+            ConnectTimeout = TimeSpan.FromSeconds(60), // real time: keep it out of the way
             Strategy = LoadBalancingStrategy.RoundRobin,
         };
 
-        var benchmark = new MultiNicBenchmark(new NicBoundConnector(applyUnicastInterface: false));
-        BenchmarkResult result = await benchmark.RunAsync(nics, options); // no caller cancellation
+        var clock = new FakeTimeProvider();
+        var allSending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var io = new DeadlineOnceAllTransferred(BenchmarkDirection.Upload, options.ConnectionCount,
+            allSending.SetResult);
+        // Hang prevention only: cancels the caller's token, so the run ends with a failure.
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
-        // Same timing-independent invariants as above: the deadline caps connect
-        // establishment, so require ≥1 established connection with measured transfer
-        // instead of an exact count within the fixed window (VELO-23).
-        Assert.Equal(options.ConnectionCount, result.PerNic[0].ConnectionsPlanned);
-        Assert.InRange(result.PerNic[0].ConnectionsEstablished, 1, options.ConnectionCount);
-        Assert.True(result.TotalBytesSent > 0);
-        // The run ends at the internal deadline and returns a result instead of throwing.
-        Assert.InRange(result.DurationSeconds, 0.9, 30);
+        var benchmark = new MultiNicBenchmark(new DelayedConnector(TimeSpan.FromMilliseconds(connectDelayMs)),
+            new CurrentProcessResourceProbe(), socketIo: io, deadlineTimeProvider: clock);
+        Task<BenchmarkResult> run = benchmark.RunAsync(nics, options, watchdog.Token);
+        await Task.WhenAny(allSending.Task, run);
+
+        // Advancing the clock cancels the run's token synchronously. Record the states and assert
+        // after the run has ended, so a failure here cannot leave it running.
+        var lastMoment = TimeSpan.FromMilliseconds(1);
+        clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds) - lastMoment);
+        bool stoppedEarly = io.RunToken.IsCancellationRequested;
+        clock.Advance(lastMoment);
+        bool stoppedAtDeadline = io.RunToken.IsCancellationRequested;
+        bool callerCancelled = watchdog.IsCancellationRequested;
+
+        // The deadline, not the caller, ends the run, and it returns a result instead of throwing.
+        BenchmarkResult result = await run;
+        var nic = Assert.Single(result.PerNic);
+        Assert.Empty(nic.Errors);
+        Assert.False(stoppedEarly, "the run was stopped before its deadline");
+        Assert.True(stoppedAtDeadline, "the deadline did not stop the run");
+        Assert.False(callerCancelled, "the watchdog stopped the run");
+
+        Assert.Equal(options.ConnectionCount, nic.ConnectionsPlanned);
+        Assert.Equal(options.ConnectionCount, nic.ConnectionsEstablished);
+        Assert.Equal(options.ConnectionCount, io.BytesBySocket.Count);
+        Assert.Equal(io.BytesBySocket.Values.Sum(), result.TotalBytesSent);
     }
 
     [Fact]
