@@ -339,6 +339,22 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-VelocixDefaultRoute.ps1
 
+      # VELO-318: B5 の停止前後 nic-inventory JSON スナップショット比較
+      #   （scripts/lib/VelocixB5Evidence.ps1 の純粋関数 + CLI 終了コード）。
+      #   合成データのみで検証（OS 中立・読み取り専用・ネットワーク/トラフィックなし）。
+      #   一致 / 実変更 / DNS 順序変化 / 取得失敗・データ欠落 / 曖昧な重複 /
+      #   行順・カウンター差の無視を含む。B5 全体（実機での停止前後証跡）の
+      #   検証ではない — docs/ACCEPTANCE_RUNBOOK.md §6.3 の実機手順参照。
+      - name: B5 evidence comparison tests (scripts/tests/Test-VelocixB5Evidence.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixB5Evidence.ps1
+
+      - name: B5 evidence comparison tests under Windows PowerShell 5.1
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/tests/Test-VelocixB5Evidence.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-VelocixB5Evidence failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }
+
       - name: Gateway neighbor tests (Windows PowerShell 5.1)
         shell: powershell
         run: ./scripts/tests/Test-GatewayNeighbors.ps1

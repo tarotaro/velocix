@@ -261,6 +261,7 @@ public sealed class FileLoggerTests : IDisposable
     [InlineData("Local proxy enabled: listening on 127.0.0.1:18080 (loopback only; no Windows proxy/route/DNS/adapter setting changed)")]
     [InlineData("NIC inventory changed (NicChange): 2 candidate(s), 2 usable for new connections (Automatic)")]
     [InlineData("Power notification registration succeeded (RegisterSuspendResumeNotification + RegisterPowerSettingNotification[console display state])")]
+    [InlineData("NIC re-detection completed (power resume or display state notification): NotificationCount=2 FirstNotifiedAtUtc=2027-01-02T03:04:05.1234567Z ElapsedMs=12 BindingsChanged=False")]
     public void Redaction_LeavesEvidenceAlone(string text) => Assert.Equal(text, LogRedactor.Redact(text));
 
     [Fact]
