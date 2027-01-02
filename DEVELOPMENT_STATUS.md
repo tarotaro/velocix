@@ -1,5 +1,27 @@
 # DEVELOPMENT_STATUS
 
+VELO-323 — 電源通知に応えた NIC 再検出の完了を、構成不変でもログに残す
+
+これまで成功時のログは NIC 構成が変わったときだけで、通常の復帰では即時再検出と周期フォールバックを区別できなかった。
+
+- **出力**: 電源通知に応えた再検出が成功すると、`NIC re-detection completed (power resume or display state notification)` を Information で
+  1 行出す。通知の件数、最初の通知を受け取った時刻（UTC）、そこから完了までの時間、構成変更の有無を含む。
+- **出さない場合**: 検出失敗、登録成功、起動時、周期、手動、NIC 変更通知だけの再検出。失敗した通知を後の成功として記録することもない。
+- **変更していないもの**: 再検出の排他、通知の集約、周期フォールバック、既存のログ文言。
+- **この行だけでは分からないこと**: 復帰の種別。`IPowerResumeSignal` は通知の種類を渡さず、自動復帰、ユーザー操作による復帰、
+  ディスプレイの ON/OFF が同じ行になるため、**スリープ復帰の証拠にはならない。** 時刻もサービスが通知を受け取った時刻で、PC が
+  復帰した時刻ではない。実機では、観測者が記録したスリープと復帰の時刻と照合する（手順は PR #256）。
+
+2027-01-02、Windows 11、非昇格、Release で `7572d3796f55d3e68727679e8093b3a9ef3d5a1d` を確認した。
+
+- **実装者**: Service 254 件合格、スキップ 1、失敗 0（新規 6 件）。Core 632、CLI 473、Presentation 401、WFP 52 も失敗 0。
+- **独立レビュー**: 修正必須の指摘なし。関連する Service テスト 58 件合格。
+- **Windows CI**: [1 回目](https://github.com/tarotaro/velocix/actions/runs/53212284843/attempts/1)は Core の
+  `LoopbackBenchmarkTests.Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback` が確立 0 件（期待 1～4 件）で失敗し、同じ SHA の
+  [再実行](https://github.com/tarotaro/velocix/actions/runs/53212284843/attempts/2)で必須の 2 ジョブとも成功した。この変更は Core に触れて
+  いない。失敗の根本原因は未確定で、VELO-324 で扱う。
+- **未検証**: 実機のスリープ復帰での通知の発火と、周期フォールバック。B8 の実機受入は未実施のままで、VELO-91 で追跡する。
+
 VELO-313 — ダッシュボードに検出した物理有線 LAN 数を表示する
 
 要求仕様の「物理 LAN 数」に対し、ダッシュボードは通信候補の数しか表示していなかった。候補から外れたものも含む検出数のタイルを追加した。
