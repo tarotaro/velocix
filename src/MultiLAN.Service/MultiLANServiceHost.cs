@@ -103,9 +103,17 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     // a lost wakeup impossible.
     private readonly object _eventPathLock = new();
     private bool _eventRefreshPending;
+    private PowerNotificationBatch? _pendingPowerNotifications; // VELO-323; always null when no refresh is pending
     private bool _eventPathActive;
     private bool _eventPathStopped = true; // inactive until the first StartAsync
     private Task? _eventDrainTask;
+    private readonly TimeProvider _timeProvider;
+
+    /// <summary>
+    /// The resume-family notifications one event refresh answers (VELO-323). The wall clock can
+    /// be corrected right after a resume, so the delay is measured from the timestamp.
+    /// </summary>
+    private readonly record struct PowerNotificationBatch(int Count, DateTimeOffset FirstAt, long FirstTimestamp);
 
     /// <param name="options">Host/IPC configuration; null = defaults. Validated here.</param>
     /// <param name="loggerFactory">Logging; null = no-op logger.</param>
@@ -151,6 +159,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             adapterSource ?? new SystemNetworkAdapterSource(), adapterFilterOptions);
         _changeSignal = nicChangeSignal;
         _powerResumeSignal = powerResumeSignal;
+        _timeProvider = timeProvider ?? TimeProvider.System;
 
         // One health tracker for the host's whole lifetime: it survives engine-session
         // rebuilds (inventory changes) and is shared with every engine it creates, so
@@ -321,6 +330,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         lock (_eventPathLock)
         {
             _eventPathStopped = false;
+            _pendingPowerNotifications = null; // one the previous lifetime never answered is not this one's
             if (_changeSignal is not null) _changeSignal.Changed += OnNicChangeSignal;
             if (_powerResumeSignal is not null) _powerResumeSignal.Resumed += OnPowerResumeSignal;
         }
@@ -370,7 +380,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// drops notifications after stop.
     /// </summary>
     private void OnNicChangeSignal(object? sender, EventArgs eventArgs)
-        => EnqueueEventRefresh("NIC change");
+        => EnqueueEventRefresh("NIC change", isPowerNotification: false);
 
     /// <summary>
     /// The <see cref="IPowerResumeSignal.Resumed"/> handler (VELO-69): identical rules to
@@ -379,7 +389,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// coalesces into the same bounded refreshes.
     /// </summary>
     private void OnPowerResumeSignal(object? sender, EventArgs eventArgs)
-        => EnqueueEventRefresh("power resume");
+        => EnqueueEventRefresh("power resume", isPowerNotification: true);
 
     /// <summary>
     /// VELO-74 (closes the VELO-72 finding F1 — runbook 付録E.2): reports the
@@ -471,9 +481,10 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// (a faulty notification path must not take down the OS event source — the periodic
     /// refresh is the fallback) and drops notifications after stop. <paramref name="source"/>
     /// names the signal in the failure log only; the refresh itself is labelled "event"
-    /// because a burst may mix sources and the drain coalesces them by design.
+    /// because a burst may mix sources and the drain coalesces them by design. Power
+    /// notifications are also counted, so the refresh that answers them can say so (VELO-323).
     /// </summary>
-    private void EnqueueEventRefresh(string source)
+    private void EnqueueEventRefresh(string source, bool isPowerNotification)
     {
         try
         {
@@ -481,6 +492,12 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             {
                 if (_eventPathStopped) return; // notification after stop: dropped
                 _eventRefreshPending = true;
+                if (isPowerNotification)
+                {
+                    _pendingPowerNotifications = _pendingPowerNotifications is { } batch
+                        ? batch with { Count = batch.Count + 1 }
+                        : new PowerNotificationBatch(1, _timeProvider.GetUtcNow(), _timeProvider.GetTimestamp());
+                }
                 if (_eventPathActive) return; // the drain task will pick the notification up
                 _eventPathActive = true;
                 _eventDrainTask = Task.Run(DrainEventRefreshesAsync);
@@ -504,6 +521,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
         {
             while (true)
             {
+                PowerNotificationBatch? powerNotifications;
                 lock (_eventPathLock)
                 {
                     if (_eventPathStopped || !_eventRefreshPending)
@@ -512,9 +530,11 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                         return;
                     }
                     _eventRefreshPending = false;
+                    powerNotifications = _pendingPowerNotifications;
+                    _pendingPowerNotifications = null;
                 }
 
-                TryRefresh("event"); // never throws (TryRefresh contains its failures)
+                TryRefresh("event", powerNotifications); // never throws (TryRefresh contains its failures)
             }
         }
         catch (Exception ex)
@@ -568,7 +588,7 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
     /// <summary>Re-detects NICs now and rebuilds the engine session when the set changed.</summary>
     public void RefreshNow() => TryRefresh("manual");
 
-    private void TryRefresh(string trigger)
+    private void TryRefresh(string trigger, PowerNotificationBatch? powerNotifications = null)
     {
         // VELO-60/69: every trigger (start, periodic, manual, event-signal — NIC change or
         // power resume) serialises here. The body blocks on the proxy gate for rebuilds;
@@ -599,6 +619,9 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
                     // Enabled-but-not-listening (WaitingForNics / Faulted) is retried every refresh.
                     _proxy.EnsureRunningAsync().GetAwaiter().GetResult();
                 }
+
+                if (powerNotifications is { } batch)
+                    LogPowerResumeRefresh(batch, result.BindingsChanged);
             }
             catch (Exception ex)
             {
@@ -608,6 +631,21 @@ public sealed class MultiLANServiceHost : IAsyncDisposable, INicSelectionControl
             }
         }
     }
+
+    /// <summary>
+    /// VELO-323: one line per completed refresh that answered a power notification, also when
+    /// the NICs are unchanged (the usual resume), so it can be told apart from the periodic
+    /// fallback. The times are this process's own: when it received the first notification and
+    /// how long the refresh took from there, not when the machine woke up. The signal carries no
+    /// kind, so a display on/off looks the same as a resume (docs/adr/0016).
+    /// </summary>
+    private void LogPowerResumeRefresh(PowerNotificationBatch batch, bool bindingsChanged)
+        => _logger.LogInformation(
+            "NIC re-detection completed (power resume or display state notification): NotificationCount={NotificationCount} FirstNotifiedAtUtc={FirstNotifiedAtUtc} ElapsedMs={ElapsedMs} BindingsChanged={BindingsChanged}",
+            batch.Count,
+            batch.FirstAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+            (long)_timeProvider.GetElapsedTime(batch.FirstTimestamp).TotalMilliseconds,
+            bindingsChanged);
 
     private void OnIpcFatalError()
     {

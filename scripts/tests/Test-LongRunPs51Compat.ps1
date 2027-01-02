@@ -96,6 +96,15 @@ $targets = @(
     'tests/Test-VelocixAcceptance.ps1'
     'tests/Test-VelocixArtifactCheck.ps1'
     'lib/VelocixArtifactCheck.ps1'
+    # VELO-318: B5 証拠比較（nic-inventory JSON 2 件の比較）。长时间観測ではないが、
+    #   同じ読み込み規則で検査する（VELO-166 の慣習どおり、スクリプトと dot-source
+    #   ライブラリを対で検査する）。
+    'compare-nic-inventory.ps1'
+    'lib/VelocixB5Evidence.ps1'
+    'tests/Test-VelocixB5Evidence.ps1'
+    # VELO-317: B6 の判定（runbook §6.2 が dot-source する）
+    'lib/VelocixB6Verdict.ps1'
+    'tests/Test-VelocixB6Verdict.ps1'
 )
 
 $cp932 = Get-Ps51SourceEncoding

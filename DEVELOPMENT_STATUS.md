@@ -1,5 +1,402 @@
 # DEVELOPMENT_STATUS
 
+VELO-317 — B6 の保存済み証跡の判定を関数と回帰テストにする（B6 の実機受入は未実施のまま）
+
+runbook §6.2 に埋め込まれていた `Get-B6Verdict` を `scripts/lib/VelocixB6Verdict.ps1` へ移し、§6.2 はそれを読み込む形にした。
+保存した証跡を判定し直す `Get-B6SavedVerdict` も追加した。`verdict` の種類、優先順位（FAIL → UNMET → OK）、結果の項目は変えていない。
+
+- **欠測が `OK` になっていた**: 累積バイト、`uptimeSeconds`、`direct` / `fallbackToDirect` / `rejected` / `failed`、TCP の件数、NIC の開始値などが
+  null でも合格していた。製品の IPC が必ず返す値と採取側の値がそろわなければ `UNMET` にする。
+- **欠測や行の入れ替わりだけで `FAIL` になっていた**: null や逆順の行を「減少」や「停止」と数えていた。製品異常の証拠ではないので `UNMET` にする。
+  値の比較には、記録の順序と時刻に矛盾がない行だけを使う（時刻が重複・逆転した行は両方除く）。使った NIC も、`FAIL` の根拠にするときは同じ行だけから決める。欠測をはさんだ実際の減少は `FAIL` のまま。
+- **curl の出力**（レビュー指摘）: 受信バイトの列が欠けても `OK`、不正な値なら例外で判定が返らなかった。どちらも `UNMET` にする。
+- **読めない値**（再レビュー指摘）: 型の違う値、送信元アドレスの欠測、`NaN` や 32 ビットを超える件数で、例外や誤った `OK` になる入力があった。読めない値は入口で欠測にそろえる。
+  最後の記録だけ NIC の行が欠けた場合も「受信量が増えていない」とは扱わない。全記録がそろっていて一度も現れない NIC は `FAIL` のまま。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格、通信なしで確認した。`Test-VelocixB6Verdict.ps1` は PowerShell 7.6.11 と Windows PowerShell 5.1 の
+両方で 239 件合格、失敗 0（VELO-301 の 43 件を含む）。レビュー前の 119 件を修正前の関数にかけると 41 件が失敗し、うち 20 件は誤った `OK` だった。
+`Test-LongRunPs51Compat.ps1` も両方で 62 件合格。製品コードは変更しておらず、.NET のテストはローカルで実行していない。
+
+VELO-334 — 成果物検査の T2b 証跡で IPv4 の形式・JSON 真偽値・数値を厳密に検証する（スクリプト + テスト）
+
+保存済み証跡の M1 T2b PASS 検査（`scripts/lib/VelocixArtifactCheck.ps1`）で、不正な値が完全な証跡として通っていた。
+main `6109b45` で 3 件を再現した: (1) 候補 NIC の IPv4 を一様に `bad-ipv4` へ変えても検出しなかった、
+(2) MultiConn の `AllConnectionsCarried` が文字列 `"false"` でも真として扱った（PowerShell では `[bool]"false"` が `$true`）、
+(3) `Acceptance.T2b.DurationSec` が文字列 `"bad"` のときキャストが例外を投げて指摘も出さなかった。
+いずれも例外や通過ではなく ERROR INCONSISTENT_PASS の指摘を出すよう修正した。
+
+- **IPv4 の形式**: 決定論的な厳密ドットクアド検査 `Test-ArtifactStrictIPv4` を追加した（4 分割・各 octet 0〜255・
+  先頭ゼロ不可・空白不可・ロケール非依存 — `IPAddress.TryParse` は使わない）。`Get-T2bConnectionProblems` の
+  候補 NIC の `IPv4`、PerNic の `IPv4`、接続の `BindIp` の 3 箇所に適用した。
+- **厳密な真偽値**: MultiConn の `AllConnectionsCarried` と `ConnectionDistribution.AllPositive`、T2b の `Executed` は
+  JSON の `true` のみ受け入れ、文字列や数値は拒否する。取得は `Get-ArtifactRawField`（単一要素配列をアンラップしない）を
+  使いため、`[true]` も厳密検査を素通りできない。
+- **数値**: T2b の `Runs`、`ConnectionsPerNic`、`DurationSec`、`NicCount`、`MinSentRatio` と MultiConn の
+  `ConnectionErrors`、`DurationSec` は、例外を投げる `[int]` / `[double]` キャストを指摘を出す検証に置き換えた。
+  解析不能な値は例外の代わりに ERROR INCONSISTENT_PASS になる。`DurationSec` は数値文字列を引き続き受け入れる
+  （MinSentRatio の慣習に準拠）。`Runs` / `NicCount` の欠落時の従来動作（フォールバック）は維持した。
+  固定基準（`DurationSec` >= 30 秒、`MinSentRatio` >= 0.9）に照らす値は `Get-ArtifactFiniteNumberOrNull` で
+  有限数だけ受理する — 配列と `NaN` / `Infinity`（`[double]::TryParse` が受理する）は欠落・不正値と同じく検出する。
+- **回帰**: `scripts/tests/Test-VelocixArtifactCheck.ps1` に上記 3 再現と近接する型・境界ケース（`Test-ArtifactStrictIPv4` の
+  直接ユニット検査を含む）のテストを追加した。正常な 2 NIC × 4 接続 × 30 秒 × 3 回と既存の診断証跡の例は引き続き通る。
+- **独立レビューの指摘への対応（P2・Codex-win）**: PR #267 の独立レビューで 2 件の素通り穴を指摘された。(1) 単一要素 JSON 配列
+  `[true]` は `Get-ArtifactJsonField` のアンラップで厳密 bool 検査（`T2b.Executed`、MultiConn 行の `AllConnectionsCarried` /
+  `ConnectionDistribution.AllPositive`）を素通りしていた → `Get-ArtifactRawField` に置き換えて塞いだ。
+  (2) `DurationSec` / `MinSentRatio` に `NaN` / `Infinity` / 配列 `[30]` を入れると `[double]::TryParse` の受理と配列の文字列化で
+  固定基準を素通りしていた → `Get-ArtifactFiniteNumberOrNull`（配列・NaN・Infinity を $null）で塞いだ。数値文字列 `"30"` /
+  `"0.9"` は従来どおり受理する。指摘の message 文面は変更していない。
+- **対象外（後続として記録）**: `Iterations` / `Gate.Evaluated` / T7 の真偽値の数値キャスト、T2b ブロックレベルの
+  `AllNicsCarried` / `AllConnectionsCarried`、MultiConn の `Verified`、PerRun の `AllConnectionsCarried` は今回検証しない
+  （独立レビューでも見送りで合意）。同レビューの P2 範囲外として `Parameters.MinSentRatio` と T7 の `Executed` の
+  同一穴も後続として記録する。帯域計測、T7 の受入基準、CI、実機受入ゲートの判定は変更していない。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-334 の issue と PR に記録する。
+
+2027-01-02、macOS（pwsh 7.7.1）で main `6109b45` を基点に `a706c3b`（#266 取り込み済み）へリベースして確認した。
+
+- **実装者**: `Test-VelocixArtifactCheck.ps1` 421 件合格（VELO-334 追加分と独立レビュー指摘への回帰 14 件を含む）、失敗 0（pwsh 7.7.1・macOS）。
+  3 再現は修正前に (1)(2) が指摘 0 で通過し (3) が例外を投げ、修正後はそれぞれ 18 / 3 / 1 件の ERROR INCONSISTENT_PASS を出し、例外なし。
+  レビュー指摘（P2）の回帰は TDD で確認した: 修正前のコードでは新規 14 件のうち 13 件が「指摘 0 件」で FAIL（408 合格 / 13 失敗、
+  残りの 1 件は数値文字列 `"0.9"` 受理の阳性対照）、修正後は 421 件すべて合格。
+- **未検証**: Windows PowerShell 5.1 と Windows CI での実行。T2b の実機受入ゲートは未実施のまま（VELO-91 で追跡）で、合否の基準は変更していない。
+
+VELO-333 — 保存済みの NIC 一覧と帯域計測から T7 の受入証跡を作る（スクリプト + テスト）
+
+`scripts/new-t7-evidence.ps1` を追加した。復帰前後の `nic-inventory.ps1` の JSON、復帰時刻、復帰後の `verify-bandwidth.ps1 -Mode MultiConn` の
+JSON を照合し、既存の `-T7EvidenceFile` 用の証跡（SchemaVersion 1）を書き出す。証跡の形式、`Get-T7EvidenceOutcome`、受入基準、計測は変えていない。
+
+- **判定**: 既存の関数を、書き出す JSON そのものに適用する（`PASS` / `PARTIAL` / `FAIL`）。
+- **失敗と証跡不足の区別**: 確認できた NIC の欠落、接続の失敗、送出 FAIL は `FAIL` の証跡になる。欠損、重複、矛盾、時刻の逆転、復帰前の計測は
+  `INSUFFICIENT` とし、証跡を作らない。
+- **値の出どころ**: 接続数、時間、転送量は接続ごとの記録から求める。NIC 別の値、合計、実行パラメーターは照合だけに使い、欠けた記録を補わない。
+- **計測の開始時刻**: 結果 JSON には終了時刻しかないため、保存時のファイル名の時刻を使う。ファイル名を変えた結果は受け付けない。
+- **共用化**: `compare-tailscale-evidence.ps1` の、時刻に見える文字列を両シェルで同じに読む関数を `lib/VelocixSampleReader.ps1` へ移した（内容は同じ）。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: すべての記録で一致していても、不正な IPv4 アドレス、NIC 名や候補 NIC の IPv4 の重複、計測の開始より前の終了時刻は
+  `INSUFFICIENT` にした。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.2。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `df07ee2c78938c28c42440dbbe3dfcd46bb3561f` を確認した。
+
+- **実装者**: 両シェルで専用テスト 461 件（`nic-inventory.ps1` と `verify-bandwidth.ps1` の本体を合成 NIC で実行し、保存された JSON から作った証跡を
+  `-T7EvidenceFile` に添付して成果物検査まで通す確認を含む）、`Test-VerifyBandwidthPorts.ps1` 147 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+  `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixAcceptance.ps1` 331 件、`Test-VelocixArtifactCheck.ps1` 379 件、
+  `Test-CompareTailscaleEvidence.ps1` 617 件、`Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **レビュー前の `3e5ecc45c6f99e159e7f6c43ba3a68dfc2a4dd80` で確認し、再実施していないもの**: JSON 検査を共用する長時間観測のテスト 3 本
+  （失敗 0。以後 JSON 検査は変更なし）。
+- **この PC の NIC 一覧**: 続けて 2 回採取した一覧を両シェルで読み、候補 NIC 2 本の対応付けを確認した（読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-333 と PR に記録する。
+- **未検証**: 実際のスリープ復帰と、実際の帯域計測で保存した JSON。T7 は未実施のままで、VELO-91 で追跡する。
+
+VELO-330 — VELO-327 で同時失敗した 3 つの Service テストに失敗時タイムライン診断を追加する（テストのみ）
+
+VELO-327 で同時失敗した 3 つの Service テスト（`AppRulesTests`、`MultiLANServiceHostTests`、`NicChangeSignalHostTests`）に、
+失敗時タイムライン診断を追加した。`tests/MultiLAN.Service.Tests/FailureTimeline.cs`（経過時間揃えのイベントタイムライン、
+上限 128 件 + 破棄カウント、失敗時の ThreadPool スナップショット）と `FailureTimelineTests.cs`（合成データの自己テスト +
+回帰ガード）を新設。プロダクトコード、通信設定、タイムアウト、リトライ、並列度設定は一切変更していない。
+目的は VELO-327 の再現ではなく、次回の実失敗の原因を捕まえることである。
+
+- **記録する内容**: 固定された操作名、定義済みの状態／エラーコード、数値カウンタ、経過時間、例外の型名のみ。
+  例外メッセージ、`Current.Detail`、リビジョン値、レスポンス `Error` 本文は一切記録しない（パイプ経由のリクエスト結果は
+  `Success` / `ErrorCode` のメタデータのみ）。元例外は `throw;` でそのまま再スローし、`Assert.Fail` のメッセージは従来と同一。
+- **レビュー対応**: 初回納品（`fafe8a7`）で独立レビューが指摘したフリーフォーム値の混入を除去した（`f3c1fbc`）。
+  シークレットの例外メッセージがどの記録経路（void／generic `TrackAsync`、`Dump` の失敗行）を経てもダンプに到達せず
+  型名のみが記録されることを証明するシネルテストと、計測対象 4 ファイルの記録トークン行および `catch (Exception)` 本体を走査し、
+  禁止された `.Message` / `Current.Detail` / `.Error` / revision の補間を file:line で報告するソーススキャンの回帰ガードを追加した。
+- **検証（macOS・実装者）**: Service 一式 262/262 件パス（Release、.NET SDK 11.0.101 + `DOTNET_ROLL_FORWARD=LatestMajor`）。
+  ソーススキャンガードは negative test も実施し、一時挿入した violation を `AppRulesTests.cs:648` として報告させ、除去後に緑へ戻した。
+- **検証（Windows・Codex-win の独立確認）**: `f3c1fbc` で焦点 10 件（対象 3 + 補助 7）全件成功。
+  同じ head の Windows CI Run `53261771670` は必須の 2 ジョブ（restore/build/test、package + MSI 静的検査）とも成功。
+- **制御付き失敗の検証範囲**: 制御付き失敗の検証は旧 SHA `fafe8a7` でのみ実施した（ローカルの隔離コピー、CI と同じ既定ロガー）。
+  `f3c1fbc` では再実施していない。
+
+2027-01-02、macOS（.NET SDK 11.0.101、Release）と Windows 11 CI で `f3c1fbcb11e748db7605964ed4db9b309d78897c` を確認した。
+
+- **独立再レビュー**: 前回の統合ブロッカー（フリーフォーム値の混入）の解消を確認し、現行差分に新たな統合阻害の指摘はなし。
+  ソースガードは `{revision}` の直接補間は検出するが別名変数を経由するものは検出しない — 既知の補間パターン向けの回帰ガードであり、
+  現行の全呼び出しは差分から別途確認した。
+- **イベントの読み方の注意点**: 並行記録では表示順と時刻順がずれ得て、上限到達後は終端行も欠け得る。NIC のハンドラ帰還行は
+  同期エントリの完了のみ示す。`NicChangeSignalHostTests.cs:61–63` は購読者 0 件でも帰還行を出すため、その場合は直前の
+  `subscribers=0` が呼び出しなしを示す。
+
+**未確認**: VELO-327 の原因。旧 SHA `a525f593` の Run `53244203785` で 3 件がクライアント側の接続／待ちタイムアウトで失敗したままで、
+再現時点で原因は特定できていない。本レコードの docs 追記コミットと main 取り込みマージを含む新 head の Windows CI と独立レビューは
+統合条件として保留中（マージ前に他人が確認する）。製品コードと実機受入ゲートの状態は変更しない。
+
+VELO-332 — 保存済み Tailscale 証跡の前後差分と判定不能を区別する（スクリプト + テスト）
+
+`scripts/compare-tailscale-evidence.ps1` を追加した。`verify-bandwidth.ps1` の結果 JSON から `TailscaleEvidence.Before` / `After` を読み、
+前後のアダプターとルートを比べる。採取、測定、ゲート判定、採取スキーマは変えていない。
+
+- **Status**: 前後とも完全に採取された場合だけ `NO_DIFFERENCE` か `DIFFERENCE_FOUND`。採取失敗、部分取得、旧形式、項目の欠損、不正な値、
+  壊れた JSON は `INSUFFICIENT` とし、`Differences` を空配列ではなく `null` にする。
+- **置き換えたもの**: ランブック §4.3 の照合例。取得に失敗しても比較結果が空になり、差分なしと読み違えるおそれがあった。
+- **共用関数の修正**: `lib/VelocixSampleReader.ps1` の JSON 検査は、`Count` というキーを含む正しい JSON を、キーの重複と誤判定することがあった。
+  帯域計測の結果 JSON が該当する。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 不正な IP アドレスとプレフィックス長、GUID・説明・名前と保存された識別根拠の矛盾を `INSUFFICIENT` にした。
+  識別根拠の条件は採取側と共用する（採取結果は変えていない）。採取時刻は JSON の自動変換を受けない文字列で検査し、両シェルの判定差をなくした。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `696691befbc8621969d280fa9e64f93417666c97` を確認した。
+
+- **実装者**: 両シェルで専用テスト 617 件、`Test-TailscaleEvidence.ps1` 112 件（`verify-bandwidth.ps1` 本体が保存した JSON の照合を含む）、
+  `Test-VerifyBandwidthPorts.ps1` 146 件、`Test-VerifyBandwidthRatio.ps1` 936 件、`Test-VerifyBandwidthTransport.ps1` 2253 件、
+  `Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、`Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **レビュー前の `4913c2f5b635fa2bbf45f67281c0b37c75f41b17` で確認し、再実施していないもの**: JSON 検査を共用するテスト 5 本
+  （351、386、486、624、351 件、失敗 0。以後 JSON 検査は変更なし）と、この PC の Tailscale を続けて 2 回採取した証跡の照合
+  （`NO_DIFFERENCE`。保存と照合のシェルを入れ替えても同じ。読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-332 と PR に記録する。
+- **未検証**: 実際の帯域計測で保存した証跡。H3 / T5 と B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-331 — 帯域計測の前後に Tailscale のアダプターとルートの証跡を残す（スクリプト + テスト）
+
+`verify-bandwidth.ps1` の結果 JSON に `TailscaleEvidence` を追加した。測定の直前と直後のアダプター（GUID、ifIndex、状態）と、そのインターフェイスの
+ルート（宛先、ネクストホップ、メトリック）を記録する。既存の `TailscaleBefore` / `TailscaleAfter`、測定、ゲート判定は変えていない。
+
+- **区別できるもの**: 未検出は空配列、取得失敗は `null` と `Failed`、一部の欠測は `Partial`。同数のルートの入れ替わりも差分で分かる。
+- **対象の特定**: Tailscale の固定 GUID かアダプターの説明で特定する。接続名か Wintun という説明だけが一致したものは `Unconfirmed` とし、
+  ルートは宛先の範囲ではなくインターフェイスごとに記録する。
+- **共用**: 「該当なし」エラーの判別と数値の変換は `lib/VelocixDefaultRoute.ps1` を使う。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 測定後の採取を、集計と判定の前に移した。照合例の比較キーに識別結果と説明を加えた。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。測定中の一時的な変化、Tailscale の通信、変化の原因は確認できない。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `829a1c882caf8daf047b9e3e5260ec0829f56f0c` を確認した。
+
+- **実装者**: 両シェルで専用テスト 104 件、`Test-VerifyBandwidthPorts.ps1` 145 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+  `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、失敗 0。
+  ほかに、この PC の Tailscale アダプターとルートを採取関数で読み取れることを両シェルで確認した（読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-331 と PR に記録する。
+- **未検証**: 実際の帯域計測での証跡。H3 / T5 と B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-329 — B1 の保存済み長時間観測と集計結果を照合する（スクリプト + テスト）
+
+`scripts/confirm-longrun-summary.ps1` を追加した。保存済みの samples JSONL から、有効サンプル数、観測時間、IPC 可用性、Error 状態、再起動を
+採取時と同じ関数で再集計し、同じ回の summary JSON と照合する。B1 の合否は判定しない。
+
+- **既存機能との違い**: `validate-artifacts.ps1` は各ファイルを単独で検査し、samples と summary を突き合わせない。
+  `confirm-restart-evidence.ps1` は再集計と照合を行うが、B3 の条件（600 秒、再起動を予期、復帰レポートが必要）に固定されている。
+- **Status**: 証跡の不足、破損、summary との不一致があれば `INSUFFICIENT`。なければ、条件に反する事象を観測した場合は
+  `FAILURE_OBSERVED`、観測しなかった場合は `CONDITIONS_MET`。`INSUFFICIENT` でも、読めた範囲の事象は `ObservedFailures` に残す。
+- **B1 の採取条件**: 5 時間以上、可用性の下限 99% 以上、再起動を予期しない、attach モード、ServicePid あり。違えば `INSUFFICIENT`。
+- **採取側より厳しい点**: 行の欠番や重複、採取の空白、予定した最後のサンプルの欠落、サービスプロセスの消失は、採取側の Verdict が PASS でも指摘する。
+- **独立レビューの指摘への対応**: 末尾の欠落の検査を追加した。採取側が出力できない PID と終了コード（範囲外、文字列など）は証跡不足とする。
+- **メモリ傾向**: 参考値として出力し、Status に影響しない。
+- **共用**: 観測時間の下限の式を `Get-LongRunMinObservedSec`、連続性の検査を `lib/VelocixSampleReader.ps1` にまとめた。判定は変えていない。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `e8a70cec5436f9462b96371c2db722da36ee58d1` を確認した。
+
+- **実装者**: 両シェルで専用テスト 486 件、`Test-VelocixLongRun.ps1` 351 件、`Test-VelocixArtifactCheck.ps1` 379 件、残りの長時間観測テスト 4 本が
+  合格し、失敗 0。24 時間分（8,640 行）の合成データも、作成と照合のシェルを入れ替えて同じ結果になった。すべて合成データ。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-329 と PR に記録する。
+- **限界**: 実機の Windows Service を観測したこと、サービスログの保存、ファイルが変更されていないことは確認できない。
+- **未検証**: 実サービスから採取した証跡。B1 の実機受入は未実施のままで、実施条件を待っている。
+
+VELO-328 — B4 の保存済み観測から物理 NIC の健康状態遷移と欠測を確認する（スクリプト + テスト）
+
+`scripts/summarize-nic-health.ps1` を追加した。長時間観測の samples JSONL から、指定した NIC ごとに、確認できた件数、時刻付きの状態遷移、
+欠測箇所を出力する。B4 の合否、候補からの除外（VELO-320）、B2 の再参加（VELO-322）、帯域への非干渉は判定しない。
+
+- **Status**: `ALL_AVAILABLE` は、サンプルが 2 件以上あり、欠測がなく、すべて Available の場合だけ。欠測がなく他の状態を観測すれば
+  `NOT_ALL_AVAILABLE`、欠測が 1 か所でもあれば `INSUFFICIENT`。
+- **遷移と欠測の区別**: 隣り合う 2 つのサンプルで確認できた変化だけを `Transitions` に入れる。欠測をまたぐ変化は `Gaps` に前後の状態と時刻を残す。
+- **欠測とするもの**: 破損行、`seq` の欠番や重複、IPC 失敗、プロセスの消失、対象行の欠落や重複、不明な健康状態、採取の空白、時刻の逆行、サービスの再起動。
+- **共用**: 行の厳密な検査を `confirm-nic-exclusion.ps1` から `scripts/lib/VelocixSampleReader.ps1` に移した。判定は変えていない。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `30f741695190ff80b0d864ae6d8d68912611da38` を確認した。
+
+- **実装者**: 両シェルで専用テスト 386 件、`Test-ConfirmNicExclusion.ps1` 351 件（変更なし）、`Test-VelocixLongRun.ps1` 350 件、失敗 0。
+  残りの長時間観測テスト 4 本も合格。すべて合成データ。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-328 と PR に記録する。
+- **限界**: JSONL には物理 NIC かどうかも Tailscale の動作状況も残らない。末尾の行の欠落は、summary JSON の件数と比べなければ分からない。
+- **未検証**: 実サービス、実 NIC、Tailscale から採取した証跡。B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-326 — B8 の保存済みサービスログから電源通知後の NIC 再検出を集計する（スクリプト + テスト）
+
+`scripts/summarize-power-redetection.ps1` を追加した。保存済みのコンソールログから VELO-323 の完了行を抽出し、行番号、最初の通知時刻（UTC）、
+通知件数、通知受信から完了までのミリ秒、構成変更の有無を出力する。B8 の合否は判定しない。
+
+- **Status**: `COMPLETED` は、有効な完了行があり、検出失敗も壊れた行もない場合だけ。検出失敗の行があれば `DETECTION_FAILED`、それ以外は
+  `INSUFFICIENT`。完了行、検出失敗、証拠不足の理由は別々に出力する。
+- **完了の証拠にしないもの**: 空のログ、旧版や周期・登録成功の行、途中で切れた行、範囲外の数値、形式や暦が無効な時刻、NUL を含む行。
+  PC の時計が正しかったかどうかは判定しない。
+- **時刻の区切り**: 採取した PC の地域設定で `:` 以外（`.` など）になったログも読む。
+- **対応する入力**: UTF-8、BOM 付き UTF-16、CP932 のコンソールログ。ファイルログ（`service-*.jsonl`）とイベントログは対象外。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `790e302e8a95018ef0ed63b2ede62db410f4963b` を確認した。
+
+- **実装者**: 専用テストは PowerShell 7 で 753 件、5.1 で 783 件（地域設定の区切りの種類が異なる）。両シェルで `Test-VelocixLongRun.ps1` 349 件、`Test-LongRunPs51Compat.ps1` 65 件、失敗 0。すべて合成ログ。
+  専用テストは完了行と検出失敗の文言を製品ソースから読み取る。.NET の実際のコンソール出力を両シェルの `Tee-Object` で保存した
+  合成ログも読めた（この確認用のプログラムはコミットしていない）。
+- **初回レビュー**: `a36d4f8` で、区切りの欠けた行の受理、正常なログの誤検出、固定日付の足切り、製品にない trigger の受理を指摘され、修正した。
+- **2 回目のレビュー**: `051e779` で、本文の先頭が欠けた行の見逃しと、非 ASCII の区切りを含むログ時刻の文字化けを指摘され、修正した。
+- **3 回目のレビュー**: `a525f59` で、BOM が示す文字コードとして不正な時刻の受理を指摘され、修正した。
+- **再レビューと Windows CI**: 対象 SHA と結果は VELO-326 と PR に記録する。
+- **この集計では分からないこと**: スリープからの復帰かどうか（画面の ON/OFF でも同じ行が出る）、PC の復帰からの遅延、周期フォールバックの動作。
+- **未検証**: 実機のスリープ復帰で採取したログ。B8 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-320 — B4 の保存済み証跡から NIC の候補除外を確認する（スクリプト + テスト）
+
+`scripts/confirm-nic-exclusion.ps1` を追加した。長時間観測の samples JSONL から、指定した 1 つのアダプターの `isCandidate` を集計する。
+B4 のうち候補からの除外だけを扱い、健康状態、帯域への非干渉、B4 全体の合否は判定しない。
+
+- **判定**: `EXCLUDED` は、採取元を確認でき、全サンプルに対象の行が 1 つずつあり、すべて Boolean の `false` の場合だけ。採取元を確認でき、
+  `true` が 1 つ以上あれば `CANDIDATE`。それ以外は `INSUFFICIENT` とし、理由と行数を出力する。
+- **範囲**: 空行を除く全行。アダプター名は大文字・小文字も含めた完全一致。
+- **除外の根拠にしないもの**: 対象行の欠落や重複、`seq` の欠番や重複、採取失敗、空の入力、Boolean 以外の値、VELO-319 の修正を含まない採取元や不明な採取元の値。
+- **破損行**: 不正な UTF-8 や JSON、重複キー、採取形式と違う項目・型・時刻は、値の変換前の検査も使って `CorruptLine` にする。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で、レビュー済みの `a70d114a475597c63636dc0af33d67714057c094` を確認した。[PR #252](https://github.com/tarotaro/velocix/pull/252) で
+main に統合済み（`3eede9d3816fa2edbd9f297b43a55b5714053676`）。
+
+- **実装者**: 両シェルで専用テスト 351 件、`Test-VelocixLongRun.ps1` 347 件、失敗 0。残りの長時間観測テストも合格。すべて合成データ。
+- **独立再レビュー**: 同じ SHA に追加の指摘はなく、両シェルで同じ件数の合格を再現した。初回と 2 回目のレビューで見つかった誤った `EXCLUDED`
+  （重複キー、採取形式の違い、不正な UTF-8、入れ子の時刻）は修正済み。
+- **Windows CI**: 同じ SHA で 2 ジョブとも成功（[run 53208103081](https://github.com/tarotaro/velocix/actions/runs/53208103081)）。両シェルで専用テスト 342 件、
+  `Test-VelocixLongRun.ps1` 347 件が合格した。CI の履歴には VELO-319 の修正コミットがないため、実際の git 履歴を使う 9 件は省略された。
+- **限界**: JSONL に採取元は残らない。指定した SHA が修正を含むことと時刻の矛盾は調べるが、その SHA で採取した事実は採取時の記録に依存する。
+  記録の手順はスクリプトのヘルプにある。
+- **未検証**: 実サービス、実 NIC、Tailscale から採取した証跡。B4 の実機受入は未評価のままで、VELO-91 で追跡する。
+
+VELO-322 — B2 の保存済み証跡から NIC の再参加を照合する（スクリプト + テスト）
+
+`scripts/confirm-nic-rejoin.ps1` を追加した。1 回分の summary JSON、events CSV、samples JSONL から、指定した NIC ごとに
+Available → Stopped → Revalidating → Available の遷移列を数え、観測した時刻を出力する。B2 の合否は判定しない。
+
+- **証跡の確認**: ファイル名の記録、samples から再計算したイベントと CSV の全行、summary の件数と時刻が一致しなければ、回数を数えない。
+- **数えない遷移列**: 途中に IPC 失敗、行の欠落や重複、不明な健康状態、プロセスの消失、再起動を挟むもの。理由を出力に残す。
+- **リセット**: `uptime-reset` は `INCONCLUSIVE` にする。`stats-reset` は判定を変えず、ランブック §9.3 の追加照合として示す。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で、main `0656683` を取り込んだ `545ce59bce35d054b4ea52791993053c8eaa271e` を確認した。
+
+- **実装者**: 両シェルで専用テスト 624 件、`Test-VelocixLongRun.ps1` 348 件、失敗 0。残りの長時間観測テスト 4 本も合格。すべて合成データ。
+- **独立再レビュー**: main を取り込む前の `bf7bc39e9f055f7661e58244042dc715089e27ec` に追加の指摘はなく、両シェルで同じ件数の合格を再現した。
+  照合スクリプトと専用テストは、その後変更していない。
+- **Windows CI**: `bf7bc39` で必須の 2 ジョブとも成功し、ログで両シェルの 624 件と 348 件の合格を確認した
+  （[run 53217155864](https://github.com/tarotaro/velocix/actions/runs/53217155864)）。
+- **限界**: 時刻と回数はサンプルで観測した遷移のもので、物理操作の記録ではない。採取間隔が長いと Revalidating を見落としやすく、
+  その回は数えない。
+- **未検証**: 実際の抜き差しを含む証跡。B2 の実機受入は未実施のままで、VELO-91 で追跡する。
+
+VELO-325 — アップロード測定と期限終了のループバック試験を、全接続の送信後に終了させる（テストのみ）
+
+`LoopbackBenchmarkTests` の `Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback` と `Benchmark_DurationElapsed_ReturnsNormalPartialResult` は、
+接続時間を含む実時間 1 秒の期限内に 1 接続以上の確立を要求していた。接続を 1.5 秒遅らせると、どちらも確立 0 件・エラー 0 件で失敗する。
+過去の CI 失敗がこの競合によるものかは確認していない。製品側の問題は見つかっていない。
+
+- **期限**: 仮想時計を使い、全接続が送信してから発火する。期限終了の試験は、1 ミリ秒前には止まらず、期限で止まり、呼び出し元は
+  未キャンセルであることも確認する。実時間の下限（0.9 秒）の確認は `ProcessResourceUsageTests` に残る。
+- **監視**: 実時間 60 秒のハング防止専用。呼び出し元のトークンを取り消し、テストを失敗で終わらせる。
+- **転送方向**: VELO-324 のダウンロード試験と共用する補助クラスに、期待する方向を渡す。逆方向の呼び出しは転送も計上もせず、試験を失敗させる。
+- **検証内容**: エラーなし、全接続の確立、ソケットが返したバイト数と集計値の一致。1.5 秒の接続遅延ケースを常設した。
+
+2027-01-02、Windows 11、非昇格、Release、ループバックのみで `73208206b497da7dea921cdc1f7b0ce87b9ac374` を確認した。
+
+- **実装者**: アップロード、期限終了、ダウンロード、呼び出し元キャンセルの 7 件を 20 回反復して全回合格。Core 635 件合格、失敗 0。
+  一時コピーでは、受信を送信に差し替えるとダウンロードの 2 件が、送信を受信に差し替えるとアップロードと期限終了の 4 件が失敗した。
+  期限の伝播を外し監視を 3 秒にすると 6 件とも約 3 秒で失敗し、期限を半分にすると期限終了の 2 件が失敗した。
+- **独立再レビュー**: 初回レビューの指摘（ダウンロード試験が送信を受信として数える）の解消を確認し、追加の指摘はなかった。関連 7 件合格。
+  転送方向を差し替えた一時コピーで、上と同じ 2 件と 4 件の失敗を確認した。Core 全体は再実行していない。
+- **main の取り込み後**: main `3472970` を取り込んだ状態で、実装者が関連 7 件を 1 回実行して合格。
+
+**未確認**: main の取り込み後の SHA の Windows CI と独立確認。`73208206` では main との競合のため CI が起動しなかった（その前の `34eeec6` では
+必須の 2 ジョブとも成功）。製品コードと実機受入ゲートの状態は変更しない。
+
+VELO-318 — B5 の復元確認に使うネットワーク証跡を比較する（スクリプト + 合成テスト + 文書）
+
+`nic-inventory.ps1` が保存した JSON 2 件を、`scripts/compare-nic-inventory.ps1`（判定は `scripts/lib/VelocixB5Evidence.ps1`）で
+オフライン比較する。ネットワーク取得も設定変更もせず、管理者権限は不要。`nic-inventory.ps1` の出力契約と H4 の判定は変更していない。
+
+- **比較対象**: 既定経路（InterfaceIndex で照合）、アダプターの構成項目（IfIndex で照合）、DNS サーバーとその順序。
+  行順、トラフィックカウンター、`GeneratedAt`、アダプター表示名の差は数えない。判定は項目ごとに `Unchanged` / `Changed` / `Indeterminate`。
+- **一致として数えないもの**: 取得失敗、空の既定経路一覧、同じ識別子の重複に加え、両側に同じ欠落・型の不正・矛盾がある場合
+  （合計メトリック、DNS の状態とサーバー配列、NIC の既定経路・ゲートウェイと経路一覧の食い違いなど）。採取側が書く正当な「なし」は値として比較する。
+- **採取条件**: `ComputerName`、`IncludeWifi`、`SampleIntervalSec` が異なるか不正なら、比較せず `Integrity` の `Indeterminate` だけを返す。
+- **終了コード**: 0 = 全項目 `Unchanged`、1 = `Changed` または `Indeterminate` あり、2 = 入力エラー。B5 全体の合否は出力しない。
+- **B5 の手順と判定**（`docs/ACCEPTANCE_RUNBOOK.md` §6.3）: **製品起動前の基準と停止後**を照合して決める。停止直前との比較では、製品が加えて
+  停止後も残った変更が「差なし」に見えるため、原因の切り分けだけに使う。JSON に含まれない経路は、IPv4 / IPv6 の全経路を別に保存して照合する。
+  採取に失敗した段階や、空・欠落のある経路 CSV では比較が止まる。
+- **CI**: `windows-ci.yml` に PowerShell 7 と Windows PowerShell 5.1 の 2 ステップを追加し、互換性の静的検査に新スクリプト 3 件を加えた。
+
+2027-01-02、Windows 11、非昇格で、main `e4115d4` を取り込んだ状態を確認した。
+
+- **実装者**: PowerShell 7 と Windows PowerShell 5.1 の両方で、`Test-VelocixB5Evidence.ps1` **441/441**、`Test-LongRunPs51Compat.ps1` **65/65** 合格。
+  Runbook の採取・比較関数は、取り込み前の `91ab7105d57c1ee94ffc8476731b2ac1f9ec1128` で、合成の経路データ（残留、正常な消滅、採取失敗、空の CSV）を使い両版で確認した。
+- **独立再レビュー**: `91ab7105d57c1ee94ffc8476731b2ac1f9ec1128` に追加の指摘はなかった。PowerShell 7 で 441/441 と 65/65 を再現した。
+  Windows PowerShell 5.1 は `AuthorizationManager check failed` で起動できず、独立には未確認。
+
+**未確認**: Windows CI は承認・結果待ち。B5 の実機受入は未実施で、ゲートは **BLOCKED** のまま（サービス停止・削除は管理者操作）。
+
+VELO-324 — ダウンロード測定テストを、全接続の受信後に終了させる（テストのみ）
+
+`LoopbackBenchmarkTests.Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback` が Windows CI で 1 回、確立 0 件（期待 1～4 件）で
+失敗した（[run 53212284843 の 1 回目](https://github.com/tarotaro/velocix/actions/runs/53212284843/attempts/1)。同じ SHA の再実行は成功）。
+締切は接続時間を含む実時間 1 秒で、接続を 1.5 秒遅らせるかスレッドプールを占有すると、確立 0 件・エラー 0 件で失敗する。
+**CI ログに接続時刻とエラー一覧がないため、CI の根本原因は未確定。** 製品側の問題は見つかっていない。
+
+- **締切**: 仮想時計を使い、4 接続すべてが受信してから発火する。
+- **監視**: 実時間 60 秒のハング防止専用。呼び出し元のトークンを取り消すため、測定タイマーの伝播が壊れてもテストは失敗で終わる。
+  このときの診断はキャンセル例外だけで、確立数や接続エラーは表示されない。
+- **検証内容**: エラーなし、全接続の確立、各接続の受信、ソケットが返したバイト数と集計値の一致。1.5 秒の接続遅延ケースを常設した。
+
+2027-01-02、Windows 11、非昇格、Release、ループバックのみで `af2c44f6198f8934cbdad047f87dfed5273fa5e3` を確認した。
+
+- **実装者**: 通常・遅延とも 21 回中 21 回合格。Core 633 件合格、失敗 0。測定タイマーの伝播を外した一時コピーでは、2 ケースとも約 1 分で
+  失敗した（監視を 3 秒に短縮すると約 3 秒）。
+- **独立再レビュー**: 初回レビューの指摘（監視が測定タイマーと同じ経路に依存し、伝播が壊れるとテストホストが止まる）の解消を確認し、
+  追加の指摘はなかった。`LoopbackBenchmarkTests` 24 件合格。伝播を外し監視を 3 秒にした一時コピーでは、通常 3.01 秒、遅延 3.14 秒で失敗した。
+- **Windows CI**: 必須の 2 ジョブとも初回で成功（[run 53218895144](https://github.com/tarotaro/velocix/actions/runs/53218895144)）。
+
+スレッドプールを占有した試験は監視の修正前の `d90667cb275215f18b68a847c44712da65af129a` で行い（通常・遅延とも 4 回中 4 回合格）、再実行して
+いない。製品コードと実機受入ゲートの状態は変更しない。
+
+VELO-313 — ダッシュボードに検出した物理有線 LAN 数を表示する
+
+要求仕様の「物理 LAN 数」に対し、ダッシュボードは通信候補の数しか表示していなかった。候補から外れたものも含む検出数のタイルを追加した。
+
+- **数え方**: Core が仮想と判定せず、種別が Ethernet 系のアダプター。切断中やアドレス未割当も含む。Wi-Fi、仮想アダプター、トンネル、
+  ループバック、種別が不明なものは含まない。GUI の NIC 一覧から、起動時と「更新」を押したときに数える。
+  候補数はサービスからの状態更新も反映するため、起動後に NIC を増減すると、「更新」を押すまで検出数だけが古い値になる。
+- **変更していないもの**: 候補数、NIC 選択、経路設定、IPC、アダプターの列挙。Core のフィルタは Ethernet 以外の種別も候補にするため、
+  候補数が検出数を上回ることはあり得る。
+- **配置**: 6 個のタイルを 1 行に並べるとラベルが切れたため、3 列 × 2 行にした。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格、Release で `e43cf9fa2ce0c73530450757e7a7d6d92baa2172`（main `c65c2ae` を取り込み済み）を確認した。
+
+- **テスト**: Core 622、CLI 473、Presentation 400（新規 19）、Service 248 合格 + スキップ 1、WFP 52、失敗 0。
+- **表示**: 製品の `MainWindow` に合成 NIC 5 件とモックのサービスを与え、日本語と英語、幅 1080 と 820 で描画した。検出数 3、候補数 1 と表示され、
+  タイルの文字は切れない。有線を 1 件減らして更新すると検出数は 2 になる。描画用のハーネスはコミットしていない。
+- **レビュー後**: `a390b65eb42a37cb9680fc6c33089fe8646309b9` で件数の更新時期の説明を直し、テストを 1 件追加した。全テストを
+  再実行し、Presentation は 401、ほかは上と同じ件数で失敗 0。製品コードの変更はコメントだけで、描画はやり直していない。
+- **未検証**: 実機 NIC での表示と抜き差し。実機受入ゲートの状態は変更しない。
+
+VELO-323 — 電源通知に応えた NIC 再検出の完了を、構成不変でもログに残す
+
+これまで成功時のログは NIC 構成が変わったときだけで、通常の復帰では即時再検出と周期フォールバックを区別できなかった。
+
+- **出力**: 電源通知に応えた再検出が成功すると、`NIC re-detection completed (power resume or display state notification)` を Information で
+  1 行出す。通知の件数、最初の通知を受け取った時刻（UTC）、そこから完了までの時間、構成変更の有無を含む。
+- **出さない場合**: 検出失敗、登録成功、起動時、周期、手動、NIC 変更通知だけの再検出。失敗した通知を後の成功として記録することもない。
+- **変更していないもの**: 再検出の排他、通知の集約、周期フォールバック、既存のログ文言。
+- **この行だけでは分からないこと**: 復帰の種別。`IPowerResumeSignal` は通知の種類を渡さず、自動復帰、ユーザー操作による復帰、
+  ディスプレイの ON/OFF が同じ行になるため、**スリープ復帰の証拠にはならない。** 時刻もサービスが通知を受け取った時刻で、PC が
+  復帰した時刻ではない。実機では、観測者が記録したスリープと復帰の時刻と照合する（手順は PR #256）。
+
+2027-01-02、Windows 11、非昇格、Release で `7572d3796f55d3e68727679e8093b3a9ef3d5a1d` を確認した。
+
+- **実装者**: Service 254 件合格、スキップ 1、失敗 0（新規 6 件）。Core 632、CLI 473、Presentation 401、WFP 52 も失敗 0。
+- **独立レビュー**: 修正必須の指摘なし。関連する Service テスト 58 件合格。
+- **Windows CI**: [1 回目](https://github.com/tarotaro/velocix/actions/runs/53212284843/attempts/1)は Core の
+  `LoopbackBenchmarkTests.Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback` が確立 0 件（期待 1～4 件）で失敗し、同じ SHA の
+  [再実行](https://github.com/tarotaro/velocix/actions/runs/53212284843/attempts/2)で必須の 2 ジョブとも成功した。この変更は Core に触れて
+  いない。失敗の根本原因は未確定で、VELO-324 で扱う。
+- **未検証**: 実機のスリープ復帰での通知の発火と、周期フォールバック。B8 の実機受入は未実施のままで、VELO-91 で追跡する。
+
 VELO-310 — 締切時の `ConnectionReset` を検証するベンチマークテストから、接続遅延との競合を除く（テストのみ）
 
 `BenchmarkCancellationAbortTests.NonAbortSocketError_AtTheDeadline_IsStillReportedAsAnError` の締切は、接続時間を含む実時間 1 秒だった。
@@ -5525,6 +5922,64 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 - **CI の範囲**: 確認するのはコンパイルだけで、ハーネスは起動しない。
 - **未検証**: 実時間 24 時間の実走、画面表示、物理 NIC は対象外。**実機受入ゲートの状態は変更しない**。
 
+## VELO-312: CLI の NIC 一覧に NIC 別の送受信バイト数を追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の累積値 `ReceiveBytes` / `TransmitBytes`。
+  CSV は末尾（`IPv6Prefixes` の後）に 2 列追加、JSON は `NetLuid` の後に追加した。
+  既存のフィールド・列順・フィルタ・表形式の出力は変更なし。取得元は VELO-117 / VELO-127 と同じ
+  `GetIPStatistics()` の `BytesReceived` / `BytesSent`（Windows では `GetIfEntry2`・昇格不要）。
+  仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **未取得時**: 方向ごとの読み取り失敗・負値の場合、その方向だけ JSON は `null`、CSV は空欄で、
+  実測の `0` と区別する。`GetIPStatistics()` 全体が失敗した場合も、その NIC のカウンターだけが
+  欠測になり、列挙・候補判定・NIC 選択と他の NIC の値には影響しない。
+- **テスト**: 検出レベルで ゼロ・32 ビットを超える値（Int64 範囲）・片方向の欠測・NIC / 方向ごとの
+  マッピングを確認。フォーマッターレベルで JSON の `null`、CSV の空欄、既存 24 列の順序不変を確認。
+- **検証（macOS・Qwen4-mac）**: Release ビルド警告 0・エラー 0。Core テスト 622 件合格、
+  CLI テスト 470 件合格・1 件スキップ（`NativeRttReachesBenchmarkOutput` は既存のスキップ）。
+  実際の `list --all --json` / `--csv` で非ゼロ（lo0 / en0 / en11 等）・実測ゼロ（Down の
+  インターフェース）を確認。lo0 / en0 / en11 の値は `netstat -ib` の Ibytes / Obytes と
+  測定範囲内で一致（macOS の `struct if_data` は 32 ビットのバイトカウンターを公開するため、
+  値は netstat の下位 32 ビットと一致 — macOS 固有の挙動。Windows の `GetIfEntry2` は 64 ビット
+  の値を返す）。
+- **未検証**: Windows 実機での読み取り専用照合は本 Run で未実施。Windows CI の結果は PR の
+  チェックとして別記録（Issue コメント）。GUI への表示はスコープ外。**実機ゲートの状態は変更なし。**
+
+## VELO-314: CLI の NIC 一覧にハードウェアインターフェースフラグを追加（コード + テスト + 文書）
+
+- **追加**: `multilan list` の JSON / CSV に、NIC 別の物理ハードウェア裏付けフラグ
+  `HardwareInterface`（`bool?`）。取得元は `GetIfEntry2` の `MIB_IF_ROW2.HardwareInterface`
+  （Windows・昇格不要）で、エラーカウンター（VELO-117）と同じインターフェースインデックスを
+  IPv4 → IPv6 の順に使う。CSV は末尾に 1 列（26 → 27 列）、JSON はオブジェクトの末尾に追加。
+  既存のフィールド・列順・フィルタ・表形式の出力は変更なし。診断専用で、候補判定・仮想判定
+  （正本は MSFT_NetAdapter）・NIC 選択には使わない。仕様の正本は `docs/NETWORK_DESIGN.md` §4。
+- **未取得時**: 非 Windows・読み取り失敗・インターフェースインデックスなしの場合、JSON は
+  `null`、CSV は空欄で、OS の報告する `true` / `false` と区別する。NIC ごとに独立して読む
+  （try/catch はヘルパー全体を包む）ため、1 枚の読み取り失敗でも他の NIC と列挙は失われない。
+  `false` は有効な回答なので再試行しない。
+- **P/Invoke の根拠**: MS Learn の `MIB_IF_ROW2` 定義より `HardwareInterface` は
+  `InterfaceAndOperStatusFlags`（1 バイトのビットフィールド構造体のビット 0）。x64 レイアウトは
+  `InterfaceLuid` @0・`InterfaceIndex` @8・フラグバイト @1152・`sizeof` 1352 を確認し、
+  `LayoutKind.Explicit`（Size 1352）で必要な 2 フィールドのみ宣言した。x86 は 1348 だが
+  0〜1188 のオフセットは同一で、バッファは 1352 バイト確保なので両アーキテクチャで安全。
+  SDK ヘッダー（netioapi.h）との直接突合は未実施（ミラーにヘッダーがない）。残りのレイアウト
+  検証は Windows CI と独立レビューに委ねる。
+- **テスト**: 合成データで `true` / `false` / 欠測の出力（JSON の `true` / `false` / `null`、
+  CSV の `true` / `false` / 空欄）、末尾追加（既存 26 列の順序不変）、IPv4 → IPv6 の探索順と
+  `false` は再試行しないこと、1 枚の読み取り失敗での NIC 単位分離、インデックスなしでは
+  読み取り自体を起こさないこと、非 Windows ではネイティブ呼び出しなしの `null` を確認。
+  Windows でのみ走る実 API テスト（`RealApi_GetIfEntry2_OverLoopback`）はループバックで
+  P/Invoke 署名とレイアウトを OS と照合し、不正インデックスは `null` になることを確認する
+  （ループバックは物理 NIC ではないため実機 NIC の値は示さない）。
+- **検証（macOS・Qwen4-mac・SDK 10.0.405）**: 起点は main の `b8d77dc`。Release ビルドは
+  警告 0・エラー 0。テストは Core 632 件合格（新規 10 件を含む）、CLI 470 件合格・1 件スキップ
+  （`NativeRttReachesBenchmarkOutput` は既存のスキップ）、Presentation 401 件合格、
+  Service 249 件合格、Wfp.Windows 52 件合格。実際の `list --all --json` / `--csv` で
+  JSON の `HardwareInterface: null` と CSV 末尾の空欄列（非 Windows パス）を確認。
+- **未検証**: Windows 実機での読み取り（`GetIfEntry2` の実呼び出しと `MIB_IF_ROW2`
+  レイアウトの OS 照合）は本 Run（macOS）で未実施。Windows CI と非昇格の独立レビュー環境で
+  確認する。物理 NIC と仮想 NIC の実機での true/false 比較も未実施（実機NICが利用できない
+  ため）。GUI への表示はスコープ外。**実機ゲートの状態は変更しない**。
+
 ## 0.1.2 Beta 1（2027-01-02 JST）
 
 - main 970ea90 を基に製品・MSI のバージョンを 0.1.2 に更新。VELO-292 の片方向通信中の切断修正（#225）を含む。scripts/build.ps1 成功。
@@ -5534,3 +5989,7 @@ CLI TCP ベンチマークは約 250 ms ごとに転送済みバイトを観測�
 
 - 0.1.2 Beta 1 から分岐。GUI の開始確認に Windows のユーザー別プロキシ切り替えと自動検出の一時停止を統合。ローカル待受確認後に適用し、停止時に復元。別のプロキシに変更されていれば維持。CLI は対象外。
 - scripts/build.ps1 成功（合格1778件、スキップ1件）。実機で WinINET の退避・適用・復元と元設定の一致を確認。GUI 全体の実機受入と長時間の速度検証は別途。
+
+## 0.1.5 Beta 1（2027-01-02 JST）
+
+- 0.1.4 のプロキシ自動切り替えを維持し、main e86c27b（PR #250）までを統合。未署名のテスト版。B6 実機受入は対象外。

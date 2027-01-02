@@ -34,7 +34,7 @@
   <PropertyGroup>
     <ProductName>VELOCIX Network Accelerator</ProductName>
     <Manufacturer>VELOCIX</Manufacturer>
-    <ProductVersion>0.1.4</ProductVersion>
+    <ProductVersion>0.1.5</ProductVersion>
     <UpgradeCode>E48431DA-2EDB-4B2B-9C8E-3145AE3269A2</UpgradeCode>
     <ServiceName>MultiLAN</ServiceName>
     <ServiceDisplayName>VELOCIX Network Accelerator Service</ServiceDisplayName>

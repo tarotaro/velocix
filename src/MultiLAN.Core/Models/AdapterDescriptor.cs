@@ -25,6 +25,13 @@ public sealed class AdapterDescriptor
     /// <summary>Current Windows NET_LUID for diagnostics. Null when unavailable. Do not persist.</summary>
     public ulong? NetLuid { get; init; }
 
+    /// <summary>
+    /// True when the OS reports the adapter is backed by physical hardware (Windows
+    /// MIB_IF_ROW2.HardwareInterface). Diagnostics only; never used for NIC selection.
+    /// Null on non-Windows or when the flag cannot be read.
+    /// </summary>
+    public bool? HardwareInterface { get; init; }
+
     public NetworkInterfaceType InterfaceType { get; init; }
     public OperationalStatus OperationalStatus { get; init; }
 
@@ -49,6 +56,12 @@ public sealed class AdapterDescriptor
 
     /// <summary>Cumulative sent packets (unicast + non-unicast). Null when unavailable.</summary>
     public long? TransmitPackets { get; init; }
+
+    /// <summary>Cumulative received bytes reported by the OS. Null when unavailable.</summary>
+    public long? ReceiveBytes { get; init; }
+
+    /// <summary>Cumulative transmitted bytes reported by the OS. Null when unavailable.</summary>
+    public long? TransmitBytes { get; init; }
 
     public IReadOnlyList<IpAddressInfo> UnicastAddresses { get; init; } = Array.Empty<IpAddressInfo>();
     public IReadOnlyList<IPAddress> GatewayAddresses { get; init; } = Array.Empty<IPAddress>();

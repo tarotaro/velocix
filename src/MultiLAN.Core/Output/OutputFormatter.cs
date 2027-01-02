@@ -44,6 +44,11 @@ public static class OutputFormatter
             a.Descriptor.IPv6Mtu,
             // A decimal string preserves all 64 bits in JSON consumers.
             NetLuid = a.Descriptor.NetLuid?.ToString(CultureInfo.InvariantCulture),
+            // Cumulative bytes per direction; null = could not be read, 0 = measured zero.
+            a.Descriptor.ReceiveBytes,
+            a.Descriptor.TransmitBytes,
+            // Physical-hardware backing (Windows only); null = not reported / unavailable.
+            HardwareInterface = a.Descriptor.HardwareInterface,
         });
         return JsonSerializer.Serialize(dto, JsonOpts);
     }
@@ -52,7 +57,7 @@ public static class OutputFormatter
     {
         var sb = new StringBuilder();
         // Append diagnostic columns to preserve existing field positions. Empty means unavailable.
-        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes");
+        sb.AppendLine("Name,Description,IPv4Index,IPv6Index,Type,Status,LinkSpeedBps,Mtu,Mac,IsCandidate,IsVirtual,IPv4,ExclusionReason,ReceiveErrors,ReceiveDiscards,TransmitErrors,TransmitDiscards,ReceivePackets,TransmitPackets,IPv4Mtu,IPv6Mtu,NetLuid,IPv4Prefixes,IPv6Prefixes,ReceiveBytes,TransmitBytes,HardwareInterface");
         foreach (var a in adapters)
         {
             var addresses = a.Descriptor.UnicastAddresses;
@@ -76,7 +81,9 @@ public static class OutputFormatter
                 Counter(a.Descriptor.TransmitPackets),
                 Optional(a.Descriptor.IPv4Mtu), Optional(a.Descriptor.IPv6Mtu),
                 Optional(a.Descriptor.NetLuid),
-                Csv(Prefixes(ipv4)), Csv(Prefixes(ipv6))));
+                Csv(Prefixes(ipv4)), Csv(Prefixes(ipv6)),
+                Counter(a.Descriptor.ReceiveBytes), Counter(a.Descriptor.TransmitBytes),
+                Flag(a.Descriptor.HardwareInterface)));
         }
         return sb.ToString();
     }
@@ -85,6 +92,8 @@ public static class OutputFormatter
         string.Join("|", addresses.Select(u => $"{u.Address}/{u.PrefixLength.ToString(CultureInfo.InvariantCulture)}"));
 
     private static string Counter(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    private static string Flag(bool? value) => value is null ? "" : (value.Value ? "true" : "false");
 
     public static string BenchmarkToJson(BenchmarkResult result)
         => JsonSerializer.Serialize(BenchmarkDto(result), JsonOpts);
