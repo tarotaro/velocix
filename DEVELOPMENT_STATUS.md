@@ -14,6 +14,16 @@ JSON を照合し、既存の `-T7EvidenceFile` 用の証跡（SchemaVersion 1�
 - **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
 - **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.2。
 
+2027-01-02、Windows 11 ビルド 26300、非昇格で `3e5ecc45c6f99e159e7f6c43ba3a68dfc2a4dd80` を確認した。
+
+- **実装者**: 両シェルで専用テスト 403 件（`nic-inventory.ps1` と `verify-bandwidth.ps1` の本体を合成 NIC で実行し、保存された JSON から作った証跡を
+  `-T7EvidenceFile` に添付して成果物検査まで通す確認を含む）、`Test-VerifyBandwidthPorts.ps1` 147 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+  `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixAcceptance.ps1` 331 件、`Test-VelocixArtifactCheck.ps1` 379 件、
+  JSON 検査を共用する長時間観測のテスト 3 本と `Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **この PC の NIC 一覧**: コミット前の同じ内容のスクリプトで、続けて 2 回採取した一覧を両シェルで読み、候補 NIC 2 本の対応付けを確認した（読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-333 と PR に記録する。
+- **未検証**: 実際のスリープ復帰と、実際の帯域計測で保存した JSON。T7 は未実施のままで、VELO-91 で追跡する。
+
 VELO-330 — VELO-327 で同時失敗した 3 つの Service テストに失敗時タイムライン診断を追加する（テストのみ）
 
 VELO-327 で同時失敗した 3 つの Service テスト（`AppRulesTests`、`MultiLANServiceHostTests`、`NicChangeSignalHostTests`）に、
