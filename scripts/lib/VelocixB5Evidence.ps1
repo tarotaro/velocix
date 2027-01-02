@@ -68,7 +68,8 @@
         （Ok なら非負整数で、合計が一致する）ものだけを照合に使う。それ以外の行は Indeterminate。
         MetricStatus が Ok 以外の行は一致にしない（NextHop が変われば Changed）。
       - アダプターの比較フィールドは採取側が必ず書き出す。欠落、型の不正、対になる項目の
-        矛盾（IPv4 と PrefixLength、HasDefaultRoute と DefaultGateway、IPv6Status と IPv6）が
+        矛盾（IPv4 と PrefixLength、HasDefaultRoute と DefaultGateway、IPv6Status と IPv6）、
+        同じスナップショットの経路一覧と HasDefaultRoute / DefaultGateway の食い違いや照合不能が
         あれば、他の項目が変化していても Indeterminate。採取側の「なし」（IPv4 /
         PrefixLength / DefaultGateway の null、IPv6 の空配列）は値として比較する。
 
@@ -293,10 +294,29 @@ function Get-B5RouteIndex {
     return [PSCustomObject]@{ Map = $map; InvalidKeys = $invalidKeys; Unattributed = $unattributed; Issues = $issues }
 }
 
+function Get-B5GatewayIssue {
+    <# HasDefaultRoute / DefaultGateway が、同じスナップショットの経路一覧と合わない理由。
+       採取側は同じ経路一覧からこの 2 項目を作るため、食い違いは証拠の破損を示す。
+       問題がなければ何も出力しない。同じ IfIndex の経路が複数あれば、どれかと一致すればよい
+       （曖昧さは既定経路の項目で報告する）。 #>
+    param($Row, $RouteIndex)
+    $k = Get-B5RowKey $Row 'IfIndex'
+    $hops = @()
+    if ($RouteIndex.Map.ContainsKey($k)) { $hops = @($RouteIndex.Map[$k] | ForEach-Object { $_.NextHop }) }
+    if ($Row.HasDefaultRoute -and $hops -ccontains $Row.DefaultGateway) { return }
+    if ($RouteIndex.InvalidKeys.ContainsKey($k) -or $RouteIndex.Unattributed) {
+        return 'HasDefaultRoute / DefaultGateway を経路一覧と照合できません（無効な経路行があります）'
+    }
+    if ($Row.HasDefaultRoute) {
+        return "DefaultGateway $($Row.DefaultGateway) が経路一覧の同じ IfIndex の NextHop と一致しません ($(Format-B5Value $hops))"
+    }
+    if ($hops.Count -gt 0) { return "HasDefaultRoute=False ですが経路一覧に同じ IfIndex の既定経路があります ($(Format-B5Value $hops))" }
+}
+
 function Get-B5AdapterIssues {
     <# アダプター行の比較フィールドが、採取側（nic-inventory.ps1）の書き出す形になっていない箇所。
        採取側の「なし」（IPv4 / PrefixLength / DefaultGateway の null、IPv6 の空配列）は正常。 #>
-    param($Row)
+    param($Row, $RouteIndex)
     $issues = @()
     foreach ($field in @('Status', 'LinkSpeed', 'LinkSpeedMbps', 'IPv4', 'PrefixLength', 'HasDefaultRoute', 'DefaultGateway', 'IPv6', 'IPv6Status')) {
         if (-not (Test-B5PropertyExists $Row $field)) { $issues += "$field が記録されていません" }
@@ -320,8 +340,10 @@ function Get-B5AdapterIssues {
     if ($Row.HasDefaultRoute -isnot [bool]) { $issues += 'HasDefaultRoute が真偽値ではありません' }
     elseif ($Row.HasDefaultRoute) {
         if (-not (Test-B5IpAddress $Row.DefaultGateway 'IPv4')) { $issues += 'HasDefaultRoute=True ですが DefaultGateway が IPv4 アドレスではありません' }
+        else { $issues += @(Get-B5GatewayIssue $Row $RouteIndex) }
     }
     elseif ($null -ne $Row.DefaultGateway) { $issues += 'HasDefaultRoute=False ですが DefaultGateway があります' }
+    else { $issues += @(Get-B5GatewayIssue $Row $RouteIndex) }
 
     if ($Row.IPv6Status -isnot [string] -or @('Assigned', 'Unassigned', 'QueryFailed') -cnotcontains $Row.IPv6Status) {
         $issues += "IPv6Status が既知の値ではありません ('$(Format-B5Value $Row.IPv6Status)')"
@@ -601,8 +623,8 @@ function Compare-NicInventoryEvidence {
 
             # 採取側が必ず書き出す項目の欠落や矛盾があれば、値が両側で同じでも一致の根拠にしない。
             $adapterFieldIssues = @(
-                Get-B5AdapterIssues $b | ForEach-Object { "Before: $_" }
-                Get-B5AdapterIssues $a | ForEach-Object { "After: $_" }
+                Get-B5AdapterIssues $b $beforeRouteIndex | ForEach-Object { "Before: $_" }
+                Get-B5AdapterIssues $a $afterRouteIndex | ForEach-Object { "After: $_" }
             )
 
             # Status

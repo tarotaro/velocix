@@ -162,8 +162,8 @@ function New-B5StandardPair {
             Name           = 'Wi-Fi'
             IPv4           = '192.168.2.20'
             PrefixLength   = 24
-            HasDefaultRoute = $false
-            DefaultGateway = $null
+            HasDefaultRoute = $true
+            DefaultGateway = '192.168.2.1'
             IPv6           = @('fe80::aaaa:bbbb:cccc:dddd/64')
             DnsIPv4        = @('192.168.2.1', '8.8.8.8')
         })
@@ -185,8 +185,8 @@ function New-B5StandardPair {
             Name           = 'Wi-Fi'
             IPv4           = '192.168.2.20'
             PrefixLength   = 24
-            HasDefaultRoute = $false
-            DefaultGateway = $null
+            HasDefaultRoute = $true
+            DefaultGateway = '192.168.2.1'
             IPv6           = @('fe80::aaaa:bbbb:cccc:dddd/64')
             DnsIPv4        = @('192.168.2.1', '8.8.8.8')
         })
@@ -227,11 +227,12 @@ Assert-Equal 'Unchanged' (Get-B5TestItem $r 'Dns' 'IfIndex 11 / DNS IPv4')[0].Ve
 # ---------------------------------------------------------------------------
 # 2) 実差分: 既定経路の NextHop / メトリクス変化 → Changed
 # ---------------------------------------------------------------------------
-$pair = New-B5StandardPair -AfterRoute11 @{ NextHop = '192.168.1.254'; InterfaceMetric = 25; TotalMetric = 35 }
+$pair = New-B5StandardPair -AfterAdapter11 @{ DefaultGateway = '192.168.1.254' } -AfterRoute11 @{ NextHop = '192.168.1.254'; InterfaceMetric = 25; TotalMetric = 35 }
 $r = Compare-NicInventoryEvidence -Before $pair[0] -After $pair[1]
 $item = (Get-B5TestItem $r 'DefaultRoutes' 'IfIndex 11')[0]
 Assert-Equal 'Changed' $item.Verdict 'NextHop 変化: Changed'
 Assert-True ($item.Detail -match 'NextHop') 'NextHop 変化: Detail に NextHop'
+Assert-Equal 'Changed' (Get-B5TestItem $r 'Adapters' 'IfIndex 11')[0].Verdict 'NextHop 変化: 経路と整合する DefaultGateway の変化は Changed'
 Assert-True ($item.Detail -match 'TotalMetric') 'NextHop 変化: Detail に TotalMetric（両差分）'
 
 # ---------------------------------------------------------------------------
@@ -478,16 +479,16 @@ Assert-Equal 'Indeterminate' (Get-B5TestItem $r 'Adapters' 'IfIndex 11')[0].Verd
 
 Assert-B5Indeterminate '経路リスト内の null 行' 'DefaultRoutes' '(無効な経路行)' 8 { param($s) $s.DefaultRoutes = @($s.DefaultRoutes) + @($null) }
 foreach ($field in @('NextHop', 'RouteMetric', 'InterfaceMetric', 'TotalMetric', 'MetricStatus', 'DestinationPrefix')) {
-    Assert-B5Indeterminate "経路 $field 欠落" 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].PSObject.Properties.Remove($field) }
-    Assert-B5Indeterminate "経路 $field null" 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].$field = $null }
+    Assert-B5Indeterminate "経路 $field 欠落" 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].PSObject.Properties.Remove($field) }
+    Assert-B5Indeterminate "経路 $field null" 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].$field = $null }
 }
 foreach ($bad in @($null, '', 'abc', 0, -1)) {
-    Assert-B5Indeterminate "経路 InterfaceIndex '$bad'" 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].InterfaceIndex = $bad }
+    Assert-B5Indeterminate "経路 InterfaceIndex '$bad'" 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].InterfaceIndex = $bad }
 }
-Assert-B5Indeterminate '経路 既定以外のプレフィックス' 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].DestinationPrefix = '10.0.0.0/8' }
-Assert-B5Indeterminate '経路 NextHop 不正' 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].NextHop = 'gateway' }
-Assert-B5Indeterminate '経路 メトリクス非数値' 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].RouteMetric = 'abc' }
-Assert-B5Indeterminate '経路 未知の MetricStatus' 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].MetricStatus = 'Unknown' }
+Assert-B5Indeterminate '経路 既定以外のプレフィックス' 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].DestinationPrefix = '10.0.0.0/8' }
+Assert-B5Indeterminate '経路 NextHop 不正' 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].NextHop = 'gateway' }
+Assert-B5Indeterminate '経路 メトリクス非数値' 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].RouteMetric = 'abc' }
+Assert-B5Indeterminate '経路 未知の MetricStatus' 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].MetricStatus = 'Unknown' }
 Assert-B5Indeterminate '経路 採取側のメトリクス欠測' 'DefaultRoutes' 'IfIndex 11' 7 { param($s) $s.DefaultRoutes[0].MetricStatus = 'InterfaceMetricMissing'; $s.DefaultRoutes[0].InterfaceMetric = $null; $s.DefaultRoutes[0].TotalMetric = $null }
 Assert-B5Indeterminate '有効行と同じキーの無効行' 'DefaultRoutes' 'IfIndex 11' 7 { param($s) $s.DefaultRoutes = @($s.DefaultRoutes) + @([PSCustomObject]@{ InterfaceIndex = 11 }) }
 
@@ -496,7 +497,7 @@ $r = Get-B5MutatedResult -AfterOnly { param($s) $s.DefaultRoutes[0].InterfaceInd
 Assert-Equal 'Indeterminate' (Get-B5TestItem $r 'DefaultRoutes' 'IfIndex 11')[0].Verdict '片側の InterfaceIndex 欠落: 削除と断定しない'
 Assert-Equal 'Unchanged' (Get-B5TestItem $r 'DefaultRoutes' 'IfIndex 12')[0].Verdict '片側の InterfaceIndex 欠落: 他の経路は比較を続ける'
 
-# 指摘 2: アダプター
+# 指摘 2: アダプター（無効な経路行が IfIndex 11 のものなら、上のとおりアダプター 11 も照合不能になる）
 foreach ($field in @('Status', 'LinkSpeed', 'LinkSpeedMbps', 'IPv4', 'PrefixLength', 'HasDefaultRoute', 'DefaultGateway', 'IPv6', 'IPv6Status')) {
     Assert-B5Indeterminate "アダプター $field 欠落" 'Adapters' 'IfIndex 11' 7 { param($s) $s.Adapters[0].PSObject.Properties.Remove($field) }
     # IfIndex 11 は IPv4・既定経路ありなので、どの項目も null は採取側の「なし」ではない
@@ -563,9 +564,9 @@ $routeCases = @(
     @('RouteMetric', '10'), @('RouteMetric', @(10)), @('MetricStatus', @('Ok')), @('TotalMetric', 999))
 foreach ($case in $routeCases) {
     $field = $case[0]; $value = $case[1]
-    Assert-B5Indeterminate "経路 $field の型・合計 ($(ConvertTo-Json $value -Compress))" 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].$field = $value }
+    Assert-B5Indeterminate "経路 $field の型・合計 ($(ConvertTo-Json $value -Compress))" 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].$field = $value }
 }
-Assert-B5Indeterminate '経路 欠測なのに合計あり' 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].MetricStatus = 'InterfaceMetricMissing'; $s.DefaultRoutes[0].InterfaceMetric = $null }
+Assert-B5Indeterminate '経路 欠測なのに合計あり' 'DefaultRoutes' '(無効な経路行)' 6 { param($s) $s.DefaultRoutes[0].MetricStatus = 'InterfaceMetricMissing'; $s.DefaultRoutes[0].InterfaceMetric = $null }
 # 経路一覧が使えないと、そこから派生するアダプター 2 件も Indeterminate（DNS 4 件は比較を続ける）
 Assert-B5Indeterminate '経路一覧が単一オブジェクト' 'DefaultRoutes' '(経路リスト)' 4 { param($s) $s.DefaultRoutes = $s.DefaultRoutes[0] }
 Assert-B5Indeterminate 'アダプター一覧が単一オブジェクト' 'Adapters' '(アダプターリスト)' 2 { param($s) $s.Adapters = $s.Adapters[0] }
@@ -573,6 +574,21 @@ Assert-B5Indeterminate 'ComputerName が数値' 'Integrity' 'ComputerName' 0 { p
 Assert-B5Indeterminate 'ComputerName が配列' 'Integrity' 'ComputerName' 0 { param($s) $s.ComputerName = @('TEST-PC') }
 Assert-B5Indeterminate 'SampleIntervalSec が文字列' 'Integrity' 'SampleIntervalSec' 0 { param($s) $s.SampleIntervalSec = '5' }
 Assert-B5Indeterminate 'IncludeWifi が文字列' 'Integrity' 'IncludeWifi' 0 { param($s) $s.IncludeWifi = 'True' }
+
+# NIC 行と経路一覧の矛盾（採取側は同じ経路一覧から両方を作る）
+Assert-B5Indeterminate '経路があるのに HasDefaultRoute=False' 'Adapters' 'IfIndex 11' 7 { param($s) $s.Adapters[0].HasDefaultRoute = $false; $s.Adapters[0].DefaultGateway = $null }
+Assert-B5Indeterminate 'DefaultGateway が NextHop と不一致' 'Adapters' 'IfIndex 11' 7 { param($s) $s.Adapters[0].DefaultGateway = '192.0.2.2' }
+Assert-B5Indeterminate 'DefaultGateway が別の IfIndex の NextHop' 'Adapters' 'IfIndex 11' 7 { param($s) $s.Adapters[0].DefaultGateway = '192.168.2.1' }
+Assert-B5Indeterminate '経路がないのに HasDefaultRoute=True' 'Adapters' 'IfIndex 12' 6 { param($s) $s.DefaultRoutes = @($s.DefaultRoutes[0]) }
+Assert-B5Indeterminate 'キー不明の経路行があり、既定経路なしを確認できない' 'Adapters' 'IfIndex 12' 6 { param($s)
+    $s.DefaultRoutes[1].InterfaceIndex = $null; $s.Adapters[1].HasDefaultRoute = $false; $s.Adapters[1].DefaultGateway = $null }
+$r = Get-B5MutatedResult -AfterOnly { param($s) $s.Adapters[0].DefaultGateway = '192.0.2.2' }
+Assert-Equal 'Indeterminate' (Get-B5TestItem $r 'Adapters' 'IfIndex 11')[0].Verdict '片側だけの矛盾: Changed と断定しない'
+$r = Get-B5MutatedResult { param($s) $s.DefaultRoutes = @($s.DefaultRoutes[0]); $s.Adapters[1].HasDefaultRoute = $false; $s.Adapters[1].DefaultGateway = $null }
+Assert-Equal 7 $r.Summary.Unchanged '既定経路のない NIC が経路一覧と整合: 全 7 項目 Unchanged'
+$r = Get-B5MutatedResult { param($s) $extra = $s.DefaultRoutes[0].PSObject.Copy(); $extra.NextHop = '192.168.1.254'; $s.DefaultRoutes = @($extra) + @($s.DefaultRoutes) }
+Assert-Equal 'Unchanged' (Get-B5TestItem $r 'Adapters' 'IfIndex 11')[0].Verdict '同じ IfIndex の経路が複数: どれかと一致すれば NIC 側は矛盾としない'
+Assert-Equal 'Indeterminate' (Get-B5TestItem $r 'DefaultRoutes' 'IfIndex 11')[0].Verdict '同じ IfIndex の経路が複数: 曖昧さは経路側で報告'
 
 # 採取側の Convert-LinkSpeedToMbps は Double を返す（PowerShell 7 の JSON では 2500.0）
 $r = Get-B5MutatedResult { param($s) $s.Adapters[0].LinkSpeedMbps = [double]2500; $s.DefaultRoutes[0].RouteMetric = [decimal]10 }
@@ -615,7 +631,7 @@ try {
 
     # 実差分 → 終了コード 1
     $pair[0] | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $beforeFile -Encoding UTF8
-    $pair2 = New-B5StandardPair -AfterRoute11 @{ NextHop = '192.168.1.254' }
+    $pair2 = New-B5StandardPair -AfterAdapter11 @{ DefaultGateway = '192.168.1.254' } -AfterRoute11 @{ NextHop = '192.168.1.254' }
     $pair2[1] | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $afterFile -Encoding UTF8
     & $psExe -NoProfile -File $cliPath -BeforePath $beforeFile -AfterPath $afterFile | Out-Null
     Assert-Equal 1 $LASTEXITCODE 'CLI 実差分: 終了コード 1'
@@ -655,6 +671,8 @@ try {
             { param($s) $s.Adapters[0].LinkSpeed = [PSCustomObject]@{ invalid = 1 } },
             { param($s) $s.DefaultRoutes[0].TotalMetric = 999 },
             { param($s) $s.ComputerName = 123 },
+            { param($s) $s.Adapters[0].HasDefaultRoute = $false; $s.Adapters[0].DefaultGateway = $null },
+            { param($s) $s.Adapters[0].DefaultGateway = '192.0.2.2' },
             { param($s) $s.DefaultRoutes = $s.DefaultRoutes[0] },
             { param($s) $s.Adapters = $s.Adapters[0] },
             { param($s) $s.SampleIntervalSec = '5' })) {

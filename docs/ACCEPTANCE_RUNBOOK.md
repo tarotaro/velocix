@@ -1327,7 +1327,8 @@ JSON スナップショット 2 件を照合する**純粋なオフライン比�
 
 - 取得失敗（`QueryFailed`）、曖昧な取得（`Ambiguous`）、取得成功を保証できない空の既定経路リスト
 - 欠落・型の不正・矛盾のある行。経路の照合キー・プレフィックス・NextHop・メトリクスとその合計、アダプターの比較項目、
-  DNS の状態とサーバー配列の矛盾を、両側で同じ内容でも検出します
+  NIC 側の既定経路の有無・ゲートウェイと経路一覧の食い違い、DNS の状態とサーバー配列の矛盾を、
+  両側で同じ内容でも検出します
 - 同一 InterfaceIndex / IfIndex の行が複数ある場合
 
 採取側が記録する「なし」（IPv4 の `null`、NotConfigured / NotReported の空配列など）は欠落と区別し、
@@ -1352,22 +1353,40 @@ JSON スナップショット 2 件を照合する**純粋なオフライン比�
 
 ```powershell
 # --- 実施側ホストで（採取は読み取り専用・管理者不要）---
-# 準備: 新しい PowerShell を開いたら、ここを先に実行する
-$b5 = '.\artifacts\longrun\b5'
+# 準備 A: 実施ごとに 1 回だけ、新しい保存先を作る。表示されたパスを記録する
+$b5 = (New-Item -ItemType Directory -ErrorAction Stop `
+    ".\artifacts\longrun\b5\run_$(Get-Date -Format yyyyMMdd_HHmmss)").FullName
+$b5
+# 途中で PowerShell を開き直したときは、上の代わりに記録したパスを設定する: $b5 = '<記録したパス>'
+
+# 準備 B: PowerShell を開くたびに、リポジトリのルートで実行する
 $routeKeys = 'DestinationPrefix', 'NextHop', 'InterfaceIndex', 'RouteMetric'
 function Save-B5Stage([string]$Stage) {
-    # JSON と、全経路（IPv4 / IPv6、既定経路以外も含む）を保存する
-    .\scripts\nic-inventory.ps1 -OutputDir "$b5\$Stage"
-    $routes = @(Get-NetRoute -ErrorAction Stop | Select-Object $routeKeys)
+    # JSON と全経路（IPv4 / IPv6、既定経路以外も含む）を一時フォルダーに採取し、
+    # 両方がそろったときだけ $Stage に改名する。$Stage があること = その段階の採取が成功したこと
+    $ErrorActionPreference = 'Stop'
+    if (Test-Path -LiteralPath "$b5\$Stage") { throw "$Stage は採取済みです。上書きしません" }
+    $work = "$b5\incomplete_${Stage}_$([guid]::NewGuid().ToString('N'))"
+    .\scripts\nic-inventory.ps1 -OutputDir $work
+    if (@(Get-ChildItem -LiteralPath $work -Filter *.json).Count -ne 1) { throw "$Stage の JSON が 1 件ではありません" }
+    $routes = @(Get-NetRoute | Select-Object $routeKeys)
     if ($routes.Count -eq 0) { throw "$Stage の経路を取得できませんでした" }
-    $routes | Export-Csv "$b5\$Stage\routes.csv" -NoTypeInformation -Encoding UTF8
+    $routes | Export-Csv -LiteralPath "$work\routes.csv" -NoTypeInformation -Encoding UTF8
+    Rename-Item -LiteralPath $work -NewName $Stage
+    "採取成功: $b5\$Stage"
 }
 function Compare-B5Stage([string]$Before, [string]$After) {
+    $ErrorActionPreference = 'Stop'
+    foreach ($stage in $Before, $After) {
+        if (-not (Test-Path -LiteralPath "$b5\$stage")) { throw "$stage の採取が成功していません。比較しません" }
+    }
+    .\scripts\compare-nic-inventory.ps1 `
+        -BeforePath (Get-ChildItem -LiteralPath "$b5\$Before" -Filter *.json).FullName `
+        -AfterPath (Get-ChildItem -LiteralPath "$b5\$After" -Filter *.json).FullName
+    "比較スクリプトの終了コード ($Before → $After): $LASTEXITCODE"
     # 経路の差: => は After だけ、<= は Before だけにある経路
-    $b = @(Import-Csv "$b5\$Before\routes.csv" -ErrorAction Stop)
-    $a = @(Import-Csv "$b5\$After\routes.csv" -ErrorAction Stop)
-    if ($b.Count -eq 0 -or $a.Count -eq 0) { throw '経路の記録が空です' }
-    $diff = @(Compare-Object $b $a -Property $routeKeys)
+    $diff = @(Compare-Object @(Import-Csv -LiteralPath "$b5\$Before\routes.csv") `
+        @(Import-Csv -LiteralPath "$b5\$After\routes.csv") -Property $routeKeys)
     $diff | Format-Table -AutoSize | Out-Host
     "経路の差 ($Before → $After): $($diff.Count) 件"
 }
@@ -1385,16 +1404,17 @@ Save-B5Stage 'running'
 # 5. 停止後: 採取する
 Save-B5Stage 'after'
 
-# 6. 判定に使う比較: 基準 → 停止後（<...> は控えたファイル名に置き換える）
-.\scripts\compare-nic-inventory.ps1 `
-    -BeforePath "$b5\baseline\nic-inventory_<baseline>.json" `
-    -AfterPath  "$b5\after\nic-inventory_<after>.json"
+# 6. 判定に使う比較: 基準 → 停止後
 Compare-B5Stage 'baseline' 'after'
 
-# 7. 原因の切り分けに使う比較: 稼働中に何が加わり、停止で何が消えたか
+# 7. 原因の切り分けに使う比較: 稼働中に何が変わり、停止で何が戻ったか
 Compare-B5Stage 'baseline' 'running'
 Compare-B5Stage 'running' 'after'
 ```
+
+- 各段階で「採取成功」と表示されたことを確認してから次へ進む。失敗した段階は `incomplete_...` に残り、比較には
+  使われない。ホストの状態がその段階のままなら、同じコマンドで採取し直せる。次の操作へ進んだ後なら、準備 A からやり直す。
+- 実施をやり直すときは、必ず準備 A で新しい保存先を作る。前回のファイルを移したり上書きしたりしない。
 
 #### 判定（実施者が行う）
 
@@ -1416,7 +1436,7 @@ Compare-B5Stage 'running' 'after'
 - Wi-Fi のリンク速度と自動メトリックは、製品と無関係に短時間で変わる。Tailscale や DHCP の経路も同様。
   差は除外せず記録し、上の順 2・3 で扱う。有線で、ほかのネットワーク変更がない時間帯に採取すると切り分けやすい。
 
-**エビデンス**: `artifacts/longrun/b5/` の baseline / running / after の JSON と `routes.csv`、手順 6・7 の出力全件、
+**エビデンス**: `artifacts/longrun/b5/run_<日時>/` の baseline / running / after の JSON と `routes.csv`、手順 6・7 の出力全件、
 製品の稼働と停止操作の記録（実施者・日時・コマンド）、採取パラメター、対象コミットの SHA。
 
 ## 7. エビデンス管理と報告ルール（全ゲート共通）
