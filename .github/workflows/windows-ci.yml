@@ -265,6 +265,11 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-LongRunConcurrentThreshold.ps1
 
+      # VELO-317: B6（多数接続）の保存済み証跡の判定（合成データのみ。B6 の実機受入ではない）。
+      - name: B6 verdict tests (scripts/tests/Test-VelocixB6Verdict.ps1)
+        shell: pwsh
+        run: ./scripts/tests/Test-VelocixB6Verdict.ps1
+
       # VELO-74/75: IPC クライアント ロジック + 有限読み取り/書き込みタイムアウトの検証
       #   （docs/BUILD_GUIDE.md セクション 11.2）。scripts/lib/VelocixIpc.ps1 の
       #   Read-ExactStreamBytes / Write-ExactStreamBytes / Invoke-VelocixIpcMethods を
@@ -302,11 +307,11 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/Test-LongRunPs51Compat.ps1
 
-      - name: Long-run scripts under Windows PowerShell 5.1 (compat + LongRun + output set + IPC tests)
+      - name: Long-run scripts under Windows PowerShell 5.1 (compat + LongRun + output set + B6 verdict + IPC tests)
         shell: powershell
         run: |
           $PSVersionTable.PSVersion.ToString()
-          foreach ($t in 'Test-LongRunPs51Compat', 'Test-VelocixLongRun', 'Test-LongRunRawThreshold', 'Test-LongRunOutputSet', 'Test-LongRunConcurrentThreshold', 'Test-VelocixIpc') {
+          foreach ($t in 'Test-LongRunPs51Compat', 'Test-VelocixLongRun', 'Test-LongRunRawThreshold', 'Test-LongRunOutputSet', 'Test-LongRunConcurrentThreshold', 'Test-VelocixB6Verdict', 'Test-VelocixIpc') {
             Write-Host "=== Windows PowerShell 5.1: $t"
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File "./scripts/tests/$t.ps1"
             if ($LASTEXITCODE -ne 0) { throw "$t failed under Windows PowerShell 5.1 (exit $LASTEXITCODE)" }

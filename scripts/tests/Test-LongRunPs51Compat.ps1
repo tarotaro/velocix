@@ -102,6 +102,9 @@ $targets = @(
     'compare-nic-inventory.ps1'
     'lib/VelocixB5Evidence.ps1'
     'tests/Test-VelocixB5Evidence.ps1'
+    # VELO-317: B6 の判定（runbook §6.2 が dot-source する）
+    'lib/VelocixB6Verdict.ps1'
+    'tests/Test-VelocixB6Verdict.ps1'
 )
 
 $cp932 = Get-Ps51SourceEncoding
