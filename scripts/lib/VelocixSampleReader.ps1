@@ -5,7 +5,7 @@
 .DESCRIPTION
     observe-longrun.ps1 が書いた形だけを受け入れ、破損や曖昧さのある行を区別する。
     ファイル I/O は行わない。confirm-nic-exclusion.ps1、summarize-nic-health.ps1、confirm-longrun-summary.ps1 が使う。
-    先に lib/VelocixLongRun.ps1 をドットソースしておくこと。
+    先に lib/VelocixLongRun.ps1 をドットソースしておくこと。compare-tailscale-evidence.ps1 は JSON の検査だけを使うため不要。
 
 .NOTES
     PowerShell 5.1 以上。エンコーディング: UTF-8 (BOM 付き) / LF。
@@ -30,7 +30,8 @@ function Assert-StrictJsonObject {
             if ($token.Length -gt 1 -and $token[0] -eq '"') {
                 if ($token[-1] -ne ':') { return 'v' }
                 $key = [regex]::Unescape($token.Substring(1, $token.LastIndexOf('"') - 1))
-                if (-not $keyIds.ContainsKey($key)) { $keyIds[$key] = $keyIds.Count }
+                # .Count は、JSON に Count というキーがあるとその値を返す。
+                if (-not $keyIds.ContainsKey($key)) { $keyIds[$key] = $keyIds.psbase.Count }
                 return "k$($keyIds[$key]):"
             }
             if ($scalarPattern.IsMatch($token)) { return 'v' }

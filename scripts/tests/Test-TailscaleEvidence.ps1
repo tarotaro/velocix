@@ -116,7 +116,7 @@ function Get-SavedEvidence {
     return (Get-TailscaleEvidence | ConvertTo-Json -Depth 10 | ConvertFrom-Json)
 }
 function Get-RouteText { param($Adapter) (@($Adapter.Routes | ForEach-Object { "$($_.DestinationPrefix)>$($_.NextHop)>$($_.RouteMetric)" }) -join ',') }
-# docs/ACCEPTANCE_RUNBOOK.md §4.3 の照合例と同じ処理
+# 採取結果の差分を 1 行の文字列にする。保存済み JSON の照合は compare-tailscale-evidence.ps1 が行う
 function Compare-Evidence {
     param($Before, $After)
     $lines = {
@@ -163,10 +163,6 @@ $identified = Get-SavedEvidence @{ Adapters = @(New-Adapter 'vpn' 'Tailscale Tun
 $unconfirmed = Get-SavedEvidence @{ Adapters = @(New-Adapter 'vpn' 'Wintun Userspace Tunnel' 12 $otherGuid); Routes = $routesA }
 Assert-Equal 'Ok|Ok' "$($identified.Status)|$($unconfirmed.Status)" '識別結果の変化: 前後とも Ok'
 Assert-Equal "<=$otherGuid|vpn|12|Up|Tailscale|Tailscale Tunnel =>$otherGuid|vpn|12|Up|Unconfirmed|Wintun Userspace Tunnel" (Compare-Evidence $identified $unconfirmed) '識別結果の変化: 差分で分かる'
-$recipe = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../docs/ACCEPTANCE_RUNBOOK.md'))
-foreach ($line in ([regex]::Matches(${function:Compare-Evidence}.ToString(), '(?m)^.*\$\(\$a\.InterfaceGuid\).*$'))) {
-    Assert-Equal $true $recipe.Contains($line.Value.Trim()) "runbook の照合例と同じ比較キー: $($line.Value.Trim())"
-}
 
 # 要求したインターフェイス以外の行が返っても含めない
 $foreign = Get-SavedEvidence @{ Adapters = @($lan, $tailscale); IgnoreIndex = $true; Routes = @((New-Route 12 '100.64.0.1/32'), (New-Route 9001 '100.64.0.5/32')) }
@@ -283,6 +279,17 @@ try {
             Assert-Equal ($reports['same'].$section | ConvertTo-Json -Depth 10) ($reports[$key].$section | ConvertTo-Json -Depth 10) "${key}: $section は不変"
         }
         Assert-Equal $reports['same'].Results[0].SentBitsPerSecond $reports[$key].Results[0].SentBitsPerSecond "${key}: 測定値は不変"
+    }
+
+    # 本体が保存した JSON を compare-tailscale-evidence.ps1 で照合する（VELO-332）
+    Remove-Item -Path function:New-Object
+    foreach ($case in @(
+            @('same', 'NO_DIFFERENCE', '', 0), @('late', 'NO_DIFFERENCE', '', 0), @('swapped', 'DIFFERENCE_FOUND', '', 3),
+            @('routeError', 'INSUFFICIENT', 'CapturePartial:After', 2), @('adapterError', 'INSUFFICIENT', 'CaptureFailed:After', 2))) {
+        $file = (Get-ChildItem -Path (Join-Path $root $case[0]) -Filter 'velocix-verify_*.json').FullName
+        $result = & (Join-Path $PSScriptRoot '../compare-tailscale-evidence.ps1') -Path $file
+        Assert-Equal $case[3] $LASTEXITCODE "$($case[0]): 照合の終了コード"
+        Assert-Equal "$($case[1]) $($case[2])" "$($result.Status) $(@($result.Reasons | ForEach-Object { "$($_.Code):$($_.Side)" }) -join ' ')" "$($case[0]): 照合の結果"
     }
 }
 finally {
