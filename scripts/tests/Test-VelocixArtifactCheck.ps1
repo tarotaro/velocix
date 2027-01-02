@@ -779,6 +779,34 @@ Assert-True (Test-HasFinding $rT2bStrExec.Findings 'ERROR' 'INCONSISTENT_PASS') 
 $rT7StrExec = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"T7": { "Executed": true', '"T7": { "Executed": "false"'))
 Assert-True (Test-HasFinding $rT7StrExec.Findings 'ERROR' 'INCONSISTENT_PASS') 'T7.Executed="false"（文字列）+ Verdict=PASS → INCONSISTENT_PASS（推奨 a — 厳密 bool）'
 
+# VELO-336: T7.Executed は JSON の真偽値 true だけを受け入れる。Executed だけを置き換え、
+# 既存の ERROR がちょうど 1 件になることを確認する（他の項目は正常なまま・例外なし）。
+$t7ExecutedField = '"T7": { "Executed": true, '
+Assert-Equal 1 ([regex]::Matches($verifyFullPass, [regex]::Escape($t7ExecutedField)).Count) 'VELO-336: 変形の対象は T7 の 1 箇所'
+$t7ExecutedCases = [ordered]@{
+    '[true]'       = '"Executed": [true], '
+    '[[true]]'     = '"Executed": [[true]], '
+    '[true, true]' = '"Executed": [true, true], '
+    '[false]'      = '"Executed": [false], '
+    '[]'           = '"Executed": [], '
+    'false'        = '"Executed": false, '
+    '欠落'         = ''
+    'null'         = '"Executed": null, '
+    '"true"'       = '"Executed": "true", '
+    '1'            = '"Executed": 1, '
+}
+foreach ($case in $t7ExecutedCases.GetEnumerator()) {
+    $text = $verifyFullPass.Replace($t7ExecutedField, '"T7": { ' + $case.Value)
+    $caught = $null
+    $errors = @()
+    try { $errors = @((Test-VelocixVerifyArtifact -Text $text).Findings | Where-Object { $_.Level -eq 'ERROR' }) }
+    catch { $caught = $_.Exception.Message }
+    Assert-Equal $null $caught "VELO-336: T7.Executed=$($case.Key) → 例外なし"
+    Assert-Equal 1 $errors.Count "VELO-336: T7.Executed=$($case.Key) → ERROR は 1 件だけ"
+    Assert-Equal 1 @($errors | Where-Object { $_.Code -eq 'INCONSISTENT_PASS' -and $_.Message -match 'T7\.Executed is not strictly true' }).Count "VELO-336: T7.Executed=$($case.Key) → INCONSISTENT_PASS"
+}
+Assert-Equal 0 (Test-VelocixVerifyArtifact -Text $verifyFullPass).Findings.Count 'VELO-336: T7.Executed=true → finding 0'
+
 # (推奨 b) MultiConn 行の DurationSec 突合（ブロック 30 秒でも行が 5 秒なら矛盾）
 $rMcShortDur = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 8, "DurationSec": 30, "TotalGbps": 0.008', '"Streams": 8, "DurationSec": 5, "TotalGbps": 0.008'))
 Assert-True (Test-HasFinding $rMcShortDur.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MultiConn 行の DurationSec=5 < 30 → INCONSISTENT_PASS（推奨 b — 行レベルの突合）'
