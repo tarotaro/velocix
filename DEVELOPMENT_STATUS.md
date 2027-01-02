@@ -1,5 +1,33 @@
 # DEVELOPMENT_STATUS
 
+VELO-333 — 保存済みの NIC 一覧と帯域計測から T7 の受入証跡を作る（スクリプト + テスト）
+
+`scripts/new-t7-evidence.ps1` を追加した。復帰前後の `nic-inventory.ps1` の JSON、復帰時刻、復帰後の `verify-bandwidth.ps1 -Mode MultiConn` の
+JSON を照合し、既存の `-T7EvidenceFile` 用の証跡（SchemaVersion 1）を書き出す。証跡の形式、`Get-T7EvidenceOutcome`、受入基準、計測は変えていない。
+
+- **判定**: 既存の関数を、書き出す JSON そのものに適用する（`PASS` / `PARTIAL` / `FAIL`）。
+- **失敗と証跡不足の区別**: 確認できた NIC の欠落、接続の失敗、送出 FAIL は `FAIL` の証跡になる。欠損、重複、矛盾、時刻の逆転、復帰前の計測は
+  `INSUFFICIENT` とし、証跡を作らない。
+- **値の出どころ**: 接続数、時間、転送量は接続ごとの記録から求める。NIC 別の値、合計、実行パラメーターは照合だけに使い、欠けた記録を補わない。
+- **計測の開始時刻**: 結果 JSON には終了時刻しかないため、保存時のファイル名の時刻を使う。ファイル名を変えた結果は受け付けない。
+- **共用化**: `compare-tailscale-evidence.ps1` の、時刻に見える文字列を両シェルで同じに読む関数を `lib/VelocixSampleReader.ps1` へ移した（内容は同じ）。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: すべての記録で一致していても、不正な IPv4 アドレス、NIC 名や候補 NIC の IPv4 の重複、計測の開始より前の終了時刻は
+  `INSUFFICIENT` にした。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.2。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `df07ee2c78938c28c42440dbbe3dfcd46bb3561f` を確認した。
+
+- **実装者**: 両シェルで専用テスト 461 件（`nic-inventory.ps1` と `verify-bandwidth.ps1` の本体を合成 NIC で実行し、保存された JSON から作った証跡を
+  `-T7EvidenceFile` に添付して成果物検査まで通す確認を含む）、`Test-VerifyBandwidthPorts.ps1` 147 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+  `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixAcceptance.ps1` 331 件、`Test-VelocixArtifactCheck.ps1` 379 件、
+  `Test-CompareTailscaleEvidence.ps1` 617 件、`Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **レビュー前の `3e5ecc45c6f99e159e7f6c43ba3a68dfc2a4dd80` で確認し、再実施していないもの**: JSON 検査を共用する長時間観測のテスト 3 本
+  （失敗 0。以後 JSON 検査は変更なし）。
+- **この PC の NIC 一覧**: 続けて 2 回採取した一覧を両シェルで読み、候補 NIC 2 本の対応付けを確認した（読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-333 と PR に記録する。
+- **未検証**: 実際のスリープ復帰と、実際の帯域計測で保存した JSON。T7 は未実施のままで、VELO-91 で追跡する。
+
 VELO-330 — VELO-327 で同時失敗した 3 つの Service テストに失敗時タイムライン診断を追加する（テストのみ）
 
 VELO-327 で同時失敗した 3 つの Service テスト（`AppRulesTests`、`MultiLANServiceHostTests`、`NicChangeSignalHostTests`）に、

@@ -198,6 +198,11 @@ Write-Host '--- Test-CompareTailscaleEvidence.ps1'
 & (Join-Path $PSScriptRoot 'Test-CompareTailscaleEvidence.ps1')
 Assert-Equal 0 $LASTEXITCODE 'Tailscale の証跡の照合: 専用テストが合格'
 
+# 保存済みの記録から作る T7 の証跡（VELO-333。事例は専用テストにある）
+Write-Host '--- Test-NewT7Evidence.ps1'
+& (Join-Path $PSScriptRoot 'Test-NewT7Evidence.ps1')
+Assert-Equal 0 $LASTEXITCODE 'T7 の証跡の作成: 専用テストが合格'
+
 Write-Host ''
 Write-Host "=== 結果: PASS $script:Pass / FAIL $script:Fail ===" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
 if ($script:Fail -gt 0) { exit 1 }
