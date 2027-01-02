@@ -110,6 +110,12 @@ function Get-LongRunObservedTicks {
     return ($utc[1] - $utc[0]).Ticks
 }
 
+# 要求した観測時間に対する下限（秒）。max(要求 / 2, 要求 - max(2 x 間隔, 120))（VELO-97）。
+function Get-LongRunMinObservedSec {
+    param([double]$DurationSec, [double]$SampleIntervalSec)
+    return [Math]::Max($DurationSec / 2, $DurationSec - [Math]::Max(2 * $SampleIntervalSec, 120))
+}
+
 # 観測時間の下限判定（VELO-142）。Ticks が $null（証拠なし）なら充足と扱わない。
 function Test-LongRunObservedDuration {
     param($Ticks, [double]$MinSec)
@@ -804,9 +810,8 @@ function Get-LongRunIntervalStats {
     「max(要求時間 / 2, 要求時間 - max(2 x サンプリング間隔, 120 秒))」
     を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度。
     要求時間 / 2 の下限は VELO-97 レビュー修正 — 旧式は要求時間が 120 秒
-    以下だと下限 0 になりチェックが消えていた。成果物検査
-    VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を
-    使う — 変更時は両者を同期こと）。
+    以下だと下限 0 になりチェックが消えていた。式は
+    Get-LongRunMinObservedSec にあり、成果物検査なども使う）。
 .PARAMETER EarlyServiceExit
     サービスが観測の完走前に終了したフラグ（managed モード・既定 $false =
     チェック追加しない）。true なら必ず FAIL — 打ち切り観測を完全な観測

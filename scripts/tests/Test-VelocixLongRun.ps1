@@ -1131,6 +1131,14 @@ Write-Host '--- Test-SummarizeNicHealth.ps1'
 Assert-Equal 0 $LASTEXITCODE 'NIC 健康状態の集計: 専用テストが合格'
 
 # ---------------------------------------------------------------------------
+# B1 の保存済み JSONL と summary の照合（VELO-329。事例は専用テストにある）
+# ---------------------------------------------------------------------------
+
+Write-Host '--- Test-ConfirmLongRunSummary.ps1'
+& (Join-Path $PSScriptRoot 'Test-ConfirmLongRunSummary.ps1')
+Assert-Equal 0 $LASTEXITCODE 'B1 の summary の照合: 専用テストが合格'
+
+# ---------------------------------------------------------------------------
 # 結果
 # ---------------------------------------------------------------------------
 

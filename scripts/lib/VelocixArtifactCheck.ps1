@@ -1732,12 +1732,8 @@ function Test-LongRunSummaryArtifact {
             $observedSec = Get-ArtifactJsonField -Object $summary -Name 'ObservedDurationSec'
             $sampleIntervalSec = if ($null -ne $parameters) { Get-ArtifactJsonField -Object $parameters -Name 'SampleIntervalSec' } else { $null }
             if ($null -ne $durationSec -and $null -ne $observedSec -and $null -ne $sampleIntervalSec) {
-                # 下限式は observe-longrun.ps1 / Get-LongRunVerdict -MinObservedDurationSec
-                # と同一: max(DurationSec / 2, DurationSec - max(2 x SampleIntervalSec,
-                # 120 秒))（三者を同期こと。/2 の下限は VELO-97 レビュー修正 —
-                # 要求時間 120 秒以下でも下限が効く）。
-                $minObservedSec = [Math]::Max([double]$durationSec / 2,
-                    [double]$durationSec - [Math]::Max(2 * [double]$sampleIntervalSec, 120))
+                # 下限式は observe-longrun.ps1 と同じ関数を使う。
+                $minObservedSec = Get-LongRunMinObservedSec -DurationSec $durationSec -SampleIntervalSec $sampleIntervalSec
                 # VELO-142: 丸め前の観測時間で比べる。復元できなければ証拠不足とし、
                 # 丸めた ObservedDurationSec では代用しない。
                 $observedTicks = Get-LongRunObservedTicks -Summary $summary

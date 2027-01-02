@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    VELOCIX — 保存済みの長時間観測 JSONL を行単位で厳密に読む関数集（VELO-320 / VELO-328）
+    VELOCIX — 保存済みの長時間観測 JSONL を行単位で厳密に読む関数集（VELO-320 / VELO-328 / VELO-329）
 
 .DESCRIPTION
     observe-longrun.ps1 が書いた形だけを受け入れ、破損や曖昧さのある行を区別する。
-    ファイル I/O は行わない。confirm-nic-exclusion.ps1 と summarize-nic-health.ps1 が使う。
+    ファイル I/O は行わない。confirm-nic-exclusion.ps1、summarize-nic-health.ps1、confirm-longrun-summary.ps1 が使う。
     先に lib/VelocixLongRun.ps1 をドットソースしておくこと。
 
 .NOTES
@@ -130,5 +130,38 @@ function Read-LongRunSampleEntries {
         }
         catch { $sample = $null }
         [PSCustomObject]@{ Line = $lineNumber; Sample = $sample; IpcFailed = $ipcFailed }
+    }
+}
+
+# NIC によらない欠測を各行に付ける。Unusable はサンプルを使えない理由、Breaks は直前から連続しない理由。
+function Add-ContinuityCodes {
+    param([object[]]$Entries, [double]$SampleIntervalSec)
+    $previous = $null       # 直前に読めたサンプル
+    $previousUptime = $null # 直前に IPC が成功したサンプルの uptime
+    $lastSeq = 0            # 読めない行も 1 件と数えた、直前の seq
+    foreach ($entry in $Entries) {
+        $unusable = $null
+        $breaks = @()
+        $sample = $entry.Sample
+        if ($null -eq $sample) { $unusable = 'CorruptLine'; $lastSeq++ }
+        elseif ($null -ne $previous -and $sample.Seq -le $previous.Seq) { $unusable = 'SequenceRepeated' }
+        else {
+            if ($sample.Seq -ne $lastSeq + 1) { $breaks += 'SequenceGap' }
+            if ($null -ne $previous) {
+                $elapsed = ($sample.TimestampUtc - $previous.TimestampUtc).TotalSeconds
+                if ($elapsed -le 0) { $breaks += 'ClockNotIncreasing' }
+                elseif ($elapsed -gt $SampleIntervalSec * ([double]$sample.Seq - $previous.Seq + 1)) { $breaks += 'TimeGap' }
+            }
+            $previous = $sample
+            $lastSeq = $sample.Seq
+
+            if ($sample.ProcessAlive -eq $false) { $unusable = 'ProcessGone' }
+            elseif ($entry.IpcFailed) { $unusable = 'IpcFailed' }
+            else {
+                if ($null -ne $previousUptime -and $sample.UptimeSeconds -lt $previousUptime) { $breaks += 'UptimeReset' }
+                $previousUptime = $sample.UptimeSeconds
+            }
+        }
+        $entry | Add-Member -NotePropertyMembers @{ Unusable = $unusable; Breaks = $breaks }
     }
 }
