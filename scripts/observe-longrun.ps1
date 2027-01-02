@@ -283,7 +283,7 @@ function Get-LongRunSampleRecord {
             $record.nics = @($res['nics'].nics | ForEach-Object {
                     [PSCustomObject]@{
                         name         = [string]$_.name
-                        isCandidate  = if ($_.PSObject.Properties['isCandidate']) { [bool]$_.isCandidate } else { $false }
+                        isCandidate  = Get-LongRunCandidateFlag $_  # 確認できなければ null（VELO-319）
                         healthState  = if ($_.PSObject.Properties['healthState'] -and $null -ne $_.healthState) { [string]$_.healthState } else { $null }
                         healthReason = if ($_.PSObject.Properties['healthReason'] -and $null -ne $_.healthReason) { [string]$_.healthReason } else { '' }
                     }
@@ -523,7 +523,7 @@ finally {
 $sampleObjects = @()
 $parseErrors = @()
 if (Test-Path -LiteralPath $samplesPath) {
-    foreach ($line in @(Get-Content -LiteralPath $samplesPath)) {
+    foreach ($line in @(Get-Content -LiteralPath $samplesPath -Encoding UTF8)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         try { $sampleObjects += ,(ConvertFrom-LongRunSample -Json $line) }
         catch { $parseErrors += $_.Exception.Message }
@@ -546,10 +546,8 @@ if ($serviceLogErr -and (Test-Path -LiteralPath $serviceLogErr)) { $stderrLines 
 # 待ちでさらに少し短くなる場合がある）ため、間隔連動項は「大幅不足」だけ
 # を捕捉する。「要求時間 / 2」の下限は VELO-97 レビュー修正（Claude-mac）—
 # 旧式 max(0, …) は要求時間 120 秒以下で下限 0 になりチェックが消えていた。
-# VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を
-# 使う — 変更時は両者を同期こと。
-$minObservedDurationSec = [Math]::Max($DurationSec / 2,
-    $DurationSec - [Math]::Max(2 * $SampleIntervalSec, 120))
+# 保存済み成果物の検査も同じ関数を使う。
+$minObservedDurationSec = Get-LongRunMinObservedSec -DurationSec $DurationSec -SampleIntervalSec $SampleIntervalSec
 
 # VELO-97 レビュー修正: サービスの早期終了（観測完走前の打ち切り、
 # EarlyServiceExit）は終了コード 0（正常終了）でも FAIL —
