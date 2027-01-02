@@ -11,14 +11,18 @@ VELO-332 — 保存済み Tailscale 証跡の前後差分と判定不能を区�
 - **共用関数の修正**: `lib/VelocixSampleReader.ps1` の JSON 検査は、`Count` というキーを含む正しい JSON を、キーの重複と誤判定することがあった。
   帯域計測の結果 JSON が該当する。
 - **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 不正な IP アドレスとプレフィックス長、GUID・説明・名前と保存された識別根拠の矛盾を `INSUFFICIENT` にした。
+  識別根拠の条件は採取側と共用する（採取結果は変えていない）。採取時刻は JSON の自動変換を受けない文字列で検査し、両シェルの判定差をなくした。
 - **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。
 
-2027-01-02、Windows 11 ビルド 26300、非昇格で `4913c2f5b635fa2bbf45f67281c0b37c75f41b17` を確認した。
+2027-01-02、Windows 11 ビルド 26300、非昇格で `696691befbc8621969d280fa9e64f93417666c97` を確認した。
 
-- **実装者**: 両シェルで専用テスト 423 件、`Test-TailscaleEvidence.ps1` 112 件（`verify-bandwidth.ps1` 本体が保存した JSON の照合を含む）、
+- **実装者**: 両シェルで専用テスト 617 件、`Test-TailscaleEvidence.ps1` 112 件（`verify-bandwidth.ps1` 本体が保存した JSON の照合を含む）、
   `Test-VerifyBandwidthPorts.ps1` 146 件、`Test-VerifyBandwidthRatio.ps1` 936 件、`Test-VerifyBandwidthTransport.ps1` 2253 件、
-  `Test-VelocixArtifactCheck.ps1` 379 件、JSON 検査を共用するテスト 5 本（351、386、486、624、351 件）、失敗 0。
-  ほかに、この PC の Tailscale を続けて 2 回採取した証跡が `NO_DIFFERENCE` になり、保存と照合のシェルを入れ替えても同じだった（読み取りのみ）。
+  `Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、`Test-LongRunPs51Compat.ps1` が合格し、失敗 0。
+- **レビュー前の `4913c2f5b635fa2bbf45f67281c0b37c75f41b17` で確認し、再実施していないもの**: JSON 検査を共用するテスト 5 本
+  （351、386、486、624、351 件、失敗 0。以後 JSON 検査は変更なし）と、この PC の Tailscale を続けて 2 回採取した証跡の照合
+  （`NO_DIFFERENCE`。保存と照合のシェルを入れ替えても同じ。読み取りのみ）。
 - **独立レビューと Windows CI**: 対象 SHA と結果は VELO-332 と PR に記録する。
 - **未検証**: 実際の帯域計測で保存した証跡。H3 / T5 と B4 の実機受入は未実施のままで、VELO-91 で追跡する。
 
