@@ -38,12 +38,15 @@
     比較から除外する項目（意図的）:
       - GeneratedAt（タイムスタンプ — 毎回異なる）
       - Summary / Tailscale（派生・文脈情報 — 実体は DefaultRoutes / Adapters で比較）
-      - SampleIntervalSec（カウンター計測間隔 — カウンターは比較対象外）
+      - SampleIntervalSec（カウンター計測間隔 — カウンターは比較対象外。ただし収集条件の
+        同一性確認には使う: どちらかの側が欠落・不正、または不一致なら Integrity の Indeterminate で
+        比較をすべてスキップする）
       - アダプターの Name / MacAddress / Description / PhysicalMediaType / Virtual /
         HwInterface / Connector（表示名・ハードウェア文脈 — 安定識別子は IfIndex）
       - Candidate / ExcludedReason（収集側の派生判定）
       - CounterSource / SentDeltaBytes / ReceivedDeltaBytes（トラフィックカウンター — 対象外）
-      - 既定経路の DestinationPrefix（クエリが 0.0.0.0/0 に固定）
+      - 既定経路の DestinationPrefix（クエリが 0.0.0.0/0 に固定 — 比較前に 0.0.0.0/0
+        であることを検証する）
       - 既定経路の InterfaceAlias（表示名 — リネームで変動する。安定識別子は InterfaceIndex）
 
     採取の限界に関する注記:
@@ -58,6 +61,16 @@
       - IPv6Status が QueryFailed のアダプターは、その側が取得失敗の証拠を持つ
         （IPv6 比較は Indeterminate）。
       - DNS の QueryFailed / Ambiguous はいずれかの側にある場合、一致として数えない。
+        Configured は妥当なアドレスを 1 件以上持つ配列、NotConfigured / NotReported は
+        空配列であること。状態と配列の矛盾、配列の欠落・null、未知の状態は Indeterminate。
+      - 既定経路の行は、InterfaceIndex が正の整数、DestinationPrefix が 0.0.0.0/0、
+        NextHop が IPv4 アドレス、MetricStatus が既知の値で、メトリクス 3 種が記録されている
+        （Ok なら非負整数）ものだけを照合に使う。それ以外の行は Indeterminate。
+        MetricStatus が Ok 以外の行は一致にしない（NextHop が変われば Changed）。
+      - アダプターの比較フィールドは採取側が必ず書き出す。欠落、型の不正、対になる項目の
+        矛盾（IPv4 と PrefixLength、HasDefaultRoute と DefaultGateway、IPv6Status と IPv6）が
+        あれば、他の項目が変化していても Indeterminate。採取側の「なし」（IPv4 /
+        PrefixLength / DefaultGateway の null、IPv6 の空配列）は値として比較する。
 
     終了コードや B5 合否はここでは扱わない（CLI 側の責務）。
 
@@ -74,6 +87,13 @@ function Get-B5PropertyValue {
     $prop = $InputObject.PSObject.Properties[$Name]
     if ($null -eq $prop) { return $null }
     return $prop.Value
+}
+
+function Test-B5PropertyExists {
+    <# プロパティの存在のみを判定する（値の null / 空とは別 — プロパティ欠落は改ざん・破損の証拠）。 #>
+    param([object]$InputObject, [string]$Name)
+    if ($null -eq $InputObject) { return $false }
+    return ($null -ne $InputObject.PSObject.Properties[$Name])
 }
 
 function Test-B5ScalarEqual {
@@ -170,6 +190,165 @@ function Get-B5SortedKeys {
     })
 }
 
+function Get-B5Rows {
+    <# 一覧プロパティの行を返す。null の行は捨てずに残す（壊れた行として報告するため）。
+       Recorded = $false は、一覧そのものが欠落または null であることを示す。 #>
+    param([object]$Report, [string]$Name)
+    $prop = $Report.PSObject.Properties[$Name]
+    if ($null -eq $prop -or $null -eq $prop.Value) {
+        return [PSCustomObject]@{ Recorded = $false; Rows = @() }
+    }
+    return [PSCustomObject]@{ Recorded = $true; Rows = @($prop.Value) }
+}
+
+function Test-B5Integer {
+    <# 値が Min 以上 Max 以下の整数か。null・空文字・真偽値は不可。 #>
+    param($Value, [long]$Min = 0, [long]$Max = [long]::MaxValue)
+    $n = 0L
+    return ([long]::TryParse([string]$Value, [ref]$n) -and $n -ge $Min -and $n -le $Max)
+}
+
+function Test-B5IpAddress {
+    <# 値が指定ファミリーの IP アドレス文字列か。IPv4 は "1" のような省略表記を認めない。 #>
+    param($Value, [string]$Family)
+    if ($Value -isnot [string]) { return $false }
+    $ip = [System.Net.IPAddress]::None
+    if (-not [System.Net.IPAddress]::TryParse([string]$Value, [ref]$ip)) { return $false }
+    if ($Family -eq 'IPv4') {
+        return ($ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $ip.ToString() -eq $Value)
+    }
+    return ($ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)
+}
+
+function Get-B5RowKey {
+    <# 照合キー（InterfaceIndex / IfIndex）。正の整数でなければ $null。
+       0 は採取側の [int]$null と区別できないため、有効なキーとして扱わない。 #>
+    param($Row, [string]$Name)
+    $value = Get-B5PropertyValue $Row $Name
+    if (-not (Test-B5Integer $value 1)) { return $null }
+    return [string][long]$value
+}
+
+function Get-B5RouteIssue {
+    <# 既定経路の行が比較の証拠として使えない理由。問題がなければ $null。 #>
+    param($Row)
+    if ($null -eq $Row) { return '行が null です' }
+    if ($null -eq (Get-B5RowKey $Row 'InterfaceIndex')) {
+        return "InterfaceIndex が正の整数ではありません ('$(Format-B5Value (Get-B5PropertyValue $Row 'InterfaceIndex'))')"
+    }
+    $prefix = Get-B5PropertyValue $Row 'DestinationPrefix'
+    if (-not (Test-B5ScalarEqual $prefix '0.0.0.0/0')) {
+        return "DestinationPrefix が 0.0.0.0/0 ではありません ('$(Format-B5Value $prefix)')"
+    }
+    $nextHop = Get-B5PropertyValue $Row 'NextHop'
+    if (-not (Test-B5IpAddress $nextHop 'IPv4')) {
+        return "NextHop が IPv4 アドレスではありません ('$(Format-B5Value $nextHop)')"
+    }
+    $status = Get-B5PropertyValue $Row 'MetricStatus'
+    if (@('Ok', 'RouteMetricMissing', 'InterfaceMetricMissing', 'InterfaceMetricAmbiguous') -cnotcontains $status) {
+        return "MetricStatus が既知の値ではありません ('$(Format-B5Value $status)')"
+    }
+    foreach ($field in @('RouteMetric', 'InterfaceMetric', 'TotalMetric')) {
+        if (-not (Test-B5PropertyExists $Row $field)) { return "$field が記録されていません" }
+        $value = Get-B5PropertyValue $Row $field
+        if ($status -ceq 'Ok' -and -not (Test-B5Integer $value)) {
+            return "MetricStatus=Ok ですが $field が非負整数ではありません ('$(Format-B5Value $value)')"
+        }
+    }
+    return $null
+}
+
+function Get-B5RouteIndex {
+    <# 経路行を検証し、有効な行を InterfaceIndex ごとにまとめる。 #>
+    param([object[]]$Rows)
+    $map = @{}
+    $invalidKeys = @{}
+    $unattributed = $false
+    $issues = @()
+    foreach ($row in $Rows) {
+        $k = Get-B5RowKey $row 'InterfaceIndex'
+        $issue = Get-B5RouteIssue $row
+        if ($null -ne $issue) {
+            $issues += $issue
+            if ($null -eq $k) { $unattributed = $true } else { $invalidKeys[$k] = $true }
+            continue
+        }
+        if (-not $map.ContainsKey($k)) { $map[$k] = @() }
+        $map[$k] = @($map[$k]) + @($row)
+    }
+    return [PSCustomObject]@{ Map = $map; InvalidKeys = $invalidKeys; Unattributed = $unattributed; Issues = $issues }
+}
+
+function Get-B5AdapterIssues {
+    <# アダプター行の比較フィールドが、採取側（nic-inventory.ps1）の書き出す形になっていない箇所。
+       採取側の「なし」（IPv4 / PrefixLength / DefaultGateway の null、IPv6 の空配列）は正常。 #>
+    param($Row)
+    $issues = @()
+    foreach ($field in @('Status', 'LinkSpeed', 'LinkSpeedMbps', 'IPv4', 'PrefixLength', 'HasDefaultRoute', 'DefaultGateway', 'IPv6', 'IPv6Status')) {
+        if (-not (Test-B5PropertyExists $Row $field)) { $issues += "$field が記録されていません" }
+    }
+    if ($issues.Count -gt 0) { return $issues }
+
+    if ([string]::IsNullOrWhiteSpace([string]$Row.Status)) { $issues += 'Status が空です' }
+    if ($null -eq $Row.LinkSpeed) { $issues += 'LinkSpeed が null です' }
+    if (-not (Test-B5Integer $Row.LinkSpeedMbps)) { $issues += 'LinkSpeedMbps が非負整数ではありません' }
+
+    if ($null -eq $Row.IPv4) {
+        if ($null -ne $Row.PrefixLength) { $issues += 'IPv4 がないのに PrefixLength があります' }
+    }
+    else {
+        $addresses = @(([string]$Row.IPv4) -split ',' | ForEach-Object { $_.Trim() })
+        if (@($addresses | Where-Object { -not (Test-B5IpAddress $_ 'IPv4') }).Count -gt 0) { $issues += 'IPv4 に不正なアドレスがあります' }
+        if (-not (Test-B5Integer $Row.PrefixLength 0 32)) { $issues += 'PrefixLength が 0～32 の整数ではありません' }
+    }
+
+    if ($Row.HasDefaultRoute -isnot [bool]) { $issues += 'HasDefaultRoute が真偽値ではありません' }
+    elseif ($Row.HasDefaultRoute) {
+        if (-not (Test-B5IpAddress $Row.DefaultGateway 'IPv4')) { $issues += 'HasDefaultRoute=True ですが DefaultGateway が IPv4 アドレスではありません' }
+    }
+    elseif ($null -ne $Row.DefaultGateway) { $issues += 'HasDefaultRoute=False ですが DefaultGateway があります' }
+
+    if (@('Assigned', 'Unassigned', 'QueryFailed') -cnotcontains $Row.IPv6Status) {
+        $issues += "IPv6Status が既知の値ではありません ('$(Format-B5Value $Row.IPv6Status)')"
+    }
+    elseif ($Row.IPv6 -isnot [array]) { $issues += 'IPv6 が配列ではありません' }
+    elseif ($Row.IPv6Status -ceq 'Assigned') {
+        if ($Row.IPv6.Count -eq 0) { $issues += 'IPv6Status=Assigned ですが IPv6 が空です' }
+        foreach ($entry in $Row.IPv6) {
+            $parts = @(([string]$entry) -split '/')
+            if ($parts.Count -ne 2 -or -not (Test-B5IpAddress $parts[0] 'IPv6') -or -not (Test-B5Integer $parts[1] 0 128)) {
+                $issues += "IPv6 に不正なアドレスがあります ('$(Format-B5Value $entry)')"
+            }
+        }
+    }
+    elseif ($Row.IPv6Status -ceq 'Unassigned' -and $Row.IPv6.Count -gt 0) { $issues += 'IPv6Status=Unassigned ですが IPv6 が空ではありません' }
+    return $issues
+}
+
+function Get-B5DnsIssue {
+    <# DNS の取得状態とサーバー配列が比較の証拠として使えない理由。問題がなければ何も出力しない。
+       Configured は 1 件以上、NotConfigured / NotReported は空配列でなければならない。 #>
+    param($Row, [string]$Family)
+    foreach ($field in @("Dns${Family}Status", "Dns$Family")) {
+        if (-not (Test-B5PropertyExists $Row $field)) { return "$field が記録されていません" }
+    }
+    $status = $Row."Dns${Family}Status"
+    $servers = $Row."Dns$Family"
+    if (@('QueryFailed', 'Ambiguous') -ccontains $status) { return "取得が失敗または曖昧です (Status=$status)" }
+    if (@('Configured', 'NotConfigured', 'NotReported') -cnotcontains $status) {
+        return "取得状態が既知の値ではありません ('$(Format-B5Value $status)')"
+    }
+    if ($servers -isnot [array]) { return 'サーバー一覧が配列ではありません' }
+    if ($status -ceq 'Configured') {
+        if ($servers.Count -eq 0) { return 'Configured ですがサーバー一覧が空です' }
+        foreach ($server in $servers) {
+            if (-not (Test-B5IpAddress $server $Family)) { return "サーバー一覧に不正な $Family アドレスがあります ('$(Format-B5Value $server)')" }
+        }
+    }
+    elseif ($servers.Count -gt 0) { return "$status ですがサーバー一覧が空ではありません" }
+    return
+}
+
 # --- 公開関数 ---
 
 function Compare-NicInventoryEvidence {
@@ -216,8 +395,8 @@ function Compare-NicInventoryEvidence {
 
     $beforeWifi = Get-B5PropertyValue $Before 'IncludeWifi'
     $afterWifi = Get-B5PropertyValue $After 'IncludeWifi'
-    if ($null -eq $beforeWifi -or $null -eq $afterWifi) {
-        $items += New-B5Item 'Integrity' 'IncludeWifi' 'Indeterminate' '収集パラメター IncludeWifi がどちらか一方に記録されていません — 収集条件の同一性を確認できないため、比較をすべてスキップしました。'
+    if ($beforeWifi -isnot [bool] -or $afterWifi -isnot [bool]) {
+        $items += New-B5Item 'Integrity' 'IncludeWifi' 'Indeterminate' '収集パラメター IncludeWifi が真偽値として記録されていない側があります — 収集条件の同一性を確認できないため、比較をすべてスキップしました。'
         return (New-B5Result $items)
     }
     if (-not (Test-B5ScalarEqual $beforeWifi $afterWifi)) {
@@ -225,27 +404,40 @@ function Compare-NicInventoryEvidence {
         return (New-B5Result $items)
     }
 
-    $beforeAdapters = @(Get-B5PropertyValue $Before 'Adapters' | Where-Object { $null -ne $_ })
-    $afterAdapters = @(Get-B5PropertyValue $After 'Adapters' | Where-Object { $null -ne $_ })
-    $beforeRoutes = @(Get-B5PropertyValue $Before 'DefaultRoutes' | Where-Object { $null -ne $_ })
-    $afterRoutes = @(Get-B5PropertyValue $After 'DefaultRoutes' | Where-Object { $null -ne $_ })
+    # SampleIntervalSec は収集条件の同一性確認に使う（カウンター自体は比較対象外）。
+    $beforeInterval = Get-B5PropertyValue $Before 'SampleIntervalSec'
+    $afterInterval = Get-B5PropertyValue $After 'SampleIntervalSec'
+    if (-not (Test-B5Integer $beforeInterval 0 3600) -or -not (Test-B5Integer $afterInterval 0 3600)) {
+        $items += New-B5Item 'Integrity' 'SampleIntervalSec' 'Indeterminate' '収集条件 SampleIntervalSec が 0～3600 の整数として記録されていない側があります — 採取条件の同一性を確認できないため、比較をすべてスキップしました。'
+        return (New-B5Result $items)
+    }
+    if (-not (Test-B5ScalarEqual $beforeInterval $afterInterval)) {
+        $items += New-B5Item 'Integrity' 'SampleIntervalSec' 'Indeterminate' ("収集条件が異なります (SampleIntervalSec Before=$beforeInterval / After=$afterInterval) — 採取条件の同一性を確認できないため、比較をすべてスキップしました。")
+        return (New-B5Result $items)
+    }
+
+    $beforeAdapterList = Get-B5Rows $Before 'Adapters'
+    $afterAdapterList = Get-B5Rows $After 'Adapters'
+    $beforeAdapters = @($beforeAdapterList.Rows)
+    $afterAdapters = @($afterAdapterList.Rows)
+    $beforeRoutes = @((Get-B5Rows $Before 'DefaultRoutes').Rows)
+    $afterRoutes = @((Get-B5Rows $After 'DefaultRoutes').Rows)
 
     # --- 1) 既定経路（キー: InterfaceIndex） ---
+    # 検証を通過した行だけを照合に使い、不正な行は 1 行ごとに Indeterminate とする。
+    $beforeRouteIndex = Get-B5RouteIndex $beforeRoutes
+    $afterRouteIndex = Get-B5RouteIndex $afterRoutes
+    $beforeRouteMap = $beforeRouteIndex.Map
+    $afterRouteMap = $afterRouteIndex.Map
     if ($beforeRoutes.Count -eq 0 -or $afterRoutes.Count -eq 0) {
         $items += New-B5Item 'DefaultRoutes' '(経路リスト)' 'Indeterminate' 'どちらか一方のスナップショットで既定経路リストが空です — 取得が成功した保証ができません（空リストは一致の証拠にしないため）、経路比較をスキップしました。'
     }
     else {
-        $beforeRouteMap = @{}
-        foreach ($r in $beforeRoutes) {
-            $k = [string](Get-B5PropertyValue $r 'InterfaceIndex')
-            if (-not $beforeRouteMap.ContainsKey($k)) { $beforeRouteMap[$k] = @() }
-            $beforeRouteMap[$k] = @($beforeRouteMap[$k]) + @($r)
+        foreach ($issue in $beforeRouteIndex.Issues) {
+            $items += New-B5Item 'DefaultRoutes' '(無効な経路行)' 'Indeterminate' "Before スナップショットに無効な既定経路行があります ($issue) — 比較の証拠にしません。"
         }
-        $afterRouteMap = @{}
-        foreach ($r in $afterRoutes) {
-            $k = [string](Get-B5PropertyValue $r 'InterfaceIndex')
-            if (-not $afterRouteMap.ContainsKey($k)) { $afterRouteMap[$k] = @() }
-            $afterRouteMap[$k] = @($afterRouteMap[$k]) + @($r)
+        foreach ($issue in $afterRouteIndex.Issues) {
+            $items += New-B5Item 'DefaultRoutes' '(無効な経路行)' 'Indeterminate' "After スナップショットに無効な既定経路行があります ($issue) — 比較の証拠にしません。"
         }
 
         foreach ($k in (Get-B5SortedKeys @($beforeRouteMap.Keys) @($afterRouteMap.Keys))) {
@@ -256,6 +448,13 @@ function Compare-NicInventoryEvidence {
 
             if ($bl.Count -gt 1 -or $al.Count -gt 1) {
                 $items += New-B5Item 'DefaultRoutes' "IfIndex $k" 'Indeterminate' ("同一 InterfaceIndex の既定経路が複数あります (Before $($bl.Count) 件 / After $($al.Count) 件) — 証拠が曖昧なため判定できません。")
+                continue
+            }
+            # 同じ InterfaceIndex の無効行があると、どの行が正しい記録か決められない。
+            # 片側にしかない行は、相手側にキー不明の無効行があれば追加・削除とも言えない。
+            if ($beforeRouteIndex.InvalidKeys.ContainsKey($k) -or $afterRouteIndex.InvalidKeys.ContainsKey($k) -or
+                ($bl.Count -eq 0 -and $beforeRouteIndex.Unattributed) -or ($al.Count -eq 0 -and $afterRouteIndex.Unattributed)) {
+                $items += New-B5Item 'DefaultRoutes' "IfIndex $k" 'Indeterminate' '同じ InterfaceIndex、または InterfaceIndex 不明の無効な経路行があります — 変化かデータの破損か判定できません。'
                 continue
             }
             if ($bl.Count -eq 0) {
@@ -269,6 +468,21 @@ function Compare-NicInventoryEvidence {
 
             $br = $bl[0]
             $ar = $al[0]
+            $brStatus = $br.MetricStatus
+            $arStatus = $ar.MetricStatus
+            if ($brStatus -ne 'Ok' -or $arStatus -ne 'Ok') {
+                # MetricStatus が Ok 以外の行はメトリクスの完全な証拠がない → 一致にしない。
+                # ただし NextHop の変化は確認できるため、変化が確認できる場合は Changed とする。
+                $brHop = Get-B5PropertyValue $br 'NextHop'
+                $arHop = Get-B5PropertyValue $ar 'NextHop'
+                if (-not (Test-B5ScalarEqual $brHop $arHop)) {
+                    $items += New-B5Item 'DefaultRoutes' "IfIndex $k" 'Changed' ("NextHop: $(Format-B5Value $brHop) → $(Format-B5Value $arHop)（MetricStatus が Ok ではないためメトリクスの完全な証拠はありません: Before=$brStatus / After=$arStatus）")
+                }
+                else {
+                    $items += New-B5Item 'DefaultRoutes' "IfIndex $k" 'Indeterminate' ("MetricStatus が Ok ではありません (Before=$brStatus / After=$arStatus) — メトリクスの完全な証拠がないため一致とはみなしません。")
+                }
+                continue
+            }
             $diffs = @()
             foreach ($field in @('NextHop', 'RouteMetric', 'InterfaceMetric', 'TotalMetric', 'MetricStatus')) {
                 if (-not (Test-B5ScalarEqual (Get-B5PropertyValue $br $field) (Get-B5PropertyValue $ar $field))) {
@@ -300,34 +514,38 @@ function Compare-NicInventoryEvidence {
     }
     $ipv4Comparable = $ipv4EvidenceBefore -and $ipv4EvidenceAfter
 
-    # HasDefaultRoute / DefaultGateway は経路リストから派生 → 経路リストが空側では比較しない。
-    $routeEvidenceValid = ($beforeRoutes.Count -gt 0 -and $afterRoutes.Count -gt 0)
+    # HasDefaultRoute / DefaultGateway は経路リストから派生 → 検証を通過した経路行が
+    # どちらかの側に 1 件もなければ比較しない（無効行のみは証拠にならない）。
+    $routeEvidenceValid = ($beforeRouteMap.Count -gt 0 -and $afterRouteMap.Count -gt 0)
 
-    # アダプター行を IfIndex で索引（IfIndex 欠落行・同一スナップショット内重複は曖昧として扱う）。
+    # アダプター行を IfIndex で索引（IfIndex が不正な行・同一スナップショット内重複は曖昧として扱う）。
     $beforeAdapterMap = @{}
     $afterAdapterMap = @{}
     $beforeUnkeyed = @()
     $afterUnkeyed = @()
     foreach ($row in $beforeAdapters) {
-        $k = [string](Get-B5PropertyValue $row 'IfIndex')
-        if ($k.Trim().Length -eq 0) { $beforeUnkeyed += $row; continue }
+        $k = Get-B5RowKey $row 'IfIndex'
+        if ($null -eq $k) { $beforeUnkeyed += $row; continue }
         if (-not $beforeAdapterMap.ContainsKey($k)) { $beforeAdapterMap[$k] = @() }
         $beforeAdapterMap[$k] = @($beforeAdapterMap[$k]) + @($row)
     }
     foreach ($row in $afterAdapters) {
-        $k = [string](Get-B5PropertyValue $row 'IfIndex')
-        if ($k.Trim().Length -eq 0) { $afterUnkeyed += $row; continue }
+        $k = Get-B5RowKey $row 'IfIndex'
+        if ($null -eq $k) { $afterUnkeyed += $row; continue }
         if (-not $afterAdapterMap.ContainsKey($k)) { $afterAdapterMap[$k] = @() }
         $afterAdapterMap[$k] = @($afterAdapterMap[$k]) + @($row)
     }
     foreach ($row in $beforeUnkeyed) {
-        $items += New-B5Item 'Adapters' '(IfIndex 欠落)' 'Indeterminate' "Before スナップショットに IfIndex のないアダプター行があります (Name '$(Format-B5Value (Get-B5PropertyValue $row 'Name'))') — 照合できません。"
+        $items += New-B5Item 'Adapters' '(IfIndex 不正)' 'Indeterminate' "Before スナップショットに有効な IfIndex のないアダプター行があります (Name '$(Format-B5Value (Get-B5PropertyValue $row 'Name'))') — 照合できません。"
     }
     foreach ($row in $afterUnkeyed) {
-        $items += New-B5Item 'Adapters' '(IfIndex 欠落)' 'Indeterminate' "After スナップショットに IfIndex のないアダプター行があります (Name '$(Format-B5Value (Get-B5PropertyValue $row 'Name'))') — 照合できません。"
+        $items += New-B5Item 'Adapters' '(IfIndex 不正)' 'Indeterminate' "After スナップショットに有効な IfIndex のないアダプター行があります (Name '$(Format-B5Value (Get-B5PropertyValue $row 'Name'))') — 照合できません。"
     }
 
-    if ($beforeAdapters.Count -eq 0 -and $afterAdapters.Count -eq 0) {
+    if (-not $beforeAdapterList.Recorded -or -not $afterAdapterList.Recorded) {
+        $items += New-B5Item 'Adapters' '(アダプターリスト)' 'Indeterminate' 'どちらか一方のスナップショットにアダプター一覧が記録されていません — 比較できません。'
+    }
+    elseif ($beforeAdapters.Count -eq 0 -and $afterAdapters.Count -eq 0) {
         $items += New-B5Item 'Adapters' '(アダプターリスト)' 'Indeterminate' 'どちらのスナップショットにもアダプターが記録されていません — 取得が成功した保証ができません。'
     }
     else {
@@ -347,7 +565,13 @@ function Compare-NicInventoryEvidence {
                 # 一方にのみ存在するのは実際の変化として Changed。DNS は証拠欠落 → Indeterminate。
                 $only = if ($bl.Count -eq 0) { 'After' } else { 'Before' }
                 $row = if ($bl.Count -eq 0) { $al[0] } else { $bl[0] }
-                $items += New-B5Item 'Adapters' "IfIndex $k" 'Changed' ("アダプターが $only スナップショットにのみ存在します（Name '$(Format-B5Value (Get-B5PropertyValue $row 'Name'))'）— 存在の変化です。構成項目は比較できません。")
+                $missingSideUnkeyed = if ($bl.Count -eq 0) { $beforeUnkeyed } else { $afterUnkeyed }
+                if (@($missingSideUnkeyed).Count -gt 0) {
+                    $items += New-B5Item 'Adapters' "IfIndex $k" 'Indeterminate' "アダプターが $only スナップショットにのみ見つかりましたが、相手側に IfIndex の不正な行があります — 存在の変化かデータの破損か判定できません。"
+                }
+                else {
+                    $items += New-B5Item 'Adapters' "IfIndex $k" 'Changed' ("アダプターが $only スナップショットにのみ存在します（Name '$(Format-B5Value (Get-B5PropertyValue $row 'Name'))'）— 存在の変化です。構成項目は比較できません。")
+                }
                 $items += New-B5Item 'Dns' "IfIndex $k / DNS IPv4" 'Indeterminate' "アダプターが $only スナップショットにのみ存在します — DNS サーバーの証拠が欠落しています。"
                 $items += New-B5Item 'Dns' "IfIndex $k / DNS IPv6" 'Indeterminate' "アダプターが $only スナップショットにのみ存在します — DNS サーバーの証拠が欠落しています。"
                 continue
@@ -356,6 +580,12 @@ function Compare-NicInventoryEvidence {
             $b = $bl[0]
             $a = $al[0]
             $groups = @()
+
+            # 採取側が必ず書き出す項目の欠落や矛盾があれば、値が両側で同じでも一致の根拠にしない。
+            $adapterFieldIssues = @(
+                Get-B5AdapterIssues $b | ForEach-Object { "Before: $_" }
+                Get-B5AdapterIssues $a | ForEach-Object { "After: $_" }
+            )
 
             # Status
             if (Test-B5ScalarEqual (Get-B5PropertyValue $b 'Status') (Get-B5PropertyValue $a 'Status')) {
@@ -409,7 +639,7 @@ function Compare-NicInventoryEvidence {
 
             # HasDefaultRoute / DefaultGateway（経路リストが空側では比較しない）
             if (-not $routeEvidenceValid) {
-                $groups += @{ Verdict = 'Indeterminate'; Text = 'DefaultGateway/HasDefaultRoute: 判定不能 — どちらか一方のスナップショットで既定経路リストが空です（取得失敗と既定経路なしを区別できない）。' }
+                $groups += @{ Verdict = 'Indeterminate'; Text = 'DefaultGateway/HasDefaultRoute: 判定不能 — どちらか一方のスナップショットに有効な既定経路行がありません（取得失敗と既定経路なしを区別できない）。' }
             }
             else {
                 $hrB = Get-B5PropertyValue $b 'HasDefaultRoute'
@@ -428,7 +658,7 @@ function Compare-NicInventoryEvidence {
             $v6StatusB = Get-B5PropertyValue $b 'IPv6Status'
             $v6StatusA = Get-B5PropertyValue $a 'IPv6Status'
             if ([string]$v6StatusB -eq 'QueryFailed' -or [string]$v6StatusA -eq 'QueryFailed') {
-                $groups += @{ Verdict = 'Indeterminate'; Text = 'IPv6: 判定不能 — どちらか一方のスナップショットで IPv6 アドレス取得が失敗しています (IPv6Status Before=$v6StatusB / After=$v6StatusA)。' }
+                $groups += @{ Verdict = 'Indeterminate'; Text = "IPv6: 判定不能 — どちらか一方のスナップショットで IPv6 アドレス取得が失敗しています (IPv6Status Before=$v6StatusB / After=$v6StatusA)。" }
             }
             else {
                 $v6B = New-B5StringList (Get-B5PropertyValue $b 'IPv6')
@@ -449,29 +679,37 @@ function Compare-NicInventoryEvidence {
                 }
             }
 
-            # 項目判定: Changed > Indeterminate > Unchanged（H4 と同じ慣例）
+            # 項目判定: Changed > Indeterminate > Unchanged（H4 と同じ慣例）。
+            # ただし比較対象プロパティの欠落・破損がある場合、グループ結果に関わらず
+            # Indeterminate を強制する（「比較した値がすべて一致」は一致の証拠にならない）。
             $verdicts = @($groups | ForEach-Object { $_.Verdict })
-            if ($verdicts -contains 'Changed') { $verdict = 'Changed' }
-            elseif ($verdicts -contains 'Indeterminate') { $verdict = 'Indeterminate' }
-            else { $verdict = 'Unchanged' }
-            $detail = @($groups | Where-Object { $_.Text.Length -gt 0 } | ForEach-Object { $_.Text }) -join ' / '
-            if ($detail.Length -eq 0) { $detail = '比較した項目はすべて一致。' }
+            if ($adapterFieldIssues.Count -gt 0) {
+                $verdict = 'Indeterminate'
+                $detail = "アダプターの証拠が不完全です ($($adapterFieldIssues -join '; ')) — 一致とはみなしません。"
+            }
+            else {
+                if ($verdicts -contains 'Changed') { $verdict = 'Changed' }
+                elseif ($verdicts -contains 'Indeterminate') { $verdict = 'Indeterminate' }
+                else { $verdict = 'Unchanged' }
+                $detail = @($groups | Where-Object { $_.Text.Length -gt 0 } | ForEach-Object { $_.Text }) -join ' / '
+                if ($detail.Length -eq 0) { $detail = '比較した項目はすべて一致。' }
+            }
             $items += New-B5Item 'Adapters' "IfIndex $k" $verdict $detail
 
             # --- DNS（IPv4 / IPv6 — 順序は照会優先順位のまま厳密比較） ---
             foreach ($family in @('IPv4', 'IPv6')) {
-                $stB = Get-B5PropertyValue $b "Dns${family}Status"
-                $stA = Get-B5PropertyValue $a "Dns${family}Status"
-                $srvB = Get-B5PropertyValue $b "Dns$family"
-                $srvA = Get-B5PropertyValue $a "Dns$family"
-                if ($null -eq $stB -or $null -eq $stA -or ([string]$stB).Length -eq 0 -or ([string]$stA).Length -eq 0) {
-                    $items += New-B5Item 'Dns' "IfIndex $k / DNS $family" 'Indeterminate' "DNS $family の取得状態が記録されていません — 証拠が欠落しています。"
+                $dnsIssues = @(
+                    Get-B5DnsIssue $b $family | ForEach-Object { "Before: $_" }
+                    Get-B5DnsIssue $a $family | ForEach-Object { "After: $_" }
+                )
+                if ($dnsIssues.Count -gt 0) {
+                    $items += New-B5Item 'Dns' "IfIndex $k / DNS $family" 'Indeterminate' "DNS $family の証拠を比較に使えません ($($dnsIssues -join '; ')) — 一致として数えません。"
                     continue
                 }
-                if ([string]$stB -eq 'QueryFailed' -or [string]$stA -eq 'QueryFailed' -or [string]$stB -eq 'Ambiguous' -or [string]$stA -eq 'Ambiguous') {
-                    $items += New-B5Item 'Dns' "IfIndex $k / DNS $family" 'Indeterminate' "DNS $family の取得が失敗または曖昧です (Status Before=$stB / After=$stA) — 一致として数えません。"
-                    continue
-                }
+                $stB = $b."Dns${family}Status"
+                $stA = $a."Dns${family}Status"
+                $srvB = $b."Dns$family"
+                $srvA = $a."Dns$family"
                 if (-not (Test-B5ScalarEqual $stB $stA)) {
                     $items += New-B5Item 'Dns' "IfIndex $k / DNS $family" 'Changed' "DNS $family の取得状態: $stB → $stA"
                     continue

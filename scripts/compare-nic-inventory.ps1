@@ -89,7 +89,7 @@ foreach ($pair in @(@('Before', $before), @('After', $after))) {
         Write-Host "エラー: $label JSON が空です。" -ForegroundColor Red
         exit 2
     }
-    foreach ($prop in @('ComputerName', 'IncludeWifi', 'Adapters', 'DefaultRoutes')) {
+    foreach ($prop in @('ComputerName', 'IncludeWifi', 'SampleIntervalSec', 'Adapters', 'DefaultRoutes')) {
         if ($null -eq $obj.PSObject.Properties[$prop]) {
             Write-Host "エラー: $label JSON に nic-inventory.ps1 の必須プロパティ '$prop' がありません — nic-inventory.ps1 -OutputDir の出力ではありませんか？" -ForegroundColor Red
             exit 2
