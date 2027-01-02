@@ -1126,7 +1126,8 @@ function Test-VelocixVerifyArtifact {
             # 未実行フラグの PASS 化（VELO-93 回帰要点 — T7 は物理的なスリープ復帰操作を要する）
             # 厳密 bool: [bool] キャストは "false" 文字列を $true に化けさせるため不可
             # （再レビュー指摘 — Get-T7EvidenceOutcome と同じ規約）。
-            $t7ExecVal = Get-ArtifactJsonField -Object $t7 -Name 'Executed'
+            # VELO-336: T2b と同じく Get-ArtifactRawField で [true] のアンラップを塞ぐ。
+            $t7ExecVal = Get-ArtifactRawField -Object $t7 -Name 'Executed'
             if ($t7VerdictOut -eq 'PASS' -and -not ($t7ExecVal -is [bool] -and $t7ExecVal)) {
                 $findings.Add((New-ArtifactFinding -Level 'ERROR' -Code 'INCONSISTENT_PASS' `
                         -Message 'velocix-verify: Acceptance.T7.Verdict=PASS but T7.Executed is not strictly true (sleep-resume not executed must not be PASS)'))
