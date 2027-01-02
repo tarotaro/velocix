@@ -620,6 +620,43 @@ $rArrAllPos = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllPos
 Assert-Equal 3 @($rArrAllPos.Findings | Where-Object { $_.Level -eq 'ERROR' }).Count 'MultiConn 行 AllPositive=[true] x3 → ERROR 3 件'
 Assert-True (Test-HasFinding $rArrAllPos.Findings 'ERROR' 'INCONSISTENT_PASS') 'MultiConn 行 AllPositive=[true] → INCONSISTENT_PASS'
 
+# VELO-335: ConnectionDistribution は JSON オブジェクトだけを受け入れる。値を丸ごと置き換え、
+# 3 行それぞれで形状と Count の 2 件を検出する（例外なし）。8 要素の配列は、配列自身の
+# Count が接続数 8 と一致しても通さない。
+$distributionPattern = '"ConnectionDistribution": (\{[^{}]*\})'
+$distributionObject = [regex]::Match($verifyFullPass, $distributionPattern).Groups[1].Value
+Assert-Equal 3 ([regex]::Matches($verifyFullPass, $distributionPattern).Count) 'VELO-335: 変形の対象は MultiConn 3 行'
+$distributionCases = [ordered]@{
+    '単一要素配列'       = "[$distributionObject]"
+    '8 要素の配列'       = '[' + ((@($distributionObject) * 8) -join ', ') + ']'
+    '入れ子の配列'       = "[[$distributionObject]]"
+    '空配列'             = '[]'
+    'null だけの配列'    = '[null]'
+    'null'               = 'null'
+    '文字列'             = '"bad"'
+    '数値'               = '8'
+    '真偽値'             = 'true'
+}
+foreach ($case in $distributionCases.GetEnumerator()) {
+    $text = $verifyFullPass.Replace("""ConnectionDistribution"": $distributionObject", """ConnectionDistribution"": $($case.Value)")
+    $caught = $null
+    $errors = @()
+    try { $errors = @((Test-VelocixVerifyArtifact -Text $text).Findings | Where-Object { $_.Level -eq 'ERROR' -and $_.Code -eq 'INCONSISTENT_PASS' }) }
+    catch { $caught = $_.Exception.Message }
+    Assert-Equal $null $caught "VELO-335: ConnectionDistribution=$($case.Key) → 例外なし"
+    Assert-Equal 3 @($errors | Where-Object { $_.Message -match 'ConnectionDistribution is not a JSON object' }).Count "VELO-335: ConnectionDistribution=$($case.Key) → 形状の ERROR 3 件"
+    Assert-Equal 3 @($errors | Where-Object { $_.Message -match "ConnectionDistribution\.Count='' disagrees" }).Count "VELO-335: ConnectionDistribution=$($case.Key) → Count を読み取らず ERROR 3 件"
+    Assert-Equal 6 $errors.Count "VELO-335: ConnectionDistribution=$($case.Key) → ERROR は計 6 件"
+}
+# 正常なオブジェクトは通り、中身の照合（AllPositive / Count）も従来どおり働く
+Assert-Equal 0 (Test-VelocixVerifyArtifact -Text $verifyFullPass).Findings.Count 'VELO-335: 正常なオブジェクト → finding 0'
+$rDistFalse = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"AllPositive": true', '"AllPositive": false'))
+Assert-Equal 3 @($rDistFalse.Findings | Where-Object { $_.Message -match 'AllPositive is not strictly true' }).Count 'VELO-335: オブジェクトの AllPositive=false → ERROR 3 件'
+$rDistCount = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionDistribution": { "Count": 8', '"ConnectionDistribution": { "Count": 7'))
+Assert-Equal 3 @($rDistCount.Findings | Where-Object { $_.Message -match "ConnectionDistribution\.Count='7' disagrees" }).Count 'VELO-335: オブジェクトの Count=7 → ERROR 3 件'
+$rDistEmpty = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($distributionObject, '{}'))
+Assert-Equal 3 @($rDistEmpty.Findings | Where-Object { $_.Message -match 'AllPositive is not strictly true' }).Count 'VELO-335: 空のオブジェクト → 形状ではなく AllPositive の ERROR 3 件'
+
 # T2b DurationSec = "NaN" / "Infinity" / [30]: [double]::TryParse が受理する非数値と
 # 配列を、欠落・不正値と同じく固定基準（>= 30 秒）未充足の ERROR 1 件で検出。
 $rDurNan = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"ConnectionsPerNic": 4, "DurationSec": 30', '"ConnectionsPerNic": 4, "DurationSec": "NaN"'))
