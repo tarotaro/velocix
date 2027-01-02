@@ -25,13 +25,15 @@
         StateUnknown         サービスの状態が製品にない値
         NoIpcSuccess         IPC に成功したサンプルがなく、Error 状態と再起動を確認できない
         ObservationTooShort  観測時間が、DurationSec から求めた採取側の下限より短い
+        TailMissing          DurationSec と SampleIntervalSec から予定される最後のサンプルまで届いていない
+                             （途中終了、末尾の行の欠落、最後の採取の長い IPC 待ち、時計の変更）
       summary の不足、samples との不一致
         SummaryUnreadable    JSON のオブジェクトとして読めない（中断した観測では 0 バイトになる）
         SummaryFieldInvalid  照合に必要な項目がない、または型や値が不正
         ParametersNotB1      採取条件が B1 と違う（DurationSec 18000 以上、MinAvailabilityPercent 99 以上、
                              ExpectRestart なし、attach モード、ServicePid あり）
         ArtifactNameMismatch summary の Artifacts にあるファイル名が、指定したファイルと違う
-        ServicePidMismatch   サンプルの pid が summary の ServicePid と違う、またはプロセスを追跡していない
+        ServicePidMismatch   サンプルの pid が summary の ServicePid と違うか整数ではない、またはプロセスを追跡していない
         SummaryMismatch      再集計した値が summary と違う（Mismatches）。別の回の summary、末尾の行の欠落、変更の疑い
         VerdictMismatch      再集計した値に採取側の判定を適用した結果が、summary の Verdict と違う
 
@@ -122,6 +124,12 @@ function Test-Number {
     return ((Test-JsonInteger $Value) -or $Value -is [double] -or $Value -is [decimal])
 }
 
+# 採取側の PID と終了コードは Int32。
+function Test-Int32 {
+    param($Value, [int]$Min = [int]::MinValue)
+    return ((Test-JsonInteger $Value) -and $Value -ge $Min -and $Value -le [int]::MaxValue)
+}
+
 # summary の項目を返す。ない場合や Test を満たさない場合は理由を記録し、$null を返す。
 function Get-SummaryField {
     param($Object, [string]$Name, [scriptblock]$Test)
@@ -159,7 +167,7 @@ catch { Add-Reason SummaryUnreadable $_.Exception.Message }
 
 $recorded = $null
 $recordedVerdict = $null
-$mode = $null; $early = $null; $durationSec = $null; $intervalSec = $null; $expectRestart = $null; $minAvailability = $null
+$mode = $null; $early = $null; $durationSec = $null; $intervalSec = $null; $expectRestart = $null; $minAvailability = $null; $servicePid = $null
 if ($null -ne $report) {
     $isObject = { param($v) $v -is [System.Management.Automation.PSCustomObject] }
     $isBool = { param($v) $v -is [bool] }
@@ -183,10 +191,11 @@ if ($null -ne $report) {
         if ($expectRestart) { Add-Reason ParametersNotB1 '再起動を予期する観測（ExpectRestart）' }
         if ($null -eq $parameters.PSObject.Properties['ServicePid']) { Add-Reason SummaryFieldInvalid 'ServicePid がない' }
         elseif ($null -eq $parameters.ServicePid) { Add-Reason ParametersNotB1 'ServicePid の指定がなく、プロセスを追跡していない' }
-        elseif (-not (Test-JsonInteger $parameters.ServicePid)) { Add-Reason SummaryFieldInvalid 'ServicePid が整数ではない' }
+        elseif (-not (Test-Int32 $parameters.ServicePid 1)) { Add-Reason SummaryFieldInvalid 'ServicePid が正の Int32 ではない' }
+        else { $servicePid = $parameters.ServicePid }
     }
     $exitCode = $report.ServiceExitCode
-    if ($null -ne $exitCode -and -not (Test-JsonInteger $exitCode)) { Add-Reason SummaryFieldInvalid 'ServiceExitCode が整数ではない'; $exitCode = $null }
+    if ($null -ne $exitCode -and -not (Test-Int32 $exitCode)) { Add-Reason SummaryFieldInvalid 'ServiceExitCode が Int32 ではない'; $exitCode = $null }
     if ($mode -ceq 'managed') { Add-Reason ParametersNotB1 'スクリプトが起動したサービスの観測（managed モード）' }
 
     if ($null -ne $artifacts) {
@@ -202,7 +211,6 @@ if ($null -ne $report) {
 # --- samples の再集計 ---
 $entries = @(Read-LongRunSampleEntries $samplesFile.Bytes)
 Add-ContinuityCodes $entries $(if ($null -ne $intervalSec) { $intervalSec } else { [int]::MaxValue })
-$servicePid = if ($null -ne $report -and $null -ne $parameters) { $parameters.ServicePid }
 $gone = @()
 foreach ($entry in $entries) {
     $sample = $entry.Sample
@@ -217,8 +225,8 @@ foreach ($entry in $entries) {
         # -cnotcontains は NUL などの不可視文字を無視するため、序数で比べる。
         if ([Array]::IndexOf($serviceStates, $sample.State) -lt 0) { Add-Reason StateUnknown "状態: $($sample.State)" $entry.Line }
     }
-    if ($null -ne $servicePid -and ($null -eq $sample.ProcessAlive -or ($sample.ProcessAlive -and $sample.Pid -ne $servicePid))) {
-        Add-Reason ServicePidMismatch "summary は $servicePid、サンプルは $(if ($null -eq $sample.Pid) { 'なし' } else { $sample.Pid })" $entry.Line
+    if ($null -ne $servicePid -and ($null -eq $sample.ProcessAlive -or ($sample.ProcessAlive -and -not ((Test-JsonInteger $entry.RawPid) -and $entry.RawPid -eq $servicePid)))) {
+        Add-Reason ServicePidMismatch "summary は $servicePid、サンプルは $(if ($null -eq $entry.RawPid) { 'なし' } else { ConvertTo-Json -InputObject $entry.RawPid -Compress })" $entry.Line
     }
 }
 
@@ -253,11 +261,22 @@ if ($null -ne $recorded) {
 
 $recomputedVerdict = $null
 $minObservedSec = $null
+$expectedCount = $null
 if ($null -ne $durationSec -and $null -ne $intervalSec) {
     $minObservedSec = Get-LongRunMinObservedSec -DurationSec $durationSec -SampleIntervalSec $intervalSec
     $ticks = Get-LongRunObservedTicks -Summary $observed
     if (-not (Test-LongRunObservedDuration -Ticks $ticks -MinSec $minObservedSec)) {
         Add-Reason ObservationTooShort "観測 $($observed.ObservedDurationSec) 秒、下限 $minObservedSec 秒"
+    }
+    # 採取側の下限は大幅な不足だけを調べるため、予定した最後のサンプルまであることを別に確かめる。
+    # seq k は (k - 1) x 間隔 秒以後、DurationSec より前に始まる。最後の予定から終了までが 0.1 秒以下なら求めない。
+    $expectedCount = [int][Math]::Ceiling(([decimal]$durationSec - 0.1) / $intervalSec)
+    $lastSeq = [int]($samples | Measure-Object -Property Seq -Maximum).Maximum
+    # 時刻は、読めた最初のサンプルから数え、PC の時計の補正を見込んで半間隔（10 秒以上）の差を許す。
+    $firstSeq = if ($samples.Count) { $samples[0].Seq } else { 1 }
+    $minTailSec = ($expectedCount - $firstSeq) * $intervalSec - [Math]::Max($intervalSec / 2, 10)
+    if ($lastSeq -lt $expectedCount -or -not (Test-LongRunObservedDuration -Ticks $ticks -MinSec $minTailSec)) {
+        Add-Reason TailMissing "最後の seq は $lastSeq（$($observed.ObservedDurationSec) 秒）、予定は $expectedCount（$(($expectedCount - 1) * $intervalSec) 秒）"
     }
     if ($null -ne $minAvailability -and $null -ne $expectRestart -and $null -ne $mode -and $null -ne $early) {
         $corrupt = @($entries | Where-Object { $null -eq $_.Sample } | ForEach-Object { "$($_.Line) 行目" })
@@ -301,6 +320,7 @@ foreach ($name in $memoryFields) { $memory[$name] = $observed.$name }
     RecordedVerdict   = $recordedVerdict
     RecomputedVerdict = $recomputedVerdict
     LineCount         = $entries.Count
+    ExpectedSamples   = $expectedCount
     MinObservedSec    = $minObservedSec
     Recomputed        = $observed | Select-Object -Property $comparedFields
     MemoryTrend       = [PSCustomObject]$memory

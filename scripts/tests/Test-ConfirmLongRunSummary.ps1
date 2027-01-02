@@ -56,15 +56,15 @@ function New-Lines {
 }
 # observe-longrun.ps1 と同じ関数で、行から summary を作る。
 function New-Report {
-    param([string[]]$Lines, [int]$Interval = 1800, [double]$Min = 99, [switch]$Restart, [bool]$Early = $false)
+    param([string[]]$Lines, [int]$Interval = 1800, [double]$Min = 99, [double]$Duration = 18000, [switch]$Restart, [bool]$Early = $false)
     $samples = @($Lines | ForEach-Object { ConvertFrom-LongRunSample -Json $_ })
     $summary = Get-LongRunSummary -Samples $samples -Events @(Get-LongRunEvents -Samples $samples -ExpectRestart:$Restart)
     return [PSCustomObject]@{
         Verdict          = (Get-LongRunVerdict -Summary $summary -ExpectRestart:$Restart -MinAvailabilityPercent $Min -EarlyServiceExit $Early `
-                -MinObservedDurationSec (Get-LongRunMinObservedSec -DurationSec 18000 -SampleIntervalSec $Interval)).Verdict
+                -MinObservedDurationSec (Get-LongRunMinObservedSec -DurationSec $Duration -SampleIntervalSec $Interval)).Verdict
         Mode             = 'attach'
         Parameters       = [PSCustomObject]@{
-            DurationSec = [double]18000; SampleIntervalSec = $Interval; ExpectRestart = [bool]$Restart; MinAvailabilityPercent = $Min; ServicePid = 4321
+            DurationSec = $Duration; SampleIntervalSec = $Interval; ExpectRestart = [bool]$Restart; MinAvailabilityPercent = $Min; ServicePid = 4321
         }
         ServiceExitCode  = $null
         EarlyServiceExit = $Early
@@ -105,17 +105,20 @@ try {
     $json = $r | ConvertTo-Json -Depth 4 | ConvertFrom-Json
     Assert-Equal 'True True True' "$($json.Reasons -is [array]) $($json.ObservedFailures -is [array]) $($json.Mismatches -is [array])" 'JSON でも空の一覧は配列'
 
-    # --- 可用性 99% の境界。299 件は 0〜17880 秒で、観測時間も下限ちょうど ---
+    # --- 可用性 99% の境界。採取予定の件数は 18000 / 60 = 300 と 18239 / 61 = 299 ---
     foreach ($case in @(
             @(300, 3, 'CONDITIONS_MET', '', 99), @(300, 4, 'FAILURE_OBSERVED', 'AvailabilityBelowMinimum', 98.67),
             @(299, 2, 'CONDITIONS_MET', '', 99.33), @(299, 3, 'FAILURE_OBSERVED', 'AvailabilityBelowMinimum', 99))) {
-        $lines = @(New-Lines $case[0] 60 -Failed @(100..(99 + $case[1])))
-        $r = Invoke-Target $lines (New-Report $lines 60)
+        $interval = if ($case[0] -eq 300) { 60 } else { 61 }
+        $lines = @(New-Lines $case[0] $interval -Failed @(100..(99 + $case[1])))
+        $r = Invoke-Target $lines (New-Report $lines $interval -Duration ($case[0] * $interval))
         Assert-Case "可用性 $($case[1]) / $($case[0]) 件失敗" $r $case[2] '' $case[3]
         Assert-Equal "$($case[4]) 1" "$($r.Recomputed.AvailabilityPercent) $($r.Recomputed.IpcGapCount)" "可用性 $($case[1]) / $($case[0]): 表示値と gap"
     }
     $lines = @(New-Lines 298 60)
-    Assert-Case '観測時間が下限未満' (Invoke-Target $lines (New-Report $lines 60)) 'INSUFFICIENT' 'ObservationTooShort'
+    Assert-Case '観測時間が下限未満' (Invoke-Target $lines (New-Report $lines 60)) 'INSUFFICIENT' 'ObservationTooShort TailMissing'
+    $lines = @(New-Lines 299 60)
+    Assert-Case '観測時間は下限ちょうどで、末尾の 1 件がない' (Invoke-Target $lines (New-Report $lines 60)) 'INSUFFICIENT' 'TailMissing'
     $lines = @(New-Lines 300 60 -Failed 100)
     Assert-Case '99 より高い下限は記録された値を使う' (Invoke-Target $lines (New-Report $lines 60 -Min 99.9)) 'FAILURE_OBSERVED' '' 'AvailabilityBelowMinimum'
 
@@ -136,15 +139,32 @@ try {
 
     # --- 途中終了 ---
     $short = @(New-Lines 5)
-    Assert-Case '途中で切れた観測' (Invoke-Target $short (New-Report $short)) 'INSUFFICIENT' 'ObservationTooShort'
+    Assert-Case '途中で切れた観測' (Invoke-Target $short (New-Report $short)) 'INSUFFICIENT' 'ObservationTooShort TailMissing'
     $short = @(New-Lines 5 -State @{ 3 = 'Error' })
-    Assert-Case '途中で切れた観測の Error' (Invoke-Target $short (New-Report $short)) 'INSUFFICIENT' 'ObservationTooShort' 'ErrorStateObserved'
-    Assert-Case '保存後に末尾の行が欠落' (Invoke-Target $good[0..8] (New-Report $good)) 'INSUFFICIENT' 'SummaryMismatch'
-    Assert-Case '末尾の行が途中で切断' (Invoke-Target (@($good[0..8]) + $good[9].Substring(0, 90)) (New-Report $good)) 'INSUFFICIENT' 'CorruptLine SummaryMismatch VerdictMismatch'
+    Assert-Case '途中で切れた観測の Error' (Invoke-Target $short (New-Report $short)) 'INSUFFICIENT' 'ObservationTooShort TailMissing' 'ErrorStateObserved'
+    Assert-Case '保存後に末尾の行が欠落' (Invoke-Target $good[0..8] (New-Report $good)) 'INSUFFICIENT' 'SummaryMismatch TailMissing'
+    Assert-Case '末尾の行が途中で切断' (Invoke-Target (@($good[0..8]) + $good[9].Substring(0, 90)) (New-Report $good)) 'INSUFFICIENT' 'CorruptLine SummaryMismatch TailMissing VerdictMismatch'
     Assert-Case '中断した観測（0 バイトの summary）' (Invoke-Target $good '') 'INSUFFICIENT' 'SummaryUnreadable'
     $none = @(New-Lines -Failed (1..10))
     Assert-Case 'IPC 成功なし' (Invoke-Target $none (New-Report $none)) 'INSUFFICIENT' 'NoIpcSuccess' 'AvailabilityBelowMinimum'
-    Assert-Case '空の samples' (Invoke-Target @() (New-Report $good)) 'INSUFFICIENT' 'NoIpcSuccess ObservationTooShort SummaryMismatch VerdictMismatch'
+    Assert-Case '空の samples' (Invoke-Target @() (New-Report $good)) 'INSUFFICIENT' 'NoIpcSuccess ObservationTooShort SummaryMismatch TailMissing VerdictMismatch'
+
+    # --- 採取予定の最後のサンプル（採取側の下限だけでは分からない欠落）---
+    foreach ($case in @(
+            @(4, 3600, 18000, 'TailMissing', 5), @(5, 3600, 18000, '', 5), @(6, 3600, 18000, '', 5),
+            @(9, 1800, 18000, 'TailMissing', 10), @(10, 1800, 18000.05, '', 10), @(10, 1800, 18001, 'TailMissing', 11))) {
+        $lines = @(New-Lines $case[0] $case[1])
+        $r = Invoke-Target $lines (New-Report $lines $case[1] -Duration $case[2])
+        $name = "$($case[2]) 秒を $($case[1]) 秒間隔で $($case[0]) 件"
+        Assert-Case $name $r $(if ($case[3]) { 'INSUFFICIENT' } else { 'CONDITIONS_MET' }) $case[3]
+        Assert-Equal "PASS $($case[4])" "$($r.RecomputedVerdict) $($r.ExpectedSamples)" "${name}: 採取側の判定と予定の件数"
+    }
+    # 件数は予定どおりでも、最後の時刻が予定（05:30）より半間隔を超えて早ければ、観測期間の証拠にならない。
+    foreach ($case in @(@('05:15:00.000Z', ''), @('05:14:59.000Z', 'TailMissing'))) {
+        $lines = @($good)
+        $lines[9] = $lines[9].Replace('05:30:00.000Z', $case[0])
+        Assert-Case "最後の時刻が $($case[0])" (Invoke-Target $lines (New-Report $lines)) $(if ($case[1]) { 'INSUFFICIENT' } else { 'CONDITIONS_MET' }) $case[1]
+    }
 
     # --- samples の破損と欠落 ---
     $r = Invoke-Target (@($good[0..3]) + $good[5..9]) (New-Report $good)
@@ -200,6 +220,12 @@ try {
         'SummaryFieldInvalid 未知の Verdict' = { param($x) $x.Verdict = 'pass' }
         'SummaryFieldInvalid 早期終了なし'   = { param($x) $x.PSObject.Properties.Remove('EarlyServiceExit') }
         'SummaryFieldInvalid 終了コード'     = { param($x) $x.ServiceExitCode = 'x' }
+        'SummaryFieldInvalid 大きい終了コード' = { param($x) $x.ServiceExitCode = 2147483648 }
+        'SummaryFieldInvalid 小さい終了コード' = { param($x) $x.ServiceExitCode = -2147483649 }
+        'SummaryFieldInvalid pid 0'          = { param($x) $x.Parameters.ServicePid = 0 }
+        'SummaryFieldInvalid 負の pid'       = { param($x) $x.Parameters.ServicePid = -1 }
+        'SummaryFieldInvalid 大きい pid'     = { param($x) $x.Parameters.ServicePid = 2147483648 }
+        'SummaryFieldInvalid pid が文字列'   = { param($x) $x.Parameters.ServicePid = '4321' }
         'SummaryFieldInvalid 成果物名なし'   = { param($x) $x.Artifacts.Samples = $null }
         'SummaryFieldInvalid pid なし'       = { param($x) $x.Parameters.PSObject.Properties.Remove('ServicePid') }
         'ArtifactNameMismatch 別の samples'  = { param($x) $x.Artifacts.Samples += '_2' }
@@ -214,6 +240,23 @@ try {
         $report = New-Report $good
         & $edits[$name] $report
         Assert-Case $name (Invoke-Target $good $report) 'INSUFFICIENT' $name.Split(' ')[0]
+    }
+    # managed の終了コードは採取側の判定で Int32 に変換される。
+    foreach ($case in @(@(2147483648, 'ParametersNotB1 SummaryFieldInvalid'), @(0, 'ParametersNotB1'), @(-1, 'ParametersNotB1 VerdictMismatch'))) {
+        $report = New-Report $good
+        $report.Mode = 'managed'
+        $report.ServiceExitCode = $case[0]
+        Assert-Case "managed の終了コード $($case[0])" (Invoke-Target $good $report) 'INSUFFICIENT' $case[1]
+    }
+    $zero = @(New-Lines -ProcessId 0)
+    $report = New-Report $zero
+    $report.Parameters.ServicePid = 0
+    Assert-Case 'summary と全行の pid が 0' (Invoke-Target $zero $report) 'INSUFFICIENT' 'SummaryFieldInvalid'
+    foreach ($value in '"4321"', '4321.0', 'true', 'null', '[4321]', '4322') {
+        $lines = @($good | ForEach-Object { $_.Replace('"pid":4321', '"pid":' + $value) })
+        # 採取側の関数でも読めない値は破損行になる。
+        $codes = if ($value -ceq '[4321]') { 'CorruptLine NoIpcSuccess ObservationTooShort SummaryMismatch TailMissing VerdictMismatch' } else { 'ServicePidMismatch' }
+        Assert-Case "行の pid が $value" (Invoke-Target $lines (New-Report $good)) 'INSUFFICIENT' $codes
     }
     $restarted = @(New-Lines -RestartAt 6)
     Assert-Case '再起動を予期した観測' (Invoke-Target $restarted (New-Report $restarted -Restart)) 'INSUFFICIENT' 'ParametersNotB1'

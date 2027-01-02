@@ -99,8 +99,8 @@ function Assert-CollectorRecord {
     }
 }
 
-# 空行を除く各行を { Line; Sample; IpcFailed } として返す。Sample は ConvertFrom-LongRunSample の
-# 結果で、UTF-8、JSON、採取形式のどれかが不正な行では $null。
+# 空行を除く各行を { Line; Sample; IpcFailed; RawPid } として返す。Sample は ConvertFrom-LongRunSample の
+# 結果で、UTF-8、JSON、採取形式のどれかが不正な行では $null。RawPid は型を変換する前の process.pid。
 function Read-LongRunSampleEntries {
     param([byte[]]$Bytes)
     # 不正な UTF-8 をその行だけの破損として扱うため、バイト列を行に分けてから復号する。
@@ -113,6 +113,7 @@ function Read-LongRunSampleEntries {
         if ($rawLine.Trim(" `t`r").Length -eq 0) { continue }
         $sample = $null
         $ipcFailed = $false
+        $rawPid = $null
         try {
             $line = $strictUtf8.GetString($latin1.GetBytes($rawLine))
             if ($lineNumber -eq 1) { $line = $line.TrimStart([char]0xFEFF) }
@@ -126,10 +127,11 @@ function Read-LongRunSampleEntries {
             Assert-CollectorRecord $raw
             # ipcOk=true でも、採取途中で失敗すると ipcError が入り、nics などが欠ける。
             $ipcFailed = -not $raw.ipcOk -or $null -ne $raw.ipcError
+            if ($null -ne $raw.process) { $rawPid = $raw.process.pid }
             $sample = ConvertFrom-LongRunSample -Json $line
         }
         catch { $sample = $null }
-        [PSCustomObject]@{ Line = $lineNumber; Sample = $sample; IpcFailed = $ipcFailed }
+        [PSCustomObject]@{ Line = $lineNumber; Sample = $sample; IpcFailed = $ipcFailed; RawPid = $rawPid }
     }
 }
 
