@@ -12,10 +12,11 @@ namespace MultiLAN.Service.Tests;
 /// request result metadata, NIC signal issuance, wait progress) plus ThreadPool metrics
 /// (queue length, worker count) at the tracked instants and at failure, and dumps them to the
 /// test output when the test fails. The dump separates observed events from interpretation
-/// hints, caps the event count, never records credentials or request/response payloads (only
-/// event names, elapsed times, error codes and exception type/message), and can never mask
-/// the original failure: the dump is best-effort and the original exception is rethrown
-/// unchanged.
+/// hints, caps the event count, and records only fixed event names, elapsed times, defined
+/// states/error codes, counters and exception type names — never free-form values (exception
+/// messages, response error text, revision values or snapshot detail), so no server-provided
+/// or runtime text can leak into the diagnostics. It can never mask the original failure:
+/// the dump is best-effort and the original exception is rethrown unchanged.
 ///
 /// Thread-safe: pipe factories run on the host's accept-loop thread while the test thread
 /// records its own events.
@@ -112,7 +113,7 @@ public sealed class FailureTimeline
         }
         catch (Exception ex)
         {
-            Mark(category, $"EXCEPTION {detail}: {ex.GetType().FullName}: {Truncate(ex.Message)}");
+            Mark(category, $"EXCEPTION {detail}: {ex.GetType().FullName} (message not recorded — see the original failure in the test result)");
             throw;
         }
     }
@@ -130,7 +131,7 @@ public sealed class FailureTimeline
         }
         catch (Exception ex)
         {
-            Mark(category, $"EXCEPTION {detail}: {ex.GetType().FullName}: {Truncate(ex.Message)}");
+            Mark(category, $"EXCEPTION {detail}: {ex.GetType().FullName} (message not recorded — see the original failure in the test result)");
             throw;
         }
     }
@@ -147,7 +148,7 @@ public sealed class FailureTimeline
             dump.AppendLine($"=== VELO-330 failure timeline: {_testName} ===");
             dump.AppendLine($"trigger: test failure (observed events and ThreadPool metrics below; interpretation hints at the end)");
             if (failure is not null)
-                dump.AppendLine($"failure: {failure.GetType().FullName}: {Truncate(failure.Message)}");
+                dump.AppendLine($"failure: {failure.GetType().FullName} (exception message intentionally not recorded — see the original failure in the test result)");
             dump.AppendLine($"elapsed since timeline start: {_stopwatch.ElapsedMilliseconds} ms");
             dump.AppendLine("--- observed events (elapsed ms from timeline start) ---");
             lock (_gate)
@@ -160,10 +161,17 @@ public sealed class FailureTimeline
             dump.AppendLine("--- ThreadPool at dump time ---");
             dump.AppendLine(Snapshot());
             dump.AppendLine("--- interpretation hints (inference, NOT conclusions) ---");
+            dump.AppendLine("- Elapsed times are captured before the timeline lock is taken, so the display order of");
+            dump.AppendLine("  concurrently recorded events can differ from elapsed-time order; read the ms column,");
+            dump.AppendLine("  not the line order.");
+            dump.AppendLine("- Once the event cap is reached, further events (including terminal 'end'/'EXCEPTION'");
+            dump.AppendLine("  lines) are discarded and counted: a missing terminal line alone is NOT evidence of a");
+            dump.AppendLine("  stall — check the discard line first.");
             dump.AppendLine("- A 'begin' with no matching 'end'/'EXCEPTION' inside the call's own timeout window points at a stall");
             dump.AppendLine("  inside that call (e.g. pipe connect stall), not at the assertion that failed.");
-            dump.AppendLine("- A NIC-signal 'handler returned' with no later detection/health change points at the host-side");
-            dump.AppendLine("  update task (started but never completing), not at signal issuance.");
+            dump.AppendLine("- A NIC-signal 'synchronous handler entry returned' line proves only that the");
+            dump.AppendLine("  synchronous entry point returned; it does NOT prove that the host-side async update");
+            dump.AppendLine("  task started, let alone completed.");
             dump.AppendLine("- Growing pendingWorkItems with stalled completedWorkItems progress is consistent with");
             dump.AppendLine("  thread-pool starvation (cf. VELO-251); it does not by itself prove causation.");
             dump.AppendLine("- These hints are hypotheses to check against the events above; the failure cause is NOT established here.");
@@ -174,11 +182,5 @@ public sealed class FailureTimeline
         {
             // The dump itself must never mask the original failure; losing it is acceptable.
         }
-    }
-
-    private static string Truncate(string? value)
-    {
-        if (string.IsNullOrEmpty(value)) return "(none)";
-        return value.Length <= 300 ? value : value[..300] + "...(truncated)";
     }
 }

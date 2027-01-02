@@ -56,10 +56,11 @@ public class NicChangeSignalHostTests(ITestOutputHelper output)
             EventHandler? handler = Changed;
             int raise = Interlocked.Increment(ref _raiseCount);
             // VELO-330: "subscribers" separates "host never resubscribed" from "host subscribed but the
-            // update task never completed"; the handler here is the host's synchronous entry point only.
+            // async update never converged"; the handler here is the host's synchronous entry point only —
+            // its return says nothing about whether the update task started or completed.
             _timeline?.Mark("nic-signal", $"raise #{raise} begin: subscribers={handler?.GetInvocationList().Length ?? 0}");
             handler?.Invoke(this, EventArgs.Empty);
-            _timeline?.Mark("nic-signal", $"raise #{raise}: handler returned (host-side update is async — completion is not implied)");
+            _timeline?.Mark("nic-signal", $"raise #{raise}: synchronous handler entry returned (async update task start/completion is not implied)");
         }
     }
 
@@ -310,7 +311,7 @@ public class NicChangeSignalHostTests(ITestOutputHelper output)
         }
         catch (Exception ex)
         {
-            return $"unavailable ({ex.GetType().Name}: {ex.Message})";
+            return $"unavailable ({ex.GetType().Name})"; // exception message withheld: free-form value
         }
     }
 

@@ -644,11 +644,11 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
             await timeline.TrackAsync("ipc", "second.ConnectAsync (ConnectTimeout 5s)", () => second.ConnectAsync());
             timeline.Mark("ipc-result", $"second.ConnectAsync: availability={second.Current.Availability}");
             string revision = first.Current.AppRules!.Revision;
-            timeline.Mark("app-rules", $"base revision={revision}"); // version metadata only — no rule/payload contents
+            timeline.Mark("app-rules", "base revision captured (value withheld: free-form version metadata)");
 
             AppRulesCommandResult saved = await timeline.TrackAsync("ipc", "first.SetAppRulesAsync(base revision, consent)",
                 () => first.SetAppRulesAsync(revision, new[] { Pinned }, userConsent: true));
-            timeline.Mark("ipc-result", $"first.SetAppRulesAsync: success={saved.Success} errorCode={saved.ErrorCode?.ToString() ?? "null"} error={saved.Error ?? "none"}");
+            timeline.Mark("ipc-result", $"first.SetAppRulesAsync: success={saved.Success} errorCode={saved.ErrorCode?.ToString() ?? "null"}");
             Assert.True(saved.Success, saved.Error);
             Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
 
@@ -659,11 +659,12 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
             Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
 
             // VELO-327 flaky point: a null errorCode below means the transport failed before any reply
-            // (IpcServiceConnection maps that to "Service unreachable: ..."); the recorded error text is
-            // the underlying client-side exception message — failure metadata, not request/response content.
+            // (IpcServiceConnection maps that to "Service unreachable: ..."). Only the fixed errorCode
+            // enum is recorded — response error text is a free-form value and stays out of the timeline
+            // (review VELO-330); the original failure itself still carries it.
             AppRulesCommandResult stale = await timeline.TrackAsync("ipc", "second.SetAppRulesAsync(stale revision, consent)",
                 () => second.SetAppRulesAsync(revision, new[] { Excluded }, userConsent: true));
-            timeline.Mark("ipc-result", $"second.SetAppRulesAsync(stale): success={stale.Success} errorCode={stale.ErrorCode?.ToString() ?? "null"} error={stale.Error ?? "none"}");
+            timeline.Mark("ipc-result", $"second.SetAppRulesAsync(stale): success={stale.Success} errorCode={stale.ErrorCode?.ToString() ?? "null"}");
             Assert.Equal(IpcErrorCode.Conflict, stale.ErrorCode);
             Assert.Equal(new[] { Pinned }, second.Current.AppRules!.Rules); // refreshed to the current rules
 

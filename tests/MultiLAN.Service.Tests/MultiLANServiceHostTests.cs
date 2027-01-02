@@ -244,7 +244,7 @@ public class MultiLANServiceHostTests(ITestOutputHelper output)
             timeline?.Mark("ipc", $"ConnectUntilInventoryLoadedAsync attempt {attempt}/{maxAttempts}: begin");
             timeline?.ThreadPoolSnapshot($"at attempt {attempt}");
             await client.ConnectAsync();
-            timeline?.Mark("ipc", $"ConnectUntilInventoryLoadedAsync attempt {attempt}: availability={client.Current.Availability} detail={client.Current.Detail}");
+            timeline?.Mark("ipc", $"ConnectUntilInventoryLoadedAsync attempt {attempt}: availability={client.Current.Availability} (detail text withheld: free-form)");
             if (client.ServiceNicList is not null) return;
             if (attempt < maxAttempts) await Task.Delay(TimeSpan.FromMilliseconds(250));
         }
