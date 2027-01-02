@@ -13,7 +13,7 @@
       status{state,version,uptimeSeconds,candidateNicCount,accelerationActive,detail} /
       statistics{totalBytesSent,totalBytesReceived,totalConnections,established,
                  closed,failed,cancelled,pending,strategy} /
-      nics[]{name,isCandidate,healthState,healthReason} /
+      nics[]{name,isCandidate,healthState,healthReason} /   （isCandidate: null = 不明）
       process{pid,workingSetMB}
     フィールドは IPC（IpcProtocol / IpcJson = camelCase・文字列 enum）の
     レスポンス形状をそのまま写像する。
@@ -110,6 +110,12 @@ function Get-LongRunObservedTicks {
     return ($utc[1] - $utc[0]).Ticks
 }
 
+# 要求した観測時間に対する下限（秒）。max(要求 / 2, 要求 - max(2 x 間隔, 120))（VELO-97）。
+function Get-LongRunMinObservedSec {
+    param([double]$DurationSec, [double]$SampleIntervalSec)
+    return [Math]::Max($DurationSec / 2, $DurationSec - [Math]::Max(2 * $SampleIntervalSec, 120))
+}
+
 # 観測時間の下限判定（VELO-142）。Ticks が $null（証拠なし）なら充足と扱わない。
 function Test-LongRunObservedDuration {
     param($Ticks, [double]$MinSec)
@@ -147,6 +153,19 @@ function New-LongRunEvent {
     }
 }
 
+# NIC エントリの候補フラグを返す（VELO-319）。採取と JSONL 解析の両方で使う。
+# JSON の Boolean だけを $true / $false として返し、欠落・null・文字列・数値などは
+# $null（不明）にする。$null は真偽値の文脈で偽になるため、除外の確認には
+# 「-not IsCandidate」ではなく「$false -eq IsCandidate」を使うこと。
+# 制限: VELO-319 より前に採取した JSONL では欠測も false と保存されている。元の値は
+# 復元できないため、その false だけでは除外の証拠にならない。
+function Get-LongRunCandidateFlag {
+    param($Nic)
+    $property = $Nic.PSObject.Properties['isCandidate']
+    if ($null -ne $property -and $property.Value -is [bool]) { return $property.Value }
+    return $null
+}
+
 # ---------------------------------------------------------------------------
 # ConvertFrom-LongRunSample: JSONL 1 行の検証・正規化
 # ---------------------------------------------------------------------------
@@ -166,7 +185,7 @@ function New-LongRunEvent {
       State / Version / UptimeSeconds / CandidateNicCount / AccelerationActive /
       Detail / TotalBytesSent / TotalBytesReceived / TotalConnections /
       Established / Closed / Failed / Cancelled / Pending / Strategy /
-      Nics[] (Name, IsCandidate, HealthState, HealthReason) /
+      Nics[] (Name, IsCandidate, HealthState, HealthReason) /   （IsCandidate: $null = 不明）
       WorkingSetMB / Pid
 #>
 function ConvertFrom-LongRunSample {
@@ -273,7 +292,7 @@ function ConvertFrom-LongRunSample {
             }
             $nics += [PSCustomObject]@{
                 Name         = [string]$n.name
-                IsCandidate  = if ($n.PSObject.Properties['isCandidate']) { [bool]$n.isCandidate } else { $false }
+                IsCandidate  = Get-LongRunCandidateFlag $n
                 HealthState  = if ($n.PSObject.Properties['healthState'] -and $n.healthState) { [string]$n.healthState } else { $null }
                 HealthReason = if ($n.PSObject.Properties['healthReason'] -and $n.healthReason) { [string]$n.healthReason } else { '' }
             }
@@ -791,9 +810,8 @@ function Get-LongRunIntervalStats {
     「max(要求時間 / 2, 要求時間 - max(2 x サンプリング間隔, 120 秒))」
     を渡す（通常実行の観測時間は DurationSec - SampleIntervalSec 程度。
     要求時間 / 2 の下限は VELO-97 レビュー修正 — 旧式は要求時間が 120 秒
-    以下だと下限 0 になりチェックが消えていた。成果物検査
-    VelocixArtifactCheck.ps1 の Test-LongRunSummaryArtifact も同じ式を
-    使う — 変更時は両者を同期こと）。
+    以下だと下限 0 になりチェックが消えていた。式は
+    Get-LongRunMinObservedSec にあり、成果物検査なども使う）。
 .PARAMETER EarlyServiceExit
     サービスが観測の完走前に終了したフラグ（managed モード・既定 $false =
     チェック追加しない）。true なら必ず FAIL — 打ち切り観測を完全な観測

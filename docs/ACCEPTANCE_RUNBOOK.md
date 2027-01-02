@@ -31,6 +31,8 @@
   **T2b / T7 は未実施で M1 は PARTIAL のまま。他のゲートの状態は変更なし**)
 更新: Claude-win (Multica) / 2027-01-01 (VELO-301 — **§6.2 追加**: B6 の負荷を製品ホストのプロキシ経由に修正し、
   判定と保留条件を固定。**B6 は未実施のまま・ゲート状態の変更なし**)
+更新: Claude-win (Multica) / 2027-01-02 (VELO-317 — §6.2 の判定関数を `scripts/lib/VelocixB6Verdict.ps1` へ移し、
+  欠測を合格にしないよう修正。**B6 は未実施のまま・ゲート状態の変更なし**)
 位置づけ: Windows 11 実機で**残っている**受入ゲート（G2、M1 download、M1 正本 iperf3 経路、
 ブラウザプロキシ残項目、B1〜B8、VELO-60/56 統合後差分 §9 — VELO-64 で追加、
 VELO-69 電源復帰信号 §10 — VELO-69 で追加）を、担当者が迷わず実行できる**単一の実行手順**として統合する。
@@ -592,18 +594,41 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 スリープ復帰操作を実施しないため、T7 は実施後に証跡 JSON を作成し `-T7EvidenceFile` で
 添付する（未添付なら `Acceptance.T7` は `NOT_EXECUTED` のまま記録され、PASS にならない）:
 
-1. マシンをスリープ → 復帰させ、復帰時刻を記録する（`ResumedAt` — ISO 8601）。
-   復帰前后のアダプタ一覧（`Get-NetAdapter | Select Name, Status, ifIndex`）を
-   `NicsBefore` / `NicsAfter` として記録し、欠落 NIC があれば `Missing` に記録する。
-    **`NicsBefore` は空にしないこと**（空 = 復帰前の NIC 記録なし → 証跡として
-   `INVALID`、生成元は例外で拒否）。**2 本以上を記録すること**（1 本のみ → `PARTIAL` —
-   T7 手順は 2 NIC × 4 接続）。
-2. 復帰後に T7 マトリクスパラメータ（**8 接続 / 60 秒 / 1 回** — VALIDATION_PLAN §3.2）で
-   再送出を実施する: `.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn
-   -ServerPort 5301 -ConnectionsPerNic 4 -Runs 1 -DurationSec 60`（2 NIC × 4 接続 = 8 接続）。
-   送出検証（NIC カウンタ）の結果（PASS / FAIL / NOT_OBSERVABLE）を `SendCheck` として記録する。
-3. 以下のような証跡 JSON を作成する（スキーマ検証は `Get-T7EvidenceOutcome` —
-   構造不正は `verify-bandwidth.ps1` が例外で拒否する）:
+1. **スリープ前**に NIC 一覧を保存する（`-SampleIntervalSec` は付けない）:
+   `.\scripts\nic-inventory.ps1 -OutputDir artifacts\t7\before`
+2. マシンをスリープ → 復帰させ、スリープ開始と復帰の時刻をこの PC のローカル時刻で記録する。
+   両 NIC がリンクアップして IPv4 アドレスを得たら、**計測の前に**同じ方法で一覧を保存する:
+   `.\scripts\nic-inventory.ps1 -OutputDir artifacts\t7\after`
+   （待っても戻らない NIC があれば、そのまま保存して手順 3 に進む。欠落として記録される）
+3. T7 マトリクスパラメータ（**8 接続 / 60 秒 / 1 回** — VALIDATION_PLAN §3.2）で再送出を実施する
+   （2 NIC × 4 接続 = 8 接続。`-MinSentRatio` は変えない）:
+   `.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn -ServerPort 5301 -ConnectionsPerNic 4 -Runs 1 -DurationSec 60 -OutputDir artifacts\t7`
+4. 保存した 3 つのファイルから証跡を作る（VELO-333。ファイルの読み書きだけを行う。結果の JSON の名前は変えない）:
+
+```powershell
+.\scripts\new-t7-evidence.ps1 `
+    -BeforePath      .\artifacts\t7\before\nic-inventory_<stamp>.json `
+    -AfterPath       .\artifacts\t7\after\nic-inventory_<stamp>.json `
+    -MeasurementPath .\artifacts\t7\velocix-verify_<stamp>.json `
+    -SleepStartedAt 2026-12-24T09:55:00 -ResumedAt 2026-12-24T10:00:00 `
+    -Notes '実施環境・権限・物理操作の記録' -OutputPath .\artifacts\t7-evidence.json
+```
+
+| 結果（終了コード） | 意味 |
+|---|---|
+| `CREATED` / `PASS`（0）、`FAIL`（3）、`PARTIAL`（4） | 証跡を作成した。`EvidenceVerdict` は既存の `Get-T7EvidenceOutcome` の判定 |
+| `INSUFFICIENT`（2） | 記録の欠損や矛盾のため作成していない。**T7 の FAIL ではない**。`Reasons` を確認する |
+| エラー（1） | 引数が不正、入力がない、または出力先がすでにある |
+
+- 対象は、スリープ前の一覧で `Candidate=true` の全 NIC。前後は MAC アドレスで対応付ける。復帰後にない NIC と
+  リンクアップしていない NIC が `Missing` になる。Up でも IPv4 アドレスがない NIC は `INSUFFICIENT`。
+- 接続数、時間、転送量は接続ごとの記録から求め、集計値と一致しなければ `INSUFFICIENT`。失敗した接続があれば `FAIL`。
+- 実際にスリープしたことと、入力した時刻の正しさは確認できない。操作の記録と照合する。サービスの再検出ログ（§10）は別の証跡で、
+  この証跡の `Redetect` は Windows の NIC 一覧の比較を示す。
+- 入力の前提、`Reasons` の一覧、限界は `Get-Help .\scripts\new-t7-evidence.ps1 -Full`。
+
+作成される証跡の形式（従来と同じ。構造不正は `verify-bandwidth.ps1` が例外で拒否する。`NicsBefore` が空なら `INVALID`、
+1 本だけなら `PARTIAL`）:
 
 ```json
 {
@@ -621,7 +646,7 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 }
 ```
 
-4. 添付して再実行（または既存の Both 実行に同梱する）:
+5. 添付して再実行（または既存の Both 実行に同梱する）:
    `.\scripts\verify-bandwidth.ps1 ... -T7EvidenceFile artifacts\t7-evidence.json`
 
 判定: `Redetect.Ok=false` / NIC 欠落 / `Resend.Ok=false` / `SendCheck=FAIL` / 転送量ゼロ →
@@ -646,6 +671,42 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
   単独測定が 1 回でも欠けていれば比は `null` で FAIL。VELO-140 より前の成果物で比が `1.8` のものは、iperf3 生 JSON から再計算して確認する
 - `iperf3_single_if<N>_run<R>_<stamp>.json` / `iperf3_aggregate_if<N>_run<R>_<stamp>.json` — iperf3 生 JSON。対応する標準エラーは各ファイル名の末尾に `.err` が付く。
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
+
+**Tailscale の証跡（VELO-331・T5 / H3 / B4 の資料）** — `velocix-verify_<stamp>.json` の `TailscaleEvidence.Before` / `After` に、
+測定の直前と直後のアダプターとルートが残る。合否の判定には使わない。
+
+| 記録 | 意味 |
+|---|---|
+| `Status=Ok`、`Adapters=[]` | 取得に成功し、該当するアダプターがなかった |
+| `Status=Failed`、`Adapters=null` | アダプターの取得に失敗した。未検出とは扱わない |
+| `Status=Partial` | 一部の値かルートを取得できなかった。理由は `Detail` |
+| `RouteStatus=Ok`、`Routes=[]` | 取得に成功し、ルートがなかった |
+| `RouteStatus=Failed`、`Routes=null` | ルートの取得に失敗した |
+| `Identity=Tailscale` | 固定 GUID、またはアダプターの説明が Tailscale を示す |
+| `Identity=Unconfirmed` | 接続名、または Wintun という説明だけが一致した。別の VPN の可能性がある |
+
+`IsElevated` は採取時の管理者権限の有無（不明なら `null`）。前後の比較には `compare-tailscale-evidence.ps1` を使う（VELO-332）。
+保存済みのファイルを読むだけで、昇格は不要。
+
+```powershell
+.\scripts\compare-tailscale-evidence.ps1 -Path <velocix-verify_*.json> | ConvertTo-Json -Depth 4
+```
+
+| `Status`（終了コード） | 意味 |
+|---|---|
+| `NO_DIFFERENCE`（0） | 前後とも完全に採取され、差分がない。前後とも 0 件の場合を含む |
+| `DIFFERENCE_FOUND`（3） | 前後とも完全に採取され、差分がある。内容は `Differences`、種類ごとの件数は `DifferenceCounts` |
+| `INSUFFICIENT`（2） | 判定不能。採取失敗、部分取得、旧形式（VELO-331 より前）、不正なデータなど。理由は `Reasons`。`Differences` は `null` で、差分なしを意味しない |
+
+比べるのは、アダプターの GUID、名前、説明、ifIndex、状態、`Identity` と、ルートの宛先、ネクストホップ、メトリック。並び順の違いは差分にしない。
+
+- `NO_DIFFERENCE` でも、`Before` / `After` の `TailscaleAdapterCount` が 0 なら、Tailscale との共存を示す資料にはならない。
+- H3 / T5 / B4 の合否は判定しない（`AcceptanceVerdict` は常に `NOT_EVALUATED`）。
+- 確認できるのは、測定の直前と直後の 2 時点だけ。測定中に変化して元に戻った場合は分からない。
+- Tailscale の通信が正常か、変化の原因が VELOCIX かは分からない。H3 / T5 には `tailscale status` と ping の確認が別に必要。
+- ピアの追加や削除でもルートは変わるため、差分があるだけでは干渉とは言えない。
+- インターフェースメトリックは記録しない。
+- 結果 JSON と `Differences` には Tailscale のアドレスと広告ルートが含まれる。公開の場には `Status`、`Reasons`、`DifferenceCounts` だけを貼る。
 
 ### 4.4 判定（PASS / PARTIAL / FAIL）
 
@@ -892,7 +953,7 @@ Chrome/Edge 閲覧の NIC 別カウンター、競合時の非変更証跡、復
 | B2 | NIC フラップ / 再参加 | 観測中にケーブル抜き差し（各 NIC 3〜5 回・間隔 30 秒以上）。`Get-NetAdapter` でリンク状態確認 | events CSV: `health-change`（Available→Stopped→Revalidating→Available 相当の遷移列）、`uptime-reset` なし。**VELO-60 以降: エンジン再構築またぎに統計は累積保持（ADR 0015）ため `stats-reset` は再構築を原因として発生しない** — 発生時は回帰の疑いとしてサービスログと突き合わせ（§9.2/§9.3）。イベント駆動即時再検出の証跡は §9.2 が正本 | **あり**（ケーブル） |
 | B3 | サービス再起動 / 復旧 | **B3-a**（`sc.exe stop` → `start`・可用性下限 **93**）と **B3-b**（強制終了 → SCM 復旧・可用性下限 **83**）を**別々の観測**で実施する。手順・判定式は **§6.1 が正本** | `uptime-reset` 1 件 / `ipc-gap` / `process-gone`、再起動後の `Running` 復帰、B3-a は Graceful 停止の exit 0。`process-back` は**出ない**（§6.1） | なし（管理者操作） |
 | B4 | Tailscale 併存 | Tailscale 起動状態で観測 + `multilan transfer` トラフィック（§4 の環境と組み合わせ・H3） | `utun*`/Tailscale が候補から除外される（`nics` の isCandidate/healthReason）、健康状態の荒れなし、帯域への非干渉 | なし |
-| B5 | 停止後の復元 | サービス停止・削除後（管理者）にネットワーク状態チェック | 既定ルート/DNS/アダプタ設定の復元（停止前の `nic-inventory.ps1` スナップショットと比較）・残留ルートなし | なし（管理者操作） |
+| B5 | 停止後の復元 | サービス停止・削除後（管理者）にネットワーク状態チェック。手順・判定は **§6.3 が正本** | 既定ルート/DNS（順序を含む）・アダプタ設定の復元 — 製品起動前の基準と停止後の `nic-inventory.ps1` JSON を `scripts/compare-nic-inventory.ps1`（VELO-318）で比較し、全経路も基準と照合して残留ルートなし | なし（管理者操作） |
 | B6 | 多数接続 | 観測中に、**製品ホストのプロキシ経由・Accelerate 経路**で 100 接続以上を同時に保持する（先に少数接続で経路を確認）。宛先は所有者が承認した公開 IPv4。手順・判定は **§6.2 が正本** | `statistics` の totalConnections/established と `proxy.status` の accepted/active/accelerated が接続数どおりに増減、IPC 可用性低下なし、予期しない stats-reset なし | なし |
 | B7 | Speedtest 形式 | **定量ゲートは M1（§3/§4）が正本**。Speedtest 公式アプリ/ブラウザはユーザー向け参照のみ | M1 の定量判定（Aggregate >= 1.8x・CoV <= 0.10 等）。公式アプリの値は「参照値（公式アプリ・測定点不明）」として記録 | なし |
 | B8 | スリープ復帰 | 観測中にスリープ → 復帰（VALIDATION_PLAN T7） | 周期再検出（既定 30 秒）による NIC 再検出、健康状態の復帰、統計の破綻なし、IPC gap の発現と復旧。VELO-69 以降は復帰時のイベント駆動即時再検出も対象（§10 — 周期フォールバック観測はそのまま・両方 PASS で B8 完結） | **あり**（スリープ操作） |
@@ -1061,13 +1122,14 @@ $out      = 'artifacts\longrun\b6'
 $plannedBytes = 0
 New-Item -ItemType Directory -Force $out | Out-Null
 . .\scripts\lib\VelocixIpc.ps1
+. .\scripts\lib\VelocixB6Verdict.ps1   # 判定（Get-B6Verdict）
 
 function Get-B6NicRx {   # 物理 NIC の受信バイト（verify-browser-proxy.ps1 と同じカウンター）
     $names = @{}; $rx = @{}
     try {
         Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object {
             $names[($_.InterfaceDescription -replace '\(', '[' -replace '\)', ']' -replace '#', '_' -replace '/', '_')] = $_.Name }
-        Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop | Where-Object { $names.ContainsKey($_.Name) } |
+        Get-CimInstance -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop | Where-Object { $names.ContainsKey($_.Name) -and $null -ne $_.BytesReceivedPersec } |
             ForEach-Object { $rx[$names[$_.Name]] = [int64]$_.BytesReceivedPersec }
     } catch { Write-Warning "NIC カウンターを読めない: $($_.Exception.Message)" }
     $rx
@@ -1080,114 +1142,6 @@ function Get-B6Tcp([int]$RemotePort) {   # 製品 PID から承認済み宛先�
     $to = @($all | Where-Object { $_.RemoteAddress -eq $ip -and $_.RemotePort -eq $RemotePort })
     [pscustomobject]@{ toDest = $to.Count; other = $all.Count - $to.Count
         local = @($to | Group-Object LocalAddress | ForEach-Object { [pscustomobject]@{ address = $_.Name; count = $_.Count } }) }
-}
-
-# 判定。データだけを受け取るので、保存した記録や合成データでも同じ判定を確かめられる。
-#   $Rows の t = 記録の開始時刻（秒）、$LoadStart = 同じ時計での負荷の開始時刻、$MaxGapSec = 許す観測の空き（採取は約 1 秒間隔）
-#   $IfIndexOf = 送信元アドレス → ifIndex、$Rx0 / $Rx1 = NIC 名 → 負荷前後の受信バイト、$CurlLines = curl の出力行
-function Get-B6Verdict($Rows, $Nics, [hashtable]$IfIndexOf, [hashtable]$Rx0, [hashtable]$Rx1, $CurlLines, [int]$N,
-    [double]$LoadStart, [int]$HoldSec, [double]$MaxGapSec = 3) {
-    $fail = @(); $unmet = @()
-    # 区間は時刻だけで決める（負荷が途中で落ちても hold の記録を残す）。hold = 開始 10 秒後から終了 5 秒前まで
-    $Rows = @($Rows | Where-Object { $_ } | Select-Object -Property *, @{ n = 'phase'; e = { $s = $_.t - $LoadStart
-        if ($null -eq $_.t) { 'unknown' } elseif ($s -lt 0) { 'before' } elseif ($s -ge $HoldSec + 5) { 'after' } elseif ($s -ge 10 -and $s -lt $HoldSec - 5) { 'hold' } else { 'edge' } } })
-    $good = @($Rows | Where-Object ok); $pre = @($good | Where-Object phase -eq 'before')[-1]
-    $holdAll = @($Rows | Where-Object phase -eq 'hold'); $hold = @($holdAll | Where-Object ok)
-    $afterAll = @($Rows | Where-Object phase -eq 'after'); $end = @($afterAll | Where-Object ok)[-1]
-    $perNicSum = { param($r) [int](@($r.proxy.perNic | Where-Object { $_ }) | Measure-Object active -Sum).Sum }
-    $min = { param($from, $f) if ($from.Count) { ($from | ForEach-Object $f | Measure-Object -Minimum).Minimum } }
-    $inc = { param($a, $b) if ($null -ne $a -and $null -ne $b) { $a - $b } }
-
-    # --- 累積の減少 ---
-    $statDrop = 0; $uptimeDrop = 0; $proxyDrop = 0; $earlyDrop = $false; $holdDrop = $false
-    for ($i = 1; $i -lt $good.Count; $i++) {
-        $a = $good[$i - 1]; $b = $good[$i]
-        foreach ($k in 'totalConnections', 'totalBytesSent', 'totalBytesReceived') { if ($b.statistics.$k -lt $a.statistics.$k) { $statDrop++ } }
-        foreach ($x in @($a.statistics.perNic | Where-Object { $_ })) {
-            $y = @($b.statistics.perNic | Where-Object nicName -eq $x.nicName)[0]
-            if ($y -and ($y.bytesReceived -lt $x.bytesReceived -or $y.bytesSent -lt $x.bytesSent)) { $statDrop++ }
-        }
-        if ($b.status.uptimeSeconds -lt $a.status.uptimeSeconds) { $uptimeDrop++ }
-        if ($b.proxy.accepted -lt $a.proxy.accepted) {
-            $proxyDrop++
-            if ($a.phase -eq 'hold' -and $b.phase -eq 'hold') { $holdDrop = $true } elseif ($a.phase -in 'before', 'edge' -and $b.phase -in 'before', 'edge', 'hold') { $earlyDrop = $true }
-        }
-    }
-    $ipcFailed = @($Rows | Where-Object { -not $_.ok }).Count
-    if (@($Rows | Where-Object { -not $_.hostAlive }).Count -or $uptimeDrop) { $fail += '製品ホストの停止・再起動' }
-    if ($ipcFailed) { $fail += "IPC 失敗 $ipcFailed 件" }
-    if ($statDrop) { $fail += "statistics の累積の減少 $statDrop 件" }
-
-    # --- 保持と経路: statistics・accepted・active を使わず、perNic[].active と製品 PID の TCP 接続で決める ---
-    $held = $hold.Count -gt 0 -and -not @($hold | Where-Object { (& $perNicSum $_) -ne $N }).Count -and
-        -not @($holdAll | Where-Object { -not $_.tcp -or $_.tcp.toDest -ne $N }).Count
-    $curlGot = @($CurlLines).Count -eq $N -and -not @($CurlLines | Where-Object { [long]($_ -split ',')[2] -le 0 }).Count
-    $delta = [ordered]@{ totalConnections = & $inc $end.statistics.totalConnections $pre.statistics.totalConnections }
-    foreach ($k in 'accepted', 'accelerated', 'direct', 'fallbackToDirect', 'rejected', 'failed') { $delta[$k] = & $inc $end.proxy.$k $pre.proxy.$k }
-    # N より多い accepted / active は、ほかのクライアントが混ざった回（判定不能）。混ざっていなければ、各カウンターは N と一致するはず
-    $mixed = $delta.accepted -gt $N -or @($hold | Where-Object { $_.proxy.active -gt $N -or (& $inc $_.proxy.accepted $pre.proxy.accepted) -gt $N }).Count -gt 0
-    $off = { param($v) $null -eq $v -or $v -lt $N -or (-not $mixed -and $v -ne $N) }
-    if ($mixed) { $unmet += 'ほかのクライアントの接続が混ざった' }
-    if ($held -and $pre) {
-        if (@($hold | Where-Object { & $off $_.proxy.active }).Count) { $fail += "保持中の active が $N でない" }
-        if (@($hold | Where-Object { & $off $_.statistics.established }).Count) { $fail += "保持中の established が $N でない" }
-        if (@($hold | Where-Object { & $off (& $inc $_.statistics.totalConnections $pre.statistics.totalConnections) }).Count) { $fail += "保持中の totalConnections の増分が $N でない" }
-        if ($holdDrop) { $fail += '接続を保持したまま accepted が減った' }
-        elseif (-not $earlyDrop -and @($hold | Where-Object { & $off (& $inc $_.proxy.accepted $pre.proxy.accepted) }).Count) { $fail += "保持中の accepted の増分が $N でない" }
-        if ($end) {
-            if (& $off $delta.totalConnections) { $fail += "終了後の totalConnections の増分が $N でない" }
-            if (-not $proxyDrop) { foreach ($k in 'accepted', 'accelerated') { if (& $off $delta[$k]) { $fail += "終了後の $k の増分が $N でない" } } }
-        }
-    } elseif (-not $held) { $unmet += "$N 接続の Accelerate 保持を確認できない" }
-    if ($end.tcp -and $end.tcp.toDest -eq 0 -and ($end.statistics.established -ne 0 -or (& $perNicSum $end) -ne 0)) { $fail += '接続がないのに established / perNicActive が 0 に戻らない' }
-
-    # --- 使った NIC: 保持中の送信元アドレスから決める（受信量の集計からは決めない）---
-    $nicOf = @{}
-    foreach ($l in @($holdAll | ForEach-Object { $_.tcp.local } | Where-Object { $_ })) {
-        $nicOf[$l.address] = @($Nics | Where-Object { $IfIndexOf.ContainsKey($l.address) -and $_.interfaceIndex -eq $IfIndexOf[$l.address] })[0].name }
-    $used = @($nicOf.Values | Where-Object { $_ } | Sort-Object -Unique)
-    if (-not $nicOf.Count -or @($nicOf.Values | Where-Object { -not $_ }).Count) { $unmet += '送信元アドレスが候補 NIC のものと確認できない' }
-    $split = @($hold | Where-Object tcp | Where-Object { $r = $_; @(@($used) + @($r.proxy.perNic.nicName) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { $name = $_
-        $t = [int](@($r.tcp.local | Where-Object { $_ -and $nicOf[$_.address] -eq $name }) | Measure-Object count -Sum).Sum
-        $t -ne [int]@($r.proxy.perNic | Where-Object nicName -eq $name)[0].active }).Count })
-    if ($split.Count) { $unmet += 'NIC 別の接続数が TCP と perNic[].active で一致しない' }
-    $perNic = @(foreach ($name in @(@($used) + @($end.statistics.perNic.nicName) | Where-Object { $_ } | Sort-Object -Unique)) {
-        $is = @($end.statistics.perNic | Where-Object nicName -eq $name)[0]; $was = @($pre.statistics.perNic | Where-Object nicName -eq $name)[0]
-        $engineRx = $null; if ($is -and $pre) { $engineRx = $is.bytesReceived - $(if ($was) { $was.bytesReceived } else { 0 }) }
-        $nicRx = $null   # 両時点に同じ NIC の値があり、減っていない場合だけ差を出す（$null = 照合不能）
-        if ($Rx0.ContainsKey($name) -and $Rx1.ContainsKey($name) -and $Rx1[$name] -ge $Rx0[$name]) { $nicRx = $Rx1[$name] - $Rx0[$name] }
-        [pscustomobject]@{ nic = $name; used = $used -contains $name; engineRx = $engineRx; nicRx = $nicRx } })
-    if ($held -and $curlGot -and $pre -and $end -and @($perNic | Where-Object { $_.used -and -not ($_.engineRx -gt 0) }).Count) { $fail += '受信した接続がある NIC の engineRx が増えていない' }
-    if (@($perNic | Where-Object { $_.used -and -not ($_.engineRx -gt 0 -and $null -ne $_.nicRx -and $_.nicRx -ge $_.engineRx) }).Count) { $unmet += '使った NIC の受信量を照合できない' }
-    if (@($perNic | Where-Object { -not $_.used -and $_.engineRx }).Count) { $unmet += '保持中の接続がない NIC の engineRx が変わった' }
-
-    # --- 観測の不足・負荷の不成立 ---
-    # IPC と TCP の両方がそろった記録が、負荷前から終了後まで $MaxGapSec 以内の間隔で続いていること（保持区間の前後と途中の空きを含む）
-    $full = @($Rows | Where-Object { $_.ok -and $_.tcp -and $null -ne $_.t }); $maxGap = $null; $back = $false
-    for ($i = 1; $i -lt $full.Count; $i++) {
-        $gap = $full[$i].t - $full[$i - 1].t; if ($gap -le 0) { $back = $true }; if ($null -eq $maxGap -or $gap -gt $maxGap) { $maxGap = $gap } }
-    if ($full.Count -lt 2 -or $full[0].phase -ne 'before' -or $full[-1].phase -ne 'after' -or $back -or $maxGap -gt $MaxGapSec -or
-        @($Rows | Where-Object phase -eq 'unknown').Count) { $unmet += "負荷前から終了後までの観測が $MaxGapSec 秒以内の間隔で続いていない" }
-    if (-not $pre -or -not $hold.Count -or -not $end) { $unmet += '負荷前・保持中・終了後のいずれかに IPC の成功サンプルがない' }
-    if (@($Rows | Where-Object { $_.phase -ne 'edge' -and -not $_.tcp }).Count -or -not $afterAll.Count) { $unmet += 'TCP の記録が欠けている' }
-    if ($pre -and ($pre.statistics.established -ne 0 -or $pre.proxy.active -ne 0 -or $pre.tcp.toDest)) { $unmet += '負荷前にほかの接続がある' }
-    if ($end -and ($end.statistics.established -ne 0 -or $end.proxy.active -ne 0 -or $end.tcp.toDest)) { $unmet += '終了後に接続が残る' }
-    if ($proxyDrop) { $unmet += 'プロキシの再起動・エンジン再構築と重なった' }
-    foreach ($k in 'direct', 'fallbackToDirect', 'rejected', 'failed') { if ($delta[$k]) { $unmet += "$k が $($delta[$k]) 増えた" } }
-    if (@($Rows | Where-Object { $_.tcp.other }).Count) { $unmet += '承認した宛先以外への接続がある' }
-    $curlOut = @($CurlLines | Where-Object { $_ } | ForEach-Object { ($_ -split ',')[0..1] -join '/' } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" })
-    if (($curlOut -join ';') -ne "206/28 x$N") { $unmet += "curl が 206/28 x$N でない" }
-
-    [pscustomobject][ordered]@{
-        verdict = $(if ($fail) { 'FAIL' } elseif ($unmet) { 'UNMET' } else { 'OK' }); fail = $fail; unmet = $unmet; connections = $N
-        samples = $Rows.Count; maxGapSec = $(if ($null -ne $maxGap) { [Math]::Round($maxGap, 2) }); ipcFailed = $ipcFailed; statisticsDecreases = $statDrop; uptimeDecreases = $uptimeDrop; proxyDecreases = $proxyDrop
-        holdMin = [ordered]@{   # 保持中の最小値（totalConnections / accepted は負荷前からの増分）。判定は全サンプルで行う
-            samples = $holdAll.Count; ipcOk = $hold.Count; tcpRead = @($holdAll | Where-Object tcp).Count
-            tcpToDest = & $min @($holdAll | Where-Object tcp) { $_.tcp.toDest }; perNicActive = & $min $hold { & $perNicSum $_ }
-            active = & $min $hold { $_.proxy.active }; accepted = & $inc (& $min $hold { $_.proxy.accepted }) $pre.proxy.accepted
-            established = & $min $hold { $_.statistics.established }
-            totalConnections = & $inc (& $min $hold { $_.statistics.totalConnections }) $pre.statistics.totalConnections }
-        delta = $delta; perNic = $perNic; curl = $curlOut }
 }
 
 function Invoke-B6Load([string]$Label, [int]$Connections, [string]$Rate, [int]$HoldSec, [long]$RangeBytes) {
@@ -1267,7 +1221,9 @@ Invoke-B6Load -Label load -Connections 120 -Rate 8k -HoldSec 60 -RangeBytes 4MB
 #### 判定
 
 N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` があれば `FAIL`、なければ `unmet` の有無で `UNMET` / `OK` になる。
-成功サンプルがない区間の値は `null` で残る（中断しない）。**次の順に判定し、先に当てはまったものを採る。**
+成功サンプルがない区間の値は `null` で残る（中断しない）。
+判定関数の正本は `scripts/lib/VelocixB6Verdict.ps1`。保存した証跡は、同じファイルの `Get-B6SavedVerdict <b6_*.result.json>` で判定し直せる
+（同じ場所の samples / curl を読む。通信なし）。**次の順に判定し、先に当てはまったものを採る。**
 
 1. **FAIL — 製品異常の証跡がある。N 接続を保持できなかった回でも優先する。** 手順 1・3 のどちらでも、次のいずれか。
    - 予期しない製品ホストの停止・再起動（PID の消失、`uptimeSeconds` の減少、ハーネスの `Summary.RestartCount` > 0）
@@ -1291,15 +1247,161 @@ N は `-Connections` の値。`b6_*.result.json` の `verdict` は、`fail` が�
 
 | 確認 | 条件 |
 |---|---|
-| 負荷の成立 | `curl` が `206/28 xN` だけ（28 は `--max-time` での終了 = 最後まで保持） |
+| 負荷の成立 | `curl` が `206/28 xN` だけ（28 は `--max-time` での終了 = 最後まで保持）で、全行の受信バイトと時間が数値として読める |
 | 負荷前・終了後 | established・active・宛先への TCP 接続が 0 |
 | 保持と経路 | 保持中の全サンプルで perNicActive・tcpToDest・active・established が N、accepted・totalConnections の増分も N。終了後の accelerated の増分が N。direct・fallbackToDirect・rejected・failed の増分が 0 |
 | 宛先 | 製品 PID の外向き接続が、承認した IPv4・ポートだけ |
 | 物理 NIC | 使った NIC は、保持中の送信元アドレスから決める。すべて候補 NIC で、NIC 別の接続数が `perNic[].active` と一致し、**使った NIC ごとに** `nicRx` ≧ `engineRx` > 0。開始値・終了値の欠損やカウンターの減少は `nicRx` = `null`（照合不能） |
-| 観測 | ターミナル B の記録が、負荷前から終了後まで **3 秒以内の間隔**で続いている（採取は約 1 秒間隔。結果の `maxGapSec`）。ハーネスは TCP と `proxy.status` を採らないので、この空きを補えない。負荷前・保持中・終了後の IPC と TCP の記録がすべてそろい、プロキシの再起動やほかのクライアントの接続と重なっていない |
+| 観測 | ターミナル B の記録が、負荷前から終了後まで **3 秒以内の間隔**で続いている（採取は約 1 秒間隔。結果の `maxGapSec`）。ハーネスは TCP と `proxy.status` を採らないので、この空きを補えない。負荷前・保持中・終了後の IPC と TCP の記録がすべてそろい、プロキシの再起動やほかのクライアントの接続と重なっていない。必要な値の欠測・型違い・範囲外、行の順序の逆転、時刻の重複は、それだけでは FAIL にせず `unmet` にする（前後を時刻で確定できる行の間で値が減っていれば、間に欠測があっても FAIL） |
 
 **エビデンス**: `artifacts/longrun/b6/` の `b6_*`（samples / result / curl）、同じ回の観測ハーネス一式、サービスログ、承認記録、
 開始条件 3 の経路確認の出力、対象コミットの SHA。URL に署名やトークンが含まれる場合は伏せてから添付する。
+
+### 6.3 B5 の手順と判定（VELO-318 — **B5 は未実施のまま**（BLOCKED: サービス停止・削除は管理者操作・§9.6））
+
+B5 は「サービス停止・削除後のネットワーク状態の復元」を確認するゲート。**製品を起動する前の
+基準**と停止後を照合して判定する。停止直前との差だけでは、製品が加えて停止後も残った変更が「差なし」に見え、
+正常に消えた変更が差として出るため、合否を決められない。比較には
+`scripts/compare-nic-inventory.ps1`（VELO-318）を使う — `nic-inventory.ps1 -OutputDir` が保存する
+JSON スナップショット 2 件を照合する**純粋なオフライン比較**です。比較スクリプト自体は
+ネットワーク取得・OS 設定変更を行わず、PowerShell が動く任意の OS・管理者権限なしで動作します。
+停止・削除操作と B5 全体の判定は実施者が次の規則で行います（比較スクリプトは B5 全体の合否を出力しません）。
+
+比較する領域（JSON に存在する項目のみ。安定識別子で照合 — 既定経路 = InterfaceIndex、アダプター = IfIndex）:
+
+1. **既定経路**（`DefaultRoutes` — NextHop などの項目）
+2. **アダプター構成項目**（`Adapters` — Status / LinkSpeed / IPv4 / PrefixLength / DefaultGateway /
+   HasDefaultRoute / IPv6 など）
+3. **DNS サーバーとその順序**（`DnsIPv4` / `DnsIPv6` — 順序は照会優先順位そのもの。順序の変化は変更として扱います）
+
+比較しないもの（行順・カウンター・表示名の差は変更として数えません）: 行の並び順、トラフィック
+カウンター（`Get-NetAdapterStatistics` の SentDeltaBytes / ReceivedDeltaBytes 等）、`GeneratedAt`、
+アダプター表示名（Name）。`SampleIntervalSec` は比較項目ではなく、採取条件が同じことの確認に使います
+（開始条件 3）。判定は項目ごとに `Unchanged` / `Changed` / `Indeterminate` の 3 値です。
+
+**一致として数えないもの**（`Indeterminate`）:
+
+- 取得失敗（`QueryFailed`）、曖昧な取得（`Ambiguous`）、取得成功を保証できない空の既定経路リスト
+- 欠落・型の不正・矛盾のある行。経路の照合キー・プレフィックス・NextHop・メトリクスとその合計、アダプターの比較項目、
+  NIC 側の既定経路の有無・ゲートウェイと経路一覧の食い違い、DNS の状態とサーバー配列の矛盾を、
+  両側で同じ内容でも検出します
+- 同一 InterfaceIndex / IfIndex の行が複数ある場合
+
+採取側が記録する「なし」（IPv4 の `null`、NotConfigured / NotReported の空配列など）は欠落と区別し、
+値として比較します。1 項目内に Changed と Indeterminate が混在する場合は Changed を優先します
+（H4 の `Compare-DefaultRouteSnapshot` と同じ慣例）。ただし行に欠落・不正がある場合は、その項目を
+`Indeterminate` とします。
+
+#### 開始条件（1 つでも満たさなければ停止操作をせず、B5 を BLOCKED のまま理由を記録する）
+
+1. サービス停止・削除操作には**所有者の承認**が記録されている（実施者・日時・対象サービス・操作内容）。
+2. **製品起動前の基準**（手順 1）がある。製品を一度も動かしていないホストで、サービス登録の前に採取する。
+   過去に動かしたホストでは、サービスを登録していない状態で OS を再起動してから採取し、
+   `Get-NetRoute -PolicyStore PersistentStore` に製品由来の経路や由来の分からない経路がないことを記録する
+   （永続経路は再起動しても残り、基準に混ざると残留を見逃す）。
+3. 基準・稼働中・停止後の 3 回は、**同一ホスト**（`ComputerName`）・**同一の収集パラメター**（`IncludeWifi`、
+   `SampleIntervalSec`）で採取する。採取の間に OS の再起動や NIC の構成変更を挟まない
+   （InterfaceIndex が変わると照合できない）。比較スクリプトは、値が異なる、または `null`・不正な値の場合は
+   比較を全部スキップし、`Integrity` 項目を `Indeterminate` として 1 件だけ返す（終了コード 1）。
+   プロパティ自体がない JSON は入力エラー（終了コード 2）。
+
+#### 手順
+
+```powershell
+# --- 実施側ホストで（採取は読み取り専用・管理者不要）---
+# 準備 A: 実施ごとに 1 回だけ、新しい保存先を作る。表示されたパスを記録する
+$b5 = (New-Item -ItemType Directory -ErrorAction Stop `
+    ".\artifacts\longrun\b5\run_$(Get-Date -Format yyyyMMdd_HHmmss)").FullName
+$b5
+# 途中で PowerShell を開き直したときは、上の代わりに記録したパスを設定する: $b5 = '<記録したパス>'
+
+# 準備 B: PowerShell を開くたびに、リポジトリのルートで実行する
+$routeKeys = 'DestinationPrefix', 'NextHop', 'InterfaceIndex', 'RouteMetric'
+function Save-B5Stage([string]$Stage) {
+    # JSON と全経路（IPv4 / IPv6、既定経路以外も含む）を一時フォルダーに採取し、
+    # 両方がそろったときだけ $Stage に改名する。$Stage があること = その段階の採取が成功したこと
+    $ErrorActionPreference = 'Stop'
+    if (Test-Path -LiteralPath "$b5\$Stage") { throw "$Stage は採取済みです。上書きしません" }
+    $work = "$b5\incomplete_${Stage}_$([guid]::NewGuid().ToString('N'))"
+    .\scripts\nic-inventory.ps1 -OutputDir $work
+    if (@(Get-ChildItem -LiteralPath $work -Filter *.json).Count -ne 1) { throw "$Stage の JSON が 1 件ではありません" }
+    $routes = @(Get-NetRoute | Select-Object $routeKeys)
+    if ($routes.Count -eq 0) { throw "$Stage の経路を取得できませんでした" }
+    $routes | Export-Csv -LiteralPath "$work\routes.csv" -NoTypeInformation -Encoding UTF8
+    Rename-Item -LiteralPath $work -NewName $Stage
+    "採取成功: $b5\$Stage"
+}
+function Compare-B5Stage([string]$Before, [string]$After) {
+    $ErrorActionPreference = 'Stop'
+    $routes = @{}
+    foreach ($stage in $Before, $After) {
+        if (-not (Test-Path -LiteralPath "$b5\$stage")) { throw "$stage の採取が成功していません。比較しません" }
+        # 両側とも空・欠落だと差が 0 件に見えるため、比較の前に調べる
+        $routes[$stage] = @(Import-Csv -LiteralPath "$b5\$stage\routes.csv")
+        if ($routes[$stage].Count -eq 0) { throw "$stage の routes.csv に経路がありません。比較しません" }
+        foreach ($row in $routes[$stage]) {
+            foreach ($key in $routeKeys) {
+                if ([string]::IsNullOrWhiteSpace($row.$key)) { throw "$stage の routes.csv に $key のない行があります。比較しません" }
+            }
+        }
+    }
+    .\scripts\compare-nic-inventory.ps1 `
+        -BeforePath (Get-ChildItem -LiteralPath "$b5\$Before" -Filter *.json).FullName `
+        -AfterPath (Get-ChildItem -LiteralPath "$b5\$After" -Filter *.json).FullName
+    "比較スクリプトの終了コード ($Before → $After): $LASTEXITCODE"
+    # 経路の差: => は After だけ、<= は Before だけにある経路
+    $diff = @(Compare-Object $routes[$Before] $routes[$After] -Property $routeKeys)
+    $diff | Format-Table -AutoSize | Out-Host
+    "経路の差 ($Before → $After): $($diff.Count) 件（経路数 $($routes[$Before].Count) → $($routes[$After].Count)）"
+}
+
+# 1. 基準: 製品を起動する前に採取する（開始条件 2）
+Save-B5Stage 'baseline'
+
+# 2. サービスを登録・起動し、通信を処理させる（管理者操作）。稼働状態と処理した通信の記録を残す
+
+# 3. 稼働中: 停止の直前に採取する
+Save-B5Stage 'running'
+
+# 4. サービス停止・削除（管理者操作 — SCM。この節のスクリプトの範囲外。承認記録に残す）
+
+# 5. 停止後: 採取する
+Save-B5Stage 'after'
+
+# 6. 判定に使う比較: 基準 → 停止後
+Compare-B5Stage 'baseline' 'after'
+
+# 7. 原因の切り分けに使う比較: 稼働中に何が変わり、停止で何が戻ったか
+Compare-B5Stage 'baseline' 'running'
+Compare-B5Stage 'running' 'after'
+```
+
+- 各段階で「採取成功」と表示されたことを確認してから次へ進む。失敗した段階は `incomplete_...` に残り、比較には
+  使われない。ホストの状態がその段階のままなら、同じコマンドで採取し直せる。次の操作へ進んだ後なら、準備 A からやり直す。
+- 実施をやり直すときは、必ず準備 A で新しい保存先を作る。前回のファイルを移したり上書きしたりしない。
+
+#### 判定（実施者が行う）
+
+停止後の期待状態は**基準と同じ**であること。合否は手順 6 で決め、手順 7 は差の原因を調べるために使う。
+手順 7 の差は、それだけでは FAIL にしない（製品が加えた経路が停止で消えるのは正常）。
+既定経路以外と IPv6 の経路は JSON に含まれないので、比較スクリプトの終了コード 0 だけでは PASS にしない。
+**次の順に判定し、先に当てはまったものを採る。**
+
+| 順 | 条件 | B5 判定 |
+|---|---|---|
+| 1 | 開始条件を満たさない、稼働・停止操作の記録がない、手順 6 の比較スクリプトが終了コード 2、または `Integrity` 項目が `Indeterminate` | **BLOCKED** — 比較する前提がない |
+| 2 | 手順 6 の差（`Changed` または経路の差）のうち、製品の復元不良・経路の残留だと証跡で確認できたものがある | **FAIL** — 製品側の問題として報告する |
+| 3 | 手順 6 に差があり、製品以外の変動だと別の証跡で確認できたか、原因を切り分けられない | **PARTIAL** — 復元を確認できる条件で基準から採取し直す |
+| 4 | 手順 6 に `Indeterminate` がある、または 3 回の採取・経路の比較のどれかが失敗・未実施（`routes.csv` が空、または値が欠けて比較が止まった場合を含む） | **PARTIAL** — 判定不能。原因を記録して採取し直す |
+| 5 | 手順 6 が全項目 `Unchanged`（終了コード 0）**かつ**基準 → 停止後の経路の差が 0 件 | **PASS** |
+
+- 残留の典型は、手順 6 と「基準 → 稼働中」の両方で `=>` に出て、「稼働中 → 停止後」に出ない経路。
+  他のソフトが同じ間に加えた経路も同じ形になるので、製品のログや作成した経路の記録と照合してから FAIL にする。
+- Wi-Fi のリンク速度と自動メトリックは、製品と無関係に短時間で変わる。Tailscale や DHCP の経路も同様。
+  差は除外せず記録し、上の順 2・3 で扱う。有線で、ほかのネットワーク変更がない時間帯に採取すると切り分けやすい。
+
+**エビデンス**: `artifacts/longrun/b5/run_<日時>/` の baseline / running / after の JSON と `routes.csv`、手順 6・7 の出力全件、
+製品の稼働と停止操作の記録（実施者・日時・コマンド）、採取パラメター、対象コミットの SHA。
 
 ## 7. エビデンス管理と報告ルール（全ゲート共通）
 
