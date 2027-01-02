@@ -289,7 +289,7 @@ public class LoopbackBenchmarkTests
         // The deadline also caps connecting, so on the real clock a busy runner could reach it with
         // few or no connections established (VELO-23). Fire it once every connection has sent data.
         var clock = new FakeTimeProvider();
-        var io = new DeadlineOnceAllTransferred(options.ConnectionCount,
+        var io = new DeadlineOnceAllTransferred(BenchmarkDirection.Upload, options.ConnectionCount,
             () => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds)));
         // Hang prevention only: cancels the caller's token, so the run ends with a failure.
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -360,7 +360,7 @@ public class LoopbackBenchmarkTests
         // The deadline also caps connecting, so on the real clock a busy runner could reach it with
         // no connection established. Fire it once every connection has received data instead.
         var clock = new FakeTimeProvider();
-        var io = new DeadlineOnceAllTransferred(options.ConnectionCount,
+        var io = new DeadlineOnceAllTransferred(BenchmarkDirection.Download, options.ConnectionCount,
             () => clock.Advance(TimeSpan.FromSeconds(options.DurationSeconds)));
         // Hang prevention only. It cancels the caller's token, so it ends the run with a failure
         // even if the deadline itself stops reaching the connections.
@@ -405,8 +405,12 @@ public class LoopbackBenchmarkTests
         }
     }
 
-    /// <summary>Real socket I/O that reports when the expected number of sockets have transferred data.</summary>
-    private sealed class DeadlineOnceAllTransferred(int expected, Action onAllTransferred) : ISocketTransfer
+    /// <summary>
+    /// Real socket I/O that reports when the expected number of sockets have transferred data in
+    /// <paramref name="direction"/>. A transfer the other way is not performed or counted: it fails its connection.
+    /// </summary>
+    private sealed class DeadlineOnceAllTransferred(BenchmarkDirection direction, int expected,
+        Action onAllTransferred) : ISocketTransfer
     {
         private readonly SocketTransfer _socketIo = new();
         private int _transferring;
@@ -417,10 +421,22 @@ public class LoopbackBenchmarkTests
         public CancellationToken RunToken { get; private set; }
 
         public async ValueTask<int> SendAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
-            => Record(socket, await _socketIo.SendAsync(socket, payload, cancellationToken), cancellationToken);
+        {
+            RequireDirection(BenchmarkDirection.Upload);
+            return Record(socket, await _socketIo.SendAsync(socket, payload, cancellationToken), cancellationToken);
+        }
 
         public async ValueTask<int> ReceiveAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken)
-            => Record(socket, await _socketIo.ReceiveAsync(socket, buffer, cancellationToken), cancellationToken);
+        {
+            RequireDirection(BenchmarkDirection.Download);
+            return Record(socket, await _socketIo.ReceiveAsync(socket, buffer, cancellationToken), cancellationToken);
+        }
+
+        private void RequireDirection(BenchmarkDirection actual)
+        {
+            if (actual != direction)
+                throw new InvalidOperationException($"Expected only {direction} transfers, but got {actual}.");
+        }
 
         private int Record(Socket socket, int bytes, CancellationToken cancellationToken)
         {
@@ -488,7 +504,8 @@ public class LoopbackBenchmarkTests
 
         var clock = new FakeTimeProvider();
         var allSending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var io = new DeadlineOnceAllTransferred(options.ConnectionCount, allSending.SetResult);
+        var io = new DeadlineOnceAllTransferred(BenchmarkDirection.Upload, options.ConnectionCount,
+            allSending.SetResult);
         // Hang prevention only: cancels the caller's token, so the run ends with a failure.
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
@@ -508,12 +525,12 @@ public class LoopbackBenchmarkTests
 
         // The deadline, not the caller, ends the run, and it returns a result instead of throwing.
         BenchmarkResult result = await run;
+        var nic = Assert.Single(result.PerNic);
+        Assert.Empty(nic.Errors);
         Assert.False(stoppedEarly, "the run was stopped before its deadline");
         Assert.True(stoppedAtDeadline, "the deadline did not stop the run");
         Assert.False(callerCancelled, "the watchdog stopped the run");
 
-        var nic = Assert.Single(result.PerNic);
-        Assert.Empty(nic.Errors);
         Assert.Equal(options.ConnectionCount, nic.ConnectionsPlanned);
         Assert.Equal(options.ConnectionCount, nic.ConnectionsEstablished);
         Assert.Equal(options.ConnectionCount, io.BytesBySocket.Count);
