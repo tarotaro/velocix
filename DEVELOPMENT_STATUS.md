@@ -1,5 +1,25 @@
 # DEVELOPMENT_STATUS
 
+VELO-328 — B4 の保存済み観測から物理 NIC の健康状態遷移と欠測を確認する（スクリプト + テスト）
+
+`scripts/summarize-nic-health.ps1` を追加した。長時間観測の samples JSONL から、指定した NIC ごとに、確認できた件数、時刻付きの状態遷移、
+欠測箇所を出力する。B4 の合否、候補からの除外（VELO-320）、B2 の再参加（VELO-322）、帯域への非干渉は判定しない。
+
+- **Status**: `ALL_AVAILABLE` は、サンプルが 2 件以上あり、欠測がなく、すべて Available の場合だけ。欠測がなく他の状態を観測すれば
+  `NOT_ALL_AVAILABLE`、欠測が 1 か所でもあれば `INSUFFICIENT`。
+- **遷移と欠測の区別**: 隣り合う 2 つのサンプルで確認できた変化だけを `Transitions` に入れる。欠測をまたぐ変化は `Gaps` に前後の状態と時刻を残す。
+- **欠測とするもの**: 破損行、`seq` の欠番や重複、IPC 失敗、プロセスの消失、対象行の欠落や重複、不明な健康状態、採取の空白、時刻の逆行、サービスの再起動。
+- **共用**: 行の厳密な検査を `confirm-nic-exclusion.ps1` から `scripts/lib/VelocixSampleReader.ps1` に移した。判定は変えていない。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `30f741695190ff80b0d864ae6d8d68912611da38` を確認した。
+
+- **実装者**: 両シェルで専用テスト 386 件、`Test-ConfirmNicExclusion.ps1` 351 件（変更なし）、`Test-VelocixLongRun.ps1` 350 件、失敗 0。
+  残りの長時間観測テスト 4 本も合格。すべて合成データ。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-328 と PR に記録する。
+- **限界**: JSONL には物理 NIC かどうかも Tailscale の動作状況も残らない。末尾の行の欠落は、summary JSON の件数と比べなければ分からない。
+- **未検証**: 実サービス、実 NIC、Tailscale から採取した証跡。B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
 VELO-326 — B8 の保存済みサービスログから電源通知後の NIC 再検出を集計する（スクリプト + テスト）
 
 `scripts/summarize-power-redetection.ps1` を追加した。保存済みのコンソールログから VELO-323 の完了行を抽出し、行番号、最初の通知時刻（UTC）、
