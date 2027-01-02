@@ -660,26 +660,28 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 | `Identity=Tailscale` | 固定 GUID、またはアダプターの説明が Tailscale を示す |
 | `Identity=Unconfirmed` | 接続名、または Wintun という説明だけが一致した。別の VPN の可能性がある |
 
-`IsElevated` は採取時の管理者権限の有無（不明なら `null`）。前後の `Status` がどちらも `Ok` のときだけ、次の差分を変化の有無として扱う。
+`IsElevated` は採取時の管理者権限の有無（不明なら `null`）。前後の比較には `compare-tailscale-evidence.ps1` を使う（VELO-332）。
+保存済みのファイルを読むだけで、昇格は不要。
 
 ```powershell
-$e = (Get-Content -LiteralPath <velocix-verify_*.json> -Raw -Encoding UTF8 | ConvertFrom-Json).TailscaleEvidence
-$e.Before.Status; $e.After.Status
-$lines = {
-    param($side)
-    foreach ($a in $side.Adapters) {
-        "$($a.InterfaceGuid)|$($a.Name)|$($a.InterfaceIndex)|$($a.Status)|$($a.Identity)|$($a.InterfaceDescription)"
-        foreach ($r in $a.Routes) { "$($a.InterfaceGuid)|$($r.DestinationPrefix)|$($r.NextHop)|$($r.RouteMetric)" }
-    }
-}
-Compare-Object @(& $lines $e.Before) @(& $lines $e.After)   # 出力なし = 差分なし
+.\scripts\compare-tailscale-evidence.ps1 -Path <velocix-verify_*.json> | ConvertTo-Json -Depth 4
 ```
 
+| `Status`（終了コード） | 意味 |
+|---|---|
+| `NO_DIFFERENCE`（0） | 前後とも完全に採取され、差分がない。前後とも 0 件の場合を含む |
+| `DIFFERENCE_FOUND`（3） | 前後とも完全に採取され、差分がある。内容は `Differences`、種類ごとの件数は `DifferenceCounts` |
+| `INSUFFICIENT`（2） | 判定不能。採取失敗、部分取得、旧形式（VELO-331 より前）、不正なデータなど。理由は `Reasons`。`Differences` は `null` で、差分なしを意味しない |
+
+比べるのは、アダプターの GUID、名前、説明、ifIndex、状態、`Identity` と、ルートの宛先、ネクストホップ、メトリック。並び順の違いは差分にしない。
+
+- `NO_DIFFERENCE` でも、`Before` / `After` の `TailscaleAdapterCount` が 0 なら、Tailscale との共存を示す資料にはならない。
+- H3 / T5 / B4 の合否は判定しない（`AcceptanceVerdict` は常に `NOT_EVALUATED`）。
 - 確認できるのは、測定の直前と直後の 2 時点だけ。測定中に変化して元に戻った場合は分からない。
 - Tailscale の通信が正常か、変化の原因が VELOCIX かは分からない。H3 / T5 には `tailscale status` と ping の確認が別に必要。
 - ピアの追加や削除でもルートは変わるため、差分があるだけでは干渉とは言えない。
 - インターフェースメトリックは記録しない。
-- Tailscale のアドレスと広告ルートが含まれるため、公開の場に貼る前に伏せる。
+- 結果 JSON と `Differences` には Tailscale のアドレスと広告ルートが含まれる。公開の場には `Status`、`Reasons`、`DifferenceCounts` だけを貼る。
 
 ### 4.4 判定（PASS / PARTIAL / FAIL）
 
