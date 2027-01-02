@@ -11,7 +11,8 @@
       (power resume or display state notification): NotificationCount=<1 以上の整数>
       FirstNotifiedAtUtc=<yyyy-MM-ddTHH:mm:ss.fffffffZ> ElapsedMs=<0 以上の整数> BindingsChanged=<True|False>
     （実際は改行なしの 1 行。）検出失敗は、同じカテゴリの fail 行
-    「NIC detection failed (<trigger>); keeping the previous inventory」を数える。
+    「NIC detection failed (<event|periodic|manual>); keeping the previous inventory <例外>」を数える。
+    ログ時刻の「:」は、採取した PC の地域設定の時刻の区切り（「.」など）に変わることがある。
     文字コードは UTF-8、BOM 付き UTF-16（5.1 の Tee-Object の出力）、CP932 に対応する。
     ファイルログ（service-*.jsonl）とイベントログは対象外。
 
@@ -24,6 +25,7 @@
       EmptyLog       空行以外の行がない
       NoCompletion   有効な完了行がない（通知なし、旧版のログ、記録漏れは区別できない）
       MalformedLine  完了行または検出失敗の行が壊れている、値が範囲外、時刻が無効
+                     （別のイベントとして読める行は、本文に似た語があっても数えない）
       UnreadableLine NUL を含む行がある（書き込み中の電源断、BOM のない UTF-16 など）
 
     この集計だけでは分からないこと:
@@ -44,8 +46,8 @@
 
 .NOTES
     終了コード: 0 = COMPLETED / 1 = 実行できない / 2 = INSUFFICIENT / 3 = DETECTION_FAILED。
-    FirstNotifiedAtUtc が 2027-01-01 より前の行は、完了行の追加（VELO-323）より前の時刻で、
-    PC の時計が正しくないため MalformedLine にする。未来の時刻かどうかは調べない。
+    FirstNotifiedAtUtc は形式と暦だけを調べる。PC の時計が正しかったかどうかは分からないため、
+    採取時に観測者が記録した時刻と照合すること。
     PowerShell 5.1 以上。エンコーディング: UTF-8 (BOM 付き) / LF。
 #>
 
@@ -79,16 +81,23 @@ function Add-Reason {
 $completedText = 'NIC re-detection completed (power resume or display state notification): NotificationCount='
 $failedText = 'NIC detection failed ('
 
-$hostLine = [regex]'^(?<time>(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}) (?<level>[a-z]{4}): MultiLAN\.Service\.MultiLANServiceHost\[0\] ?(?<message>.*)\z'
+# 時刻の区切りは地域設定で変わり、Windows では利用者も変更できるため、同じ区切りが 2 回続くことだけを調べる。
+$header = '(?:[01][0-9]|2[0-3])(?<sep>[^0-9]{1,9})[0-5][0-9]\k<sep>[0-5][0-9]\.[0-9]{3}) (?<level>trce|dbug|info|warn|fail|crit): '
+$hostCategory = 'MultiLAN\.Service\.MultiLANServiceHost\[0\]'
+$hostLine = [regex]('^(?<time>' + $header + $hostCategory + '(?<gap>\s*)(?<message>.*)\z')
+$anyLine = [regex]('^(?<time>' + $header + '[^ \[\]]+\[-?[0-9]+\] (?<message>.*)\z')
 $completedMessage = [regex]('^' + [regex]::Escape($completedText) +
     '(?<count>[1-9][0-9]*) FirstNotifiedAtUtc=(?<utc>[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{7}Z) ElapsedMs=(?<elapsed>0|[1-9][0-9]*) BindingsChanged=(?<changed>True|False)\z')
-$failedMessage = [regex]'^NIC detection failed \((?<trigger>[a-z]+)\); keeping the previous inventory(?: |\z)'
+$failedMessage = [regex]'^NIC detection failed \((?<trigger>event|periodic|manual)\); keeping the previous inventory [^ ]'
 
-# 行の途中が欠けても対象行だったと分かる語。1 つでもあれば、無関係な行として捨てない。
-$completedMarker = [regex]'(?i)NIC re-detection completed|display state notification\)|(?<![a-z])(?:NotificationCount|FirstNotifiedAtUtc|BindingsChanged)='
-$failedMarker = [regex]'(?i)NIC detection failed|keeping the previous inventory'
+# 別のイベントとして読める行は、本文の先頭が対象の文言のときだけ対象行とみなす。NIC 名などの
+# 自由な文字列に同じ語が含まれることがあるため、本文の途中は調べない。
+$targetStart = [regex]'(?i)^\s*NIC (?:re-detection|detection failed)'
+# 行が連結して、別の行の途中から対象行が始まっている場合。
+$joinedTarget = [regex]('(?i).(?<time>' + $header + $hostCategory + '\s*NIC (?:re-detection|detection failed)')
+# 行頭が壊れて、どのイベントか分からない行に残った対象行の語。
+$fragment = [regex]'(?i)NIC re-detection completed|display state notification\)|(?<![a-z])(?:NotificationCount|FirstNotifiedAtUtc|BindingsChanged)=|NIC detection failed|keeping the previous inventory'
 
-$minUtc = [DateTime]::new(2027, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
 $maxElapsedMs = [long][Math]::Floor([TimeSpan]::MaxValue.Ticks / [decimal][TimeSpan]::TicksPerMillisecond)
 
 # 完了行の値を返す。範囲外の値や無効な時刻なら $null。
@@ -101,7 +110,7 @@ function ConvertTo-Completion {
     if (-not [long]::TryParse($Match.Groups['elapsed'].Value, [ref]$elapsed) -or $elapsed -gt $maxElapsedMs) { return $null }
     $styles = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
     if (-not [DateTime]::TryParseExact($Match.Groups['utc'].Value, "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'",
-            [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$utc) -or $utc -lt $minUtc) { return $null }
+            [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$utc)) { return $null }
     return [PSCustomObject][ordered]@{
         LineNumber         = $LineNumber
         LogTime            = $LogTime
@@ -140,35 +149,38 @@ foreach ($rawLine in $encoding.GetString($bytes, $offset, $bytes.Length - $offse
 
     $hostMatch = $hostLine.Match($line)
     $message = $hostMatch.Groups['message'].Value
-    $level = $hostMatch.Groups['level'].Value
-
-    if ($hostMatch.Success -and $level -ceq 'info') {
+    if ($hostMatch.Success -and $hostMatch.Groups['gap'].Value -ceq ' ') {
+        $level = $hostMatch.Groups['level'].Value
+        $completion = $null
         $match = $completedMessage.Match($message)
-        if ($match.Success) {
+        if ($level -ceq 'info' -and $match.Success) {
             $completion = ConvertTo-Completion $match $lineNumber $hostMatch.Groups['time'].Value
-            if ($null -ne $completion) { $completions.Add($completion) } else { Add-Reason MalformedLine $lineNumber }
-            continue
         }
-    }
-    if ($hostMatch.Success -and $level -ceq 'fail') {
+        if ($null -ne $completion) { $completions.Add($completion); continue }
+
         $match = $failedMessage.Match($message)
-        if ($match.Success) {
+        if ($level -ceq 'fail' -and $match.Success) {
             $failures.Add([PSCustomObject][ordered]@{
                     LineNumber = $lineNumber
                     LogTime    = $hostMatch.Groups['time'].Value
                     Trigger    = $match.Groups['trigger'].Value
                 })
-            # 行が連結して、失敗の後ろに完了行が続いている場合。
-            if ($completedMarker.IsMatch($message)) { Add-Reason MalformedLine $lineNumber }
+            if ($joinedTarget.IsMatch($line)) { Add-Reason MalformedLine $lineNumber }
             continue
         }
     }
 
-    # 対象行の語があるのに形式が合わない行と、対象の文言の途中で切れた行。
-    if ($completedMarker.IsMatch($line) -or $failedMarker.IsMatch($line) -or ($hostMatch.Success -and
-            ($completedText.StartsWith($message, [StringComparison]::Ordinal) -or $failedText.StartsWith($message, [StringComparison]::Ordinal)))) {
-        Add-Reason MalformedLine $lineNumber
+    # 正しい形式ではなかった行のうち、対象行の一部だったもの。
+    $anyMatch = $anyLine.Match($line)
+    $damaged = $joinedTarget.IsMatch($line)
+    if ($hostMatch.Success) {
+        # 対象の文言の途中で切れた行も含む。
+        $damaged = $damaged -or $targetStart.IsMatch($message) -or
+            $completedText.StartsWith($message, [StringComparison]::Ordinal) -or $failedText.StartsWith($message, [StringComparison]::Ordinal)
     }
+    elseif ($anyMatch.Success) { $damaged = $damaged -or $targetStart.IsMatch($anyMatch.Groups['message'].Value) }
+    else { $damaged = $damaged -or $fragment.IsMatch($line) }
+    if ($damaged) { Add-Reason MalformedLine $lineNumber }
 }
 if ($lineCount -eq 0) { Add-Reason EmptyLog }
 elseif ($completions.Count -eq 0) { Add-Reason NoCompletion }

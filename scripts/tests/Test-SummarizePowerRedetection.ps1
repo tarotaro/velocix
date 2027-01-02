@@ -96,7 +96,27 @@ try {
     Assert-Case '変更あり' (Invoke-Target @($started, $eventChanged, (New-Completion -Changed 'True'))) 'COMPLETED' '3:1/12/True'
     Assert-Case '複数通知と複数行' (Invoke-Target @((New-Completion -Count '3' -Elapsed '5012'), $periodic, '', (New-Completion -Changed 'True'))) 'COMPLETED' '1:3/5012/False 4:1/12/True'
     Assert-Case '値の上限' (Invoke-Target @(New-Completion -Count '2147483647' -Elapsed '922337203685477')) 'COMPLETED' '1:2147483647/922337203685477/False'
-    Assert-Case '値の下限' (Invoke-Target @(New-Completion -Utc '2027-01-01T00:00:00.0000000Z' -Elapsed '0')) 'COMPLETED' '1:1/0/False'
+    Assert-Case '値の下限' (Invoke-Target @(New-Completion -Utc '0001-01-01T00:00:00.0000000Z' -Elapsed '0')) 'COMPLETED' '1:1/0/False'
+    Assert-Case '過去の壁時計' (Invoke-Target @(New-Completion -Utc '2026-12-31T23:59:59.9999999Z')) 'COMPLETED' '1:1/12/False'
+    Assert-Case 'うるう日' (Invoke-Target @(New-Completion -Utc '2028-02-29T00:00:00.0000000Z')) 'COMPLETED' '1:1/12/False'
+
+    # --- 採取側の地域設定による時刻の区切り（製品と同じ書式指定で作る）---
+    $logTime = [DateTime]::new(2027, 1, 2, 12, 34, 21, 42)
+    foreach ($separator in @([Globalization.CultureInfo]::GetCultures('AllCultures') | ForEach-Object { $_.DateTimeFormat.TimeSeparator }) + '.', '-', ' h ', '時' | Sort-Object -Unique) {
+        $format = [Globalization.CultureInfo]::InvariantCulture.DateTimeFormat.Clone()
+        $format.TimeSeparator = $separator
+        $time = $logTime.ToString('HH:mm:ss.fff', $format)
+        $lines = @((New-Completion -Time $time), (New-Failure).Replace('12:10:00.000', $time), $started.Replace('12:00:00.000', $time))
+        Assert-Case "区切り '$separator'" (Invoke-Target $lines) 'DETECTION_FAILED' '1:1/12/False' '2:event'
+    }
+
+    # --- 有効な別イベントの本文に似た語がある ---
+    foreach ($text in 'Ethernet NotificationCount=2', 'FirstNotifiedAtUtc=x BindingsChanged=True', 'NIC detection failed', 'NIC re-detection completed', 'keeping the previous inventory') {
+        foreach ($source in $category, 'MultiLAN.Service.Ipc.IpcServer[0]') {
+            Assert-Case "別イベント '$text' ($source)" (Invoke-Target @((New-Completion), "12:05:00.000 info: $source NIC selection set to explicit: $text")) 'COMPLETED' '1:1/12/False'
+        }
+    }
+    Assert-Case '再検出ループの停止' (Invoke-Target @((New-Completion), "12:05:00.000 crit: $category NIC refresh loop crashed unexpectedly System.Exception: x")) 'COMPLETED' '1:1/12/False'
 
     # --- 文字コード ---
     $mixed = @('12:00:00.000 info: X[0] NIC 選択: イーサネット', (New-Completion))
@@ -127,6 +147,14 @@ try {
     Assert-Case '完了と周期の失敗' (Invoke-Target @((New-Completion), (New-Failure 'periodic'))) 'DETECTION_FAILED' '1:1/12/False' '2:periodic'
     Assert-Case '失敗と破損行' (Invoke-Target @((New-Failure), (New-Completion -Count '0'))) 'DETECTION_FAILED' '' '1:event' 'MalformedLine:1@2 NoCompletion:1@'
     Assert-Case '失敗に完了行が連結' (Invoke-Target @((New-Failure) + (New-Completion))) 'DETECTION_FAILED' '' '1:event' 'MalformedLine:1@1 NoCompletion:1@'
+    Assert-Case '手動の失敗' (Invoke-Target @(New-Failure 'manual')) 'DETECTION_FAILED' '' '1:manual' 'NoCompletion:1@'
+    foreach ($case in @(
+            @('製品にない trigger', (New-Failure 'unrelated')), @('trigger が空', (New-Failure '')), @('trigger の大文字', (New-Failure 'Event')),
+            @('失敗の区切りなし', (New-Failure).Replace('[0] ', '[0]')), @('失敗の区切りが 2 つ', (New-Failure).Replace('[0] ', '[0]  ')),
+            @('失敗の例外なし', (New-Failure).Substring(0, (New-Failure).IndexOf(' System.'))), @('失敗の例外の区切りなし', (New-Failure).Replace(' System.', 'System.')),
+            @('失敗のレベル違い', (New-Failure).Replace(' fail: ', ' info: ')))) {
+        Assert-Case $case[0] (Invoke-Target @((New-Completion), $case[1])) 'INSUFFICIENT' '1:1/12/False' '' 'MalformedLine:1@2'
+    }
     Assert-Case '失敗の文言が途中で切れた' (Invoke-Target @((New-Completion), (New-Failure).Substring(0, 90))) 'INSUFFICIENT' '1:1/12/False' '' 'MalformedLine:1@2'
 
     # --- 異常値と破損（有効な完了行が別にあっても COMPLETED にしない）---
@@ -139,7 +167,11 @@ try {
             @('存在しない日付', (New-Completion -Utc '2027-02-30T03:04:05.1234567Z')), @('24 時', (New-Completion -Utc '2027-01-02T24:00:00.0000000Z')),
             @('60 秒', (New-Completion -Utc '2027-01-02T03:04:60.0000000Z')), @('UTC ではない', (New-Completion -Utc '2027-01-02T03:04:05.1234567+09:00')),
             @('Z がない', (New-Completion -Utc '2027-01-02T03:04:05.1234567')), @('小数 3 桁', (New-Completion -Utc '2027-01-02T03:04:05.123Z')),
-            @('機能の追加より前', (New-Completion -Utc '2026-12-31T23:59:59.9999999Z')), @('既定値の時刻', (New-Completion -Utc '0001-01-01T00:00:00.0000000Z')),
+            @('0 年', (New-Completion -Utc '0000-01-01T00:00:00.0000000Z')), @('平年の 2 月 29 日', (New-Completion -Utc '2027-02-29T00:00:00.0000000Z')),
+            @('カテゴリの後の区切りなし', $good.Replace('[0] ', '[0]')), @('カテゴリの後の区切りが 2 つ', $good.Replace('[0] ', '[0]  ')),
+            @('カテゴリの後がタブ', $good.Replace('[0] ', "[0]`t")), @('時刻の後の区切りなし', $good.Replace(' info:', 'info:')),
+            @('レベルの後の区切りなし', $good.Replace('info: ', 'info:')), @('時刻の区切りが不一致', (New-Completion -Time '12:04.05.135')),
+            @('時刻の区切りなし', (New-Completion -Time '120405.135')), @('別の行の後ろに連結', "$periodic$good"),
             @('ログ時刻が無効', (New-Completion -Time '25:00:00.000')), @('レベル違い', $good.Replace(' info: ', ' warn: ')),
             @('カテゴリ違い', $good.Replace('MultiLANServiceHost', 'Other')), @('EventId 違い', $good.Replace('[0]', '[1]')),
             @('前置きあり', "> $good"), @('後ろに余分な文字', "$good x"), @('2 行が連結', "$good$good"), @('JSON のファイルログ', "{`"message`":`"$good`"}"),
