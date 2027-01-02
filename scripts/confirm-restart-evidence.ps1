@@ -75,8 +75,7 @@ $durationSec = 600
 $intervalSec = 10
 $minAvailability = @{ 'B3-a' = 93; 'B3-b' = 83 }
 $pipeName = 'MultiLAN.Ipc.v1'
-# observe-longrun.ps1 と同じ式: max(要求 / 2, 要求 - max(2 x 間隔, 120))
-$minObservedSec = [Math]::Max($durationSec / 2, $durationSec - [Math]::Max(2 * $intervalSec, 120))
+$minObservedSec = Get-LongRunMinObservedSec -DurationSec $durationSec -SampleIntervalSec $intervalSec
 
 $reasons = New-Object System.Collections.ArrayList
 $evaluated = @{}      # 最後まで調べた条件だけを OK にする
