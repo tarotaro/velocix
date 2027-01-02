@@ -5,7 +5,8 @@
 .DESCRIPTION
     observe-longrun.ps1 が書いた形だけを受け入れ、破損や曖昧さのある行を区別する。
     ファイル I/O は行わない。confirm-nic-exclusion.ps1、summarize-nic-health.ps1、confirm-longrun-summary.ps1 が使う。
-    先に lib/VelocixLongRun.ps1 をドットソースしておくこと。compare-tailscale-evidence.ps1 は JSON の検査だけを使うため不要。
+    先に lib/VelocixLongRun.ps1 をドットソースしておくこと。compare-tailscale-evidence.ps1 と new-t7-evidence.ps1 は
+    JSON の検査だけを使うため不要。
 
 .NOTES
     PowerShell 5.1 以上。エンコーディング: UTF-8 (BOM 付き) / LF。
@@ -53,6 +54,25 @@ function Assert-StrictJsonObject {
             })
     } while ($shape -cne $before)
     if ($shape -cne 'v') { throw 'JSON の構造が不正です。' }
+}
+
+# pwsh 7 の ConvertFrom-Json は、時刻に見える文字列を DateTime に変え、元の表記を失う。
+# 5.1 と同じ結果にするため、すべての文字列値の先頭に目印を付けて読み、Remove-TextMark で外す。
+function Add-TextMark {
+    param([string]$Json)
+    return [regex]::Replace($Json, '"((?:[^"\\]|\\.)*)"(\s*:)?', [System.Text.RegularExpressions.MatchEvaluator]{
+            param($match)
+            if ($match.Groups[2].Success) { $match.Value } else { '"~' + $match.Groups[1].Value + '"' }
+        })
+}
+function Remove-TextMark {
+    param($Value)
+    if ($Value -is [string]) { return $Value.Substring(1) }
+    if ($Value -is [array]) { return , @(foreach ($item in $Value) { Remove-TextMark $item }) }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($property in $Value.PSObject.Properties) { $property.Value = Remove-TextMark $property.Value }
+    }
+    return $Value
 }
 
 function Assert-JsonObject {

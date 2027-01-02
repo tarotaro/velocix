@@ -592,18 +592,41 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 スリープ復帰操作を実施しないため、T7 は実施後に証跡 JSON を作成し `-T7EvidenceFile` で
 添付する（未添付なら `Acceptance.T7` は `NOT_EXECUTED` のまま記録され、PASS にならない）:
 
-1. マシンをスリープ → 復帰させ、復帰時刻を記録する（`ResumedAt` — ISO 8601）。
-   復帰前后のアダプタ一覧（`Get-NetAdapter | Select Name, Status, ifIndex`）を
-   `NicsBefore` / `NicsAfter` として記録し、欠落 NIC があれば `Missing` に記録する。
-    **`NicsBefore` は空にしないこと**（空 = 復帰前の NIC 記録なし → 証跡として
-   `INVALID`、生成元は例外で拒否）。**2 本以上を記録すること**（1 本のみ → `PARTIAL` —
-   T7 手順は 2 NIC × 4 接続）。
-2. 復帰後に T7 マトリクスパラメータ（**8 接続 / 60 秒 / 1 回** — VALIDATION_PLAN §3.2）で
-   再送出を実施する: `.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn
-   -ServerPort 5301 -ConnectionsPerNic 4 -Runs 1 -DurationSec 60`（2 NIC × 4 接続 = 8 接続）。
-   送出検証（NIC カウンタ）の結果（PASS / FAIL / NOT_OBSERVABLE）を `SendCheck` として記録する。
-3. 以下のような証跡 JSON を作成する（スキーマ検証は `Get-T7EvidenceOutcome` —
-   構造不正は `verify-bandwidth.ps1` が例外で拒否する）:
+1. **スリープ前**に NIC 一覧を保存する（`-SampleIntervalSec` は付けない）:
+   `.\scripts\nic-inventory.ps1 -OutputDir artifacts\t7\before`
+2. マシンをスリープ → 復帰させ、スリープ開始と復帰の時刻をこの PC のローカル時刻で記録する。
+   両 NIC がリンクアップして IPv4 アドレスを得たら、**計測の前に**同じ方法で一覧を保存する:
+   `.\scripts\nic-inventory.ps1 -OutputDir artifacts\t7\after`
+   （待っても戻らない NIC があれば、そのまま保存して手順 3 に進む。欠落として記録される）
+3. T7 マトリクスパラメータ（**8 接続 / 60 秒 / 1 回** — VALIDATION_PLAN §3.2）で再送出を実施する
+   （2 NIC × 4 接続 = 8 接続。`-MinSentRatio` は変えない）:
+   `.\scripts\verify-bandwidth.ps1 -ServerIp <10GbEサーバー> -Mode MultiConn -ServerPort 5301 -ConnectionsPerNic 4 -Runs 1 -DurationSec 60 -OutputDir artifacts\t7`
+4. 保存した 3 つのファイルから証跡を作る（VELO-333。ファイルの読み書きだけを行う。結果の JSON の名前は変えない）:
+
+```powershell
+.\scripts\new-t7-evidence.ps1 `
+    -BeforePath      .\artifacts\t7\before\nic-inventory_<stamp>.json `
+    -AfterPath       .\artifacts\t7\after\nic-inventory_<stamp>.json `
+    -MeasurementPath .\artifacts\t7\velocix-verify_<stamp>.json `
+    -SleepStartedAt 2026-12-24T09:55:00 -ResumedAt 2026-12-24T10:00:00 `
+    -Notes '実施環境・権限・物理操作の記録' -OutputPath .\artifacts\t7-evidence.json
+```
+
+| 結果（終了コード） | 意味 |
+|---|---|
+| `CREATED` / `PASS`（0）、`FAIL`（3）、`PARTIAL`（4） | 証跡を作成した。`EvidenceVerdict` は既存の `Get-T7EvidenceOutcome` の判定 |
+| `INSUFFICIENT`（2） | 記録の欠損や矛盾のため作成していない。**T7 の FAIL ではない**。`Reasons` を確認する |
+| エラー（1） | 引数が不正、入力がない、または出力先がすでにある |
+
+- 対象は、スリープ前の一覧で `Candidate=true` の全 NIC。前後は MAC アドレスで対応付ける。復帰後にない NIC と
+  リンクアップしていない NIC が `Missing` になる。Up でも IPv4 アドレスがない NIC は `INSUFFICIENT`。
+- 接続数、時間、転送量は接続ごとの記録から求め、集計値と一致しなければ `INSUFFICIENT`。失敗した接続があれば `FAIL`。
+- 実際にスリープしたことと、入力した時刻の正しさは確認できない。操作の記録と照合する。サービスの再検出ログ（§10）は別の証跡で、
+  この証跡の `Redetect` は Windows の NIC 一覧の比較を示す。
+- 入力の前提、`Reasons` の一覧、限界は `Get-Help .\scripts\new-t7-evidence.ps1 -Full`。
+
+作成される証跡の形式（従来と同じ。構造不正は `verify-bandwidth.ps1` が例外で拒否する。`NicsBefore` が空なら `INVALID`、
+1 本だけなら `PARTIAL`）:
 
 ```json
 {
@@ -621,7 +644,7 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 }
 ```
 
-4. 添付して再実行（または既存の Both 実行に同梱する）:
+5. 添付して再実行（または既存の Both 実行に同梱する）:
    `.\scripts\verify-bandwidth.ps1 ... -T7EvidenceFile artifacts\t7-evidence.json`
 
 判定: `Redetect.Ok=false` / NIC 欠落 / `Resend.Ok=false` / `SendCheck=FAIL` / 転送量ゼロ →

@@ -74,25 +74,6 @@ function Test-Count { param($Value) return ((Test-JsonInteger $Value) -and $Valu
 # 不正な値は例外にする。位置だけを示し、アドレスなどの値は含めない。
 function Assert-Field { param([bool]$Valid, [string]$Name) if (-not $Valid) { throw "$Name の型や値が不正です。" } }
 
-# pwsh 7 の ConvertFrom-Json は、時刻に見える文字列を DateTime に変え、元の表記を失う。
-# 5.1 と同じ結果にするため、すべての文字列値の先頭に目印を付けて読み、Remove-TextMark で外す。
-function Add-TextMark {
-    param([string]$Json)
-    return [regex]::Replace($Json, '"((?:[^"\\]|\\.)*)"(\s*:)?', [System.Text.RegularExpressions.MatchEvaluator]{
-            param($match)
-            if ($match.Groups[2].Success) { $match.Value } else { '"~' + $match.Groups[1].Value + '"' }
-        })
-}
-function Remove-TextMark {
-    param($Value)
-    if ($Value -is [string]) { return $Value.Substring(1) }
-    if ($Value -is [array]) { return , @(foreach ($item in $Value) { Remove-TextMark $item }) }
-    if ($Value -is [System.Management.Automation.PSCustomObject]) {
-        foreach ($property in $Value.PSObject.Properties) { $property.Value = Remove-TextMark $property.Value }
-    }
-    return $Value
-}
-
 # 採取側が書く UTC の往復形式（小数 7 桁と Z）だけを受け入れる。
 function ConvertTo-CapturedAt {
     param($Value)

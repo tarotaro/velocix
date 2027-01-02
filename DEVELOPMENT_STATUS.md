@@ -1,5 +1,19 @@
 # DEVELOPMENT_STATUS
 
+VELO-333 — 保存済みの NIC 一覧と帯域計測から T7 の受入証跡を作る（スクリプト + テスト）
+
+`scripts/new-t7-evidence.ps1` を追加した。復帰前後の `nic-inventory.ps1` の JSON、復帰時刻、復帰後の `verify-bandwidth.ps1 -Mode MultiConn` の
+JSON を照合し、既存の `-T7EvidenceFile` 用の証跡（SchemaVersion 1）を書き出す。証跡の形式、`Get-T7EvidenceOutcome`、受入基準、計測は変えていない。
+
+- **判定**: 既存の関数を、書き出す JSON そのものに適用する（`PASS` / `PARTIAL` / `FAIL`）。
+- **失敗と証跡不足の区別**: 確認できた NIC の欠落、接続の失敗、送出 FAIL は `FAIL` の証跡になる。欠損、重複、矛盾、時刻の逆転、復帰前の計測は
+  `INSUFFICIENT` とし、証跡を作らない。
+- **値の出どころ**: 接続数、時間、転送量は接続ごとの記録から求める。NIC 別の値、合計、実行パラメーターは照合だけに使い、欠けた記録を補わない。
+- **計測の開始時刻**: 結果 JSON には終了時刻しかないため、保存時のファイル名の時刻を使う。ファイル名を変えた結果は受け付けない。
+- **共用化**: `compare-tailscale-evidence.ps1` の、時刻に見える文字列を両シェルで同じに読む関数を `lib/VelocixSampleReader.ps1` へ移した（内容は同じ）。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.2。
+
 VELO-330 — VELO-327 で同時失敗した 3 つの Service テストに失敗時タイムライン診断を追加する（テストのみ）
 
 VELO-327 で同時失敗した 3 つの Service テスト（`AppRulesTests`、`MultiLANServiceHostTests`、`NicChangeSignalHostTests`）に、
