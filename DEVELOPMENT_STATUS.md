@@ -1,5 +1,26 @@
 # DEVELOPMENT_STATUS
 
+VELO-322 — B2 の保存済み証跡から NIC の再参加を照合する（スクリプト + テスト）
+
+`scripts/confirm-nic-rejoin.ps1` を追加した。1 回分の summary JSON、events CSV、samples JSONL から、指定した NIC ごとに
+Available → Stopped → Revalidating → Available の遷移列を数え、観測した時刻を出力する。B2 の合否は判定しない。
+
+- **証跡の確認**: ファイル名の記録、samples から再計算したイベントと CSV の全行、summary の件数と時刻が一致しなければ、回数を数えない。
+- **数えない遷移列**: 途中に IPC 失敗、行の欠落や重複、不明な健康状態、プロセスの消失、再起動を挟むもの。理由を出力に残す。
+- **リセット**: `uptime-reset` は `INCONCLUSIVE` にする。`stats-reset` は判定を変えず、ランブック §9.3 の追加照合として示す。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で、main `0656683` を取り込んだ `545ce59bce35d054b4ea52791993053c8eaa271e` を確認した。
+
+- **実装者**: 両シェルで専用テスト 624 件、`Test-VelocixLongRun.ps1` 348 件、失敗 0。残りの長時間観測テスト 4 本も合格。すべて合成データ。
+- **独立再レビュー**: main を取り込む前の `bf7bc39e9f055f7661e58244042dc715089e27ec` に追加の指摘はなく、両シェルで同じ件数の合格を再現した。
+  照合スクリプトと専用テストは、その後変更していない。
+- **Windows CI**: `bf7bc39` で必須の 2 ジョブとも成功し、ログで両シェルの 624 件と 348 件の合格を確認した
+  （[run 53217155864](https://github.com/tarotaro/velocix/actions/runs/53217155864)）。
+- **限界**: 時刻と回数はサンプルで観測した遷移のもので、物理操作の記録ではない。採取間隔が長いと Revalidating を見落としやすく、
+  その回は数えない。
+- **未検証**: 実際の抜き差しを含む証跡。B2 の実機受入は未実施のままで、VELO-91 で追跡する。
+
 VELO-325 — アップロード測定と期限終了のループバック試験を、全接続の送信後に終了させる（テストのみ）
 
 `LoopbackBenchmarkTests` の `Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback` と `Benchmark_DurationElapsed_ReturnsNormalPartialResult` は、
