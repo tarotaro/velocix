@@ -8,6 +8,7 @@ using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
 using MultiLAN.Service.Engine;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace MultiLAN.Service.Tests;
 
@@ -20,7 +21,7 @@ namespace MultiLAN.Service.Tests;
 /// and enforced on real machines (docs/BUILD_GUIDE.md), not in CI. Pipe names are unique
 /// per test because xunit runs test classes in parallel.
 /// </summary>
-public class MultiLANServiceHostTests
+public class MultiLANServiceHostTests(ITestOutputHelper output)
 {
     private static string UniquePipeName() => $"MultiLAN.Ipc.Tests.{Guid.NewGuid():N}";
 
@@ -234,12 +235,16 @@ public class MultiLANServiceHostTests
     /// ride out a momentarily unreachable service; if the inventory never loads, the test
     /// fails with the snapshot's detail instead of an NRE.
     /// </summary>
-    private static async Task ConnectUntilInventoryLoadedAsync(IpcServiceConnection client)
+    private static async Task ConnectUntilInventoryLoadedAsync(IpcServiceConnection client, FailureTimeline? timeline = null)
     {
         const int maxAttempts = 3;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
+            // VELO-330: ConnectAsync does not throw — failures become availability/error snapshots.
+            timeline?.Mark("ipc", $"ConnectUntilInventoryLoadedAsync attempt {attempt}/{maxAttempts}: begin");
+            timeline?.ThreadPoolSnapshot($"at attempt {attempt}");
             await client.ConnectAsync();
+            timeline?.Mark("ipc", $"ConnectUntilInventoryLoadedAsync attempt {attempt}: availability={client.Current.Availability} detail={client.Current.Detail}");
             if (client.ServiceNicList is not null) return;
             if (attempt < maxAttempts) await Task.Delay(TimeSpan.FromMilliseconds(250));
         }
@@ -342,30 +347,45 @@ public class MultiLANServiceHostTests
     /// <summary>VELO-87: only an exhausted retry budget is fatal — nothing here may end the process.</summary>
     [Fact]
     public async Task RecoveredFaults_ClientDisconnects_AndStop_NeverSignalIpcFailure()
+        => await FailureTimeline.RunTrackedAsync(output, nameof(RecoveredFaults_ClientDisconnects_AndStop_NeverSignalIpcFailure),
+            RecoveredFaultsBodyAsync); // VELO-330: on failure the timeline dump helps tell pipe-connect stalls apart from other waits
+
+    private async Task RecoveredFaultsBodyAsync(FailureTimeline timeline)
     {
         string pipeName = UniquePipeName();
         int pipeCreations = 0;
         Func<NamedPipeServerStream> flakyFactory = () =>
-            Interlocked.Increment(ref pipeCreations) is 2 or 3
-                ? throw new IOException("synthetic transient pipe fault")
-                : TestPipes.CreateServer(pipeName);
+        {
+            int attempt = Interlocked.Increment(ref pipeCreations); // same semantics: attempts 2 and 3 fail by design
+            timeline.Mark("pipe-server", $"creation #{attempt} begin (host accept loop)");
+            if (attempt is 2 or 3)
+            {
+                timeline.Mark("pipe-server", $"creation #{attempt} EXCEPTION IOException: synthetic transient pipe fault (by design — the retry budget must recover)");
+                throw new IOException("synthetic transient pipe fault");
+            }
+            NamedPipeServerStream server = TestPipes.CreateServer(pipeName);
+            timeline.Mark("pipe-server", $"creation #{attempt} end");
+            return server;
+        };
         await using var host = new MultiLANServiceHost(
             TestOptions(pipeName), adapterSource: new MutableAdapterSource(), pipeFactory: flakyFactory);
-        await host.StartAsync();
+        await timeline.TrackAsync("host", "StartAsync", () => host.StartAsync());
 
         // More abrupt disconnects than the retry budget (5), across the two pipe faults.
         for (int i = 0; i < 10; i++)
         {
             using var vanishing = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
-            await vanishing.ConnectAsync(10_000);
+            await timeline.TrackAsync("pipe-connect", $"vanishing#{i} ConnectAsync (client timeout 10000ms)",
+                () => vanishing.ConnectAsync(10_000));
         }
 
         await using var client = CreateClient(pipeName);
-        await ConnectUntilInventoryLoadedAsync(client);
+        await ConnectUntilInventoryLoadedAsync(client, timeline);
+        timeline.Mark("state", $"pipeCreations={Volatile.Read(ref pipeCreations)} hostState={host.State} availability={client.Current.Availability}");
         Assert.True(Volatile.Read(ref pipeCreations) > 3);
         Assert.Equal(IpcServiceState.Running, host.State);
 
-        await host.StopAsync();
+        await timeline.TrackAsync("host", "StopAsync", () => host.StopAsync());
         Assert.Equal(IpcServiceState.Stopped, host.State);
         Assert.False(host.IpcFailed.IsCompleted);
     }

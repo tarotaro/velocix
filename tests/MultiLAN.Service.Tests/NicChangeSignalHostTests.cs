@@ -9,6 +9,7 @@ using MultiLAN.Presentation.Services;
 using MultiLAN.Presentation.Services.Ipc;
 using MultiLAN.Service.Engine;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace MultiLAN.Service.Tests;
 
@@ -25,7 +26,7 @@ namespace MultiLAN.Service.Tests;
 /// Real OS events (NetworkChange on Windows) are NOT waited on — that boundary is
 /// documented in the ADR and stays a Windows real-machine verification item.
 /// </summary>
-public class NicChangeSignalHostTests
+public class NicChangeSignalHostTests(ITestOutputHelper output)
 {
     private static string UniquePipeName() => $"MultiLAN.Ipc.Tests.{Guid.NewGuid():N}";
 
@@ -42,28 +43,47 @@ public class NicChangeSignalHostTests
     /// <summary>Synthetic <see cref="INicChangeSignal"/>: tests raise notifications on demand.</summary>
     private sealed class ManualNicChangeSignal : INicChangeSignal
     {
+        private readonly FailureTimeline? _timeline; // VELO-330: optional diagnostic recording (test-only, no behavior change)
         private int _raiseCount;
         public event EventHandler? Changed;
         public int RaiseCount => Volatile.Read(ref _raiseCount);
 
+        public ManualNicChangeSignal(FailureTimeline? timeline = null) => _timeline = timeline;
+
         /// <summary>Raises one notification (simulates the OS reporting "something changed").</summary>
         public void Raise()
         {
-            Interlocked.Increment(ref _raiseCount);
-            Changed?.Invoke(this, EventArgs.Empty);
+            EventHandler? handler = Changed;
+            int raise = Interlocked.Increment(ref _raiseCount);
+            // VELO-330: "subscribers" separates "host never resubscribed" from "host subscribed but the
+            // update task never completed"; the handler here is the host's synchronous entry point only.
+            _timeline?.Mark("nic-signal", $"raise #{raise} begin: subscribers={handler?.GetInvocationList().Length ?? 0}");
+            handler?.Invoke(this, EventArgs.Empty);
+            _timeline?.Mark("nic-signal", $"raise #{raise}: handler returned (host-side update is async — completion is not implied)");
         }
     }
 
     /// <summary>Polls a condition until it holds (the drain task runs asynchronously).</summary>
-    private static async Task WaitUntilAsync(string what, Func<bool> condition, int timeoutMs = 5_000)
+    private static async Task WaitUntilAsync(string what, Func<bool> condition, int timeoutMs = 5_000,
+        FailureTimeline? timeline = null, Func<string>? stateAtTimeout = null) // VELO-330: optional diagnostics only
     {
+        timeline?.Mark("wait", $"begin: {what} (timeout {timeoutMs} ms)");
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        int polls = 0;
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)
+            {
+                string state = "n/a";
+                try { state = stateAtTimeout?.Invoke() ?? "n/a"; }
+                catch (Exception ex) { state = $"state snapshot failed: {ex.GetType().Name}"; }
+                timeline?.Mark("wait", $"TIMEOUT after {polls} polls: {what}; state at timeout: {state}");
                 Assert.Fail($"Timed out after {timeoutMs} ms waiting for: {what}");
+            }
+            polls++;
             await Task.Delay(20);
         }
+        timeline?.Mark("wait", $"ok after {polls} polls: {what}");
     }
 
     private static MultiLAN.Core.Health.NicHealthState? HealthOf(IpcNicListResult nics, string name)
@@ -255,24 +275,43 @@ public class NicChangeSignalHostTests
 
     [Fact]
     public async Task Restart_ResubscribesTheSignal()
+        => await FailureTimeline.RunTrackedAsync(output, nameof(Restart_ResubscribesTheSignal),
+            RestartResubscribesBodyAsync); // VELO-330: on failure the dump separates signal issuance, subscription and update-wait
+
+    private async Task RestartResubscribesBodyAsync(FailureTimeline timeline)
     {
         string pipeName = UniquePipeName();
         var source = new MutableAdapterSource();
-        var signal = new ManualNicChangeSignal();
+        var signal = new ManualNicChangeSignal(timeline);
         await using var host = new MultiLANServiceHost(
             TestOptions(pipeName), adapterSource: source, pipeFactory: TestPipeFactory(pipeName),
             nicChangeSignal: signal);
 
-        await host.StartAsync();
-        await host.StopAsync();
-        await host.StartAsync(); // second lifetime: the host must subscribe again
+        await timeline.TrackAsync("host", "lifetime 1 StartAsync", () => host.StartAsync());
+        await timeline.TrackAsync("host", "lifetime 1 StopAsync", () => host.StopAsync());
+        await timeline.TrackAsync("host", "lifetime 2 StartAsync", () => host.StartAsync()); // second lifetime: the host must subscribe again
 
         source.SetOperationalStatus("ether-b", OperationalStatus.Down);
         signal.Raise();
         await WaitUntilAsync("ether-b Stopped in the second lifetime",
-            () => HealthOf(host.BuildNicList(), "ether-b") == MultiLAN.Core.Health.NicHealthState.Stopped);
+            () => HealthOf(host.BuildNicList(), "ether-b") == MultiLAN.Core.Health.NicHealthState.Stopped,
+            timeline: timeline,
+            stateAtTimeout: () => $"raiseCount={signal.RaiseCount}, getAdaptersCalls={source.GetAdaptersCalls}, ether-b health={SafeHealthOf(host)}");
 
-        await host.StopAsync();
+        await timeline.TrackAsync("host", "final StopAsync", () => host.StopAsync());
+    }
+
+    /// <summary>VELO-330: timeout-snapshot helper — never throws, so the dump cannot mask the wait failure.</summary>
+    private static string SafeHealthOf(MultiLANServiceHost host)
+    {
+        try
+        {
+            return HealthOf(host.BuildNicList(), "ether-b")?.ToString() ?? "null";
+        }
+        catch (Exception ex)
+        {
+            return $"unavailable ({ex.GetType().Name}: {ex.Message})";
+        }
     }
 
     [Fact]

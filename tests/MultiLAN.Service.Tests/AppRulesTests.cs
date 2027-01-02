@@ -623,6 +623,10 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
 
     [Fact]
     public async Task OverThePipe_TwoClientsStayInStep_AndRulesSurviveAServiceRestart()
+        => await FailureTimeline.RunTrackedAsync(output, nameof(OverThePipe_TwoClientsStayInStep_AndRulesSurviveAServiceRestart),
+            OverThePipeBodyAsync); // VELO-330: on failure the dump records each pipe request's result metadata + ThreadPool state
+
+    private async Task OverThePipeBodyAsync(FailureTimeline timeline)
     {
         string pipe = $"vr-{Guid.NewGuid():N}"[..15];
         MultiLANServiceHost Host() => new(
@@ -634,25 +638,37 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         await using IpcServiceConnection first = Client(), second = Client();
         await using (MultiLANServiceHost host = Host())
         {
-            await host.StartAsync();
-            await first.ConnectAsync();
-            await second.ConnectAsync();
+            await timeline.TrackAsync("host", "lifetime 1 StartAsync", () => host.StartAsync());
+            await timeline.TrackAsync("ipc", "first.ConnectAsync (ConnectTimeout 5s)", () => first.ConnectAsync());
+            timeline.Mark("ipc-result", $"first.ConnectAsync: availability={first.Current.Availability}");
+            await timeline.TrackAsync("ipc", "second.ConnectAsync (ConnectTimeout 5s)", () => second.ConnectAsync());
+            timeline.Mark("ipc-result", $"second.ConnectAsync: availability={second.Current.Availability}");
             string revision = first.Current.AppRules!.Revision;
+            timeline.Mark("app-rules", $"base revision={revision}"); // version metadata only — no rule/payload contents
 
-            AppRulesCommandResult saved = await first.SetAppRulesAsync(revision, new[] { Pinned }, userConsent: true);
+            AppRulesCommandResult saved = await timeline.TrackAsync("ipc", "first.SetAppRulesAsync(base revision, consent)",
+                () => first.SetAppRulesAsync(revision, new[] { Pinned }, userConsent: true));
+            timeline.Mark("ipc-result", $"first.SetAppRulesAsync: success={saved.Success} errorCode={saved.ErrorCode?.ToString() ?? "null"} error={saved.Error ?? "none"}");
             Assert.True(saved.Success, saved.Error);
             Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
 
-            AppRulesCommandResult unconfirmed = await first.SetAppRulesAsync(first.Current.AppRules!.Revision, new[] { Excluded }, userConsent: false);
+            AppRulesCommandResult unconfirmed = await timeline.TrackAsync("ipc", "first.SetAppRulesAsync(no consent)",
+                () => first.SetAppRulesAsync(first.Current.AppRules!.Revision, new[] { Excluded }, userConsent: false));
+            timeline.Mark("ipc-result", $"first.SetAppRulesAsync(no consent): success={unconfirmed.Success} errorCode={unconfirmed.ErrorCode?.ToString() ?? "null"}");
             Assert.Equal(IpcErrorCode.ConsentRequired, unconfirmed.ErrorCode);
             Assert.Equal(new[] { Pinned }, first.Current.AppRules!.Rules);
 
-            AppRulesCommandResult stale = await second.SetAppRulesAsync(revision, new[] { Excluded }, userConsent: true);
+            // VELO-327 flaky point: a null errorCode below means the transport failed before any reply
+            // (IpcServiceConnection maps that to "Service unreachable: ..."); the recorded error text is
+            // the underlying client-side exception message — failure metadata, not request/response content.
+            AppRulesCommandResult stale = await timeline.TrackAsync("ipc", "second.SetAppRulesAsync(stale revision, consent)",
+                () => second.SetAppRulesAsync(revision, new[] { Excluded }, userConsent: true));
+            timeline.Mark("ipc-result", $"second.SetAppRulesAsync(stale): success={stale.Success} errorCode={stale.ErrorCode?.ToString() ?? "null"} error={stale.Error ?? "none"}");
             Assert.Equal(IpcErrorCode.Conflict, stale.ErrorCode);
             Assert.Equal(new[] { Pinned }, second.Current.AppRules!.Rules); // refreshed to the current rules
 
             IpcAppRulesResult unchanged = second.Current.AppRules!;
-            await second.RefreshAsync();
+            await timeline.TrackAsync("ipc", "second.RefreshAsync", () => second.RefreshAsync());
             Assert.Same(unchanged, second.Current.AppRules); // fetched once per revision
 
             // The selected NICs do not depend on the rules: they are stored, not enforced.
@@ -660,9 +676,10 @@ public sealed class AppRulesTests(ITestOutputHelper output) : IDisposable
         }
 
         await using MultiLANServiceHost restarted = Host();
-        await restarted.StartAsync();
+        await timeline.TrackAsync("host", "restarted StartAsync", () => restarted.StartAsync());
         await using IpcServiceConnection third = Client();
-        await third.ConnectAsync();
+        await timeline.TrackAsync("ipc", "third.ConnectAsync (ConnectTimeout 5s)", () => third.ConnectAsync());
+        timeline.Mark("ipc-result", $"third.ConnectAsync: availability={third.Current.Availability}");
         Assert.Equal(new[] { Pinned }, third.Current.AppRules!.Rules);
     }
 
