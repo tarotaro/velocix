@@ -208,6 +208,11 @@ foreach ($c in @(@{ Last = 599600000; Errors = 1 }, @{ Last = 600000000; Errors 
 }
 else { Write-Host '注: 成果物検査の項目は pwsh 7 でのみ実行（この実行ではスキップ）。' }
 
+# 保存済みの B3 証跡の照合（VELO-321。事例は専用テストにある）
+Write-Host '--- Test-ConfirmRestartEvidence.ps1'
+& (Join-Path $PSScriptRoot 'Test-ConfirmRestartEvidence.ps1')
+Assert-Equal 0 $LASTEXITCODE 'B3 の保存済み証跡の照合: 専用テストが合格'
+
 Write-Host ''
 Write-Host ("結果: {0} 項目中 {1} 合格 / {2} 失敗" -f ($script:Pass + $script:Fail), $script:Pass, $script:Fail)
 if ($script:Fail -gt 0) { exit 1 }

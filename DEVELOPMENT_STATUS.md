@@ -1,41 +1,52 @@
 # DEVELOPMENT_STATUS
 
-VELO-318 — B5 の停止前後に保存したネットワーク証跡を比較する（スクリプト + 合成テスト + 文書）
+VELO-318 — B5 の復元確認に使うネットワーク証跡を比較する（スクリプト + 合成テスト + 文書）
 
-B5（サービス停止・削除後復元）の停止前後 `nic-inventory` JSON スナップショットの照合を、
-`scripts/compare-nic-inventory.ps1`（`scripts/lib/VelocixB5Evidence.ps1` の純粋関数 + CLI）で
-行う。ネットワーク取得も OS 設定変更もせず、PowerShell が動く任意の OS・管理者権限なしで
-動作する**純粋なオフライン比較**。`nic-inventory.ps1` の出力契約と H4 の
-`Compare-DefaultRouteSnapshot` の判定は変更していない。
+`nic-inventory.ps1` が保存した JSON 2 件を、`scripts/compare-nic-inventory.ps1`（判定は `scripts/lib/VelocixB5Evidence.ps1`）で
+オフライン比較する。ネットワーク取得も設定変更もせず、管理者権限は不要。`nic-inventory.ps1` の出力契約と H4 の判定は変更していない。
 
-- **比較対象**（JSON に存在する項目のみ。安定識別子で照合 — 既定経路 = InterfaceIndex、
-  アダプター = IfIndex。行順・トラフィックカウンター・`GeneratedAt`・アダプター表示名は
-  変更として数えない): 既定経路（`DefaultRoutes`）、アダプター構成項目（`Adapters` —
-  Status / LinkSpeed / IPv4 / PrefixLength / DefaultGateway 等）、DNS サーバーとその順序
-  （`DnsIPv4` / `DnsIPv6` — 順序の変化は変更）。判定は項目ごとに `Unchanged` / `Changed` /
-  `Indeterminate` の 3 値。
-- **一致として数えないもの**: 取得失敗（QueryFailed 等）・データ欠落・曖昧な重複（同一識別子の
-  行が複数）・他ホストの証拠・取得成功が保証できない空の既定経路リスト。ホスト
-  （`ComputerName`）・収集条件（`IncludeWifi`）の相違・欠落は比較を全部スキップして
-  `Integrity` の `Indeterminate` を 1 件だけ返す（一致にしない）。
-- **範囲**: JSON の既定経路リスト内の項目のみ。リストに載らない残留経路は比較範囲外
-  （必要なら `Get-NetRoute` で別途確認）。スクリプトは **B5 全体の合否を出力しない** —
-  B5 判定は実施者が `docs/ACCEPTANCE_RUNBOOK.md` §6.3 の規則表で行う。
-- **CLI**: `-BeforePath` / `-AfterPath`。終了コード 0 = 全項目 `Unchanged`、1 = `Changed` または
-  `Indeterminate` が 1 件以上、2 = 入力エラー（ファイル不存在・不正な JSON・必須プロパティ欠落）。
-- **文書・CI**: `docs/ACCEPTANCE_RUNBOOK.md` §6.3 に B5 の手順と判定を追加（B5 は未実施のまま —
-  サービス停止・削除は管理者操作・§9.6 の BLOCKED）。`scripts/tests/Test-LongRunPs51Compat.ps1`
-  の `$targets` に新スクリプト 3 件を追加（PS 5.1 の BOM/デコード静的検査）。
-  `.github/workflows/windows-ci.yml` に pwsh と Windows PowerShell 5.1 の 2 ステップを追加。
+- **比較対象**: 既定経路（InterfaceIndex で照合）、アダプターの構成項目（IfIndex で照合）、DNS サーバーとその順序。
+  行順、トラフィックカウンター、`GeneratedAt`、アダプター表示名の差は数えない。判定は項目ごとに `Unchanged` / `Changed` / `Indeterminate`。
+- **一致として数えないもの**: 取得失敗、空の既定経路一覧、同じ識別子の重複に加え、両側に同じ欠落・型の不正・矛盾がある場合
+  （合計メトリック、DNS の状態とサーバー配列、NIC の既定経路・ゲートウェイと経路一覧の食い違いなど）。採取側が書く正当な「なし」は値として比較する。
+- **採取条件**: `ComputerName`、`IncludeWifi`、`SampleIntervalSec` が異なるか不正なら、比較せず `Integrity` の `Indeterminate` だけを返す。
+- **終了コード**: 0 = 全項目 `Unchanged`、1 = `Changed` または `Indeterminate` あり、2 = 入力エラー。B5 全体の合否は出力しない。
+- **B5 の手順と判定**（`docs/ACCEPTANCE_RUNBOOK.md` §6.3）: **製品起動前の基準と停止後**を照合して決める。停止直前との比較では、製品が加えて
+  停止後も残った変更が「差なし」に見えるため、原因の切り分けだけに使う。JSON に含まれない経路は、IPv4 / IPv6 の全経路を別に保存して照合する。
+  採取に失敗した段階や、空・欠落のある経路 CSV では比較が止まる。
+- **CI**: `windows-ci.yml` に PowerShell 7 と Windows PowerShell 5.1 の 2 ステップを追加し、互換性の静的検査に新スクリプト 3 件を加えた。
 
-2027-01-02、macOS 本机・pwsh 7.7.1・**合成データのみ**（実機証跡なし・ネットワーク/トラフィックなし・
-管理者不要）で検証: `scripts/tests/Test-VelocixB5Evidence.ps1` **49/49 合格**（一致 / 実変更 / DNS 順序
-変化 / 取得失敗・データ欠落 / 曖昧な重複 / 行順・カウンター差の無視 / 整合性ゲート / CLI 終了コード）。
-`scripts/tests/Test-LongRunPs51Compat.ps1` **65/65 合格**（新スクリプト 3 件を含む）。
+2027-01-02、Windows 11、非昇格で、main `e4115d4` を取り込んだ状態を確認した。
 
-**未検証（成功と書かない）**: 実機での B5 実施（実際のサービス停止・削除後の停止前後証跡の
-比較）は未実施 — B5 ゲートは BLOCKED のまま。Windows runner での新 CI ステップの実実行と、
-本物の Windows PowerShell 5.1 での実行は未検証（PS 5.1 対応は静的検査のみ — CI で確認する）。
+- **実装者**: PowerShell 7 と Windows PowerShell 5.1 の両方で、`Test-VelocixB5Evidence.ps1` **441/441**、`Test-LongRunPs51Compat.ps1` **65/65** 合格。
+  Runbook の採取・比較関数は、取り込み前の `91ab7105d57c1ee94ffc8476731b2ac1f9ec1128` で、合成の経路データ（残留、正常な消滅、採取失敗、空の CSV）を使い両版で確認した。
+- **独立再レビュー**: `91ab7105d57c1ee94ffc8476731b2ac1f9ec1128` に追加の指摘はなかった。PowerShell 7 で 441/441 と 65/65 を再現した。
+  Windows PowerShell 5.1 は `AuthorizationManager check failed` で起動できず、独立には未確認。
+
+**未確認**: Windows CI は承認・結果待ち。B5 の実機受入は未実施で、ゲートは **BLOCKED** のまま（サービス停止・削除は管理者操作）。
+
+VELO-324 — ダウンロード測定テストを、全接続の受信後に終了させる（テストのみ）
+
+`LoopbackBenchmarkTests.Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback` が Windows CI で 1 回、確立 0 件（期待 1～4 件）で
+失敗した（[run 53212284843 の 1 回目](https://github.com/tarotaro/velocix/actions/runs/53212284843/attempts/1)。同じ SHA の再実行は成功）。
+締切は接続時間を含む実時間 1 秒で、接続を 1.5 秒遅らせるかスレッドプールを占有すると、確立 0 件・エラー 0 件で失敗する。
+**CI ログに接続時刻とエラー一覧がないため、CI の根本原因は未確定。** 製品側の問題は見つかっていない。
+
+- **締切**: 仮想時計を使い、4 接続すべてが受信してから発火する。
+- **監視**: 実時間 60 秒のハング防止専用。呼び出し元のトークンを取り消すため、測定タイマーの伝播が壊れてもテストは失敗で終わる。
+  このときの診断はキャンセル例外だけで、確立数や接続エラーは表示されない。
+- **検証内容**: エラーなし、全接続の確立、各接続の受信、ソケットが返したバイト数と集計値の一致。1.5 秒の接続遅延ケースを常設した。
+
+2027-01-02、Windows 11、非昇格、Release、ループバックのみで `af2c44f6198f8934cbdad047f87dfed5273fa5e3` を確認した。
+
+- **実装者**: 通常・遅延とも 21 回中 21 回合格。Core 633 件合格、失敗 0。測定タイマーの伝播を外した一時コピーでは、2 ケースとも約 1 分で
+  失敗した（監視を 3 秒に短縮すると約 3 秒）。
+- **独立再レビュー**: 初回レビューの指摘（監視が測定タイマーと同じ経路に依存し、伝播が壊れるとテストホストが止まる）の解消を確認し、
+  追加の指摘はなかった。`LoopbackBenchmarkTests` 24 件合格。伝播を外し監視を 3 秒にした一時コピーでは、通常 3.01 秒、遅延 3.14 秒で失敗した。
+- **Windows CI**: 必須の 2 ジョブとも初回で成功（[run 53218895144](https://github.com/tarotaro/velocix/actions/runs/53218895144)）。
+
+スレッドプールを占有した試験は監視の修正前の `d90667cb275215f18b68a847c44712da65af129a` で行い（通常・遅延とも 4 回中 4 回合格）、再実行して
+いない。製品コードと実機受入ゲートの状態は変更しない。
 
 VELO-313 — ダッシュボードに検出した物理有線 LAN 数を表示する
 
