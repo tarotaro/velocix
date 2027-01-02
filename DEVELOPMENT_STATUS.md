@@ -1,5 +1,26 @@
 # DEVELOPMENT_STATUS
 
+VELO-331 — 帯域計測の前後に Tailscale のアダプターとルートの証跡を残す（スクリプト + テスト）
+
+`verify-bandwidth.ps1` の結果 JSON に `TailscaleEvidence` を追加した。測定の直前と直後のアダプター（GUID、ifIndex、状態）と、そのインターフェイスの
+ルート（宛先、ネクストホップ、メトリック）を記録する。既存の `TailscaleBefore` / `TailscaleAfter`、測定、ゲート判定は変えていない。
+
+- **区別できるもの**: 未検出は空配列、取得失敗は `null` と `Failed`、一部の欠測は `Partial`。同数のルートの入れ替わりも差分で分かる。
+- **対象の特定**: Tailscale の固定 GUID かアダプターの説明で特定する。接続名か Wintun という説明だけが一致したものは `Unconfirmed` とし、
+  ルートは宛先の範囲ではなくインターフェイスごとに記録する。
+- **共用**: 「該当なし」エラーの判別と数値の変換は `lib/VelocixDefaultRoute.ps1` を使う。
+- **CI**: `Test-VerifyBandwidthPorts.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+- **独立レビューの指摘への対応**: 測定後の採取を、集計と判定の前に移した。照合例の比較キーに識別結果と説明を加えた。
+- **利用方法と限界**: `docs/ACCEPTANCE_RUNBOOK.md` §4.3。測定中の一時的な変化、Tailscale の通信、変化の原因は確認できない。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で `829a1c882caf8daf047b9e3e5260ec0829f56f0c` を確認した。
+
+- **実装者**: 両シェルで専用テスト 104 件、`Test-VerifyBandwidthPorts.ps1` 145 件、`Test-VerifyBandwidthRatio.ps1` 936 件、
+  `Test-VerifyBandwidthTransport.ps1` 2253 件、`Test-VelocixArtifactCheck.ps1` 379 件、`Test-VelocixDefaultRoute.ps1` 219 件、失敗 0。
+  ほかに、この PC の Tailscale アダプターとルートを採取関数で読み取れることを両シェルで確認した（読み取りのみ）。
+- **独立レビューと Windows CI**: 対象 SHA と結果は VELO-331 と PR に記録する。
+- **未検証**: 実際の帯域計測での証跡。H3 / T5 と B4 の実機受入は未実施のままで、VELO-91 で追跡する。
+
 VELO-329 — B1 の保存済み長時間観測と集計結果を照合する（スクリプト + テスト）
 
 `scripts/confirm-longrun-summary.ps1` を追加した。保存済みの samples JSONL から、有効サンプル数、観測時間、IPC 可用性、Error 状態、再起動を

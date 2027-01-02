@@ -647,6 +647,40 @@ iperf3 -s -p 5202          # NIC 数ぶん（Aggregate は NIC i が ServerPort 
 - `iperf3_single_if<N>_run<R>_<stamp>.json` / `iperf3_aggregate_if<N>_run<R>_<stamp>.json` — iperf3 生 JSON。対応する標準エラーは各ファイル名の末尾に `.err` が付く。
 - `t7-evidence*.json` — T7（スリープ復帰後）証跡（§4.2 の手順で作成・`-T7EvidenceFile` で添付）
 
+**Tailscale の証跡（VELO-331・T5 / H3 / B4 の資料）** — `velocix-verify_<stamp>.json` の `TailscaleEvidence.Before` / `After` に、
+測定の直前と直後のアダプターとルートが残る。合否の判定には使わない。
+
+| 記録 | 意味 |
+|---|---|
+| `Status=Ok`、`Adapters=[]` | 取得に成功し、該当するアダプターがなかった |
+| `Status=Failed`、`Adapters=null` | アダプターの取得に失敗した。未検出とは扱わない |
+| `Status=Partial` | 一部の値かルートを取得できなかった。理由は `Detail` |
+| `RouteStatus=Ok`、`Routes=[]` | 取得に成功し、ルートがなかった |
+| `RouteStatus=Failed`、`Routes=null` | ルートの取得に失敗した |
+| `Identity=Tailscale` | 固定 GUID、またはアダプターの説明が Tailscale を示す |
+| `Identity=Unconfirmed` | 接続名、または Wintun という説明だけが一致した。別の VPN の可能性がある |
+
+`IsElevated` は採取時の管理者権限の有無（不明なら `null`）。前後の `Status` がどちらも `Ok` のときだけ、次の差分を変化の有無として扱う。
+
+```powershell
+$e = (Get-Content -LiteralPath <velocix-verify_*.json> -Raw -Encoding UTF8 | ConvertFrom-Json).TailscaleEvidence
+$e.Before.Status; $e.After.Status
+$lines = {
+    param($side)
+    foreach ($a in $side.Adapters) {
+        "$($a.InterfaceGuid)|$($a.Name)|$($a.InterfaceIndex)|$($a.Status)|$($a.Identity)|$($a.InterfaceDescription)"
+        foreach ($r in $a.Routes) { "$($a.InterfaceGuid)|$($r.DestinationPrefix)|$($r.NextHop)|$($r.RouteMetric)" }
+    }
+}
+Compare-Object @(& $lines $e.Before) @(& $lines $e.After)   # 出力なし = 差分なし
+```
+
+- 確認できるのは、測定の直前と直後の 2 時点だけ。測定中に変化して元に戻った場合は分からない。
+- Tailscale の通信が正常か、変化の原因が VELOCIX かは分からない。H3 / T5 には `tailscale status` と ping の確認が別に必要。
+- ピアの追加や削除でもルートは変わるため、差分があるだけでは干渉とは言えない。
+- インターフェースメトリックは記録しない。
+- Tailscale のアドレスと広告ルートが含まれるため、公開の場に貼る前に伏せる。
+
 ### 4.4 判定（PASS / PARTIAL / FAIL）
 
 **M1 ゲート 9 条件（VALIDATION_PLAN §3.3）をすべて満たすこと**:
