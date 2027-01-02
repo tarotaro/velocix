@@ -174,6 +174,7 @@ function New-B5StandardPair {
             InterfaceIndex  = 12
             NextHop         = '192.168.2.1'
             InterfaceAlias  = 'Wi-Fi'
+            InterfaceMetric = 30
             TotalMetric     = 40
         })
     )
@@ -199,6 +200,7 @@ function New-B5StandardPair {
             InterfaceIndex  = 12
             NextHop         = '192.168.2.1'
             InterfaceAlias  = 'Wi-Fi'
+            InterfaceMetric = 30
             TotalMetric     = 40
         })
     )
@@ -225,7 +227,7 @@ Assert-Equal 'Unchanged' (Get-B5TestItem $r 'Dns' 'IfIndex 11 / DNS IPv4')[0].Ve
 # ---------------------------------------------------------------------------
 # 2) 実差分: 既定経路の NextHop / メトリクス変化 → Changed
 # ---------------------------------------------------------------------------
-$pair = New-B5StandardPair -AfterRoute11 @{ NextHop = '192.168.1.254'; TotalMetric = 35 }
+$pair = New-B5StandardPair -AfterRoute11 @{ NextHop = '192.168.1.254'; InterfaceMetric = 25; TotalMetric = 35 }
 $r = Compare-NicInventoryEvidence -Before $pair[0] -After $pair[1]
 $item = (Get-B5TestItem $r 'DefaultRoutes' 'IfIndex 11')[0]
 Assert-Equal 'Changed' $item.Verdict 'NextHop 変化: Changed'
@@ -239,7 +241,7 @@ $before = Convert-B5TestThroughJson (New-B5TestReport -Adapters @(
     (New-B5TestAdapter)
 ) -DefaultRoutes @(
     (New-B5TestRoute),
-    (New-B5TestRoute @{ InterfaceIndex = 12; NextHop = '192.168.2.1'; TotalMetric = 40 })
+    (New-B5TestRoute @{ InterfaceIndex = 12; NextHop = '192.168.2.1'; InterfaceMetric = 30; TotalMetric = 40 })
 ))
 $after = Convert-B5TestThroughJson (New-B5TestReport -Adapters @(
     (New-B5TestAdapter)
@@ -542,6 +544,40 @@ foreach ($family in @('IPv4', 'IPv6')) {
     Assert-B5Indeterminate "$list 未知の状態" 'Dns' $key 7 { param($s) $s.Adapters[0].$state = 'Other' }
 }
 
+# 型の不正: 文字列化・配列化すると正常に見える値を一致にしない（PR #253 再レビュー指摘）
+$typeCases = @(
+    @('Status', 123), @('Status', @('Up')), @('LinkSpeed', [PSCustomObject]@{ invalid = 1 }), @('LinkSpeed', 2500),
+    @('LinkSpeedMbps', '2500'), @('LinkSpeedMbps', 2.5), @('LinkSpeedMbps', $true), @('IPv4', @('192.168.1.10')),
+    @('PrefixLength', '24'), @('HasDefaultRoute', 'True'), @('DefaultGateway', @('192.168.1.1')),
+    @('IPv6', 'fe80::1/64'), @('IPv6Status', @('Assigned')))
+foreach ($case in $typeCases) {
+    $field = $case[0]; $value = $case[1]
+    Assert-B5Indeterminate "アダプター $field の型 ($(ConvertTo-Json $value -Compress))" 'Adapters' 'IfIndex 11' 7 { param($s) $s.Adapters[0].$field = $value }
+}
+foreach ($case in @(@('DnsIPv4Status', @('Configured')), @('DnsIPv4', '192.168.1.1'), @('DnsIPv4', @(1)))) {
+    $field = $case[0]; $value = $case[1]
+    Assert-B5Indeterminate "$field の型 ($(ConvertTo-Json $value -Compress))" 'Dns' 'IfIndex 11 / DNS IPv4' 7 { param($s) $s.Adapters[0].$field = $value }
+}
+$routeCases = @(
+    @('InterfaceIndex', '11'), @('InterfaceIndex', @(11)), @('DestinationPrefix', @('0.0.0.0/0')), @('NextHop', @('192.168.1.1')),
+    @('RouteMetric', '10'), @('RouteMetric', @(10)), @('MetricStatus', @('Ok')), @('TotalMetric', 999))
+foreach ($case in $routeCases) {
+    $field = $case[0]; $value = $case[1]
+    Assert-B5Indeterminate "経路 $field の型・合計 ($(ConvertTo-Json $value -Compress))" 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].$field = $value }
+}
+Assert-B5Indeterminate '経路 欠測なのに合計あり' 'DefaultRoutes' '(無効な経路行)' 7 { param($s) $s.DefaultRoutes[0].MetricStatus = 'InterfaceMetricMissing'; $s.DefaultRoutes[0].InterfaceMetric = $null }
+# 経路一覧が使えないと、そこから派生するアダプター 2 件も Indeterminate（DNS 4 件は比較を続ける）
+Assert-B5Indeterminate '経路一覧が単一オブジェクト' 'DefaultRoutes' '(経路リスト)' 4 { param($s) $s.DefaultRoutes = $s.DefaultRoutes[0] }
+Assert-B5Indeterminate 'アダプター一覧が単一オブジェクト' 'Adapters' '(アダプターリスト)' 2 { param($s) $s.Adapters = $s.Adapters[0] }
+Assert-B5Indeterminate 'ComputerName が数値' 'Integrity' 'ComputerName' 0 { param($s) $s.ComputerName = 123 }
+Assert-B5Indeterminate 'ComputerName が配列' 'Integrity' 'ComputerName' 0 { param($s) $s.ComputerName = @('TEST-PC') }
+Assert-B5Indeterminate 'SampleIntervalSec が文字列' 'Integrity' 'SampleIntervalSec' 0 { param($s) $s.SampleIntervalSec = '5' }
+Assert-B5Indeterminate 'IncludeWifi が文字列' 'Integrity' 'IncludeWifi' 0 { param($s) $s.IncludeWifi = 'True' }
+
+# 採取側の Convert-LinkSpeedToMbps は Double を返す（PowerShell 7 の JSON では 2500.0）
+$r = Get-B5MutatedResult { param($s) $s.Adapters[0].LinkSpeedMbps = [double]2500; $s.DefaultRoutes[0].RouteMetric = [decimal]10 }
+Assert-Equal 8 $r.Summary.Unchanged '整数値を持つ Double / Decimal: 全 8 項目 Unchanged'
+
 # 要素が同じで順序だけが違う DNS は Changed（既存の順序テストは要素数も変わる）
 $pair = New-B5StandardPair -AfterAdapter12 @{ DnsIPv4 = @('8.8.8.8', '192.168.2.1') }
 $r = Compare-NicInventoryEvidence -Before $pair[0] -After $pair[1]
@@ -610,11 +646,18 @@ try {
     & $psExe -NoProfile -File $cliPath -BeforePath $beforeFile -AfterPath $afterFile | Out-Null
     Assert-Equal 2 $LASTEXITCODE 'CLI SampleIntervalSec 欠落: 終了コード 2'
 
-    # レビューの 3 入力は、StrictMode で動く CLI でも終了コード 1
+    # レビューで一致扱いになった入力は、StrictMode で動く CLI でも終了コード 1
     foreach ($mutate in @(
             { param($s) $s.DefaultRoutes = @([PSCustomObject]@{}) },
             { param($s) foreach ($f in 'Status', 'LinkSpeed', 'LinkSpeedMbps', 'IPv6', 'IPv6Status') { $s.Adapters[0].PSObject.Properties.Remove($f) } },
-            { param($s) $s.Adapters[0].PSObject.Properties.Remove('DnsIPv4') })) {
+            { param($s) $s.Adapters[0].PSObject.Properties.Remove('DnsIPv4') },
+            { param($s) $s.Adapters[0].Status = 123 },
+            { param($s) $s.Adapters[0].LinkSpeed = [PSCustomObject]@{ invalid = 1 } },
+            { param($s) $s.DefaultRoutes[0].TotalMetric = 999 },
+            { param($s) $s.ComputerName = 123 },
+            { param($s) $s.DefaultRoutes = $s.DefaultRoutes[0] },
+            { param($s) $s.Adapters = $s.Adapters[0] },
+            { param($s) $s.SampleIntervalSec = '5' })) {
         $broken = (New-B5StandardPair)[0]
         & $mutate $broken
         $broken | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $sameFile -Encoding UTF8
@@ -622,6 +665,11 @@ try {
         Assert-Equal 1 $LASTEXITCODE 'CLI レビュー入力: 終了コード 1'
         Assert-True ($output -match 'Changed=0 / Indeterminate=[1-9]') 'CLI レビュー入力: 例外ではなく Indeterminate として報告'
     }
+
+    # 最上位が配列の JSON → 終了コード 2
+    '[' + ((New-B5StandardPair)[0] | ConvertTo-Json -Depth 10) + ']' | Set-Content -LiteralPath $badFile -Encoding UTF8
+    & $psExe -NoProfile -File $cliPath -BeforePath $badFile -AfterPath $badFile | Out-Null
+    Assert-Equal 2 $LASTEXITCODE 'CLI 最上位が配列: 終了コード 2'
 }
 finally {
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue

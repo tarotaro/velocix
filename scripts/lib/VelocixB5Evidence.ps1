@@ -65,12 +65,15 @@
         空配列であること。状態と配列の矛盾、配列の欠落・null、未知の状態は Indeterminate。
       - 既定経路の行は、InterfaceIndex が正の整数、DestinationPrefix が 0.0.0.0/0、
         NextHop が IPv4 アドレス、MetricStatus が既知の値で、メトリクス 3 種が記録されている
-        （Ok なら非負整数）ものだけを照合に使う。それ以外の行は Indeterminate。
+        （Ok なら非負整数で、合計が一致する）ものだけを照合に使う。それ以外の行は Indeterminate。
         MetricStatus が Ok 以外の行は一致にしない（NextHop が変われば Changed）。
       - アダプターの比較フィールドは採取側が必ず書き出す。欠落、型の不正、対になる項目の
         矛盾（IPv4 と PrefixLength、HasDefaultRoute と DefaultGateway、IPv6Status と IPv6）が
         あれば、他の項目が変化していても Indeterminate。採取側の「なし」（IPv4 /
         PrefixLength / DefaultGateway の null、IPv6 の空配列）は値として比較する。
+
+      - 型は文字列化・配列化の前に検査する。採取側が文字列で書く項目の数値、数値で書く
+        項目の文字列、一覧の代わりの単一オブジェクトは、両側で同じでも一致にしない。
 
     終了コードや B5 合否はここでは扱わない（CLI 側の責務）。
 
@@ -81,12 +84,13 @@
 # --- 内部ヘルパー（B5 プレフィックス — 他のライブラリとの衝突を避ける） ---
 
 function Get-B5PropertyValue {
-    <# プロパティ存在確認付きの安全な値取得。不存在なら $null。StrictMode 非依存。 #>
+    <# プロパティ値の安全な取得。不存在なら $null。
+       配列は展開せずに返す（[10] を 10 と取り違えると、型の検査をすり抜けるため）。 #>
     param([object]$InputObject, [string]$Name)
     if ($null -eq $InputObject) { return $null }
     $prop = $InputObject.PSObject.Properties[$Name]
     if ($null -eq $prop) { return $null }
-    return $prop.Value
+    return , $prop.Value
 }
 
 function Test-B5PropertyExists {
@@ -192,20 +196,23 @@ function Get-B5SortedKeys {
 
 function Get-B5Rows {
     <# 一覧プロパティの行を返す。null の行は捨てずに残す（壊れた行として報告するため）。
-       Recorded = $false は、一覧そのものが欠落または null であることを示す。 #>
+       採取側は必ず配列で書き出す。Recorded = $false は、一覧が欠落しているか配列ではないことを示す。 #>
     param([object]$Report, [string]$Name)
-    $prop = $Report.PSObject.Properties[$Name]
-    if ($null -eq $prop -or $null -eq $prop.Value) {
-        return [PSCustomObject]@{ Recorded = $false; Rows = @() }
-    }
-    return [PSCustomObject]@{ Recorded = $true; Rows = @($prop.Value) }
+    $value = Get-B5PropertyValue $Report $Name
+    if ($value -isnot [array]) { return [PSCustomObject]@{ Recorded = $false; Rows = @() } }
+    return [PSCustomObject]@{ Recorded = $true; Rows = $value }
 }
 
 function Test-B5Integer {
-    <# 値が Min 以上 Max 以下の整数か。null・空文字・真偽値は不可。 #>
-    param($Value, [long]$Min = 0, [long]$Max = [long]::MaxValue)
-    $n = 0L
-    return ([long]::TryParse([string]$Value, [ref]$n) -and $n -ge $Min -and $n -le $Max)
+    <# 値が Min 以上 Max 以下の整数値を持つ数値か。文字列・真偽値・配列は不可。
+       JSON の読み込み方により Int32 / Int64 / Double / Decimal のどれにもなるため、型は数値であればよい。
+       既定の Max は Double で正確に表せる整数の上限（2^53 - 1）。 #>
+    param($Value, [long]$Min = 0, [long]$Max = 9007199254740991)
+    if ($null -eq $Value) { return $false }
+    $code = [int][Type]::GetTypeCode($Value.GetType())
+    if ($code -lt [int][TypeCode]::SByte -or $code -gt [int][TypeCode]::Decimal) { return $false }
+    $n = [double]$Value
+    return ($n -eq [math]::Floor($n) -and $n -ge $Min -and $n -le $Max)
 }
 
 function Test-B5IpAddress {
@@ -237,7 +244,7 @@ function Get-B5RouteIssue {
         return "InterfaceIndex が正の整数ではありません ('$(Format-B5Value (Get-B5PropertyValue $Row 'InterfaceIndex'))')"
     }
     $prefix = Get-B5PropertyValue $Row 'DestinationPrefix'
-    if (-not (Test-B5ScalarEqual $prefix '0.0.0.0/0')) {
+    if ($prefix -isnot [string] -or $prefix -cne '0.0.0.0/0') {
         return "DestinationPrefix が 0.0.0.0/0 ではありません ('$(Format-B5Value $prefix)')"
     }
     $nextHop = Get-B5PropertyValue $Row 'NextHop'
@@ -245,16 +252,23 @@ function Get-B5RouteIssue {
         return "NextHop が IPv4 アドレスではありません ('$(Format-B5Value $nextHop)')"
     }
     $status = Get-B5PropertyValue $Row 'MetricStatus'
-    if (@('Ok', 'RouteMetricMissing', 'InterfaceMetricMissing', 'InterfaceMetricAmbiguous') -cnotcontains $status) {
+    if ($status -isnot [string] -or @('Ok', 'RouteMetricMissing', 'InterfaceMetricMissing', 'InterfaceMetricAmbiguous') -cnotcontains $status) {
         return "MetricStatus が既知の値ではありません ('$(Format-B5Value $status)')"
     }
     foreach ($field in @('RouteMetric', 'InterfaceMetric', 'TotalMetric')) {
         if (-not (Test-B5PropertyExists $Row $field)) { return "$field が記録されていません" }
         $value = Get-B5PropertyValue $Row $field
-        if ($status -ceq 'Ok' -and -not (Test-B5Integer $value)) {
-            return "MetricStatus=Ok ですが $field が非負整数ではありません ('$(Format-B5Value $value)')"
+        # Ok 以外の null は採取側の「欠測」
+        if (-not (Test-B5Integer $value) -and ($status -ceq 'Ok' -or $null -ne $value)) {
+            return "MetricStatus=$status ですが $field が非負整数ではありません ('$(Format-B5Value $value)')"
         }
     }
+    if ($status -ceq 'Ok') {
+        if ([double]$Row.RouteMetric + [double]$Row.InterfaceMetric -ne [double]$Row.TotalMetric) {
+            return "TotalMetric が RouteMetric + InterfaceMetric と一致しません ($($Row.RouteMetric) + $($Row.InterfaceMetric) / $($Row.TotalMetric))"
+        }
+    }
+    elseif ($null -ne $Row.TotalMetric) { return "MetricStatus=$status ですが TotalMetric があります" }
     return $null
 }
 
@@ -289,15 +303,16 @@ function Get-B5AdapterIssues {
     }
     if ($issues.Count -gt 0) { return $issues }
 
-    if ([string]::IsNullOrWhiteSpace([string]$Row.Status)) { $issues += 'Status が空です' }
-    if ($null -eq $Row.LinkSpeed) { $issues += 'LinkSpeed が null です' }
+    if ($Row.Status -isnot [string] -or [string]::IsNullOrWhiteSpace($Row.Status)) { $issues += 'Status が空、または文字列ではありません' }
+    if ($Row.LinkSpeed -isnot [string]) { $issues += 'LinkSpeed が文字列ではありません' }
     if (-not (Test-B5Integer $Row.LinkSpeedMbps)) { $issues += 'LinkSpeedMbps が非負整数ではありません' }
 
     if ($null -eq $Row.IPv4) {
         if ($null -ne $Row.PrefixLength) { $issues += 'IPv4 がないのに PrefixLength があります' }
     }
+    elseif ($Row.IPv4 -isnot [string]) { $issues += 'IPv4 が文字列ではありません' }
     else {
-        $addresses = @(([string]$Row.IPv4) -split ',' | ForEach-Object { $_.Trim() })
+        $addresses = @($Row.IPv4 -split ',' | ForEach-Object { $_.Trim() })
         if (@($addresses | Where-Object { -not (Test-B5IpAddress $_ 'IPv4') }).Count -gt 0) { $issues += 'IPv4 に不正なアドレスがあります' }
         if (-not (Test-B5Integer $Row.PrefixLength 0 32)) { $issues += 'PrefixLength が 0～32 の整数ではありません' }
     }
@@ -308,7 +323,7 @@ function Get-B5AdapterIssues {
     }
     elseif ($null -ne $Row.DefaultGateway) { $issues += 'HasDefaultRoute=False ですが DefaultGateway があります' }
 
-    if (@('Assigned', 'Unassigned', 'QueryFailed') -cnotcontains $Row.IPv6Status) {
+    if ($Row.IPv6Status -isnot [string] -or @('Assigned', 'Unassigned', 'QueryFailed') -cnotcontains $Row.IPv6Status) {
         $issues += "IPv6Status が既知の値ではありません ('$(Format-B5Value $Row.IPv6Status)')"
     }
     elseif ($Row.IPv6 -isnot [array]) { $issues += 'IPv6 が配列ではありません' }
@@ -316,7 +331,8 @@ function Get-B5AdapterIssues {
         if ($Row.IPv6.Count -eq 0) { $issues += 'IPv6Status=Assigned ですが IPv6 が空です' }
         foreach ($entry in $Row.IPv6) {
             $parts = @(([string]$entry) -split '/')
-            if ($parts.Count -ne 2 -or -not (Test-B5IpAddress $parts[0] 'IPv6') -or -not (Test-B5Integer $parts[1] 0 128)) {
+            if ($entry -isnot [string] -or $parts.Count -ne 2 -or -not (Test-B5IpAddress $parts[0] 'IPv6') -or
+                $parts[1] -notmatch '^[0-9]{1,3}$' -or [int]$parts[1] -gt 128) {
                 $issues += "IPv6 に不正なアドレスがあります ('$(Format-B5Value $entry)')"
             }
         }
@@ -334,6 +350,7 @@ function Get-B5DnsIssue {
     }
     $status = $Row."Dns${Family}Status"
     $servers = $Row."Dns$Family"
+    if ($status -isnot [string]) { return "取得状態が文字列ではありません ('$(Format-B5Value $status)')" }
     if (@('QueryFailed', 'Ambiguous') -ccontains $status) { return "取得が失敗または曖昧です (Status=$status)" }
     if (@('Configured', 'NotConfigured', 'NotReported') -cnotcontains $status) {
         return "取得状態が既知の値ではありません ('$(Format-B5Value $status)')"
@@ -382,10 +399,11 @@ function Compare-NicInventoryEvidence {
     $items = @()
 
     # --- 整合性: 同一ホスト・同一収集パラメター ---
-    $beforeName = [string](Get-B5PropertyValue $Before 'ComputerName')
-    $afterName = [string](Get-B5PropertyValue $After 'ComputerName')
-    if ([string]::IsNullOrWhiteSpace($beforeName) -or [string]::IsNullOrWhiteSpace($afterName)) {
-        $items += New-B5Item 'Integrity' 'ComputerName' 'Indeterminate' 'どちらか一方のスナップショットに ComputerName がありません — 同一ホストか確認できないため、比較をすべてスキップしました。'
+    $beforeName = Get-B5PropertyValue $Before 'ComputerName'
+    $afterName = Get-B5PropertyValue $After 'ComputerName'
+    if ($beforeName -isnot [string] -or $afterName -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($beforeName) -or [string]::IsNullOrWhiteSpace($afterName)) {
+        $items += New-B5Item 'Integrity' 'ComputerName' 'Indeterminate' 'ComputerName が文字列として記録されていない側があります — 同一ホストか確認できないため、比較をすべてスキップしました。'
         return (New-B5Result $items)
     }
     if (-not [string]::Equals($beforeName, $afterName, [StringComparison]::OrdinalIgnoreCase)) {
@@ -430,7 +448,7 @@ function Compare-NicInventoryEvidence {
     $beforeRouteMap = $beforeRouteIndex.Map
     $afterRouteMap = $afterRouteIndex.Map
     if ($beforeRoutes.Count -eq 0 -or $afterRoutes.Count -eq 0) {
-        $items += New-B5Item 'DefaultRoutes' '(経路リスト)' 'Indeterminate' 'どちらか一方のスナップショットで既定経路リストが空です — 取得が成功した保証ができません（空リストは一致の証拠にしないため）、経路比較をスキップしました。'
+        $items += New-B5Item 'DefaultRoutes' '(経路リスト)' 'Indeterminate' 'どちらか一方のスナップショットで既定経路リストが空、または配列として記録されていません — 取得が成功した保証ができません（空リストは一致の証拠にしないため）、経路比較をスキップしました。'
     }
     else {
         foreach ($issue in $beforeRouteIndex.Issues) {
@@ -543,7 +561,7 @@ function Compare-NicInventoryEvidence {
     }
 
     if (-not $beforeAdapterList.Recorded -or -not $afterAdapterList.Recorded) {
-        $items += New-B5Item 'Adapters' '(アダプターリスト)' 'Indeterminate' 'どちらか一方のスナップショットにアダプター一覧が記録されていません — 比較できません。'
+        $items += New-B5Item 'Adapters' '(アダプターリスト)' 'Indeterminate' 'どちらか一方のスナップショットにアダプター一覧が配列として記録されていません — 比較できません。'
     }
     elseif ($beforeAdapters.Count -eq 0 -and $afterAdapters.Count -eq 0) {
         $items += New-B5Item 'Adapters' '(アダプターリスト)' 'Indeterminate' 'どちらのスナップショットにもアダプターが記録されていません — 取得が成功した保証ができません。'

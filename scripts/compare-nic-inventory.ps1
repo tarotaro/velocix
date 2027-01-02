@@ -12,6 +12,8 @@
 
     判定は項目ごとに Unchanged / Changed / Indeterminate の 3 値。
     取得失敗・データ欠落・曖昧な重複は一致 (Unchanged) として数えない。
+    B5 の復元判定では、-BeforePath に停止直前ではなく「製品を起動する前の基準」を渡す。
+    停止直前を渡すと、製品が加えて停止後も残った変更は差分に現れない。
     詳細な意味と除外項目は lib/VelocixB5Evidence.ps1 の .NOTES を参照。
 
     ⚠ このツールは B5 全体の合否を出力しない。判定対象は JSON の既定経路
@@ -71,6 +73,14 @@ try {
 catch {
     Write-Host "エラー: After ファイルを読み込めません: $($_.Exception.Message)" -ForegroundColor Red
     exit 2
+}
+
+# 最上位が配列の JSON は、要素が 1 件だと ConvertFrom-Json の展開で正常な入力に見えてしまう
+foreach ($pair in @(@('Before', $beforeRaw), @('After', $afterRaw))) {
+    if (-not ([string]$pair[1]).TrimStart().StartsWith('{')) {
+        Write-Host "エラー: $($pair[0]) ファイルが JSON オブジェクトではありません。" -ForegroundColor Red
+        exit 2
+    }
 }
 
 try {
