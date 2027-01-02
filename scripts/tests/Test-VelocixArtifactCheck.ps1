@@ -761,6 +761,63 @@ $rRelaxedSent = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"MaxC
 Assert-True (Test-HasFinding $rRelaxedSent.Findings 'WARN' 'THRESHOLD_RELAXED') 'Parameters.MinSentRatio=0.5 < 固定 0.9 → THRESHOLD_RELAXED WARN（必須 1）'
 Assert-True (Test-HasFinding $rRelaxedSent.Findings 'ERROR' 'RELAXED_THRESHOLD_PASS') '緩和された MinSentRatio=0.5 のまま T2b / Acceptance PASS → RELAXED_THRESHOLD_PASS ERROR（必須 1 — 条件 7）'
 
+# ---------------------------------------------------------------------------
+# VELO-337: Parameters.MinSentRatio の型と有限性。有限数でない値に依拠する PASS は
+# ERROR 1 件、PASS 主張がなければ WARN 1 件。T2b 側の MinSentRatio は 0.9 のまま。
+# ---------------------------------------------------------------------------
+$paramRatio = '"MaxCoV": 0.10, "MinSentRatio": 0.9'
+Assert-True ($verifyFullPass.Contains($paramRatio)) 'VELO-337: フィクスチャに置換対象の Parameters.MinSentRatio がある'
+$noPassRatio = '"Reverse": false, "MinSentRatio": 0.5'
+Assert-True ($relaxedNoPass.Contains($noPassRatio)) 'VELO-337: PASS 主張なしのフィクスチャに置換対象がある'
+$invalidRatios = @(
+    'NaN', '"NaN"', 'Infinity', '"Infinity"', '-Infinity', '"-Infinity"',
+    '[0.9]', '[[0.9]]', '[0.5]', '[0.9, 0.9]', '["0.9"]', '[]', '{}', 'true', '"abc"', '""', '"0,9"', 'null'
+)
+foreach ($value in $invalidRatios) {
+    $caught = $null
+    $found = @()
+    $foundNoPass = @()
+    try {
+        $found = @((Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($paramRatio, """MaxCoV"": 0.10, ""MinSentRatio"": $value"))).Findings)
+        $foundNoPass = @((Test-VelocixVerifyArtifact -Text ($relaxedNoPass.Replace($noPassRatio, """Reverse"": false, ""MinSentRatio"": $value"))).Findings)
+    }
+    catch { $caught = $_.Exception.Message }
+    Assert-Equal $null $caught "VELO-337: Parameters.MinSentRatio=$value → 例外なし"
+    Assert-Equal 'ERROR/INCONSISTENT_PASS' (@($found | ForEach-Object { "$($_.Level)/$($_.Code)" }) -join ',') "VELO-337: Parameters.MinSentRatio=$value + PASS → ERROR 1 件のみ"
+    Assert-Equal 1 @($found | Where-Object { $_.Message -match 'Parameters\.MinSentRatio=.*is not a single finite number' }).Count "VELO-337: Parameters.MinSentRatio=$value → 指摘が対象フィールドを示す"
+    Assert-Equal 'WARN/ACCEPTANCE_MISSING,WARN/THRESHOLD_INVALID' (@($foundNoPass | ForEach-Object { "$($_.Level)/$($_.Code)" }) -join ',') "VELO-337: Parameters.MinSentRatio=$value + PASS 主張なし → 旧スキーマの WARN に WARN 1 件を追加"
+}
+# 固定基準以上の有限数（数値文字列を含む）は指摘なし、緩和した有限数は従来の 2 件
+foreach ($value in '0.9', '0.95', '1', '"0.9"') {
+    $found = @((Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($paramRatio, """MaxCoV"": 0.10, ""MinSentRatio"": $value"))).Findings)
+    Assert-Equal 0 $found.Count "VELO-337: Parameters.MinSentRatio=$value → finding なし"
+}
+foreach ($value in '0.5', '"0.5"', '0', '-1') {
+    $found = @((Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($paramRatio, """MaxCoV"": 0.10, ""MinSentRatio"": $value"))).Findings)
+    Assert-Equal 'WARN/THRESHOLD_RELAXED,ERROR/RELAXED_THRESHOLD_PASS' (@($found | ForEach-Object { "$($_.Level)/$($_.Code)" }) -join ',') "VELO-337: Parameters.MinSentRatio=$value → 従来の緩和 WARN と PASS 拒否 ERROR"
+}
+# 欠落は従来どおり指摘しない（PASS 主張の有無を問わない）
+Assert-Equal 0 (Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace($paramRatio, '"MaxCoV": 0.10'))).Findings.Count 'VELO-337: Parameters.MinSentRatio 欠落 + PASS → finding なし（互換性）'
+Assert-Equal 'ACCEPTANCE_MISSING' (@((Test-VelocixVerifyArtifact -Text ($relaxedNoPass.Replace($noPassRatio, '"Reverse": false'))).Findings | ForEach-Object { $_.Code }) -join ',') 'VELO-337: Parameters.MinSentRatio 欠落 + PASS 主張なし → 旧スキーマの WARN のみ（互換性）'
+# PASS 主張が Gate / T2b / Acceptance のどれか 1 つだけでも ERROR になる
+$ratioNan = $verifyFullPass.Replace($paramRatio, '"MaxCoV": 0.10, "MinSentRatio": "NaN"')
+$claimCases = [ordered]@{
+    'Gate'                  = @('PASS', 'PARTIAL', 'PARTIAL')
+    'Gate (PASS_WITH_NOTE)' = @('PASS_WITH_NOTE', 'PARTIAL', 'PARTIAL')
+    'T2b'                   = @('PARTIAL', 'PASS', 'PARTIAL')
+    'Acceptance'            = @('PARTIAL', 'PARTIAL', 'PASS')
+    'なし'                  = @('PARTIAL', 'PARTIAL', 'PARTIAL')
+}
+foreach ($case in $claimCases.GetEnumerator()) {
+    $json = $ratioNan | ConvertFrom-Json
+    $json.Gate.Verdict = $case.Value[0]
+    $json.Acceptance.T2b.Verdict = $case.Value[1]
+    $json.Acceptance.Verdict = $case.Value[2]
+    $found = @((Test-VelocixVerifyArtifact -Text ($json | ConvertTo-Json -Depth 20)).Findings | Where-Object { $_.Message -match 'Parameters\.MinSentRatio=' })
+    $expected = if ($case.Key -eq 'なし') { 'WARN/THRESHOLD_INVALID' } else { 'ERROR/INCONSISTENT_PASS' }
+    Assert-Equal $expected (@($found | ForEach-Object { "$($_.Level)/$($_.Code)" }) -join ',') "VELO-337: PASS 主張=$($case.Key) → $expected"
+}
+
 # (必須 1b) T2b criteria の MinSentRatio（条件 7）— 欠落も未充足
 $rT2bNoSent = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"RequiredConnectionsPerNic": 4, "MinSentRatio": 0.9, "ServerIp"', '"RequiredConnectionsPerNic": 4, "ServerIp"'))
 Assert-True (Test-HasFinding $rT2bNoSent.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MinSentRatio フィールド欠落 → INCONSISTENT_PASS（必須 1b — 基準を証明できない = 未充足）'

@@ -1389,10 +1389,21 @@ function Test-VelocixVerifyArtifact {
                         -Message "velocix-verify: Gate/Acceptance PASS is supported by relaxed MinAggregationRatio=$pAggRatioRaw (< fixed criterion $($script:VelocixM1MinAggregationRatio)) — relaxing the runtime knob must not relax acceptance (runbook §4.4)"))
             }
         }
-        $pSentRatioRaw = Get-ArtifactJsonField -Object $parameters -Name 'MinSentRatio'
-        $pSentRatio = 0.0
-        if ($null -ne $pSentRatioRaw -and [double]::TryParse([string]$pSentRatioRaw, [ref]$pSentRatio) -and
-            $pSentRatio -lt $script:VelocixM1MinSentRatio) {
+        # VELO-337: 生値を有限数として検証する。[double]::TryParse は "NaN" / "Infinity" と
+        # 文字列化した [0.9] を受理し、解析できない値は検査ごと飛ばしていた。値を持つのに
+        # 有限数でなければ（null を含む）、固定基準 0.9 で測った証明にならない。PASS 主張が
+        # あれば ERROR、なければ WARN。フィールドの欠落は従来どおり指摘しない。
+        $pSentRatioRaw = Get-ArtifactRawField -Object $parameters -Name 'MinSentRatio'
+        $pSentRatio = Get-ArtifactFiniteNumberOrNull -Value $pSentRatioRaw
+        if ($null -eq $pSentRatio) {
+            if (Test-ArtifactJsonHasField -Object $parameters -Name 'MinSentRatio') {
+                $sentPassClaimed = @('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass -or $t2bVerdictOut -eq 'PASS'
+                $findings.Add((New-ArtifactFinding -Level $(if ($sentPassClaimed) { 'ERROR' } else { 'WARN' }) `
+                        -Code $(if ($sentPassClaimed) { 'INCONSISTENT_PASS' } else { 'THRESHOLD_INVALID' }) `
+                        -Message "velocix-verify: Parameters.MinSentRatio='$pSentRatioRaw' is not a single finite number (Gate=$verdict / T2b=$t2bVerdictOut / Acceptance=$accVerdictOut) — cannot show that send verification used the fixed criterion $($script:VelocixM1MinSentRatio) (condition 7)"))
+            }
+        }
+        elseif ($pSentRatio -lt $script:VelocixM1MinSentRatio) {
             $findings.Add((New-ArtifactFinding -Level 'WARN' -Code 'THRESHOLD_RELAXED' `
                     -Message "velocix-verify: Parameters.MinSentRatio=$pSentRatioRaw < fixed M1 criterion $($script:VelocixM1MinSentRatio) (condition 7) — judged at the fixed threshold"))
             if (@('PASS', 'PASS_WITH_NOTE') -contains $verdict -or $accPass -or $t2bVerdictOut -eq 'PASS') {
