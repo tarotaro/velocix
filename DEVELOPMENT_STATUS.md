@@ -1,5 +1,21 @@
 # DEVELOPMENT_STATUS
 
+VELO-325 — アップロード測定と期限終了のループバック試験を、全接続の送信後に終了させる（テストのみ）
+
+`LoopbackBenchmarkTests` の `Benchmark_RunsAndReportsPerConnectionTransfer_OverLoopback` と `Benchmark_DurationElapsed_ReturnsNormalPartialResult` は、
+接続時間を含む実時間 1 秒の期限内に 1 接続以上の確立を要求していた。接続を 1.5 秒遅らせると、どちらも確立 0 件・エラー 0 件で失敗する。
+過去の CI 失敗がこの競合によるものかは確認していない。製品側の問題は見つかっていない。
+
+- **期限**: 仮想時計を使い、全接続が送信してから発火する。期限終了の試験は、1 ミリ秒前には止まらず、期限で止まり、呼び出し元は
+  未キャンセルであることも確認する。実時間の下限（0.9 秒）の確認は `ProcessResourceUsageTests` に残る。
+- **監視**: 実時間 60 秒のハング防止専用。呼び出し元のトークンを取り消し、テストを失敗で終わらせる。
+- **検証内容**: エラーなし、全接続の確立、ソケットが返したバイト数と集計値の一致。1.5 秒の接続遅延ケースを常設した。
+
+2027-01-02、Windows 11、非昇格、Release、ループバックのみ。VELO-324 を統合した main `e4115d4` を起点とする
+`114b79edc0ec09791beacc20ce0515ae04f203cc` で、ダウンロード試験を含む 6 件を 20 回反復して全回合格、Core 635 件合格、失敗 0。
+統合前の一時コピーでは、期限の伝播を外すと 4 件とも約 1 分で失敗した（監視を 3 秒に短縮すると約 3 秒）。
+独立レビューと Windows CI の結果は PR に記録する。製品コードと実機受入ゲートの状態は変更しない。
+
 VELO-324 — ダウンロード測定テストを、全接続の受信後に終了させる（テストのみ）
 
 `LoopbackBenchmarkTests.Benchmark_Download_RunsAndReportsPerConnectionReceive_OverLoopback` が Windows CI で 1 回、確立 0 件（期待 1～4 件）で
