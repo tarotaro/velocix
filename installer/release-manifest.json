@@ -4,7 +4,7 @@
   "product": {
     "name": "VELOCIX Network Accelerator",
     "internalName": "MultiLAN",
-    "version": "0.1.8",
+    "version": "0.1.9",
     "versioningPolicy": "semver-2.0.0"
   },
   "target": {
