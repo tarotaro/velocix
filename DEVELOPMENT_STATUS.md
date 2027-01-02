@@ -1,5 +1,29 @@
 # DEVELOPMENT_STATUS
 
+VELO-320 — B4 の保存済み証跡から NIC の候補除外を確認する（スクリプト + テスト）
+
+`scripts/confirm-nic-exclusion.ps1` を追加した。長時間観測の samples JSONL から、指定した 1 つのアダプターの `isCandidate` を集計する。
+B4 のうち候補からの除外だけを扱い、健康状態、帯域への非干渉、B4 全体の合否は判定しない。
+
+- **判定**: `EXCLUDED` は、採取元を確認でき、全サンプルに対象の行が 1 つずつあり、すべて Boolean の `false` の場合だけ。採取元を確認でき、
+  `true` が 1 つ以上あれば `CANDIDATE`。それ以外は `INSUFFICIENT` とし、理由と行数を出力する。
+- **範囲**: 空行を除く全行。アダプター名は大文字・小文字も含めた完全一致。
+- **除外の根拠にしないもの**: 対象行の欠落や重複、`seq` の欠番や重複、採取失敗、空の入力、Boolean 以外の値、VELO-319 の修正を含まない採取元や不明な採取元の値。
+- **破損行**: 不正な UTF-8 や JSON、重複キー、採取形式と違う項目・型・時刻は、値の変換前の検査も使って `CorruptLine` にする。
+- **CI**: `Test-VelocixLongRun.ps1` から専用テストを呼び出し、PowerShell 7 と Windows PowerShell 5.1 の両方で実行する。
+
+2027-01-02、Windows 11 ビルド 26300、非昇格で、レビュー済みの `a70d114a475597c63636dc0af33d67714057c094` を確認した。[PR #252](https://github.com/tarotaro/velocix/pull/252) で
+main に統合済み（`3eede9d3816fa2edbd9f297b43a55b5714053676`）。
+
+- **実装者**: 両シェルで専用テスト 351 件、`Test-VelocixLongRun.ps1` 347 件、失敗 0。残りの長時間観測テストも合格。すべて合成データ。
+- **独立再レビュー**: 同じ SHA に追加の指摘はなく、両シェルで同じ件数の合格を再現した。初回と 2 回目のレビューで見つかった誤った `EXCLUDED`
+  （重複キー、採取形式の違い、不正な UTF-8、入れ子の時刻）は修正済み。
+- **Windows CI**: 同じ SHA で 2 ジョブとも成功（[run 53208103081](https://github.com/tarotaro/velocix/actions/runs/53208103081)）。両シェルで専用テスト 342 件、
+  `Test-VelocixLongRun.ps1` 347 件が合格した。CI の履歴には VELO-319 の修正コミットがないため、実際の git 履歴を使う 9 件は省略された。
+- **限界**: JSONL に採取元は残らない。指定した SHA が修正を含むことと時刻の矛盾は調べるが、その SHA で採取した事実は採取時の記録に依存する。
+  記録の手順はスクリプトのヘルプにある。
+- **未検証**: 実サービス、実 NIC、Tailscale から採取した証跡。B4 の実機受入は未評価のままで、VELO-91 で追跡する。
+
 VELO-322 — B2 の保存済み証跡から NIC の再参加を照合する（スクリプト + テスト）
 
 `scripts/confirm-nic-rejoin.ps1` を追加した。1 回分の summary JSON、events CSV、samples JSONL から、指定した NIC ごとに
