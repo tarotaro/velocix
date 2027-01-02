@@ -924,6 +924,45 @@ foreach ($case in $t7ExecutedCases.GetEnumerator()) {
 }
 Assert-Equal 0 (Test-VelocixVerifyArtifact -Text $verifyFullPass).Findings.Count 'VELO-336: T7.Executed=true → finding 0'
 
+# VELO-339: PASS / PASS_WITH_NOTE の Gate.Evaluated は JSON の真偽値 true だけを受け入れる。
+# Evaluated だけを置き換え、指摘が過不足なく出ることを確認する（欠落は従来どおり MISSING_FIELD も出る）。
+$gateEvaluatedField = '"Gate": { "Evaluated": true, "Verdict": "PASS", '
+Assert-Equal 1 ([regex]::Matches($verifyFullPass, [regex]::Escape($gateEvaluatedField)).Count) 'VELO-339: 変形の対象は Gate の 1 箇所'
+$gateEvaluatedInvalid = @(
+    'false', 'null', '"true"', '"false"', '""', '1', '0', '1.0', '{}', '{ "Value": true }',
+    '[true]', '[[true]]', '[true, true]', '[false]', '[]', '[null]'
+)
+foreach ($gateVerdict in 'PASS', 'PASS_WITH_NOTE') {
+    # Evaluated 以外に由来する指摘（PASS_WITH_NOTE と Acceptance の突合など）は基準として差し引く
+    $findingsOf = {
+        param($Evaluated)
+        $text = $verifyFullPass.Replace($gateEvaluatedField, '"Gate": { ' + $Evaluated + '"Verdict": "' + $gateVerdict + '", ')
+        , @((Test-VelocixVerifyArtifact -Text $text).Findings)
+    }
+    $baseline = & $findingsOf '"Evaluated": true, '
+    Assert-Equal 0 @($baseline | Where-Object { $_.Message -match 'Evaluated' }).Count "VELO-339: $gateVerdict / Evaluated=true → Evaluated の指摘なし"
+    if ($gateVerdict -eq 'PASS') { Assert-Equal 0 $baseline.Count 'VELO-339: PASS / Evaluated=true → finding 0' }
+    foreach ($value in $gateEvaluatedInvalid) {
+        $caught = $null
+        $found = @()
+        try { $found = & $findingsOf """Evaluated"": $value, " }
+        catch { $caught = $_.Exception.Message }
+        Assert-Equal $null $caught "VELO-339: $gateVerdict / Evaluated=$value → 例外なし"
+        Assert-Equal ($baseline.Count + 1) $found.Count "VELO-339: $gateVerdict / Evaluated=$value → 指摘は 1 件だけ増える"
+        Assert-Equal 1 @($found | Where-Object { $_.Level -eq 'ERROR' -and $_.Code -eq 'INCONSISTENT_PASS' -and $_.Message -match 'Gate\.Evaluated is not strictly true' }).Count "VELO-339: $gateVerdict / Evaluated=$value → INCONSISTENT_PASS"
+    }
+    $found = & $findingsOf ''
+    Assert-Equal ($baseline.Count + 2) $found.Count "VELO-339: $gateVerdict / Evaluated 欠落 → 指摘は 2 件増える"
+    Assert-Equal 'ERROR/INCONSISTENT_PASS,ERROR/MISSING_FIELD' (@($found | Where-Object { $_.Message -match 'Evaluated' } | ForEach-Object { "$($_.Level)/$($_.Code)" } | Sort-Object) -join ',') "VELO-339: $gateVerdict / Evaluated 欠落 → MISSING_FIELD と INCONSISTENT_PASS"
+}
+# PASS を主張しない証跡は、従来どおり Evaluated の値を問わない
+foreach ($gateVerdict in 'PARTIAL', 'FAIL', 'NOT_EVALUATED') {
+    foreach ($value in @('true') + $gateEvaluatedInvalid) {
+        $text = $verifyFullPass.Replace($gateEvaluatedField, """Gate"": { ""Evaluated"": $value, ""Verdict"": ""$gateVerdict"", ")
+        Assert-Equal 0 @((Test-VelocixVerifyArtifact -Text $text).Findings | Where-Object { $_.Message -match 'Gate\.Evaluated' }).Count "VELO-339: $gateVerdict / Evaluated=$value → Evaluated の指摘なし（互換性）"
+    }
+}
+
 # (推奨 b) MultiConn 行の DurationSec 突合（ブロック 30 秒でも行が 5 秒なら矛盾）
 $rMcShortDur = Test-VelocixVerifyArtifact -Text ($verifyFullPass.Replace('"Streams": 8, "DurationSec": 30, "TotalGbps": 0.008', '"Streams": 8, "DurationSec": 5, "TotalGbps": 0.008'))
 Assert-True (Test-HasFinding $rMcShortDur.Findings 'ERROR' 'INCONSISTENT_PASS') 'T2b PASS だが MultiConn 行の DurationSec=5 < 30 → INCONSISTENT_PASS（推奨 b — 行レベルの突合）'
